@@ -1,0 +1,95 @@
+name: ADE-1002 round-five cursor review
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-cursor-r5"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  ADE_1002_FIXTURES: ${{ github.workspace }}/crates/ade-core/tests/fixtures/terminal
+
+jobs:
+  r5:
+    name: Clippy and paired cursor snapshots
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Clippy on the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = 170d213481c9c14a0a4ea2ce1cd27c51291efebf
+          bun run build
+          git worktree add --detach "$RUNNER_TEMP/cursor-fixed" HEAD^
+          cp -R ui/dist "$RUNNER_TEMP/cursor-fixed/ui/dist"
+          cd "$RUNNER_TEMP/cursor-fixed"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target" \
+            cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Compare all screen cases and xterm snapshot replays
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target"
+          export ADE_1002_SNAPSHOT_DIR="$RUNNER_TEMP/fixed-snapshots"
+          tree="$RUNNER_TEMP/cursor-fixed"
+          screen="$tree/crates/ade-core/src/pty/screen.rs"
+          cp .github/probe-ade-1002/cursor-review.rs "$(dirname "$screen")/ade_1002_review.rs"
+          cat >> "$screen" <<'RS'
+
+          #[cfg(test)]
+          #[path = "ade_1002_review.rs"]
+          mod ade_1002_review;
+          RS
+          mkdir -p artifacts/results
+          (
+            cd "$tree"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              pty::screen::tests:: -- --nocapture
+          ) 2>&1 | tee artifacts/results/rust.log
+          grep -F 'test result: ok. 42 passed; 0 failed;' artifacts/results/rust.log
+          (
+            cd "$tree"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              pty::screen::ade_1002_review::export_review_snapshots -- --exact --nocapture
+          ) 2>&1 | tee artifacts/results/export.log
+          grep -F 'Exported 21 exact core snapshots' artifacts/results/export.log
+          bun run test:ui src/terminal/cursor-edges.test.ts --reporter=verbose 2>&1 |
+            sed -E 's/\x1b\[[0-9;]*m//g' | tee artifacts/results/xterm.log
+          grep -E '^ *Tests +13 passed \(13\)' artifacts/results/xterm.log
+      - name: Prove the inverse continuation requires restored attributes
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target"
+          cd "$RUNNER_TEMP/cursor-fixed"
+          screen=crates/ade-core/src/pty/screen.rs
+          test "$(grep -Fc 'erase_row(&mut drawn, &active.attributes_formatted())' "$screen")" = 1
+          sed -i 's/erase_row(\&mut drawn, \&active.attributes_formatted())/erase_row(\&mut drawn, "")/' "$screen"
+          grep -Fq 'erase_row(&mut drawn, "")' "$screen"
+          log="$GITHUB_WORKSPACE/artifacts/results/inverse-without-restore.log"
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            pty::screen::tests::erase_at_pending_wrap_with_inverse -- --exact --nocapture 2>&1 |
+            tee "$log"; then
+            printf '%s\n' 'The inverse continuation must fail without restored attributes.'
+            exit 1
+          fi
+          grep -F 'assertion failed: native.cell(row, col).unwrap().inverse()' "$log"
+          grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-cursor-r5-results
+          path: artifacts/results
+          if-no-files-found: warn
