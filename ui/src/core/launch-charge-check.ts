@@ -72,6 +72,9 @@ const readingReason = (reason: unknown) =>
 
 export function previewChargeAccounts(preview: LaunchPreview) {
   return [
+    ...(preview.charge_check_account_id
+      ? [preview.charge_check_account_id]
+      : []),
     ...(preview.choice?.applies ? [preview.choice.account_id] : []),
     ...(preview.next ? [preview.next.account_id] : []),
     ...(preview.skipped ?? [])
@@ -93,6 +96,8 @@ export function pressChargeAccount(
     preview.reason === "capacity_block"
   )
     return;
+  if (preview.charge_check_account_id)
+    return accounts?.find(({ id }) => id === preview.charge_check_account_id);
   const now = Date.now();
   if (preview.next) {
     return accounts?.find(
@@ -122,7 +127,10 @@ export function pressChargeAccount(
 }
 
 /** The label is transient, including if the actual launch takes longer after the check. */
-export function createChargeProgress(busy: () => boolean) {
+export function createChargeProgress(
+  busy: () => boolean,
+  track: (active: () => boolean) => void,
+) {
   const [checking, setChecking] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clear = () => {
@@ -132,13 +140,15 @@ export function createChargeProgress(busy: () => boolean) {
   createEffect(busy, (working) => {
     if (!working) clear();
   });
-  onCleanup(() => clearTimeout(timer));
+  onCleanup(clear);
+  const active = () => busy() && checking();
   return {
-    active: () => busy() && checking(),
+    active,
     begin(needed: boolean) {
       clear();
       if (!needed) return;
       setChecking(true);
+      track(active);
       timer = setTimeout(clear, PRESS_WAIT_MS);
     },
   };

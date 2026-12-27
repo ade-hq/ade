@@ -322,9 +322,11 @@ export function ManagedLaunchNotice(props: {
           <Show
             when={refusal()}
             fallback={
-              <p class="core-progress" role="status">
-                {composer.preparing}
-              </p>
+              <Show when={!props.controls.checkingCharges()}>
+                <p class="core-progress" role="status">
+                  {composer.preparing}
+                </p>
+              </Show>
             }
           >
             {(failure) => (
@@ -565,7 +567,10 @@ export function RoleTabHeader(props: {
     checksCharges?: () => boolean;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
-  const chargeProgress = createChargeProgress(() => props.controls.busy());
+  const chargeProgress = createChargeProgress(
+    props.controls.busy,
+    props.controls.trackChargeCheck,
+  );
   createEffect(
     () => confirmedCharge() && !props.controls.busy(),
     (settled) => {

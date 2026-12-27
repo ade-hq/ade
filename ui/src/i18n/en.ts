@@ -1105,6 +1105,8 @@ export const en = {
       checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanChargeCheck:
+        "By the project plan: extra charges are checked at the start",
       byPlanNoneUntil: (until: string) =>
         `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>

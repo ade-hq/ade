@@ -217,6 +217,7 @@ pub(super) fn unchecked_account(
 }
 
 const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+const CHARGE_CHECK_ACCOUNT: &str = "charge_check_account_id";
 
 /// The one charge-check budget for a person's start, including any fallback after a refusal.
 #[derive(Default)]
@@ -1776,7 +1777,7 @@ fn choose_with(
         let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
             break (store, policy, criteria, inputs, decision);
         };
-        let Some(account) = pressed_target(
+        let Some(target) = pressed_target(
             service,
             &store,
             &criteria.request.project_id,
@@ -1787,7 +1788,19 @@ fn choose_with(
             break (store, policy, criteria, inputs, decision);
         };
         drop(store);
-        pressed.ask(service, account, cwd)?;
+        pressed.ask(service, target.account, cwd)?;
+    };
+    let charge_check = if !scan.refresh && asker == Asker::Person {
+        pressed_target(
+            service,
+            &store,
+            &criteria.request.project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
     };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
@@ -1829,6 +1842,11 @@ fn choose_with(
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
+            if let Some(account) = charge_check {
+                failure
+                    .details
+                    .insert(CHARGE_CHECK_ACCOUNT.into(), json!(account));
+            }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
         }
@@ -1837,13 +1855,24 @@ fn choose_with(
 
 /// The ranking is the real picker's order. Only removable reading blockers may be ignored
 /// here, and only to choose which account to ask. The result never admits a launch.
+struct PressedTarget {
+    account: AccountRecord,
+    only_charge: bool,
+}
+
+impl PressedTarget {
+    fn charge_check(self) -> Option<String> {
+        self.only_charge.then_some(self.account.account.id)
+    }
+}
+
 fn pressed_target(
     service: &Service,
     store: &Store,
     project: &str,
     decision: &Decision,
     pressed: &PressedCharges,
-) -> Result<Option<AccountRecord>> {
+) -> Result<Option<PressedTarget>> {
     if matches!(decision.outcome, pick::Outcome::Selected(_)) {
         return Ok(None);
     }
@@ -1869,10 +1898,17 @@ fn pressed_target(
             .blockers
             .iter()
             .any(|blocker| unread_gate(blocker.reason));
-        if charge_read_gates(service, store, &row, project)?
-            .is_some_and(|gate| gate || unknown || stale_for_press(service, &row))
+        if let Some(gate) = charge_read_gates(service, store, &row, project)?
+            && (gate || unknown || stale_for_press(service, &row))
         {
-            return Ok(Some(row));
+            let only_charge = !gate
+                && !unknown
+                && !candidate.blockers.is_empty()
+                && service.extra_charges_need_reading(&row);
+            return Ok(Some(PressedTarget {
+                account: row,
+                only_charge,
+            }));
         }
     }
     Ok(None)
@@ -2842,6 +2878,18 @@ pub(crate) fn preview(
     let inputs = criteria.inputs_now(&store)?;
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
+    let charge_check = if active.is_none() && unchecked.is_none() && role.is_none() {
+        pressed_target(
+            service,
+            &store,
+            project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
+    };
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
     if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
@@ -2922,6 +2970,11 @@ pub(crate) fn preview(
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     }));
+    if next.is_none()
+        && let Some(account) = charge_check
+    {
+        answer.insert(CHARGE_CHECK_ACCOUNT.into(), json!(account));
+    }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)
 }

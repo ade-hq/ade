@@ -113,6 +113,7 @@ import {
   createUnnamedPress,
   planClient,
   chargedHint,
+  chargeCheckHint,
   planItem,
   planPick,
   type LaunchPair,
@@ -319,7 +320,12 @@ export function SingleAgent(props: {
             </Show>
           </Show>
           <ManagedLaunchNotice controls={props.controls} answer={answer} />
-          <Show when={!props.controls.managedPreparing()}>
+          <Show
+            when={
+              !props.controls.managedPreparing() &&
+              !props.controls.checkingCharges()
+            }
+          >
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}
@@ -1450,7 +1456,12 @@ export function StartForm(props: {
     return undefined;
   };
   const busy = () => props.controls.busy();
-  const chargeProgress = createChargeProgress(busy);
+  const chargeProgress = createChargeProgress(
+    busy,
+    props.controls.trackChargeCheck,
+  );
+  const chargeHint = () =>
+    byPlan() && !busy() ? chargeCheckHint(selection()?.preview) : undefined;
   /**
    * Keep a past-session answer or an extra-charge check on the form before opening the terminal.
    */
@@ -1833,6 +1844,9 @@ export function StartForm(props: {
                     : text.startClient(strings.accounts.clients[startClient()])}
           </button>
         </div>
+        <Show when={chargeHint()}>
+          {(line) => <p class="muted">{line()}</p>}
+        </Show>
       </form>
       <Show when={refusal()}>
         {(error) => (
