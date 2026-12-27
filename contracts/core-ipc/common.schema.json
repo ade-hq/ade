@@ -4000,6 +4000,7 @@
         "home_variable": { "description": "CLAUDE_CONFIG_DIR, CODEX_HOME, QWEN_HOME; null for Antigravity, which documents none.", "type": ["string", "null"], "maxLength": 64 },
         "home_variables": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "uniqueItems": true },
         "launch_available": { "type": "boolean" },
+        "launch_version_status": { "enum": ["checking", "supported", "unsupported", "unknown"] },
         "default_home": { "$ref": "#/$defs/DisplayPath" },
         "multi_account": { "description": "False when the client documents no way to keep two sign-ins apart (Antigravity).", "type": "boolean" },
         "checked_at": { "$ref": "#/$defs/Timestamp" },
@@ -4403,6 +4404,17 @@
       },
       "additionalProperties": false
     },
+    "AgentLaunchTerms": {
+      "description": "Payment terms for a single start on the named account. The caller sends the terms it showed, and the core compares them just before admitting the start. They are not saved as consent.",
+      "type": "object",
+      "required": ["payer", "overage"],
+      "properties": {
+        "payer": { "enum": ["subscription", "key", "unknown"] },
+        "overage": { "$ref": "#/$defs/AccountOverage" },
+        "route": { "$ref": "#/$defs/PaidElsewhere" }
+      },
+      "additionalProperties": false
+    },
     "RestartObstacle": {
       "description": "agents feature: with the wait `limit_reset` in a terminal, why adehq did not restart the role by itself (recovery.md, a role that stands at its limit). Absent in a dialogue.",
       "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "account_held", "home", "already_restarted", "limit_refused_again", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "sign_in_unanswered", "gate", "paused", "refused"]
@@ -4463,7 +4475,10 @@
     "account_detect_args": {
       "description": "rescan forces a new walk for homes; without it a scan up to 10 minutes old answers (accounts.md 2.2).",
       "type": "object",
-      "properties": { "rescan": { "type": "boolean" } },
+      "properties": {
+        "rescan": { "type": "boolean" },
+        "launch_versions": { "type": "boolean", "description": "Check the versions required to start the installed client in the background." }
+      },
       "additionalProperties": false
     },
     "account_client_icons_args": { "type": "object", "maxProperties": 0 },
@@ -4950,7 +4965,8 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "role_id": { "$ref": "#/$defs/Uuid7" },
-        "project_id": { "$ref": "#/$defs/Uuid7" }
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "terminal_cwd": { "$ref": "terminals.schema.json#/$defs/Cwd" }
       },
       "additionalProperties": false
     },
@@ -5028,7 +5044,11 @@
     "account_resolve_result": {
       "type": "object",
       "required": ["binding", "account"],
-      "properties": { "binding": { "$ref": "#/$defs/AccountBinding" }, "account": { "$ref": "#/$defs/Account" } }
+      "properties": {
+        "binding": { "$ref": "#/$defs/AccountBinding" },
+        "account": { "$ref": "#/$defs/Account" },
+        "terminal_terms": { "$ref": "#/$defs/AgentLaunchTerms" }
+      }
     },
     "account_project_get_args": {
       "type": "object",

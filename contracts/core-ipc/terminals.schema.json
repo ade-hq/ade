@@ -138,7 +138,8 @@
       "properties": {
         "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
         "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
-        "model": { "type": "string", "minLength": 1, "maxLength": 200 }
+        "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "terms": { "$ref": "common.schema.json#/$defs/AgentLaunchTerms" }
       },
       "additionalProperties": false
     },
@@ -412,7 +413,8 @@
             "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "expect_generation": { "type": "integer", "minimum": 1 },
             "env": { "$ref": "#/$defs/Env" },
-            "accounts": { "$ref": "#/$defs/AccountBindings" }
+            "accounts": { "$ref": "#/$defs/AccountBindings" },
+            "agent_terms": { "$ref": "common.schema.json#/$defs/AgentLaunchTerms" }
           },
           "additionalProperties": false
         }

@@ -526,6 +526,7 @@ export type Wire = {
         expect_generation: number;
         env?: Terminals_Env;
         accounts?: Terminals_AccountBindings;
+        agent_terms?: Common_AgentLaunchTerms;
       };
       result: Terminals_TerminalResult;
       idempotent: true;
@@ -2261,6 +2262,12 @@ export type Terminals_Env = {
 
 export type Terminals_AccountBindings = Common_AccountBinding[];
 
+export type Common_AgentLaunchTerms = {
+  payer: "subscription" | "key" | "unknown";
+  overage: Common_AccountOverage;
+  route?: Common_PaidElsewhere;
+};
+
 export type Lan_status_result = {
   enabled: boolean;
   port: Lan_Port;
@@ -2838,6 +2845,7 @@ export type Common_account_generator_layer_result = {
 
 export type Common_account_detect_args = {
   rescan?: boolean;
+  launch_versions?: boolean;
 };
 
 export type Common_account_detect_result = {
@@ -3010,11 +3018,13 @@ export type Common_account_resolve_args = {
   account_id?: Common_Uuid7;
   role_id?: Common_Uuid7;
   project_id?: Common_Uuid7;
+  terminal_cwd?: Terminals_Cwd;
 };
 
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
   account: Common_Account;
+  terminal_terms?: Common_AgentLaunchTerms;
 };
 
 export type Common_account_check_sign_in_args = {
@@ -4743,6 +4753,7 @@ export type Terminals_AgentLaunchArgs = {
   client: Common_AccountClient;
   account_id: Common_Uuid7;
   model?: string;
+  terms?: Common_AgentLaunchTerms;
 };
 
 export type Common_PastSessionRef = {
@@ -4771,6 +4782,14 @@ export type Terminals_ShellArgs = {
 };
 
 export type Common_SizeArgs = Common_Size;
+
+export type Common_AccountOverage = "none" | "possible" | "unknown";
+
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
 
 export type Remote_EndpointId = string;
 
@@ -5432,6 +5451,7 @@ export type Common_AccountClientInfo = {
   home_variable: string | null;
   home_variables?: string[];
   launch_available?: boolean;
+  launch_version_status?: "checking" | "supported" | "unsupported" | "unknown";
   default_home: Common_DisplayPath;
   multi_account: boolean;
   checked_at: Common_Timestamp;
@@ -5464,8 +5484,6 @@ export type Common_AccountSignIn = {
 };
 
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
-
-export type Common_AccountOverage = "none" | "possible" | "unknown";
 
 export type Common_GeneratorHandover = {
   review: Common_Uuid7;
@@ -7300,12 +7318,6 @@ export type Common_RestartObstacle =
   | "paused"
   | "refused";
 
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
-
 export type Projects_ci_job = {
   name: string;
   status:
@@ -7398,6 +7410,9 @@ export type Common_TaskDiffLine = {
   new_line: number | null;
   text: string;
 };
+
+export type Common_PaidElsewhereKind =
+  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Common_ControlRole = {
   set: Common_ControlSet;
@@ -8821,9 +8836,6 @@ export type Events_process_load = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
-
-export type Common_PaidElsewhereKind =
-  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Common_AdapterIntroduction = string;
 

@@ -10,7 +10,7 @@ use std::{
 
 use ade_platform::{Environment, LaunchSpec, Platform, is_runnable_file};
 
-use super::{generator as ownership, scan};
+use super::{generator as ownership, scan, versions::OpenCodeVersion};
 use crate::{
     claude::LaunchAccount,
     clients::start,
@@ -19,7 +19,7 @@ use crate::{
     supervisor::{now, timestamp},
     wire::accounts::{
         AccountClient, AccountClientInfo, AccountGenerator, AccountHomeCandidate, DetectResult,
-        FoundBy, GeneratorName, InstallPlatform,
+        FoundBy, GeneratorName, InstallPlatform, LaunchVersionStatus,
     },
 };
 
@@ -34,6 +34,17 @@ pub(super) fn program(
     client: AccountClient,
     env: &Environment,
 ) -> Option<PathBuf> {
+    if client == AccountClient::OpenCode2 && client.definition().launch_available {
+        let mut scoped = env.clone();
+        scoped.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
+        return crate::claude::LaunchAccount::qualified_opencode(
+            platform,
+            platform.paths.home(),
+            &scoped,
+        )
+        .ok()
+        .map(|(path, _)| path);
+    }
     find(platform, client, env).ok()
 }
 
@@ -62,11 +73,49 @@ fn find(
     })
 }
 
+fn detect_opencode(
+    platform: &Platform,
+    env: &Environment,
+    read: Option<&impl Fn(&Path) -> OpenCodeVersion>,
+) -> (
+    Result<PathBuf, Option<PathBuf>>,
+    Option<String>,
+    Option<LaunchVersionStatus>,
+) {
+    let mut paths = start::opencode_candidates(platform, env);
+    let Some(read) = read else {
+        return (paths.next().ok_or(None), None, None);
+    };
+    let mut first = None;
+    for path in paths {
+        let (version, status, rank) = match read(&path) {
+            OpenCodeVersion::Named(version) if crate::agents::opencode::pinned(&version) => {
+                return (
+                    Ok(path),
+                    Some(version),
+                    Some(LaunchVersionStatus::Supported),
+                );
+            }
+            OpenCodeVersion::Named(version) => (Some(version), LaunchVersionStatus::Unsupported, 0),
+            OpenCodeVersion::Checking => (None, LaunchVersionStatus::Checking, 1),
+            OpenCodeVersion::Unknown => (None, LaunchVersionStatus::Unknown, 2),
+        };
+        if first.as_ref().is_none_or(|(_, _, _, best)| rank < *best) {
+            first = Some((path, version, status, rank));
+        }
+    }
+    match first {
+        Some((path, version, status, _)) => (Ok(path), version, Some(status)),
+        None => (Err(None), None, None),
+    }
+}
+
 pub(super) fn detect(
     platform: &Platform,
     env: &Environment,
     accounts: &[AccountRecord],
     read_version: impl Fn(AccountClient, &Path) -> Option<String>,
+    read_opencode: Option<impl Fn(&Path) -> OpenCodeVersion>,
     walk: impl FnOnce() -> scan::Scan,
 ) -> DetectResult {
     let checked_at = timestamp(now());
@@ -98,6 +147,7 @@ pub(super) fn detect(
                             .collect(),
                     ),
                     launch_available: Some(false),
+                    launch_version_status: None,
                     default_home: default.to_string_lossy().into_owned(),
                     multi_account: definition.home_layout.multi_account(),
                     checked_at: checked_at.clone(),
@@ -132,18 +182,15 @@ pub(super) fn detect(
                     ));
                 }
             }
-            let (found, version) = if client == AccountClient::OpenCode2 {
-                match LaunchAccount::qualified_opencode(platform, home, env) {
-                    Ok((path, version)) => (Ok(path), Some(version)),
-                    Err(_) => (Err(find(platform, client, env).ok()), None),
-                }
+            let (found, version, launch_version_status) = if client == AccountClient::OpenCode2 {
+                detect_opencode(platform, env, read_opencode.as_ref())
             } else {
                 let found = find(platform, client, env);
                 let version = found
                     .as_deref()
                     .ok()
                     .and_then(|program| read_version(client, program));
-                (found, version)
+                (found, version, None)
             };
             let missing = found.is_err();
             AccountClientInfo {
@@ -160,6 +207,7 @@ pub(super) fn detect(
                 home_variable: client.home_variable().map(str::to_owned),
                 home_variables: None,
                 launch_available: None,
+                launch_version_status,
                 default_home: default.to_string_lossy().into_owned(),
                 multi_account: definition.home_layout.multi_account(),
                 checked_at: checked_at.clone(),

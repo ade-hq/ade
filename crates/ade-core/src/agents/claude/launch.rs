@@ -18,6 +18,7 @@ use super::{Generation, status_line::first_choice};
 use crate::{
     accounts::gate::Gates,
     agents::{checkout::main_checkout, refused::Refused},
+    clients::{ClientAdapter, LaunchMode},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
@@ -46,6 +47,7 @@ const EVENTS: &[&str] = &[
 /// name, before the session starts, so an unattended start would hang there.
 const INTERRUPT_VERSION: (u32, u32, u32) = (2, 1, 335);
 
+#[derive(Clone)]
 pub struct LaunchAccount {
     pub account_id: String,
     pub resolved_by: ResolvedBy,
@@ -419,24 +421,12 @@ impl LaunchPlan {
             args.extend(["--effort".into(), effort.into()]);
             env.remove(OsStr::new("CLAUDE_CODE_EFFORT_LEVEL"));
         }
-        if let Some(home) = &account.home {
-            env.set("CLAUDE_CONFIG_DIR", home.as_os_str());
-        } else {
-            env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
-        }
-        if account.kind == AccountKind::Subscription {
-            for name in [
-                "ANTHROPIC_AUTH_TOKEN",
-                "ANTHROPIC_API_KEY",
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "ANTHROPIC_PROFILE",
-                "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY",
-            ] {
-                env.remove(OsStr::new(name));
-            }
-        }
+        let launch = ClientAdapter::ClaudeCodeV1.prepare_launch(
+            account,
+            owner_home,
+            &mut env,
+            LaunchMode::Role,
+        )?;
         env.set("ADE_TERMINAL_ID", terminal_id);
         env.set("ADE_GENERATION", generation.to_string());
         env.set("ADE_ROLE_ID", role_id);
@@ -498,7 +488,7 @@ impl LaunchPlan {
         }
         Ok(Self {
             spec: LaunchSpec {
-                program: account.program.clone(),
+                program: launch.program,
                 args: args.into_iter().map(Into::into).collect(),
                 cwd: cwd.into(),
                 env,

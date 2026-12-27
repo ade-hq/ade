@@ -878,7 +878,10 @@ impl Service {
             ));
         }
         if !call.features.terminal_agent_launch
-            && matches!(request, Request::TerminalCreate(call) if call.args.agent.is_some())
+            && (matches!(request, Request::TerminalCreate(call) if call.args.agent.is_some())
+                || matches!(request, Request::TerminalRespawn(call) if call.args.agent_terms.is_some())
+                || matches!(request, Request::AccountResolve(call) if call.args.terminal_cwd.is_some())
+                || matches!(request, Request::AccountDetect(call) if call.args.launch_versions == Some(true)))
         {
             return Err(error(
                 ErrorCode::InvalidArgument,
@@ -1417,7 +1420,18 @@ impl Service {
                 object(result)
             }
             Request::AccountResolve(call) => {
-                object(self.resolve_account_gated(&call.args, Gates::of(principal), false)?)
+                let selection = call.args.selection();
+                let mut result =
+                    self.resolve_account_gated(&selection, Gates::of(principal), false)?;
+                if let Some(cwd) = &call.args.terminal_cwd {
+                    result.terminal_terms = Some(crate::pty::lifecycle::terminal_agent_terms(
+                        self,
+                        selection.project_id.as_deref(),
+                        &result.binding,
+                        cwd,
+                    )?);
+                }
+                object(result)
             }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;

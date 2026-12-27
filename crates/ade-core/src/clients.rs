@@ -1,21 +1,26 @@
 //! Client identities and the adapter contracts implemented by the core.
 
 use std::{
+    ffi::OsStr,
     io,
     path::{Path, PathBuf},
 };
 
 use ade_platform::{Environment, HostOs, host_os, portable::win_search};
+use serde_json::Value;
 
 use crate::{
     agents::{
         antigravity,
-        claude::{LaunchPlan, LaunchRequest},
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
         codex, opencode, qwen,
     },
+    store::AccountRecord,
+    supervisor::Service,
     wire::{
-        accounts::LimitSource,
+        accounts::{AccountKind, AccountOverage, LimitSource, Payer},
         agents::{AccountClient, AdapterReportSource},
+        terminals::{AgentLaunchPayer, AgentLaunchTerms},
     },
 };
 
@@ -41,6 +46,27 @@ pub enum ClientAdapter {
     OpenCode2V1,
 }
 
+pub(crate) enum LaunchMode<'a> {
+    Role,
+    Tab {
+        model: Option<&'a str>,
+        billing: LaunchBilling<'a>,
+    },
+}
+
+pub(crate) struct LaunchBilling<'a> {
+    pub service: &'a Service,
+    pub account: &'a AccountRecord,
+    pub cwd: &'a Path,
+}
+
+pub(crate) struct PreparedLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub settings: Option<Value>,
+    pub terms: Option<AgentLaunchTerms>,
+}
+
 impl ClientAdapter {
     pub const fn version(self) -> i64 {
         match self {
@@ -50,6 +76,56 @@ impl ClientAdapter {
             | Self::AntigravityV1
             | Self::OpenCode2V1 => 1,
         }
+    }
+
+    /// Prepare the client process before adding a role's session and reporting options.
+    pub(crate) fn prepare_launch(
+        self,
+        account: &LaunchAccount,
+        owner_home: &Path,
+        env: &mut Environment,
+        mode: LaunchMode<'_>,
+    ) -> io::Result<PreparedLaunch> {
+        let mut launch = PreparedLaunch {
+            program: account.program.clone(),
+            args: Vec::new(),
+            settings: None,
+            terms: None,
+        };
+        match self {
+            Self::ClaudeCodeV1 => {
+                if let Some(home) = &account.home {
+                    env.set("CLAUDE_CONFIG_DIR", home.as_os_str());
+                } else {
+                    env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
+                }
+                if account.kind == AccountKind::Subscription {
+                    crate::accounts::billing_route::subscription_environment(
+                        AccountClient::ClaudeCode,
+                        env,
+                    );
+                }
+            }
+            Self::CodexV1 => codex::account_environment(env, account),
+            Self::QwenCodeV1 => launch.args = qwen::prepare_account(account, owner_home, env),
+            Self::AntigravityV1 => {
+                launch.settings = antigravity::prepare_account(account, owner_home, env)?;
+            }
+            Self::OpenCode2V1 => {
+                let model = match &mode {
+                    LaunchMode::Role => None,
+                    LaunchMode::Tab { model, .. } => *model,
+                };
+                opencode::prepare_account(account, env, model)?;
+                if let Some(model) = model {
+                    launch.args = vec!["--model".into(), model.into(), "--standalone".into()];
+                }
+            }
+        }
+        if let LaunchMode::Tab { billing, .. } = mode {
+            launch.terms = Some(billing.terms(env));
+        }
+        Ok(launch)
     }
 
     pub(crate) fn launch(
@@ -64,6 +140,33 @@ impl ClientAdapter {
             Self::QwenCodeV1 => qwen::launch(request, env, at),
             Self::AntigravityV1 => antigravity::launch(request, env, at),
             Self::OpenCode2V1 => opencode::launch(request, env, at),
+        }
+    }
+}
+
+impl LaunchBilling<'_> {
+    fn terms(self, env: &Environment) -> AgentLaunchTerms {
+        let account = &self.account.account;
+        let route = self.service.paid_elsewhere(self.account, self.cwd, env);
+        let payer = if route.as_ref().is_some_and(|route| route.is_key()) {
+            AgentLaunchPayer::Key
+        } else if route.is_some()
+            || !account.client.definition().capabilities.payer_shown
+            || matches!(account.payer(), Payer::Untold | Payer::Token)
+        {
+            AgentLaunchPayer::Unknown
+        } else {
+            AgentLaunchPayer::Subscription
+        };
+        let overage = if payer == AgentLaunchPayer::Key {
+            AccountOverage::None
+        } else {
+            account.overage
+        };
+        AgentLaunchTerms {
+            payer,
+            overage,
+            route,
         }
     }
 }

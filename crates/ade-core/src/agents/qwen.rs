@@ -13,14 +13,15 @@ use uuid::Uuid;
 
 use super::{
     claude::{
-        Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, UsageRecord, random_uuid,
-        version_at_least,
+        Generation, LaunchAccount, LaunchPlan, LaunchRequest, LaunchedGeneration, UsageRecord,
+        random_uuid, version_at_least,
     },
     overload::{Evidence, FailedTurn, OVERLOADED},
     refused::Refused,
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
 };
 use crate::{
+    clients::{ClientAdapter, LaunchMode},
     supervisor::timestamp,
     wire::{
         JsonObject,
@@ -75,6 +76,28 @@ pub enum Effect {
     /// is `qwen-subscription`): a reached quota reading and an `expired` mark of the adapter's
     /// own are lifted (accounts.md 4.1).
     TurnSucceeded,
+}
+
+pub(crate) fn prepare_account(
+    account: &LaunchAccount,
+    owner_home: &Path,
+    env: &mut Environment,
+) -> Vec<String> {
+    // The flag outranks `security.auth.selectedType`. Leave it out when the home's
+    // settings already select the subscription so Qwen keeps its startup model fallback.
+    let user = global_dir(owner_home, account.home.as_deref()).join("settings.json");
+    let selects_subscription = load(&user)
+        .is_some_and(|settings| settings["security"]["auth"]["selectedType"] == SUBSCRIPTION_AUTH);
+    if let Some(home) = &account.home {
+        env.set("QWEN_HOME", home.as_os_str());
+    } else {
+        env.remove(OsStr::new("QWEN_HOME"));
+    }
+    if account.kind == AccountKind::Subscription && !selects_subscription {
+        vec!["--auth-type".into(), SUBSCRIPTION_AUTH.into()]
+    } else {
+        Vec::new()
+    }
 }
 
 pub(crate) fn launch(
@@ -158,22 +181,13 @@ pub(crate) fn launch(
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
     }
-    // A subscription account's launch is routed to the subscription sign-in, whatever provider the
-    // home's `settings.json` selected: the flag outranks `security.auth.selectedType` (qw-src
-    // `config.ts` `selectedAuthType`, `parse-arguments.ts` `auth-type`; adapters.md 4.4).
-    // The flag is left out when the home's settings already select the subscription: the launch
-    // is then as before, and Qwen's startup model fallback keeps working, which a flag turns off.
-    // `settings.json` is settings, not a credential.
-    let selects_subscription = load(&sources.user)
-        .is_some_and(|settings| settings["security"]["auth"]["selectedType"] == SUBSCRIPTION_AUTH);
-    if account.kind == AccountKind::Subscription && !selects_subscription {
-        args.extend(["--auth-type".into(), SUBSCRIPTION_AUTH.into()]);
-    }
-    if let Some(home) = &account.home {
-        env.set("QWEN_HOME", home.as_os_str());
-    } else {
-        env.remove(OsStr::new("QWEN_HOME"));
-    }
+    let launch = ClientAdapter::QwenCodeV1.prepare_launch(
+        account,
+        owner_home,
+        &mut env,
+        LaunchMode::Role,
+    )?;
+    args.extend(launch.args);
     env.set("ADE_TERMINAL_ID", terminal_id);
     env.set("ADE_GENERATION", generation.to_string());
     env.set("ADE_ROLE_ID", role_id);
@@ -245,7 +259,7 @@ pub(crate) fn launch(
     Ok(LaunchPlan {
         managed_prompt: None,
         spec: LaunchSpec {
-            program: account.program.clone(),
+            program: launch.program,
             args: args.into_iter().map(Into::into).collect(),
             cwd: cwd.into(),
             env,

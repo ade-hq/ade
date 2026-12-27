@@ -422,7 +422,11 @@ impl Service {
     pub(crate) fn apply_codex_store(&self, env: &mut Environment, account_id: &str) -> Result<()> {
         let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let row = get(&store.lock().expect("store poisoned"), account_id)?;
-        if let Some(sqlite) = self.codex_sqlite(&row)? {
+        self.set_codex_store(env, &row)
+    }
+
+    pub(crate) fn set_codex_store(&self, env: &mut Environment, row: &AccountRecord) -> Result<()> {
+        if let Some(sqlite) = self.codex_sqlite(row)? {
             env.set(CODEX_SQLITE_VARIABLE, sqlite.as_os_str());
         }
         Ok(())

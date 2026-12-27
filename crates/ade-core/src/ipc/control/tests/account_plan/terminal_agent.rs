@@ -29,9 +29,31 @@ async fn start(
     if let Some(model) = model {
         args["agent"]["model"] = json!(model);
     }
+    if let Some(terms) = terms(owner, project, client, account).await {
+        args["agent"]["terms"] = terms;
+    }
     owner
         .mutation("terminal.create", args, Uuid::now_v7())
         .await
+}
+
+async fn terms(
+    owner: &mut Client,
+    project: &str,
+    client: AccountClient,
+    account: &str,
+) -> Option<Value> {
+    owner
+        .req(
+            "account.resolve",
+            json!({
+                "project_id":project, "client":client, "account_id":account,
+                "terminal_cwd":{"kind":"project", "project_id":project},
+            }),
+        )
+        .await["result"]
+        .get("terminal_terms")
+        .cloned()
 }
 
 fn stand_in(
@@ -147,6 +169,134 @@ async fn a_claude_tab_refuses_a_full_account_listed_in_the_project_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_account_cannot_start_a_new_tab_or_restart_an_existing_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::ClaudeCode;
+    let launches = stand_in(
+        &core,
+        core.root.path().join("bin/claude"),
+        "2.1.341 (Claude Code)\n",
+    );
+    let selected = Account::register(&core, &mut owner, "held", client, false).await;
+    selected.reading(&core, 30, now() + FIVE_HOURS);
+    let other = Account::register(&core, &mut owner, "available", client, false).await;
+    other.reading(&core, 30, now() + FIVE_HOURS);
+    plan(
+        &core,
+        &project,
+        &[(&selected, None), (&other, None)],
+        &[],
+        false,
+    );
+    let terms = terms(&mut owner, &project, client, &selected.id)
+        .await
+        .unwrap();
+    let fresh = json!({
+        "cwd":{"kind":"project", "project_id":project},
+        "agent":{"client":client, "account_id":selected.id, "terms":terms},
+    });
+    let started = owner
+        .mutation("terminal.create", fresh.clone(), Uuid::now_v7())
+        .await;
+    let tab = own_tab(&started, &selected);
+    let id = tab["id"].as_str().unwrap();
+    launches.recv_timeout(BOUND).unwrap();
+    wait("the tab has exited", || {
+        let state: String = core
+            .db()
+            .query_row("SELECT state FROM terminals WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        (state == "exited").then_some(())
+    })
+    .await;
+    super::holds::hold(&core, &project, &selected).await;
+    let refused = owner
+        .mutation("terminal.create", fresh, Uuid::now_v7())
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "account_held",
+        "{refused}"
+    );
+    let refused = owner
+        .mutation(
+            "terminal.respawn",
+            json!({
+                "terminal_id":id, "expect_generation":1, "agent_terms":terms,
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "account_held",
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_terminals_account_must_be_confirmed_again_when_its_settings_name_a_key() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::ClaudeCode;
+    let launches = stand_in(
+        &core,
+        core.root.path().join("bin/claude"),
+        "2.1.341 (Claude Code)\n",
+    );
+    let selected = Account::register(&core, &mut owner, "selected", client, false).await;
+    selected.reading(&core, 30, now() + FIVE_HOURS);
+    let old = terms(&mut owner, &project, client, &selected.id)
+        .await
+        .unwrap();
+    assert_ne!(old["payer"], "key", "{old}");
+    fs::write(
+        selected.home.join("settings.json"),
+        r#"{"apiKeyHelper":"test-helper"}"#,
+    )
+    .unwrap();
+    let mut args = json!({
+        "cwd":{"kind":"project", "project_id":project},
+        "agent":{"client":client, "account_id":selected.id, "terms":old},
+    });
+    let refused = owner
+        .mutation("terminal.create", args.clone(), Uuid::now_v7())
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "agent_launch_terms_changed", "{refused}");
+    assert_eq!(details["account_id"], selected.id, "{details}");
+    assert_eq!(details["terms"]["payer"], "key", "{details}");
+    assert_eq!(
+        details["terms"]["route"]["kind"], "key_command",
+        "{details}"
+    );
+    assert!(launches.try_recv().is_err());
+    assert_eq!(
+        core.db()
+            .query_row("SELECT COUNT(*) FROM terminals", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    args["agent"]["terms"] = details["terms"].clone();
+    own_tab(
+        &owner
+            .mutation("terminal.create", args, Uuid::now_v7())
+            .await,
+        &selected,
+    );
+    let (env, _) = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(
+        env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(selected.home.as_os_str())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_project_plan_a_full_claude_account_starts_a_tab_and_a_role() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = owner(&core).await;
@@ -238,10 +388,13 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
         (state == "exited").then_some(())
     })
     .await;
+    let confirmed_terms = terms(&mut owner, &project, selected.client, &selected.id)
+        .await
+        .unwrap();
     let restarted = owner
         .mutation(
             "terminal.respawn",
-            json!({"terminal_id":id,"expect_generation":1}),
+            json!({"terminal_id":id,"expect_generation":1,"agent_terms":confirmed_terms}),
             Uuid::now_v7(),
         )
         .await;
@@ -260,21 +413,22 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
     let mut owner = owner(&core).await;
     let project = core.project("team");
     let client = AccountClient::OpenCode2;
+    let absent = opencode_info(
+        &owner
+            .req("account.detect", json!({"launch_versions":true}))
+            .await,
+    );
+    assert_eq!(absent["installed"], false, "{absent}");
+    assert!(absent["launch_version_status"].is_null(), "{absent}");
     let selected = Account::register(&core, &mut owner, "isolated", client, false).await;
     let path_program = core.root.path().join("bin/opencode");
     let old = stand_in(&core, path_program.clone(), "1.4.0\n");
-
-    let detect = |response: &Value| {
-        ok(response)["clients"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|info| info["client"] == "open_code2")
-            .unwrap()
-            .clone()
-    };
-    let found = detect(&owner.req("account.detect", json!({})).await);
-    assert_eq!(found["installed"], false, "{found}");
+    let ordinary = opencode_info(&owner.req("account.detect", json!({})).await);
+    assert_eq!(ordinary["installed"], true, "{ordinary}");
+    assert!(ordinary["launch_version_status"].is_null(), "{ordinary}");
+    let found = opencode_detection(&mut owner, "unsupported").await;
+    assert_eq!(found["program"], json!(path_program), "{found}");
+    assert_eq!(found["version"], "1.4.0", "{found}");
     let refused = start(&mut owner, &project, client, &selected.id, Some(MODEL)).await;
     assert_eq!(
         refused["error"]["code"], "client_not_installed",
@@ -297,11 +451,61 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
         .unwrap();
     assert!(chmod.success(), "could not make the stand-in executable");
     let competing = stand_in(&core, path_program, "opencode v2.4.1\n");
-    let found = detect(&owner.req("account.detect", json!({})).await);
+    let found = opencode_detection(&mut owner, "supported").await;
     assert_eq!(found["installed"], true, "{found}");
     assert_eq!(found["program"], vendor.to_str().unwrap(), "{found}");
     let response = start(&mut owner, &project, client, &selected.id, Some(MODEL)).await;
     own_tab(&response, &selected);
     vendor_launch.recv_timeout(BOUND).unwrap();
     assert!(competing.try_recv().is_err());
+}
+
+fn opencode_info(response: &Value) -> Value {
+    ok(response)["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|info| info["client"] == "open_code2")
+        .unwrap()
+        .clone()
+}
+
+async fn opencode_detection(owner: &mut Client, version_status: &str) -> Value {
+    let until = Instant::now() + BOUND;
+    loop {
+        let response = owner
+            .req("account.detect", json!({"launch_versions":true}))
+            .await;
+        let found = opencode_info(&response);
+        assert_eq!(found["installed"], true, "{found}");
+        if found["launch_version_status"] == version_status {
+            return found;
+        }
+        assert!(
+            Instant::now() < until,
+            "waiting for {version_status}: {found}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_opencode_with_no_version_reply_is_installed_but_unverified() {
+    if std::env::consts::OS != "linux" {
+        eprintln!("OpenCode 2 version qualification is Linux-only; no client was started.");
+        return;
+    }
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = owner(&core).await;
+    let program = core.root.path().join("bin/opencode2");
+    let _launches = stand_in(&core, program.clone(), "opencode v2.5.1\n");
+    assert_eq!(
+        opencode_detection(&mut owner, "supported").await["version"],
+        "2.5.1"
+    );
+    let _replacement = stand_in(&core, program.clone(), "");
+    fs::write(&program, "replacement").unwrap();
+    let found = opencode_detection(&mut owner, "unknown").await;
+    assert_eq!(found["program"], json!(program), "{found}");
+    assert!(found["version"].is_null(), "{found}");
 }

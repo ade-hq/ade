@@ -18,7 +18,7 @@ use ade_platform::{Environment, LaunchSpec, Platform};
 use serde_json::{Value, json};
 
 use crate::{
-    clients::OPENCODE_ROOTS,
+    clients::{ClientAdapter, LaunchMode, OPENCODE_ROOTS},
     supervisor::timestamp,
     wire::agents::{
         AccountClient, AdapterBinding, AdapterSession, AdapterSessionMode, AdapterState,
@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-use super::claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration};
+use super::claude::{Generation, LaunchAccount, LaunchPlan, LaunchRequest, LaunchedGeneration};
 use choice::{Model, Switches};
 use server::Refusal;
 
@@ -165,25 +165,35 @@ pub(crate) fn sign_in_environment(env: Environment, home: &Path) -> Environment 
     env
 }
 
-pub(crate) fn terminal_environment(
-    env: Environment,
-    home: &Path,
-    model: &str,
-) -> io::Result<Environment> {
-    let model = Model::picked(Some(model), None)?.ok_or(io::ErrorKind::InvalidInput)?;
-    let switches = Switches::for_model(&model);
-    let configured = env
+pub(crate) fn prepare_account(
+    account: &LaunchAccount,
+    env: &mut Environment,
+    model: Option<&str>,
+) -> io::Result<()> {
+    let home = account.home.as_deref().ok_or(io::ErrorKind::InvalidInput)?;
+    let content = env
         .get(OsStr::new(CONTENT))
-        .map_or(Some("{}"), OsStr::to_str);
-    let content = configured
-        .and_then(|configured| switches.write(configured))
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let mut env = isolated_environment(env, home);
-    env.set(CONTENT, content);
-    if !switches.free {
+        .filter(|text| text.to_str().is_none_or(|text| !text.trim().is_empty()));
+    let (content, no_free_models) = if let Some(model) = model {
+        let model = Model::picked(Some(model), None)?.ok_or(io::ErrorKind::InvalidInput)?;
+        let switches = Switches::for_model(&model);
+        let configured = content.map_or(Some("{}"), OsStr::to_str);
+        let content = configured
+            .and_then(|configured| switches.write(configured))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        (Some(content.into()), !switches.free)
+    } else {
+        // The role settles the person's settings when its server starts.
+        (content.map(OsStr::to_owned), false)
+    };
+    *env = isolated_environment(std::mem::take(env), home);
+    if let Some(content) = content {
+        env.set(CONTENT, content);
+    }
+    if no_free_models {
         env.set(NO_FREE_MODELS, "1");
     }
-    Ok(env)
+    Ok(())
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -198,7 +208,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 pub(crate) fn launch(
     request: LaunchRequest<'_>,
-    env: Environment,
+    mut env: Environment,
     at: i64,
 ) -> io::Result<LaunchPlan> {
     let account = request.account;
@@ -240,22 +250,18 @@ pub(crate) fn launch(
         None => (AdapterSessionMode::New, None),
     };
     Model::picked(request.model, request.effort)?;
-    // OpenCode passes over an empty one.
-    let content = env
-        .get(OsStr::new(CONTENT))
-        .filter(|text| text.to_str().is_none_or(|text| !text.trim().is_empty()))
-        .map(OsStr::to_owned);
-    let mut env = isolated_environment(env, home);
+    let launch = ClientAdapter::OpenCode2V1.prepare_launch(
+        account,
+        request.owner_home,
+        &mut env,
+        LaunchMode::Role,
+    )?;
     // So an `ade` without its capability says so instead of calling as one from outside.
     env.set("ADE_ROLE_ID", request.role_id);
     env.set(
         CONFIG,
         request.generation_dir.join(SETTINGS).into_os_string(),
     );
-    // The person's own settings, which `settle` adds to.
-    if let Some(content) = content {
-        env.set(CONTENT, content);
-    }
     let recorded = json!({
         "client": AccountClient::OpenCode2,
         "adapter_version": AccountClient::OpenCode2.definition().adapter.version(),
@@ -305,7 +311,7 @@ pub(crate) fn launch(
         // what it was started with before it has all models listed, and then to the first one.
         managed_prompt: request.prompt.map(str::to_owned),
         spec: LaunchSpec {
-            program: account.program.clone(),
+            program: launch.program,
             args: Vec::new(),
             cwd: request.cwd.into(),
             env,

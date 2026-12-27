@@ -3118,40 +3118,61 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
-                service.require_account_home(&record)?;
-                // A move's rollback returns to work that was already running there.
-                if gated && !rollback {
-                    crate::accounts::gate::refuse_held(&store, &account.account_id)?;
-                }
-                // The kind and the overage are read here, in the section that
-                // commits the spawn, because the planning before it ran without
-                // the store's lock and the owner can edit the account meanwhile.
                 if gated
-                    && (non_metered || paused_since_stop)
-                    && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
+                    && gates == Gates::Pressed
+                    && !rollback
+                    && recovery.is_none()
+                    && account_pick.is_none()
+                    && !adopting
+                    && !non_metered
+                    && !paused_since_stop
                 {
-                    return Err(refusal);
-                }
-                // The gates again right before the spawn: a limit or a reading
-                // can change while a relaunch waits (accounts.md 4.4).
-                if gated {
-                    let project = row.project_id.as_deref();
-                    let refusal = match &recovery {
-                        Some(admission) => {
-                            admission.start_refusal(service, &store, &record, project)?
-                        }
-                        None => {
-                            let (fresh_ms, at) = (service.accounts.limits.fresh_ms, now());
-                            if gates.asked() {
-                                gate::asked_refusal(service, &store, &record, project, at, gates)
-                            } else {
-                                gate::start_refusal(&store, &record, project, at, fresh_ms)
-                            }
-                            .map_err(store_failure)?
-                        }
-                    };
-                    if let Some(refusal) = refusal {
+                    super::account_start::check_person_start(
+                        service,
+                        &store,
+                        &record,
+                        row.project_id.as_deref(),
+                        role.client,
+                        account,
+                    )?;
+                } else {
+                    service.require_account_home(&record)?;
+                    // A move's rollback returns to work that was already running there.
+                    if gated && !rollback {
+                        crate::accounts::gate::refuse_held(&store, &account.account_id)?;
+                    }
+                    // The kind and the overage are read here, in the section that
+                    // commits the spawn, because the planning before it ran without
+                    // the store's lock and the owner can edit the account meanwhile.
+                    if gated
+                        && (non_metered || paused_since_stop)
+                        && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
+                    {
                         return Err(refusal);
+                    }
+                    // The gates again right before the spawn: a limit or a reading
+                    // can change while a relaunch waits (accounts.md 4.4).
+                    if gated {
+                        let project = row.project_id.as_deref();
+                        let refusal = match &recovery {
+                            Some(admission) => {
+                                admission.start_refusal(service, &store, &record, project)?
+                            }
+                            None => {
+                                let (fresh_ms, at) = (service.accounts.limits.fresh_ms, now());
+                                if gates.asked() {
+                                    gate::asked_refusal(
+                                        service, &store, &record, project, at, gates,
+                                    )
+                                } else {
+                                    gate::start_refusal(&store, &record, project, at, fresh_ms)
+                                }
+                                .map_err(store_failure)?
+                            }
+                        };
+                        if let Some(refusal) = refusal {
+                            return Err(refusal);
+                        }
                     }
                 }
             }

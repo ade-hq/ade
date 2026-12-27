@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::{
     accounts::CODEX_OVERRIDES,
     claude::{Generation, LaunchAccount, LaunchPlan, LaunchRequest, LaunchedGeneration},
+    clients::{ClientAdapter, LaunchMode},
     homes::codex_hooks,
     supervisor::timestamp,
     wire::{
@@ -51,7 +52,12 @@ pub(crate) fn launch(
         ),
         None => None,
     };
-    account_environment(&mut env, request.account);
+    let launch = ClientAdapter::CodexV1.prepare_launch(
+        request.account,
+        request.owner_home,
+        &mut env,
+        LaunchMode::Role,
+    )?;
     env.set("ADE_TERMINAL_ID", request.terminal_id);
     env.set("ADE_GENERATION", request.generation.to_string());
     env.set("ADE_ROLE_ID", request.role_id);
@@ -84,7 +90,7 @@ pub(crate) fn launch(
         recorded_args.extend(["--".into(), "<prompt>".into()]);
     }
     let mut spec = LaunchSpec {
-        program: request.account.program.clone(),
+        program: launch.program,
         args: args.into_iter().map(Into::into).collect(),
         cwd: request.cwd.into(),
         env,

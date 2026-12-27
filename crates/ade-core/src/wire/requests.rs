@@ -127,7 +127,7 @@ requests! {
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
     AccountModelOptions(Call<accounts::ModelOptionsArgs>) => "account.model_options", "accounts", "model_options_request";
     AccountModelOptionsRefresh(Call<accounts::ModelOptionsRefreshArgs>) => "account.model_options_refresh", "accounts", "model_options_refresh_request";
-    AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
+    AccountResolve(Call<accounts::ResolveCallArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
     AccountPlanGet(Call<accounts::AccountPlanGetArgs>) => "account.plan.get", "accounts", "plan_get_request";

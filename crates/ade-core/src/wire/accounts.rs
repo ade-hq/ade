@@ -560,6 +560,8 @@ pub struct AccountClientInfo {
     pub home_variables: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_version_status: Option<LaunchVersionStatus>,
     pub default_home: String,
     pub multi_account: bool,
     pub checked_at: Timestamp,
@@ -567,6 +569,15 @@ pub struct AccountClientInfo {
     /// is not installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<AccountInstallPlan>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchVersionStatus {
+    Checking,
+    Supported,
+    Unsupported,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -990,6 +1001,8 @@ args!(InstallGetArgs { client: AccountClient } optional {});
 pub struct DetectArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rescan: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_versions: Option<bool>,
 }
 args!(ProbeHomeArgs { client: AccountClient, path: String } optional {});
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1083,6 +1096,20 @@ args!(ModelOptionsRefreshArgs {
 args!(ResolveArgs { client: AccountClient } optional {
     account_id: Uuid7, role_id: Uuid7, project_id: Uuid7,
 });
+args!(ResolveCallArgs { client: AccountClient } optional {
+    account_id: Uuid7, role_id: Uuid7, project_id: Uuid7, terminal_cwd: super::terminals::Cwd,
+});
+
+impl ResolveCallArgs {
+    pub(crate) fn selection(&self) -> ResolveArgs {
+        ResolveArgs {
+            client: self.client,
+            account_id: self.account_id.clone(),
+            project_id: self.project_id.clone(),
+            role_id: self.role_id.clone(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterResult {
@@ -1373,6 +1400,8 @@ pub struct RemoveResult {
 pub struct ResolveResult {
     pub binding: AccountBinding,
     pub account: Account,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_terms: Option<super::terminals::AgentLaunchTerms>,
 }
 
 /// Owner's decisions are indexed by source row, in file order. Absent entries keep native settings.

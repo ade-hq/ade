@@ -372,6 +372,25 @@ pub struct AgentLaunchArgs {
     pub account_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terms: Option<AgentLaunchTerms>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLaunchPayer {
+    Subscription,
+    Key,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLaunchTerms {
+    pub payer: AgentLaunchPayer,
+    pub overage: super::accounts::AccountOverage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<super::accounts::PaidElsewhere>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,6 +538,8 @@ pub struct RespawnArgs {
     pub expect_generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<EnvEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_terms: Option<AgentLaunchTerms>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

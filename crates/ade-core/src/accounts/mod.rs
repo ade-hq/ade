@@ -230,6 +230,9 @@ impl Service {
             &env.env,
             &accounts,
             |client, program| versions::read(self, client, program, &env.env, rescan),
+            (rescan || args.launch_versions == Some(true)).then_some(|program: &Path| {
+                versions::read_opencode(self, program, &env.env, rescan)
+            }),
             walk,
         ))
     }
@@ -438,6 +441,7 @@ impl Service {
                     resolved_by,
                 },
                 account,
+                terminal_terms: None,
             }
         };
         if !managed_claude {

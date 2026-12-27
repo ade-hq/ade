@@ -8,17 +8,20 @@ use serde_json::json;
 
 use crate::{
     accounts::{self, gate::Gates},
-    agents::opencode,
+    agents::{antigravity, opencode, refused::Refused},
     claude::{LaunchAccount, launch_home},
+    clients::{LaunchBilling, LaunchMode},
     wire::{
         accounts::{AccountBinding, AccountClient, ResolveArgs, ResolvedBy},
-        terminals::AgentLaunchArgs,
+        projects::ProjectOrigin,
+        terminals::{AgentLaunchArgs, AgentLaunchTerms, Cwd},
     },
 };
 
 use super::{
-    ErrorCode, Location, Result, Service, Shell, Store, TerminalRecord, error, internal, invalid,
-    not_found, now, store_failure, terminal_environment,
+    ErrorCode, Location, Result, Service, Shell, Store, TerminalRecord, error,
+    generation_directory, internal, invalid, not_found, resolve_location, store_failure,
+    terminal_environment,
 };
 
 pub(super) fn binding(args: &AgentLaunchArgs) -> AccountBinding {
@@ -45,7 +48,63 @@ pub(super) fn previous(store: &Store, row: &TerminalRecord) -> Result<Option<Age
         } else {
             None
         },
+        terms: None,
     }))
+}
+
+/// The terms for the account that a separate tab will use in this checkout.
+pub(crate) fn preview_terms(
+    service: &Service,
+    project: Option<&str>,
+    binding: &AccountBinding,
+    cwd: &Cwd,
+) -> Result<AgentLaunchTerms> {
+    let client = binding.client;
+    let version = (client == AccountClient::Antigravity)
+        .then(|| service.observed_client_version(client))
+        .flatten();
+    let mut env = terminal_environment(service)?;
+    let store = service.store_handle().ok_or_else(internal)?;
+    let store = store.lock().expect("store poisoned");
+    let location = resolve_location(service, &store, cwd)?;
+    if project.is_none() || location.project.as_deref() != project {
+        return Err(invalid("/args/terminal_cwd"));
+    }
+    let row = store
+        .account(&binding.account_id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("account", &binding.account_id))?;
+    let account = LaunchAccount {
+        account_id: binding.account_id.clone(),
+        resolved_by: binding.resolved_by,
+        kind: row.account.kind,
+        // This read prepares the account settings and never uses the executable.
+        program: PathBuf::from(client.program()),
+        home: launch_home(&row.account)?,
+        client_version: version,
+    };
+    if row.account.client != client {
+        return Err(invalid("/args/account_id"));
+    }
+    client
+        .definition()
+        .adapter
+        .prepare_launch(
+            &account,
+            service.platform.paths.home(),
+            &mut env,
+            LaunchMode::Tab {
+                model: None,
+                billing: LaunchBilling {
+                    service,
+                    account: &row,
+                    cwd: location.cwd.as_path(),
+                },
+            },
+        )
+        .map_err(|cause| preparation_refusal(client, &cause))?
+        .terms
+        .ok_or_else(internal)
 }
 
 pub(super) struct Prepared {
@@ -71,6 +130,18 @@ pub(super) fn prepare(
         .project
         .clone()
         .ok_or_else(|| invalid("/args/cwd"))?;
+    {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let row = store
+            .project(&project)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("project", &project))?;
+        if row.origin == ProjectOrigin::Sandbox {
+            return Err(invalid("/args/agent/account_id"));
+        }
+        accounts::gate::refuse_held(&store, &requested.account_id)?;
+    }
     let resolve = ResolveArgs {
         client: requested.client,
         account_id: Some(requested.account_id.clone()),
@@ -140,47 +211,85 @@ impl Prepared {
         service: &Service,
         store: &Store,
         terminal: &TerminalRecord,
-        env: &mut Environment,
+        spec: &mut LaunchSpec,
     ) -> Result<()> {
         let id = &self.account.account_id;
         let row = store
             .account(id)
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", id))?;
-        service.require_account_home(&row)?;
-        let reason = if row.account.client != self.requested.client
-            || launch_home(&row.account)? != self.account.home
-        {
-            Some("account_changed")
-        } else {
-            accounts::unusable_reason(&row.account)
-        };
-        if let Some(reason) = reason {
-            return Err(error(
-                ErrorCode::AccountUnusable,
-                "The account cannot start this terminal",
-                false,
-                json!({"account_id": id, "reason": reason}),
-            ));
-        }
-        if let Some(refusal) = accounts::gate::asked_refusal(
+        super::account_start::check_person_start(
             service,
             store,
             &row,
             terminal.project_id.as_deref(),
-            now(),
-            Gates::Pressed,
-        )
-        .map_err(store_failure)?
-        {
-            return Err(refusal);
+            self.requested.client,
+            &self.account,
+        )?;
+        service.set_qwen_runtime(&mut spec.env, &row.account)?;
+        service.set_codex_store(&mut spec.env, &row)?;
+        let account = LaunchAccount {
+            kind: row.account.kind,
+            ..self.account.clone()
+        };
+        let launch = self
+            .requested
+            .client
+            .definition()
+            .adapter
+            .prepare_launch(
+                &account,
+                service.platform.paths.home(),
+                &mut spec.env,
+                LaunchMode::Tab {
+                    model: self.requested.model.as_deref(),
+                    billing: LaunchBilling {
+                        service,
+                        account: &row,
+                        cwd: terminal.cwd_canonical.as_path(),
+                    },
+                },
+            )
+            .map_err(|cause| preparation_refusal(self.requested.client, &cause))?;
+        let terms = launch.terms.ok_or_else(internal)?;
+        if self.requested.terms.as_ref() != Some(&terms) {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The terms of starting this account changed",
+                false,
+                json!({"reason":"agent_launch_terms_changed", "account_id":id, "terms":terms}),
+            ));
         }
-        service.apply_account_environment(env, &row)?;
-        if let Some(model) = self.requested.model.as_deref() {
-            let home = self.account.home.as_deref().ok_or_else(internal)?;
-            *env = opencode::terminal_environment(env.clone(), home, model)
-                .map_err(|_| invalid("/args/agent/model"))?;
+        spec.program = launch.program;
+        spec.args = launch.args.into_iter().map(Into::into).collect();
+        if let Some(settings) = launch.settings {
+            let file = generation_directory(service, terminal).join(antigravity::SETTINGS_FILE);
+            crate::lan::records::save_json(service.platform.paths.as_ref(), &file, &settings)
+                .map_err(|_| internal())?;
+            spec.args
+                .extend(["--settings".into(), file.into_os_string()]);
         }
         Ok(())
     }
+}
+
+fn preparation_refusal(client: AccountClient, cause: &std::io::Error) -> super::Failure {
+    if let Some(refused @ Refused::BillingRoute(routes)) = Refused::of(cause) {
+        return error(
+            ErrorCode::Unsupported,
+            &refused.to_string(),
+            false,
+            json!({"what":"billing_route", "reason":"billing_route", "client":client,
+                "routes":routes, "min_version":antigravity::min_version()}),
+        );
+    }
+    if client == AccountClient::OpenCode2 && cause.kind() == std::io::ErrorKind::InvalidData {
+        return error(
+            ErrorCode::AccountUnusable,
+            "OpenCode's environment settings cannot be read",
+            false,
+            json!({"reason":"opencode_config_unreadable", "variable":"OPENCODE_CONFIG_CONTENT"}),
+        );
+    }
+    internal()
 }

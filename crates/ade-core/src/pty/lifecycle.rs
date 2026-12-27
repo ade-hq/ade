@@ -1,6 +1,7 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod account_start;
 mod agent_tab;
 mod client_prompts;
 mod codex_rights;
@@ -9,6 +10,7 @@ mod handovers;
 pub(crate) mod managed_plan;
 mod moves;
 mod past;
+pub(crate) use agent_tab::preview_terms as terminal_agent_terms;
 pub(crate) use client_prompts::client_prompts;
 pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
@@ -270,12 +272,16 @@ impl Manager {
             let agent = agent_tab::previous(&store, &row)?;
             (row, agent)
         };
-        let bindings = if let Some(agent) = agent {
+        let bindings = if let Some(mut agent) = agent {
             if args.accounts.is_some() || args.env.is_some() {
                 return Err(invalid("/args"));
             }
+            agent.terms.clone_from(&args.agent_terms);
             Accounts::Agent(agent)
         } else {
+            if args.agent_terms.is_some() {
+                return Err(invalid("/args/agent_terms"));
+            }
             shell_accounts(accounts, args.accounts.as_ref())?
         };
         self.start(
@@ -539,7 +545,7 @@ impl Manager {
                 }
             }
             let bindings = if let Some(agent) = &agent {
-                agent.admit(service, &store, &row, &mut spec.env)?;
+                agent.admit(service, &store, &row, &mut spec)?;
                 bindings
             } else {
                 service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?

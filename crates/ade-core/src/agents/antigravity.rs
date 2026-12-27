@@ -11,13 +11,14 @@ use uuid::Uuid;
 
 use super::{
     claude::{
-        Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration,
+        Confirmation, Generation, LaunchAccount, LaunchPlan, LaunchRequest, LaunchedGeneration,
         SessionStartEvidence, StartSource, UsageRecord, version_at_least,
     },
     refused::{Refused, Route},
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome},
 };
 use crate::{
+    clients::{ClientAdapter, LaunchMode},
     supervisor::timestamp,
     wire::{
         JsonObject,
@@ -124,6 +125,29 @@ pub(crate) fn min_version() -> String {
     format!("{major}.{minor}.{patch}")
 }
 
+pub(crate) fn prepare_account(
+    account: &LaunchAccount,
+    owner_home: &Path,
+    env: &mut Environment,
+) -> io::Result<Option<Value>> {
+    if account.kind != AccountKind::Subscription {
+        return Ok(None);
+    }
+    for name in KEY_AND_ADC_VARIABLES {
+        env.remove(std::ffi::OsStr::new(name));
+    }
+    if supported(account.client_version.as_deref()) {
+        // An empty provider overrides the owner's provider and keeps the subscription.
+        return Ok(Some(json!({"modelProvider": ""})));
+    }
+    // An older client that cannot take --settings may still pick a key or Cloud credentials.
+    let routes = owner_routes(&agy_home(owner_home), owner_home);
+    if !routes.is_empty() {
+        return Err(Refused::BillingRoute(routes).into());
+    }
+    Ok(None)
+}
+
 pub(crate) fn launch(
     request: LaunchRequest<'_>,
     mut env: Environment,
@@ -168,21 +192,13 @@ pub(crate) fn launch(
     if resume.is_some() && !supported {
         return Err(Refused::ClientTooOld.into());
     }
-    let subscription = account.kind == AccountKind::Subscription;
     let home = agy_home(owner_home);
-    if subscription {
-        for name in KEY_AND_ADC_VARIABLES {
-            env.remove(std::ffi::OsStr::new(name));
-        }
-        // Without the per-launch override (before `MIN_VERSION`, or a version that could not be read)
-        // the owner's own files could still route the launch to a key or to Cloud credentials.
-        if !supported {
-            let routes = owner_routes(&home, owner_home);
-            if !routes.is_empty() {
-                return Err(Refused::BillingRoute(routes).into());
-            }
-        }
-    }
+    let launch = ClientAdapter::AntigravityV1.prepare_launch(
+        account,
+        owner_home,
+        &mut env,
+        LaunchMode::Role,
+    )?;
     env.set("ADE_TERMINAL_ID", terminal_id);
     env.set("ADE_GENERATION", generation.to_string());
     env.set("ADE_ROLE_ID", role_id);
@@ -206,7 +222,11 @@ pub(crate) fn launch(
         }
         let workspace = generation_dir.join(WORKSPACE_DIR);
         let forwarder = utf8(forwarder)?;
-        settings = Some(settings_file(forwarder, owner_line.as_ref(), subscription));
+        settings = Some(settings_file(
+            forwarder,
+            owner_line.as_ref(),
+            launch.settings,
+        ));
         files = plugin_files(forwarder);
         args.extend([
             "--settings".into(),
@@ -273,7 +293,7 @@ pub(crate) fn launch(
     Ok(LaunchPlan {
         managed_prompt: None,
         spec: LaunchSpec {
-            program: account.program.clone(),
+            program: launch.program,
             args: args.into_iter().map(Into::into).collect(),
             cwd: cwd.into(),
             env,
@@ -295,9 +315,8 @@ pub(crate) fn launch(
     })
 }
 
-/// `--settings`: the status line, and on a subscription account an empty provider so that the
-/// owner's `modelProvider` cannot move the launch to a key (adapters.md 4.5 "Provider").
-fn settings_file(forwarder: &str, owner_line: Option<&Value>, subscription: bool) -> Value {
+/// Add the role's status line to the settings prepared for this account.
+fn settings_file(forwarder: &str, owner_line: Option<&Value>, settings: Option<Value>) -> Value {
     let command = quote_hook_argument(forwarder);
     let mut line = json!({
         "type": "command",
@@ -308,10 +327,8 @@ fn settings_file(forwarder: &str, owner_line: Option<&Value>, subscription: bool
             line[field] = value.clone();
         }
     }
-    let mut settings = json!({ "statusLine": line });
-    if subscription {
-        settings["modelProvider"] = json!("");
-    }
+    let mut settings = settings.unwrap_or_else(|| json!({}));
+    settings["statusLine"] = line;
     settings
 }
 
