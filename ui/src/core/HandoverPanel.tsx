@@ -47,6 +47,7 @@ import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountCostHint,
+  antigravityCloudWarning,
   accountName,
   changedAccount,
   clientAtLimit,
@@ -823,7 +824,39 @@ export function HandoverPanel(props: {
       fresh() ? "new" : "resume",
       model().trim(),
     );
+  const planAccount = (): Pick<
+    HandoverSubmit["args"],
+    "account_id" | "expect_account_id" | "by_plan"
+  > => {
+    const shown = shownLaunch();
+    const next = shown?.next?.account_id;
+    const unread = shownUnread();
+    return picked()
+      ? { account_id: picked() }
+      : picked() === "" && planned()
+        ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
+        : unread
+          ? { expect_account_id: unread }
+          : shownArgs(shown);
+  };
+  const cloudWarning = press.hold(() => {
+    if (local() || legacyWords()?.cost) return;
+    const plan = planAccount();
+    const id =
+      planMode() === "none"
+        ? ((fresh() || accountMoves()) && account()) ||
+          shownLegacy()?.resolution.binding.account_id ||
+          (sameClient() ? props.currentAccount() : defaultAccount()?.id)
+        : (plan.account_id ?? plan.expect_account_id);
+    return antigravityCloudWarning(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((row) => row.id === id),
+    );
+  });
   const accountHintId = createUniqueId();
+  const cloudWarningId = createUniqueId();
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
@@ -846,20 +879,10 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
-    const shown = shownLaunch();
-    const next = shown?.next?.account_id;
-    const unread = shownUnread();
     const resolution = shownLegacy();
     const expectation = resolution
       ? { expect_account_id: resolution.resolution.binding.account_id }
       : {};
-    const planAccount = picked()
-      ? { account_id: picked() }
-      : picked() === "" && planned()
-        ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
-        : unread
-          ? { expect_account_id: unread }
-          : shownArgs(shown);
     const args: HandoverSubmit["args"] = local()
       ? {
           session: "new",
@@ -877,7 +900,7 @@ export function HandoverPanel(props: {
             session: "new",
             ...(sameClient() && !planned() ? {} : { client: client() }),
             ...(planMode() !== "none"
-              ? planAccount
+              ? planAccount()
               : account()
                 ? { account_id: account() }
                 : {}),
@@ -893,7 +916,7 @@ export function HandoverPanel(props: {
         : {
             session: "resume",
             ...(planMode() !== "none"
-              ? planAccount
+              ? planAccount()
               : accountMoves()
                 ? { account_id: account() }
                 : {}),
@@ -1393,6 +1416,13 @@ export function HandoverPanel(props: {
           </div>
         )}
       </Show>
+      <Show when={cloudWarning()}>
+        {(line) => (
+          <p id={cloudWarningId} class="role-launch-cost">
+            {line()}
+          </p>
+        )}
+      </Show>
       <div class="core-form-actions handover-actions">
         <button
           type="submit"
@@ -1401,6 +1431,7 @@ export function HandoverPanel(props: {
           aria-describedby={
             [
               !submitWhy() && legacyWords() ? accountHintId : undefined,
+              cloudWarning() ? cloudWarningId : undefined,
               submitLine() ? ids.submitWhy : undefined,
             ]
               .filter(Boolean)

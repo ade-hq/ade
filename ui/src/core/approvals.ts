@@ -166,7 +166,12 @@ export function approvalWhy(approval: Common_ControlApproval): string {
     ),
   );
   if (!named) return why;
-  const sentence = strings.waiting.payer.unknown(named);
+  const sentence =
+    approval.subject.terms.client === "antigravity" &&
+    named.kind === "way" &&
+    named.path === "~/.gemini/config/config.json"
+      ? strings.core.antigravityRoute.warning
+      : strings.waiting.payer.unknown(named);
   return why ? `${why}. ${sentence}` : sentence;
 }
 

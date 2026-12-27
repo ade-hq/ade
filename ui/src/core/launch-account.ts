@@ -75,7 +75,8 @@ export function withCharged(
   preview: Result<"account.plan.preview">,
   actions: Pick<AccountActions, "list">,
 ): LaunchPreview {
-  if (preview.next || !preview.skipped?.length) return preview;
+  if (preview.next || preview.charge_check || !preview.skipped?.length)
+    return preview;
   const found = leftToPerson(preview.skipped, undefined, actions.list());
   return found ? { ...preview, left: labelsOf(found) } : preview;
 }
@@ -161,22 +162,37 @@ export function launchCostHint(
   role: LaunchPair,
   listed: readonly Common_Account[] | undefined,
 ): string | undefined {
+  return accountCostHint(launchCostAccount(preview, role, listed));
+}
+
+export function launchCostAccount(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+  listed: readonly Common_Account[] | undefined,
+): Common_Account | undefined {
   if (preview?.choice?.applies && preview.choice.reason) return undefined;
   if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
   const accountId = shownAccount(preview);
-  const account = listed?.find((entry) => entry.id === accountId);
-  return accountCostHint(account);
+  return listed?.find((entry) => entry.id === accountId);
 }
+
+export const antigravityCloudWarning = (account: Common_Account | undefined) =>
+  account?.client === "antigravity" && account.antigravity_google_cloud
+    ? strings.core.antigravityRoute.warning
+    : undefined;
 
 export function accountCostHint(
   account: Common_Account | undefined,
 ): string | undefined {
   if (!account) return undefined;
+  const cloud = antigravityCloudWarning(account);
+  if (cloud) return cloud;
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;
-  if (account.overage === "possible" || account.overage === "unknown")
-    return text.overageStart;
+  if (account.overage === "possible")
+    return text.overagePossible(account.label);
+  if (account.overage === "unknown") return text.overageUnknown(account.label);
 }
 
 /**
@@ -189,6 +205,7 @@ export const startsNobody = (
 ) =>
   preview !== undefined &&
   !isPaused(preview) &&
+  preview.charge_check === undefined &&
   shownAccount(preview, byPlan) === undefined;
 
 /** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
@@ -252,6 +269,8 @@ function noAccount(
 ): string {
   if (isPaused(preview)) return paused.planItem;
   if (isOverloaded(preview)) return text.byPlanOverloaded;
+  const check = chargeCheckHint(preview);
+  if (check) return check;
   if (preview.left) return leftReason(preview.left);
   const client = chosen && strings.accounts.clients[chosen];
   if (client && preview.reason === "no_account_in_plan")
@@ -271,6 +290,7 @@ export const isSlowed = (preview: LaunchPreview) =>
  */
 export const saysNoRoom = (preview: LaunchPreview | undefined) =>
   preview !== undefined &&
+  preview.charge_check === undefined &&
   (isSlowed(preview) || (!isPaused(preview) && endsWithReset(preview))) &&
   shownAccount(preview) === undefined;
 
@@ -280,6 +300,8 @@ function noAccountLine(
   chosen?: Common_AccountClient,
 ): string {
   const until = preview.retry_at ?? undefined;
+  const check = chargeCheckHint(preview);
+  if (check) return check;
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);

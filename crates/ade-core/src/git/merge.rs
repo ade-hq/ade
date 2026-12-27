@@ -28,17 +28,7 @@ impl MergeRead<'_> {
     }
 
     pub(crate) fn resolve(&self, reference: &str) -> Result<Option<String>, Error> {
-        let output = self.read(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &format!("{reference}^{{commit}}"),
-        ])?;
-        if output.exit_code() == Some(1) {
-            return Ok(None);
-        }
-        oid(&output.checked()?).map(Some)
+        resolve(reference, &|args| self.read(args))
     }
 
     pub(crate) fn target(&self, target: &TaskTarget) -> Result<Option<String>, Error> {
@@ -158,24 +148,6 @@ impl MergeRead<'_> {
             .transpose()
     }
 
-    /// Whether a commit has a workflow file where GitHub looks for them.
-    pub(crate) fn has_workflow(&self, commit: &str) -> Result<bool, Error> {
-        let listed = self
-            .read(&[
-                "ls-tree",
-                "--full-tree",
-                "--name-only",
-                "-z",
-                commit,
-                "--",
-                ".github/workflows/",
-            ])?
-            .checked()?;
-        Ok(listed
-            .split(|&byte| byte == 0)
-            .any(|path| path.ends_with(b".yml") || path.ends_with(b".yaml")))
-    }
-
     pub(crate) fn tree(&self, commit: &str) -> Result<String, Error> {
         super::commit_tree(self.runner, self.path, commit)
     }
@@ -220,6 +192,43 @@ impl MergeRead<'_> {
         }
         Ok(None)
     }
+}
+
+pub(crate) fn resolve(
+    reference: &str,
+    read: &dyn Fn(&[&str]) -> Result<GitOutput, Error>,
+) -> Result<Option<String>, Error> {
+    let output = read(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &format!("{reference}^{{commit}}"),
+    ])?;
+    if output.exit_code() == Some(1) {
+        return Ok(None);
+    }
+    oid(&output.checked()?).map(Some)
+}
+
+/// Whether a commit has a workflow file where GitHub looks for them.
+pub(crate) fn has_workflow(
+    commit: &str,
+    read: &dyn Fn(&[&str]) -> Result<GitOutput, Error>,
+) -> Result<bool, Error> {
+    let listed = read(&[
+        "ls-tree",
+        "--full-tree",
+        "--name-only",
+        "-z",
+        commit,
+        "--",
+        ".github/workflows/",
+    ])?
+    .checked()?;
+    Ok(listed
+        .split(|&byte| byte == 0)
+        .any(|path| path.ends_with(b".yml") || path.ends_with(b".yaml")))
 }
 
 fn attribution_line(line: &str) -> bool {

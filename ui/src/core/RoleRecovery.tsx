@@ -15,7 +15,12 @@ import { useNotice } from "../shell/notice";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
-import { recoveryReasonWords, recoveryWaitsFor } from "./comes-back";
+import {
+  freshRecoveryNote,
+  recoveryReasonWords,
+  recoveryWaitsFor,
+  successorChargeNote,
+} from "./comes-back";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
@@ -38,7 +43,11 @@ export function recoveryStatus(
   if (recovery.state !== "idle") {
     // A reason that has no words here is never shown: the state alone says it.
     const waiting =
-      recovery.state === "waiting" ? recoveryWaitsFor(recovery) : undefined;
+      recovery.state === "waiting"
+        ? recoveryWaitsFor(recovery, client)
+        : undefined;
+    if (waiting && recovery.waiting === "extra_charges_unanswered")
+      return waiting;
     const parts = [
       waiting ?? t.states[recovery.state],
       recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,
@@ -47,6 +56,10 @@ export function recoveryStatus(
   }
   const last = recovery.last;
   if (!last) return t.states.idle;
+  if (last.successor_charges)
+    return successorChargeNote(last.successor_charges);
+  const replacement = freshRecoveryNote(last);
+  if (replacement) return replacement;
   return t.last(
     t.outcomes[last.outcome],
     t.causes[last.cause],

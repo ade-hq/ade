@@ -94,6 +94,22 @@ function holds(gate: RoleGate, now: number): boolean {
 }
 
 /**
+ * What is known of the end of the subscription limit that stopped the agent,
+ * where only the person can start it: room was read since, or no more than the
+ * time of the reset has passed (core-ipc.md, `limit_room`).
+ */
+export function limitOverLine(
+  stop: Common_AccountGateStop | undefined,
+  now: number,
+  goesOn: boolean | undefined,
+  room: boolean | undefined,
+): string | null {
+  if (stop?.gate !== "vendor_limit" || goesOn !== false) return null;
+  if (room) return text.limitHasReset;
+  return passed(stop.resets_at, now) ? text.resetTimePassed : null;
+}
+
+/**
  * The reason a role header shows (accounts.md 4.4): the stop the core
  * recorded, until its window resets; otherwise the gate that stops the role at
  * the end of its turn, the first reached one as the core picks it; otherwise

@@ -4,7 +4,11 @@
 use super::{all_accounts::works_on_all, failed_answers::agy, *};
 use payer_files::Names;
 
+mod asked_again;
 mod by_task;
+mod downloads;
+mod newer_answer;
+mod one_after_another;
 mod remembered;
 mod unasked;
 mod unnamed_token;
@@ -289,7 +293,7 @@ async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
     for (stored, numbered) in [(true, true), (true, false), (false, true)] {
         for now_stands in [Now::Token, Now::Key, Now::Silent] {
             let (case, mut lead) = a_lead_on_its_own_account().await;
-            // The client is asked only where the settings name the token.
+            // Only there does the start wait for a client that gives no answer.
             if now_stands != Now::Key {
                 Names::Token.written(&case.core, &case.own);
             }
@@ -1504,6 +1508,103 @@ async fn an_account_whose_client_never_says_who_pays_starts_as_before_where_an_a
     println!("{answer}");
     assert_account(ok(&answer), &account);
     launches.recv_timeout(BOUND).unwrap();
+}
+
+async fn named_antigravity_approval(google_cloud: bool, approve: bool) {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let mut lead = case.lead().await;
+    let (account, silent, launches) = agy(&case.core, &mut case.owner).await;
+    plan(
+        &case.core,
+        &case.project,
+        &[(&case.own, None), (&account, None)],
+        &[],
+        false,
+    );
+    if google_cloud {
+        let config = case
+            .core
+            .service()
+            .platform
+            .paths
+            .home()
+            .join(".gemini/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.json"),
+            r#"{"userSettings":{"enableAdc":true}}"#,
+        )
+        .unwrap();
+    } else {
+        silent.store(1, std::sync::atomic::Ordering::Release);
+    }
+    let args = json!({"project_id": case.project,
+        "role": {"key": "named", "title": "Named"},
+        "client": account.client, "account_id": account.id, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}});
+    let op = Uuid::now_v7();
+    let asked = lead.mutation("agent.start", args.clone(), op).await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    assert_eq!(
+        asked["error"]["message"], "The owner must approve this request",
+        "{asked}"
+    );
+    assert_eq!(reasons(&asked), json!(["payer_unknown"]), "{asked}");
+    let approval = &asked["error"]["details"]["approval_id"];
+    case.nobody_launched();
+    assert!(launches.try_recv().is_err());
+    let list = case
+        .owner
+        .req("control.approval.list", json!({"project_id":case.project}))
+        .await;
+    let card = ok(&list)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == *approval)
+        .unwrap();
+    assert_eq!(card["state"], "pending", "{card}");
+    assert_eq!(card["subject"]["terms"]["account_id"], account.id, "{card}");
+    assert_eq!(card["reasons"], json!(["payer_unknown"]), "{card}");
+    let payer = &card["subject"]["terms"]["paid_elsewhere"];
+    if google_cloud {
+        assert_eq!(
+            payer,
+            &json!({"kind":"way", "path":"~/.gemini/config/config.json"}),
+            "{card}"
+        );
+    } else {
+        assert_eq!(payer, &json!({"kind":"way"}), "{card}");
+    }
+    if approve {
+        let yes = json!({"approval_id": approval, "decision": "approve"});
+        ok(&case.owner.req("control.approval.decide", yes).await);
+        lead.id += 1;
+        lead.send(
+            &json!({"t": "req", "id": lead.id, "op": "agent.start", "op_id": op,
+                "approval": {"approval_id": approval}, "args": args}),
+        )
+        .await;
+        let started = lead.read().await;
+        assert_account(ok(&started), &account);
+        launches.recv_timeout(BOUND).unwrap();
+        case.nobody_launched();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_named_antigravity_account_asks_the_person_before_starting() {
+    named_antigravity_approval(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_can_approve_the_same_silent_named_antigravity_account() {
+    named_antigravity_approval(false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_account_with_adc_asks_with_the_google_cloud_warning() {
+    named_antigravity_approval(true, false).await;
 }
 
 /// Event: the session was begun with another provider of Codex, which it keeps whatever the settings

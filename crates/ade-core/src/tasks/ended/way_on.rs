@@ -207,6 +207,12 @@ fn limit_move_pending(
 }
 
 fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
+    if account.account.client == AccountClient::Antigravity {
+        // Recovery still needs fresh proof from the exact client it would launch.
+        return crate::accounts::billing_route::antigravity_candidate(account)
+            .is_err()
+            .then_some(false);
+    }
     // An unattended restart is refused for metered accounts and for clients that
     // cannot show who pays (accounts/billing_route.rs).
     if crate::accounts::moves::metered_refusal(account).is_some()

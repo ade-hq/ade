@@ -4,28 +4,37 @@ use std::{
     ffi::OsStr,
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-use ade_platform::Environment;
+use ade_platform::{CanonicalPath, Environment, FileId, Paths, is_link, same_file_revision};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::{
-    agents::claude,
+    agents::{antigravity, claude, claude::LaunchPlan},
     homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
+    store::AccountRecord,
     supervisor::Service,
-    wire::accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
+    wire::accounts::{
+        AccountClient, AccountLimitWindow, AccountOverage, AccountSignIn, PaidElsewhere,
+        PaidElsewhereKind as Kind, SignInState, parse_limit_timestamp,
+    },
 };
 
 #[cfg(test)]
 mod tests;
 
 use super::{
+    agy_usage::{self, Answer},
+    detection,
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
     moves::Whose,
+    versions,
 };
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
+const CODEX_STATE_DB: &str = "state_5.sqlite";
 /// The token of a subscription, which `claude setup-token` makes.
 const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
@@ -79,6 +88,420 @@ pub(crate) enum CodexResumeStore {
     Legacy,
     /// ADE-969: for an adopted account, the sign-in is enough without an explicit location.
     Plain,
+    /// Automatic recovery of an adopted account requires its own rollout as proof.
+    Adopted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AntigravityRefusal {
+    Key,
+    ExtraCharges,
+    Version,
+    Settings,
+    GoogleCloud,
+    Limit,
+    Ceiling,
+    SubscriptionUnverified,
+}
+
+impl AntigravityRefusal {
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::Key => "paid_key",
+            Self::ExtraCharges => "metered",
+            Self::Version => "antigravity_version",
+            Self::Settings => "antigravity_settings",
+            Self::GoogleCloud => "antigravity_adc",
+            Self::Limit => "vendor_limit_reached",
+            Self::Ceiling => "ceiling_reached",
+            Self::SubscriptionUnverified => "antigravity_subscription_unverified",
+        }
+    }
+
+    pub(crate) fn error(self, account: &str) -> super::Error<super::ErrorCode> {
+        super::error(
+            crate::wire::common::ErrorCode::AccountUnusable,
+            "Antigravity subscription billing could not be verified",
+            true,
+            serde_json::json!({"reason": self.reason(), "account_id": account}),
+        )
+    }
+}
+
+/// Refusals already known to the core. A stopped tab can consider a possible retry without
+/// opening settings files or asking the vendor under the store lock.
+pub(crate) fn antigravity_candidate(row: &AccountRecord) -> Result<(), AntigravityRefusal> {
+    antigravity_recorded_account(row)?;
+    if row.account.overage == AccountOverage::Possible {
+        return Err(AntigravityRefusal::ExtraCharges);
+    }
+    Ok(())
+}
+
+/// A fresh check can supersede the last program answer on extra charges, but never the person's.
+fn antigravity_recorded_account(row: &AccountRecord) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    if row.account.has_no_plan() {
+        return Err(Key);
+    }
+    if matches!(
+        row.account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    ) {
+        return Err(SubscriptionUnverified);
+    }
+    if row.charges.person(&row.account) == AccountOverage::Possible {
+        return Err(ExtraCharges);
+    }
+    Ok(())
+}
+
+/// Off is the client's answer on extra charges. This check alone says nothing about the
+/// signed-in subscription.
+pub(crate) fn antigravity_settings(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    antigravity_recorded_account(row)?;
+    service.require_account_home(row).map_err(|_| Settings)?;
+    if agy_usage::credits_at(row.canonical.as_path()).map_err(|_| Settings)? {
+        return Err(ExtraCharges);
+    }
+    if antigravity::adc_enabled(service.platform.paths.home()).map_err(|_| Settings)? {
+        return Err(GoogleCloud);
+    }
+    Ok(())
+}
+
+/// Eligibility for an automatic choice. The launch still needs its own quota proof.
+pub(crate) fn antigravity_can_prove_at_start(
+    service: &Service,
+    row: &AccountRecord,
+    env: &Environment,
+) -> bool {
+    antigravity_settings(service, row).is_ok() && antigravity_version(service, env, None).is_ok()
+}
+
+/// An actual move may ask a cold executable. Passive choices only use an observation.
+pub(super) fn antigravity_version(
+    service: &Service,
+    env: &Environment,
+    budget: Option<Duration>,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    let client = AccountClient::Antigravity;
+    let program = detection::program(&service.platform, client, env).ok_or(Version)?;
+    // The model list records its version under the canonical executable path.
+    let program = service
+        .platform
+        .paths
+        .canonicalize(&program)
+        .map_err(|_| Version)?
+        .as_path()
+        .to_owned();
+    let observed =
+        service
+            .accounts
+            .versions
+            .observed(service.platform.paths.as_ref(), client, &program);
+    let version = observed
+        .or_else(|| {
+            let budget = budget.filter(|budget| !budget.is_zero())?;
+            versions::verified_program(service, client, program, env, budget)
+        })
+        .ok_or(SubscriptionUnverified)?;
+    antigravity::supported(Some(version.trim_start_matches('v')))
+        .then_some(())
+        .ok_or(Version)
+}
+
+pub(crate) enum AntigravityReading {
+    FreshUntil(Instant),
+    Proof {
+        proof: Box<agy_usage::Proof>,
+        until: Instant,
+    },
+    UnansweredPress,
+}
+
+/// Ask once for this recovery or move, before it holds the launch locks.
+pub(crate) fn read_antigravity_for_recovery(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<AntigravityReading, AntigravityRefusal> {
+    antigravity_settings(service, row)?;
+    let mut proof = None;
+    let _ = agy_usage::read_for_check(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        Some(&mut proof),
+    );
+    let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+    Ok(AntigravityReading::Proof {
+        proof: Box::new(proof),
+        until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+    })
+}
+
+pub(crate) struct LaunchAnswer {
+    pub version: Option<agy_usage::LaunchVersion>,
+    pub fresh: Option<String>,
+    pub reading: Result<AntigravityReading, AntigravityRefusal>,
+    pub unanswered: bool,
+}
+
+/// Read the version and quota once, and keep the answer under the same rules as a limits read.
+pub(crate) fn read_launch_antigravity(
+    service: &Service,
+    row: &mut AccountRecord,
+) -> super::Result<LaunchAnswer> {
+    let lock = service.accounts.limits.probe_lock(&row.account.id);
+    let _probe = lock.lock().expect("account probe poisoned");
+    let mut inspection = agy_usage::LaunchInspection::default();
+    let mut fresh = None;
+    let account = service.probe_sign_in_keeping_agy(
+        row.clone(),
+        None,
+        super::sign_in::After::Request,
+        Some(&mut inspection),
+        &mut fresh,
+    )?;
+    row.account.sign_in = account.account.sign_in;
+    let reading = antigravity_settings(service, row).and_then(|()| {
+        let proof = inspection
+            .proof
+            .ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+        Ok(AntigravityReading::Proof {
+            proof: Box::new(proof),
+            until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+        })
+    });
+    Ok(LaunchAnswer {
+        version: inspection.version,
+        fresh,
+        unanswered: inspection.unanswered
+            && matches!(&reading, Err(AntigravityRefusal::SubscriptionUnverified)),
+        reading,
+    })
+}
+
+/// Kept only until this launch commits. Checking it cannot ask the vendor or read the store.
+pub(crate) struct AntigravityPin {
+    account: String,
+    home: CanonicalPath,
+    home_file: FileId,
+    sign_in: AccountSignIn,
+    program_file: FileId,
+    program_revision: std::fs::Metadata,
+    env: Environment,
+}
+
+impl AntigravityPin {
+    /// A handover proved this launch before the stop. Pack creation does not spend its proof budget.
+    pub(crate) fn carry(
+        self,
+        service: &Service,
+        row: &AccountRecord,
+        plan: &mut LaunchPlan,
+    ) -> Result<(), AntigravityRefusal> {
+        self.recheck(service, row, &plan.spec.program)?;
+        let mut env = plan.spec.env.clone();
+        agy_usage::command_overrides(&mut env);
+        if self.env.len() != env.len()
+            || self
+                .env
+                .iter()
+                .any(|(name, value)| env.get(name) != Some(value))
+        {
+            return Err(AntigravityRefusal::SubscriptionUnverified);
+        }
+        let settings = plan.settings.as_mut().ok_or(AntigravityRefusal::Version)?;
+        settings["modelProvider"] = Value::String(String::new());
+        settings["useG1Credits"] = Value::Bool(false);
+        plan.antigravity_pin = Some(self);
+        Ok(())
+    }
+
+    pub(crate) fn recheck(
+        &self,
+        service: &Service,
+        row: &AccountRecord,
+        program: &Path,
+    ) -> Result<(), AntigravityRefusal> {
+        use AntigravityRefusal::*;
+
+        if row.account.id != self.account
+            || row.canonical != self.home
+            || row.file_id != self.home_file
+            || !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in)
+        {
+            return Err(SubscriptionUnverified);
+        }
+        antigravity_settings(service, row)?;
+        if service.platform.paths.file_id(program).ok().as_ref() != Some(&self.program_file)
+            || !std::fs::metadata(program)
+                .is_ok_and(|current| same_file_revision(&self.program_revision, &current))
+        {
+            return Err(Version);
+        }
+        Ok(())
+    }
+}
+
+fn same_antigravity_sign_in(a: &AccountSignIn, b: &AccountSignIn) -> bool {
+    a.state == b.state && a.identity == b.identity && a.method == b.method
+}
+
+/// Prove the payer for the executable and environment of this launch. The client is asked with
+/// no store lock held. Recheck the files and home after it replies and pin credits off only then.
+pub(crate) fn pin_antigravity_subscription(
+    service: &Service,
+    row: &AccountRecord,
+    plan: &mut LaunchPlan,
+    reading: Option<&AntigravityReading>,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    antigravity_settings(service, row)?;
+    let settings = plan.settings.as_mut().ok_or(Version)?;
+    let platform = &service.platform;
+    let program = platform
+        .paths
+        .canonicalize(&plan.spec.program)
+        .map_err(|_| Version)?;
+    let file = platform
+        .paths
+        .file_id(program.as_path())
+        .map_err(|_| Version)?;
+    let revision = std::fs::metadata(program.as_path()).map_err(|_| Version)?;
+    let mut env = plan.spec.env.clone();
+    agy_usage::command_overrides(&mut env);
+    let fresh;
+    let windows = match reading {
+        Some(AntigravityReading::Proof { proof, until }) => {
+            if Instant::now() >= *until {
+                return Err(SubscriptionUnverified);
+            }
+            proof
+                .windows_for(platform, row, &program, &env)
+                .ok_or(SubscriptionUnverified)?
+        }
+        Some(AntigravityReading::UnansweredPress) => return Err(SubscriptionUnverified),
+        other => {
+            let until = match other {
+                Some(AntigravityReading::FreshUntil(until)) => *until,
+                _ => Instant::now() + service.accounts.vendor_timeout,
+            };
+            let timeout = until
+                .checked_duration_since(Instant::now())
+                .ok_or(SubscriptionUnverified)?;
+            let version =
+                detection::version(platform, &env, program.as_path(), timeout).ok_or(Version)?;
+            if !antigravity::supported(Some(version.trim_start_matches('v'))) {
+                return Err(Version);
+            }
+            let Some(Answer::Windows(windows)) =
+                agy_usage::read_usage(platform, env.clone(), program.as_path().to_owned(), until)
+            else {
+                return Err(SubscriptionUnverified);
+            };
+            fresh = windows;
+            &fresh
+        }
+    };
+    let model = plan.generation.binding.model.as_deref();
+    let at = crate::supervisor::now();
+    antigravity_windows(windows, model, at)?;
+    let current = service
+        .store_handle()
+        .and_then(|store| store.lock().ok()?.account(&row.account.id).ok().flatten())
+        .filter(|current| {
+            current.account.client == row.account.client
+                && current.canonical == row.canonical
+                && current.file_id == row.file_id
+                && same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in)
+        })
+        .ok_or(SubscriptionUnverified)?;
+    antigravity_settings(service, &current)?;
+    if let Some(ceiling) = current.account.limit_ceiling_percent
+        && windows.iter().any(|window| {
+            window
+                .used_percent
+                .as_ref()
+                .and_then(serde_json::Number::as_f64)
+                .is_some_and(|used| used >= f64::from(ceiling))
+        })
+    {
+        return Err(Ceiling);
+    }
+    if platform
+        .paths
+        .canonicalize(&plan.spec.program)
+        .ok()
+        .as_ref()
+        != Some(&program)
+        || platform.paths.file_id(program.as_path()).ok().as_ref() != Some(&file)
+        || !std::fs::metadata(program.as_path())
+            .is_ok_and(|current| same_file_revision(&revision, &current))
+    {
+        return Err(Version);
+    }
+    plan.spec.program = program.as_path().to_owned();
+    settings["modelProvider"] = Value::String(String::new());
+    settings["useG1Credits"] = Value::Bool(false);
+    plan.antigravity_pin = Some(AntigravityPin {
+        account: current.account.id,
+        home: current.canonical,
+        home_file: current.file_id,
+        sign_in: current.account.sign_in,
+        program_file: file,
+        program_revision: revision,
+        env,
+    });
+    Ok(())
+}
+
+/// Both groups must have current windows. The vendor limit itself binds only the selected model.
+fn antigravity_windows(
+    windows: &[AccountLimitWindow],
+    model: Option<&str>,
+    at: i64,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+    let used_up = |group: &str| {
+        ["weekly", "5h"]
+            .into_iter()
+            .map(|period| {
+                windows
+                    .iter()
+                    .find(|window| window.name.split_once('.') == Some((group, period)))
+                    .and_then(|window| {
+                        let used = window.used_percent.as_ref()?.as_f64()?;
+                        let current = match window.resets_at.as_deref() {
+                            Some(reset) => {
+                                parse_limit_timestamp(reset).is_some_and(|reset| reset > at)
+                            }
+                            None => used == 0.0 && !window.reached,
+                        };
+                        current.then_some(window.reached)
+                    })
+            })
+            .try_fold(false, |reached, window| Some(window? || reached))
+            .ok_or(SubscriptionUnverified)
+    };
+    let gemini = used_up("Gemini Models")?;
+    let hosted = used_up("Claude and GPT models")?;
+    let reached = match model {
+        Some(model) if model.starts_with("gemini-") => gemini,
+        Some(model) if model.starts_with("claude-") || model.starts_with("gpt-") => hosted,
+        _ => gemini || hosted,
+    };
+    if reached { Err(Limit) } else { Ok(()) }
 }
 
 fn in_file(kind: Kind, path: &Path) -> NoPlan {
@@ -114,19 +537,28 @@ pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
 /// `None` where the thread or its record cannot be read, or does not name a provider.
 fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
     let store = service.ensure_codex_store().ok()?;
-    let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
-        .ok()
-        .flatten()
-        .and_then(|path| crate::dialogue::codex::session_meta(&path))
-        .filter(|meta| meta["id"] == id)?;
+    codex_provider_at(
+        &store.join("sessions"),
+        &store.join("sqlite").join(CODEX_STATE_DB),
+        id,
+        None,
+    )
+}
+
+fn codex_provider_at(
+    sessions: &Path,
+    database: &Path,
+    id: &str,
+    confined: Option<&dyn Paths>,
+) -> Option<bool> {
+    let rollout = crate::dialogue::codex::find_session_meta(sessions, id, confined)?;
     if rollout["model_provider"].as_str()? != "openai" {
         return Some(false);
     }
-    let path = store.join("sqlite/state_5.sqlite");
-    match std::fs::symlink_metadata(&path) {
+    match std::fs::symlink_metadata(database) {
         Err(error) => (error.kind() == ErrorKind::NotFound).then_some(true),
-        Ok(meta) if meta.is_file() => {
-            sqlite_provider(&path, id).map(|openai| openai.unwrap_or(true))
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {
+            sqlite_provider(database, id).map(|openai| openai.unwrap_or(true))
         }
         Ok(_) => None,
     }
@@ -175,8 +607,8 @@ fn sqlite_directory(value: &str, base: &Path, user_home: &Path) -> Option<PathBu
 }
 
 /// Use the same history location for plan admission and the approval shown on a named resume.
-/// An explicit location needs a readable thread record. Only the legacy shared-store check can
-/// return `Ok(None)` for an unknown provider.
+/// An explicit location needs a readable thread record. A rollout lookup can also find that
+/// the provider is unknown.
 pub(super) fn resume_codex_provider(
     service: &Service,
     home: &Path,
@@ -216,6 +648,17 @@ pub(super) fn resume_codex_provider(
     } else {
         return match store {
             CodexResumeStore::Plain => Ok(Some(true)),
+            CodexResumeStore::Adopted => {
+                let paths = service.platform.paths.as_ref();
+                let home = paths.canonicalize(home).map_err(|_| NoPlan::Unproven)?;
+                let home = home.as_path();
+                Ok(codex_provider_at(
+                    &home.join("sessions"),
+                    &home.join(CODEX_STATE_DB),
+                    id,
+                    Some(paths),
+                ))
+            }
             CodexResumeStore::Assigned | CodexResumeStore::Legacy => {
                 Ok(codex_saved_by_openai(service, id))
             }
@@ -224,7 +667,7 @@ pub(super) fn resume_codex_provider(
     let directory = fs
         .canonicalize(&directory.ok_or(NoPlan::Unproven)?)
         .map_err(|_| NoPlan::Unproven)?;
-    let database = directory.join("state_5.sqlite");
+    let database = directory.join(CODEX_STATE_DB);
     sqlite_provider(&database, id)
         .flatten()
         .map(Some)
@@ -255,8 +698,6 @@ pub(super) fn prepare(
     whose: Whose,
 ) -> Shown {
     let fs = StdFs::new(service.platform.paths.clone());
-    let token = whose == Whose::AgentsOwn;
-    let claude_config = |root: &Path, file: &str| claude_config(&fs, root, file, token);
     match client {
         AccountClient::Codex => {
             prepare_codex(&fs, home, cwd, env, codex)?;
@@ -271,19 +712,11 @@ pub(super) fn prepare(
             }
         }
         AccountClient::ClaudeCode => {
-            let mut found = claude_environment(env);
-            found.push(claude_config(home, "settings.json"));
-            // The client's own copy of what its server sets for an organisation.
-            found.push(claude_config(home, "remote-settings.json"));
-            for root in project_ancestors(cwd) {
-                found.push(claude_config(root, ".claude/settings.json"));
-                found.push(claude_config(root, claude::LOCAL_SETTINGS));
+            let settings = claude_settings(&fs, home, cwd, env);
+            match whose {
+                Whose::Any => settings.any,
+                Whose::AgentsOwn => settings.beside_a_token,
             }
-            if let Some(root) = claude::local_settings_root(cwd, env) {
-                found.push(claude_config(&root, claude::LOCAL_SETTINGS));
-            }
-            found.extend(claude_managed(&fs, env, token));
-            first_of(found)
         }
         AccountClient::QwenCode => first_of(
             crate::agents::qwen::billing_settings(env, cwd, home)
@@ -299,6 +732,56 @@ pub(super) fn prepare(
                 }),
         ),
         AccountClient::Antigravity | AccountClient::OpenCode2 => Err(NoPlan::Unproven),
+    }
+}
+
+/// Whether the settings that count in this folder name the token of a subscription and no other
+/// payer.
+pub(super) fn claude_names_only_a_token(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> bool {
+    let fs = StdFs::new(service.platform.paths.clone());
+    only_a_token(&fs, home, cwd, env)
+}
+
+fn only_a_token(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &Environment) -> bool {
+    let says = claude_settings(fs, home, cwd, env);
+    says.beside_a_token.is_ok() && says.any.is_err()
+}
+
+/// What names another payer than the sign-in in the folder. Both answers are of one read: where each
+/// has a read of its own, a payer that is written between the two looks like a token.
+struct Says {
+    any: Shown,
+    /// The same without the token of a subscription.
+    beside_a_token: Shown,
+}
+
+/// The environment of a launch and every settings file that counts in `cwd`, each read once.
+fn claude_settings(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &Environment) -> Says {
+    let mut found = vec![
+        claude_file(fs, home, "settings.json"),
+        // The client's own copy of what its server sets for an organisation.
+        claude_file(fs, home, "remote-settings.json"),
+    ];
+    for root in project_ancestors(cwd) {
+        found.push(claude_file(fs, root, ".claude/settings.json"));
+        found.push(claude_file(fs, root, claude::LOCAL_SETTINGS));
+    }
+    if let Some(root) = claude::local_settings_root(cwd, env) {
+        found.push(claude_file(fs, &root, claude::LOCAL_SETTINGS));
+    }
+    found.extend(claude_managed(fs, env));
+    let (any, beside): (Vec<_>, Vec<_>) = (found.into_iter())
+        .map(|says| (says.any, says.beside_a_token))
+        .unzip();
+    let environment = claude_environment(env);
+    Says {
+        any: first_of(environment.iter().cloned().chain(any)),
+        beside_a_token: first_of(environment.iter().cloned().chain(beside)),
     }
 }
 
@@ -588,19 +1071,21 @@ fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {
     })
 }
 
-/// Whether the settings leave the sign-in of the folder to pay. `token`: the token of a subscription
-/// may stand in its place.
-fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown {
-    json_config(fs, root, Path::new(file), |settings| {
+/// Whether the settings leave the sign-in of the folder to pay.
+fn claude_file(fs: &dyn HomeFs, root: &Path, file: &str) -> Says {
+    let mut token = false;
+    let beside_a_token = json_config(fs, root, Path::new(file), |settings| {
         let env = match settings.get("env") {
             None => None,
             Some(env) => Some(env.as_object().ok_or(Kind::Unreadable)?),
         };
         let named = |name: &&str| {
-            !(token && *name == CLAUDE_TOKEN)
-                && env.is_some_and(|env| env.keys().any(|key| key.eq_ignore_ascii_case(name)))
+            env.is_some_and(|env| env.keys().any(|key| key.eq_ignore_ascii_case(name)))
         };
-        let kinds: Vec<_> = claude_names().filter(named).map(claude_kind).collect();
+        let names: Vec<_> = claude_names().filter(named).collect();
+        token = names.contains(&CLAUDE_TOKEN);
+        let others = names.into_iter().filter(|name| *name != CLAUDE_TOKEN);
+        let kinds: Vec<_> = others.map(claude_kind).collect();
         // While another address or provider stands there, a key beside it does not say who pays.
         for kind in [Kind::Way, Kind::Address, Kind::Key] {
             if kinds.contains(&kind) {
@@ -611,7 +1096,16 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown
             Some(_) => Err(Kind::KeyCommand),
             None => Ok(()),
         }
-    })
+    });
+    let any = if token {
+        Err(in_file(claude_kind(CLAUDE_TOKEN), &root.join(file)))
+    } else {
+        beside_a_token.clone()
+    };
+    Says {
+        any,
+        beside_a_token,
+    }
 }
 
 pub(super) fn claude_api_settings(
@@ -633,7 +1127,7 @@ pub(super) fn claude_api_settings(
         .iter()
         .chain(CLAUDE_ROUTE)
         .any(|name| route_override(name) && env.get(OsStr::new(name)).is_some())
-        || first_of(claude_managed(&fs, env, false)).is_err()
+        || (claude_managed(&fs, env).iter()).any(|says| says.any.is_err())
     {
         return Err(Unsupported);
     }
@@ -658,30 +1152,34 @@ pub(super) fn claude_api_settings(
     Ok(settings)
 }
 
-fn claude_managed(fs: &dyn HomeFs, env: &Environment, token: bool) -> Vec<Shown> {
+fn claude_managed(fs: &dyn HomeFs, env: &Environment) -> Vec<Says> {
+    let unshown = |why: NoPlan| Says {
+        any: Err(why.clone()),
+        beside_a_token: Err(why),
+    };
     let root = match std::env::consts::OS {
         "linux" => Path::new("/etc/claude-code").to_owned(),
         "macos" => Path::new("/Library/Application Support/ClaudeCode").to_owned(),
         "windows" => {
             let Some(program_files) = env.get(OsStr::new("ProgramFiles")) else {
-                return vec![Err(NoPlan::Unproven)];
+                return vec![unshown(NoPlan::Unproven)];
             };
             Path::new(program_files).join("ClaudeCode")
         }
-        _ => return vec![Err(NoPlan::Unproven)],
+        _ => return vec![unshown(NoPlan::Unproven)],
     };
     let drop_ins = root.join("managed-settings.d");
-    let mut found = vec![claude_config(fs, &root, "managed-settings.json", token)];
+    let mut found = vec![claude_file(fs, &root, "managed-settings.json")];
     match fs.read_dir(&drop_ins) {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => found.push(Err(in_file(Kind::Unreadable, &drop_ins))),
+        Err(_) => found.push(unshown(in_file(Kind::Unreadable, &drop_ins))),
         Ok(entries) => found.extend(entries.iter().filter_map(|entry| {
             let Some(name) = entry.name.to_str() else {
                 let path = drop_ins.join(&entry.name);
-                return Some(Err(in_file(Kind::Unreadable, &path)));
+                return Some(unshown(in_file(Kind::Unreadable, &path)));
             };
             (!name.starts_with('.') && name.ends_with(".json"))
-                .then(|| claude_config(fs, &drop_ins, name, token))
+                .then(|| claude_file(fs, &drop_ins, name))
         })),
     }
     found

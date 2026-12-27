@@ -9,6 +9,7 @@ import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_ConfirmFullLimit,
+  Common_ConfirmUnknownLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -717,6 +718,14 @@ export type ControlSetup = {
     chargeAfterFirstYes?: true;
     legacy?: true;
     reason?: "restore_limit";
+    refusesResolve?: true;
+    noDefault?: true;
+  };
+  unknownLimit?: {
+    account: string;
+    name: string;
+    offerId: string;
+    mayChargeExtra: boolean;
   };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
@@ -1136,6 +1145,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.fullLimit && !setup.fullLimit.legacy
       ? ["confirm_full_limit"]
       : []),
+    ...(setup.unknownLimit ? ["confirm_unknown_limit"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1733,6 +1743,21 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
+      case "account.resolve":
+        if (!setup.fullLimit?.refusesResolve) break;
+        if (setup.fullLimit.noDefault)
+          return refuse(id, "no_account", {
+            client: args.client,
+            reason: "no_default",
+            account_id: setup.fullLimit.account,
+            confirm_full_limit: { read_at: setup.fullLimit.readAt },
+          });
+        return refuse(id, "account_unusable", {
+          account_id: setup.fullLimit.account,
+          reason: "vendor_limit_reached",
+          resets_at: setup.fullLimit.resetsAt,
+          confirm_full_limit: { read_at: setup.fullLimit.readAt },
+        });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
       case "account.move.preview":
@@ -1894,6 +1919,21 @@ function controlBridge(setup: BridgeSetup) {
             setup.fullLimit;
           const confirmation = args.confirm_full_limit as
             Common_ConfirmFullLimit | undefined;
+          if (
+            op === "agent.start" &&
+            setup.fullLimit.noDefault &&
+            !args.account_id
+          )
+            return refuse(id, "no_account", {
+              client: args.client,
+              reason: "no_default",
+              ...(confirmation
+                ? {}
+                : {
+                    account_id: account,
+                    confirm_full_limit: { read_at: readAt },
+                  }),
+            });
           const mayChargeExtra =
             setup.fullLimit.mayChargeExtra ||
             (chargeAfterFirstYes && confirmation?.read_at === readAt);
@@ -1912,6 +1952,26 @@ function controlBridge(setup: BridgeSetup) {
                   ? { stale_undated: true }
                   : {}),
                 ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
+            });
+        }
+        if (setup.unknownLimit) {
+          const { account, name, offerId, mayChargeExtra } = setup.unknownLimit;
+          const confirm = args.confirm_unknown_limit as
+            Common_ConfirmUnknownLimit | undefined;
+          if (
+            confirm?.offer_id !== offerId ||
+            args.expect_account_id !== account ||
+            Boolean(confirm.confirm_extra_charge) !== mayChargeExtra
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              client: setup.accounts?.find(({ id }) => id === account)?.client,
+              reason: "vendor_limit_unknown",
+              confirm_unknown_limit: {
+                offer_id: offerId,
+                account_name: name,
+                may_charge_extra: mayChargeExtra,
               },
             });
         }

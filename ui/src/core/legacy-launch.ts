@@ -56,7 +56,7 @@ export const legacyDefault = (
   client &&
   accounts
     ?.list()
-    .find((account) => account.client === client && account.is_default)?.id;
+    .find((account) => account.client === client && account.is_default);
 
 export function liveResolution(
   resolution: AccountResolution,
@@ -96,10 +96,17 @@ export function describeResolution(
   if (!hasBinding(resolution)) return undefined;
   return {
     line: resolutionLine(resolution, session),
-    cost: isOwnServerModel(model ?? undefined)
-      ? undefined
-      : accountCostHint(resolution.account),
+    cost: accountCostHint(resolutionCostAccount(resolution, model)),
   };
+}
+
+export function resolutionCostAccount(
+  resolution: AccountResolution | undefined,
+  model?: string | null,
+) {
+  return hasBinding(resolution) && !isOwnServerModel(model ?? undefined)
+    ? resolution.account
+    : undefined;
 }
 
 /** The same refreshed answer feeds the retry sentence, the account line and the next press. */
@@ -171,9 +178,19 @@ export function createLegacyResolution(input: {
     const args = input.request();
     return args && JSON.stringify([requestKey(args), input.session()]);
   });
-  const defaultAccount = createMemo(() =>
-    legacyDefault(input.actions(), input.request()?.client),
-  );
+  const defaultAccount = createMemo(() => {
+    const account = legacyDefault(input.actions(), input.request()?.client);
+    return (
+      account &&
+      JSON.stringify([
+        account.id,
+        account.home.state,
+        account.home.changed,
+        account.sign_in.state,
+        account.sign_in.method,
+      ])
+    );
+  });
   const retried = () => {
     const error = input.refusal();
     return matchingResolutionRetry(

@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
+import { ChargeNoticeScope } from "../accounts/ChargeNoticeScope";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -482,6 +483,7 @@ function RoleRow(props: {
             <Progress
               action={controls.action}
               what={strings.terminal[controls.activity()]}
+              late={controls.startLate()}
             />
           </Show>
           <Show when={!managed() && refusal()}>
@@ -567,6 +569,7 @@ function WaitingRow(props: {
   const until = props.hold(() =>
     props.asks ? undefined : (launch.full()?.retry_at ?? undefined),
   );
+  const waitsForReset = () => until() && !launch.canCheckPlanLimit();
   askAtReset(launch, () => (props.open ? until() : undefined));
   let removeButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
@@ -658,14 +661,14 @@ function WaitingRow(props: {
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the
               // name is in, and a disabled one takes no focus.
-              aria-disabled={naming() || until() ? "true" : undefined}
+              aria-disabled={naming() || waitsForReset() ? "true" : undefined}
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
               aria-describedby={
                 launch.resolved() || until() ? launchAccountId : undefined
               }
               onClick={() => {
-                if (!until()) launch.start();
+                if (!waitsForReset()) launch.start();
               }}
             >
               {live.startShort}
@@ -1309,7 +1312,7 @@ export function CoreRoster(props: {
       </li>
     );
   };
-  return (
+  const content = () => (
     <section class="team-section" aria-labelledby={titleId}>
       <div class="team-section-head">
         <h3 id={titleId} tabindex="-1" data-view-title>
@@ -1505,4 +1508,5 @@ export function CoreRoster(props: {
       </Show>
     </section>
   );
+  return <ChargeNoticeScope>{content()}</ChargeNoticeScope>;
 }

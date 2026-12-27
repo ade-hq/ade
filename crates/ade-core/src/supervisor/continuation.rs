@@ -15,7 +15,7 @@ use crate::{
     },
     claude::Generation,
     pty::lifecycle::paid_elsewhere,
-    store::{Change, Episode, HistoryRow, RecoveryWrite, Store, StoreError},
+    store::{AccountRecord, Change, Episode, HistoryRow, RecoveryWrite, Store, StoreError},
     wire::{
         accounts::{LimitVerdict, ResolveArgs},
         agents::{RecoveryAuthority, RecoveryCause, RecoveryHistoryKind},
@@ -287,21 +287,32 @@ impl Service {
         let Some(account) = account else {
             return Ok(true);
         };
+        Ok(self.refuses_turn(store, &account, &target, undated)?
+            || paid_elsewhere(self, &account, open.0, open.1).is_some())
+    }
+
+    /// The same without the question who pays there.
+    pub(crate) fn refuses_turn(
+        &self,
+        store: &Store,
+        account: &AccountRecord,
+        target: &ResolveArgs,
+        undated: bool,
+    ) -> Result<bool> {
         let (project, fresh_ms) = (target.project_id.as_deref(), self.accounts.limits.fresh_ms);
-        let refused = match self.start_verdict(&account) {
+        let refused = match self.start_verdict(account) {
             LimitVerdict::Room => {
-                gate::start_refusal(store, &account, project, now(), fresh_ms)?.is_some()
+                gate::start_refusal(store, account, project, now(), fresh_ms)?.is_some()
             }
-            LimitVerdict::Unknown if undated && self.undated_room(&account) => {
-                gate::undated_refusal(store, &account, project, now(), fresh_ms)?.is_some()
+            LimitVerdict::Unknown if undated && self.undated_room(account) => {
+                gate::undated_refusal(store, account, project, now(), fresh_ms)?.is_some()
             }
             _ => true,
         };
         Ok(refused
-            || crate::accounts::select(store, &target).is_err()
+            || crate::accounts::select(store, target).is_err()
             || gate::refuse_held(store, &account.account.id).is_err()
-            || self.require_account_home(&account).is_err()
-            || metered_refusal(&account).is_some()
-            || paid_elsewhere(self, &account, open.0, open.1).is_some())
+            || self.require_account_home(account).is_err()
+            || metered_refusal(account).is_some())
     }
 }

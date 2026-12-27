@@ -11,7 +11,7 @@ A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?, paid_
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
-- `obstacle` comes only with `limit_reset` of a terminal: why adehq did not restart the agent by itself (recovery.md, a terminal: a restart). It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
+- `obstacle` comes only with `limit_reset`: why adehq did not restart the agent of a terminal by itself (recovery.md, a terminal: a restart), or `sign_in_unanswered` where the client of a dialogue did not say who pays. It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
 - `paid_elsewhere` comes with `limit_reset` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. With `limit_reset` in a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
 - `by_room` comes only with `limit_reset`, as `true`: no announced reset is over, the account's own answer showed room (recovery.md, room). A reader that does not know it says that the limit has reset.
 
@@ -81,7 +81,7 @@ With `by_room` the places say room, not a reset: the Overview row «{role}: ли
 
 With the obstacle `limit_refused_again` (recovery.md) the same places say that the limit refused again, whatever `by_room` says: the Overview row «{role}: лимит отказал снова, напишите агенту» / "{role}: the limit refused again, write to the agent", with no reason under it, the project card and «Сейчас в проектах» «лимит отказал снова, нужно сообщение» / "the limit refused again, needs a message", the single agent and the notice «Лимит отказал снова, напишите агенту» / "The limit refused again, write to the agent", and the agent's state «Лимит отказал снова» / "The limit refused again". The state follows the obstacle when it changes.
 
-The task's row and the letter to the PM still speak of a reset: the record of a stop does not keep `by_room`. A role's dialogue has no obstacle, so after a refused go it says room.
+The task's row and the letter to the PM still speak of a reset: the record of a stop does not keep `by_room`. A role's dialogue has no such obstacle, so after a refused go it says room.
 
 `try_failed` is the one wait of a tab that does not run. A single agent, and a lead with nobody above it, have no one to get the letter, so the person reads it here without opening the agent. It is in the list and the number of what waits like any other wait of a tab, raises no notice, and comes only to a connection with the feature `try_failed_wait` (core-ipc.md 2.7).
 

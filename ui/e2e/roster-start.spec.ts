@@ -20,6 +20,7 @@ import {
   planQuestions,
   publishTerminal,
   roles,
+  singleProject,
   teamId,
   terminals,
   updateAccount,
@@ -40,6 +41,30 @@ const startText = ru.team.roster.live;
 const recoveryText = ru.control.recovery;
 const id = (number: number) =>
   `01a254bc-f780-7887-8887-${String(number).padStart(12, "0")}`;
+
+function anyAccountCharge(format: (account: string) => string): RegExp {
+  const slot = "\uFFFC";
+  const parts = format(slot)
+    .split(slot)
+    .map((part) => part.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"));
+  return new RegExp("^" + parts.join(".+") + "$", "u");
+}
+
+function accountChargeLines(
+  words: Pick<
+    typeof en.core.launchAccount,
+    "overagePossible" | "overageUnknown"
+  >,
+  account: string,
+  warning?: string,
+) {
+  return [words.overagePossible, words.overageUnknown].map((format) => {
+    const exact = format(account);
+    return warning === exact
+      ? ([exact, 1] as const)
+      : ([anyAccountCharge(format), 0] as const);
+  });
+}
 
 function stopped(position: number, title: string, resumable = false) {
   const source = terminals[0]!;
@@ -144,6 +169,7 @@ async function open(
     | "accountMove"
     | "handoverFiles"
     | "holdRelaunch"
+    | "fullLimit"
   > & {
     localRole?: string;
     roleModels?: Record<string, string | null>;
@@ -252,6 +278,131 @@ test(
   },
 );
 
+for (const language of ["ru", "en"] as const) {
+  test(
+    `ADE-1021 roster Start and Check have separate hit targets (${language})`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Start and Check both need pointer targets in Chromium and in the WebKit window.",
+        },
+        {
+          type: "why-languages",
+          description: "The two charge warnings wrap differently.",
+        },
+        {
+          type: "why-widths",
+          description:
+            "The phone card, narrow desktop window and desktop roster place Start differently.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      const copy = language === "ru" ? ru : en;
+      const tab = stopped(1, language === "ru" ? "Разработчик" : "Developer");
+      const account: Common_Account = {
+        ...includedAccount,
+        overage: "unknown",
+        label:
+          language === "ru"
+            ? "Claude, подписка команды международных переводов"
+            : "Claude, subscription for the international payments team",
+      };
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(
+        page,
+        [tab],
+        {
+          accounts: [account, ...accounts.slice(1)],
+          planPreviews: { [tab.agent.role_id]: chosenPreview(account) },
+        },
+        "agents",
+        language,
+      );
+      const item = row(page, tab);
+      const launch = item.getByRole("button", {
+        name: copy.team.roster.live.start(tab.title),
+        exact: true,
+      });
+      const check = item.getByRole("button", {
+        name: copy.accounts.extraCharges.check,
+        exact: true,
+      });
+      const warning = item.getByText(
+        copy.core.launchAccount.overageUnknown(account.label),
+        { exact: true },
+      );
+      await expect(launch).toBeEnabled();
+      await expect(check).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      for (const [width, height] of [
+        [390, 844],
+        [800, 600],
+        [1200, 900],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await launch.scrollIntoViewIfNeeded();
+        await check.scrollIntoViewIfNeeded();
+        const buttons = [];
+        for (const button of [launch, check]) {
+          buttons.push(
+            await button.evaluate((element) => {
+              const { left, top, bottom, width, height } =
+                element.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                left + width / 2,
+                top + height / 2,
+              );
+              return {
+                box: { left, top, bottom, width, height },
+                hit: element.contains(hit),
+                target: hit?.closest("button")?.textContent?.trim(),
+              };
+            }),
+          );
+        }
+        await expect(warning).toBeVisible();
+        const warningBox = await warning.evaluate((element) => {
+          const { left, top, bottom, width, height } =
+            element.getBoundingClientRect();
+          return { left, top, bottom, width, height };
+        });
+        await info.attach(`roster-boxes-${language}-${width}.json`, {
+          body: JSON.stringify({
+            start: buttons[0],
+            check: buttons[1],
+            warningBox,
+          }),
+          contentType: "application/json",
+        });
+        expect(
+          buttons.map(({ hit }) => hit),
+          `both button centres are clickable at ${width}px`,
+        ).toEqual([true, true]);
+        expect(
+          warningBox.top,
+          `the warning is below Start at ${width}px`,
+        ).toBeGreaterThanOrEqual(buttons[0]!.box.bottom);
+        expect(
+          buttons[1]!.box.top,
+          `Check has its own row at ${width}px`,
+        ).toBeGreaterThanOrEqual(warningBox.bottom);
+        await expectWholeRowWords(warning);
+
+        if (width === 390 && language === "ru") {
+          await shot(page, {
+            path: info.outputPath("ade-1021-roster-ru-390-start-check.png"),
+            animations: "disabled",
+          });
+        }
+      }
+    },
+  );
+}
+
 for (const language of ["en", "ru"] as const) {
   test(
     `Start describes the cost of the preview account in the row and tab (${language})`,
@@ -266,12 +417,20 @@ for (const language of ["en", "ru"] as const) {
       const copy = language === "en" ? en : ru;
       const paid = copy.core.launchAccount.paidStart;
       const maybe = copy.core.launchAccount.maybePaidStart;
-      const extra = copy.core.launchAccount.overageStart;
+      const charge = copy.core.launchAccount;
       const cases = [
         { kind: "api_key", overage: "none", warning: paid },
         { kind: "prepaid", overage: "none", warning: paid },
-        { kind: "subscription", overage: "possible", warning: extra },
-        { kind: "subscription", overage: "unknown", warning: extra },
+        {
+          kind: "subscription",
+          overage: "possible",
+          warning: charge.overagePossible,
+        },
+        {
+          kind: "subscription",
+          overage: "unknown",
+          warning: charge.overageUnknown,
+        },
         { kind: "subscription", overage: "none", warning: undefined },
         {
           kind: "subscription",
@@ -288,7 +447,7 @@ for (const language of ["en", "ru"] as const) {
         {
           kind: "subscription",
           overage: "possible",
-          warning: extra,
+          warning: charge.overagePossible,
           method: "oauth_token",
         },
         {
@@ -350,7 +509,14 @@ for (const language of ["en", "ru"] as const) {
         row(page, tab).getByRole("button", {
           name: copy.team.roster.live.start(tab.title),
         });
-      for (const { tab, account, warning } of targets) {
+      for (const { tab, account, warning: expected } of targets) {
+        const warning =
+          typeof expected === "function" ? expected(account.label) : expected;
+        const lines = [
+          [paid, warning === paid ? 1 : 0] as const,
+          [maybe, warning === maybe ? 1 : 0] as const,
+          ...accountChargeLines(charge, account.label, warning),
+        ];
         await expect(startInRow(tab)).toHaveAccessibleDescription(
           new RegExp(account.label),
         );
@@ -358,20 +524,20 @@ for (const language of ["en", "ru"] as const) {
           await expect(startInRow(tab)).toHaveAccessibleDescription(
             new RegExp(warning),
           );
-        for (const words of [paid, maybe, extra])
+        for (const [words, count] of lines)
           await expect(
             row(page, tab).getByText(words, { exact: true }),
             `${account.sign_in.method}, ${account.kind}, overage ${account.overage}: the row names the chosen account's cost`,
-          ).toHaveCount(warning === words ? 1 : 0);
+          ).toHaveCount(count);
         await opener(page, tab).click();
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const words of [paid, maybe, extra])
+        for (const [words, count] of lines)
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
-          ).toHaveCount(warning === words ? 1 : 0);
+          ).toHaveCount(count);
         if (warning)
           await expect(startOnTab).toHaveAccessibleDescription(
             new RegExp(warning),
@@ -398,7 +564,10 @@ for (const language of ["en", "ru"] as const) {
         account: { ...updatedAccount, overage: "possible" },
       });
       await expect(
-        row(page, updated).getByText(extra, { exact: true }),
+        row(page, updated).getByText(
+          charge.overagePossible(updatedAccount.label),
+          { exact: true },
+        ),
       ).toBeVisible();
       await answerWith(
         page,
@@ -411,9 +580,14 @@ for (const language of ["en", "ru"] as const) {
       await expect(
         row(page, updated).getByText(paid, { exact: true }),
       ).toBeVisible();
-      await expect(
-        row(page, updated).getByText(extra, { exact: true }),
-      ).toHaveCount(0);
+      for (const [words, count] of accountChargeLines(
+        charge,
+        updatedAccount.label,
+      )) {
+        await expect(
+          row(page, updated).getByText(words, { exact: true }),
+        ).toHaveCount(count);
+      }
     },
   );
 }
@@ -445,6 +619,7 @@ test(
       client,
       label: "OpenCode по подписке",
     };
+    const subscriptionWarning = words.overageUnknown(subscription.label);
     const setups = [
       {
         title: "Подписка по плану без доплаты",
@@ -476,7 +651,7 @@ test(
         previewModel: local,
         roleModel: hosted,
         chosen: true,
-        warning: words.overageStart,
+        warning: subscriptionWarning,
       },
       {
         title: "Модель не указана",
@@ -484,7 +659,7 @@ test(
         previewModel: local,
         roleModel: null,
         chosen: true,
-        warning: words.overageStart,
+        warning: subscriptionWarning,
       },
     ];
     const targets = setups.map((setup, index) => {
@@ -534,21 +709,35 @@ test(
       await expect(start(page, tab)).toHaveAccessibleDescription(
         new RegExp(account.label),
       );
-      for (const line of [words.paidStart, words.overageStart]) {
+      const lines = [
+        [words.paidStart, warning === words.paidStart ? 1 : 0] as const,
+        ...accountChargeLines(words, account.label, warning),
+      ];
+      if (warning === subscriptionWarning) {
+        await expect(start(page, tab)).toHaveAccessibleDescription(
+          new RegExp(subscriptionWarning),
+        );
+      }
+      for (const [line, count] of lines) {
+        // Both starts can refer to the one visible warning for their shared subscription.
+        const scope =
+          line === subscriptionWarning
+            ? page.locator(".roster-start")
+            : row(page, tab);
         await expect(
-          row(page, tab).getByText(line, { exact: true }),
+          scope.getByText(line, { exact: true }),
           `${tab.title}: the row uses the model for the next launch`,
-        ).toHaveCount(line === warning ? 1 : 0);
+        ).toHaveCount(count);
       }
       await opener(page, tab).click();
       await expect(header.locator("[data-launch-account]")).toContainText(
         account.label,
       );
-      for (const line of [words.paidStart, words.overageStart]) {
+      for (const [line, count] of lines) {
         await expect(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
-        ).toHaveCount(line === warning ? 1 : 0);
+        ).toHaveCount(count);
       }
       await projectTab(page, ru.team.roster.title).click();
     }
@@ -657,7 +846,7 @@ for (const [width, height] of [
           });
           const extraItem = row(extraPage, tab);
           const extraCost = extraItem.getByText(
-            ru.core.launchAccount.overageStart,
+            ru.core.launchAccount.overagePossible(overage.label),
             { exact: true },
           );
           await expect(extraCost).toBeVisible();
@@ -1718,7 +1907,9 @@ for (const stale of [true, false]) {
   }) => {
     await page.setViewportSize({ width: 1200, height: 800 });
     const tab = stopped(1, "Проверяющий доплату");
-    const checked = ago(stale ? 6 : 1);
+    const checked = stale
+      ? ago(6)
+      : new Date(Date.now() - 60_000).toISOString();
     const account: Common_Account = {
       ...includedAccount,
       overage: stale ? "unknown" : "none",
@@ -1905,3 +2096,248 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
     await page.close();
   }
 });
+
+test("@chromium @nightly-webkit ADE-1008 in the list of all projects a start says one thing at a time while extra charges are checked", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await addLateAnswers(page);
+  const tab = {
+    ...stopped(1, "Проверяющий доплату"),
+    state: "lost" as const,
+  };
+  const account: Common_Account = { ...includedAccount, overage: "unknown" };
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account, ...accounts.slice(1)],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          charge_check: { account_id: account.id },
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+    },
+    "common list",
+  );
+  const list = page.locator(".global-roster");
+  const button = list
+    .locator(".roster-item")
+    .filter({ has: page.getByText(tab.title, { exact: true }) })
+    .locator(".global-roster-relaunch")
+    .getByRole("button");
+  const line = list.locator(".core-progress");
+  const checking = ru.core.launchAccount.checkingCharges;
+  await expect(button).toHaveText(ru.terminal.role.newSession);
+  await expect(button).toBeEnabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await button.dispatchEvent("click");
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+
+  await expect(button, "the pressed button says the check").toHaveText(
+    checking,
+  );
+  await expect(line, "a second line beside the button").toHaveCount(0);
+  await page.clock.runFor(2_100);
+  await expect(button).toHaveText(checking);
+  await expect(line, "a late line beside the button").toHaveCount(0);
+  await expect(
+    list.locator(".role-action-reason"),
+    "a reason drawn beside the button",
+  ).toHaveCount(0);
+  await expect(button).toHaveAccessibleDescription(ru.terminal.role.busy);
+  await expect(
+    list.getByText(ru.core.launchAccount.byPlanChargeCheck),
+  ).toHaveCount(0);
+  await button.scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("all-projects-charges-390.png") });
+
+  const checkedAt = await page.evaluate(() => new Date().toISOString());
+  const answer = {
+    overage: "none",
+    source: "claude_usage",
+    checked_at: checkedAt,
+  } as const;
+  await answerWith(page, "account.plan.preview", planned);
+  await updateAccount(page, {
+    ...account,
+    overage: "none",
+    extra_charges: {
+      source: answer.source,
+      checked_at: checkedAt,
+      last_known: { ...answer, check_failed: false },
+    },
+  });
+  await page.clock.runFor(100);
+  await expect(line, "one line after the check").toHaveCount(1);
+  await expect(line).toContainText(ru.terminal.startingRole.replace(/…$/, ""));
+  await expect(line).toContainText(ru.terminal.startLate);
+  await expect(button).not.toHaveText(checking);
+  await shot(page, { path: info.outputPath("all-projects-late-390.png") });
+  expect(await heldRelaunches(page, true)).toBe(1);
+  expect(await starts(page)).toHaveLength(1);
+});
+
+test("@chromium @nightly-webkit ADE-1008 nothing is checked and nothing is late while a start asks the person", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const tab = {
+    ...stopped(1, "Проверяющий доплату"),
+    state: "lost" as const,
+  };
+  const account: Common_Account = { ...includedAccount, overage: "unknown" };
+  const readAt = "2026-12-27T07:00:00.000Z";
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account, ...accounts.slice(1)],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          charge_check: { account_id: account.id },
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+      fullLimit: { account: account.id, readAt, mayChargeExtra: true },
+    },
+    "common list",
+  );
+  const list = page.locator(".global-roster");
+  const button = list
+    .locator(".roster-item")
+    .filter({ has: page.getByText(tab.title, { exact: true }) })
+    .locator(".global-roster-relaunch")
+    .getByRole("button");
+  const line = list.locator(".core-progress");
+  const checking = ru.core.launchAccount.checkingCharges;
+  const question = page.locator(".full-limit-dialog[open]");
+  await expect(button).toHaveText(ru.terminal.role.newSession);
+  await expect(button).toBeEnabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await button.dispatchEvent("click");
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(button).toHaveText(checking);
+  await page.clock.runFor(1_000);
+
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(question).toBeVisible();
+  await expect(button, "the check goes on under the question").not.toHaveText(
+    checking,
+  );
+  await page.clock.runFor(2_100);
+  await expect(line, "a line under the question").toHaveCount(0);
+  await shot(page, { path: info.outputPath("question-charges-390.png") });
+
+  await question
+    .getByRole("button", { name: ru.core.launchAccount.fullLimit.start })
+    .click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(question).toHaveCount(0);
+  await expect(button, "the old check comes back").not.toHaveText(checking);
+  await expect(line, "late at once after the answer").toHaveText(
+    ru.terminal.startingRole,
+  );
+  await page.clock.runFor(2_100);
+  await expect(line).toContainText(ru.terminal.startLate);
+  expect(await heldRelaunches(page, true)).toBe(1);
+  expect((await starts(page))[1]).toMatchObject({
+    confirm_full_limit: { read_at: readAt, confirm_extra_charge: true },
+  });
+});
+
+for (const width of [390, 1200])
+  test(
+    `ADE-1008 a start that takes long says that it goes on by itself, ${width}`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.clock.install();
+      const tab = stopped(1, "Разработчик");
+      await open(page, [tab], { launches: ["started"], holdRelaunch: true });
+      await expect(start(page, tab)).toBeEnabled();
+      await page.clock.pauseAt(
+        (await page.evaluate(() => Date.now())) + 60_000,
+      );
+      const line = row(page, tab).locator(".core-progress");
+
+      await start(page, tab).click();
+      await expect(line).toHaveText(ru.terminal.startingRole);
+      await page.clock.runFor(1_900);
+      await expect(line).toHaveText(ru.terminal.startingRole);
+      await page.clock.runFor(200);
+      await expect(line).toContainText(ru.terminal.startLate);
+      await expect(line).toBeInViewport({ ratio: 1 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+        "the line makes the page no wider",
+      ).toBeLessThanOrEqual(0);
+      await shot(page, { path: info.outputPath(`start-late-${width}.png`) });
+
+      await start(page, tab).dispatchEvent("click");
+      await page.clock.resume();
+      expect(
+        await heldRelaunches(page, true),
+        "a press while the start is prepared sends nothing",
+      ).toBe(1);
+      await expect(start(page, tab)).toHaveCount(0);
+      await expect(line).toHaveCount(0);
+      expect(await starts(page)).toHaveLength(1);
+    },
+  );
+
+test(
+  "ADE-1008 a start that takes long goes on while the person looks at another project",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 844 });
+    await page.clock.install();
+    const tab = stopped(1, "Разработчик");
+    await open(page, [tab], { launches: ["started"], holdRelaunch: true });
+    await expect(start(page, tab)).toBeEnabled();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    const line = row(page, tab).locator(".core-progress");
+    const card = (projectId: string) =>
+      page.locator(`.project-item[data-project-id="${projectId}"]`);
+
+    await start(page, tab).click();
+    await expect(line).toHaveText(ru.terminal.startingRole);
+    await card(singleProject.id).click();
+    await expect(card(singleProject.id)).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(row(page, tab), "the other project is open").toHaveCount(0);
+    await page.clock.runFor(2_100);
+    await card(teamId).click();
+    await expect(
+      line,
+      "the row still says that the start goes on",
+    ).toContainText(ru.terminal.startLate);
+
+    await start(page, tab).dispatchEvent("click");
+    await page.clock.resume();
+    expect(
+      await heldRelaunches(page, true),
+      "a press after the way back sends nothing",
+    ).toBe(1);
+    await expect(start(page, tab)).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    expect(await starts(page), "one start in all").toHaveLength(1);
+  },
+);

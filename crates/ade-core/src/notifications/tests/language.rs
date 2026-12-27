@@ -597,6 +597,8 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
                 "Install it, then press Start.",
                 "Установите его и нажмите «Запустить».",
             )
+        } else if *code == "extra_charges_unchecked" {
+            ("Start the agent yourself.", "Запустите агента сами.")
         } else {
             ("Resume it when ready.", "Возобновите его, когда нужно.")
         };
@@ -754,6 +756,69 @@ fn every_named_recovery_end_reason_has_words_in_both_languages() {
         failed_recovery_letter("Role", RecoveryCause::Crash, "client_not_installed", None),
         "Role was not recovered after a crash: the agent program was not found on the computer."
     );
+}
+
+#[test]
+fn a_recovery_notice_names_only_the_successors_that_need_a_charge_answer() {
+    use crate::wire::agents::RecoverySuccessorCharges;
+
+    let core = Core::start(|_| {});
+    for (possible, unchecked, en, ru) in [
+        (
+            &["A"][..],
+            &[][..],
+            "extra charges are possible on “A”",
+            "на «A» возможна доплата",
+        ),
+        (
+            &[][..],
+            &["B"][..],
+            "it was not checked whether “B” can have extra charges",
+            "возможна ли доплата на «B», не проверено",
+        ),
+        (
+            &["A", "B"][..],
+            &[][..],
+            "extra charges are possible on “A” and “B”",
+            "на «A» и «B» возможна доплата",
+        ),
+        (
+            &["A", "B", "C"][..],
+            &[][..],
+            "extra charges are possible on “A”, “B” and 1 more",
+            "на «A», «B» и ещё 1 возможна доплата",
+        ),
+        (
+            &["A"][..],
+            &["B"][..],
+            "extra charges are possible on “A” and were not checked on “B”",
+            "на «A» возможна доплата, на «B» она не проверена",
+        ),
+    ] {
+        let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let charges =
+            RecoverySuccessorCharges::from_names(named(possible), named(unchecked)).unwrap();
+        let english = format!(
+            "The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and {en}. Start the agent yourself."
+        );
+        let russian = format!(
+            "Агент не восстановлен: не удалось подтвердить, что за прежний разговор платит подписка, а {ru}. Запустите агента сами."
+        );
+        core.says(
+            [
+                ["Role, Project", &english, "Open terminal"],
+                ["Role, Project", &russian, "Открыть терминал"],
+            ],
+            |service| {
+                service.notifications.recovery_successor_charges(
+                    service,
+                    (Some("Project".into()), Some("Role".into())),
+                    &charges,
+                    None,
+                )
+            },
+        );
+    }
 }
 
 #[test]

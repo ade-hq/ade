@@ -146,9 +146,11 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     if !has_a_probe() {
         return;
     }
+    // Drive the initial recovery look explicitly. This test clears the charge answer to
+    // seed a vendor-only confirmation and needs the same episode to stay open during that setup.
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        RECOVERY,
+        "recovery_tick_ms = 600000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let (core, vendor, mut owner, pair) = with_pair(core).await;
@@ -162,7 +164,7 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     account.reading(&core, 100, reset);
     check_gates(&core, &pair.project);
     stopped(&core, terminal).await;
-    waits_for(&core, "limit").await;
+    looks_until_it_waits_for(&core, "limit").await;
 
     // With no answer from the person, only the vendor's confirmation allows recovery.
     let change = json!({"account_id":account.id, "overage":"unknown"});
@@ -202,6 +204,69 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
         vec![json!(false)],
         "the unsuccessful Claude read must tell the stopped tab once"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    vendor.updated.store(true, Ordering::SeqCst);
+    let account = &pair.first;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    let terminal = &worker.started["terminal"];
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    recovers(&core, &mut owner, &worker, true).await;
+    plan(&core, &pair.project, &[(account, None)], &[], false);
+    let reset = now() + 3 * HOUR;
+    vendor.says(100, reset);
+    account.reading(&core, 100, reset);
+    check_gates(&core, &pair.project);
+    stopped(&core, terminal).await;
+    let service = core.service();
+    looks_until_it_waits_for(&core, "limit").await;
+
+    let episode = || store(&core).lock().unwrap().open_episode(role).unwrap();
+    let original = episode().unwrap();
+    let checked = original.checked_at.unwrap();
+    wait("the account edit is newer than the recovery check", || {
+        (now() > checked).then_some(())
+    })
+    .await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id, "overage":"unknown"}),
+        )
+        .await);
+    crate::supervisor::duty::tick(&service);
+    let waiting = episode().expect("clearing the answer keeps the same recovery open");
+    assert_eq!(waiting.id, original.id);
+    assert_eq!(waiting.wait_reason.as_deref(), Some("limit"));
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+
+    under_lock(&core, || {
+        account.reading_at(&core, 100, reset, now() - 2 * MINUTE)
+    });
+    vendor.says(20, reset);
+    crate::ipc::control::tests::account_plan::standing::extra_usage::extra_usage_for(
+        &vendor, &mut owner, account, false,
+    )
+    .await;
+    assert_eq!(listed_account(&mut owner, account).await["overage"], "none");
+    crate::supervisor::duty::tick(&service);
+    wait(
+        "the same agent comes back on the now confirmed account",
+        || terminal_generation(&core, terminal, 2),
+    )
+    .await;
+    assert!(terminal_generation(&core, terminal, 3).is_none());
 }
 
 async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, expected: &str) {

@@ -91,6 +91,26 @@ function duration(window: Common_AccountLimitWindow): number {
 const remainingPercent = (window: Common_AccountLimitWindow) =>
   quotaRemaining(window.used_percent ?? 100, window.reached);
 
+const beforeReset = ({ resets_at }: Common_AccountLimitWindow, now: number) =>
+  !resets_at || Date.parse(resets_at) > now;
+
+const measuredWindow = ({ reached, used_percent }: Common_AccountLimitWindow) =>
+  reached || used_percent !== null;
+
+/** The least remaining quota among current measured windows for this model. */
+export function accountRemainingPercent(
+  account: LimitAccount,
+  model: string,
+  now: number,
+): number | undefined {
+  const measured = accountLimitWindows(account, model).filter(
+    (window) => beforeReset(window, now) && measuredWindow(window),
+  );
+  return measured.length
+    ? Math.min(...measured.map(remainingPercent))
+    : undefined;
+}
+
 export function windowLabel(
   window: Common_AccountLimitWindow,
   inParentheses = false,
@@ -125,11 +145,9 @@ function limitLeft(
   if (!reading) return undefined;
 
   const relevantWindows = accountLimitWindows(account, model);
-  const current = relevantWindows.filter(
-    ({ resets_at }) => !resets_at || Date.parse(resets_at) > now,
-  );
+  const current = relevantWindows.filter((window) => beforeReset(window, now));
   const measured = current
-    .filter(({ reached, used_percent }) => reached || used_percent !== null)
+    .filter(measuredWindow)
     .sort(
       (a, b) =>
         remainingPercent(a) - remainingPercent(b) || duration(a) - duration(b),

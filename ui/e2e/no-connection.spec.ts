@@ -359,7 +359,7 @@ for (const [language, width] of [
       [
         "at work",
         "running",
-        "41",
+        "59",
         { terminals, limits: { [mainAccount]: reading } },
       ],
     ] as const)

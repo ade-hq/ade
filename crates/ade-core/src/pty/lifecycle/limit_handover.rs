@@ -16,7 +16,7 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::{
-            AccountMoveBlocked, AccountMoveEvidence, MoveSignal, MoveSkipReason,
+            AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, MoveSignal, MoveSkipReason,
             parse_limit_timestamp,
         },
         agents::{AccountClient, AdapterHandoverPhase as Phase, AdapterState},
@@ -670,10 +670,15 @@ fn settle_rollback(
                 detail: "The successor stopped before it began work".into(),
                 reading: None,
             },
-            skipped: vec![super::moves::skip_for(
-                target.clone(),
-                &crate::accounts::moves::skipped(&target, MoveSkipReason::SuccessorDidNotStart),
-            )],
+            skipped: vec![AccountMoveSkip {
+                account_id: target,
+                reason: MoveSkipReason::SuccessorDidNotStart,
+                until: None,
+                unanswered: None,
+                asked: None,
+                client_version: None,
+                unread_since: None,
+            }],
             created_at: timestamp(at),
         };
         record_block(&db, &block, at)?;

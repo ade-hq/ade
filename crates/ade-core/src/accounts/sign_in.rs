@@ -11,8 +11,9 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account, store_error,
-    unusable,
+    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account,
+    sign_in_mark::Mark,
+    store_error, unusable,
     whole_run::{self, Output, Run, Turn},
 };
 use crate::{
@@ -21,9 +22,9 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
-            AccountSignIn, CheckSignInResult, LimitSource, ProbeHomeArgs, ProbeHomeResult,
-            SignInSource, SignInState, parse_limit_timestamp,
+            Account, AccountClient, AccountKind, AccountLimitWindow, AccountResult, AccountSignIn,
+            CheckSignInResult, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource,
+            SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -259,7 +260,14 @@ impl Service {
         } else {
             After::Request
         };
-        self.probe_registered(registered, snapshot, principal, after, &mut None, accept)
+        self.probe_registered(
+            registered,
+            snapshot,
+            principal,
+            after,
+            (None, &mut None),
+            accept,
+        )
     }
 
     pub(super) fn refresh_before_launch(
@@ -294,14 +302,15 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
     ) -> Result<AccountResult> {
-        self.probe_sign_in_with_reading(snapshot, principal, after, &mut None)
+        self.probe_sign_in_keeping_agy(snapshot, principal, after, None, &mut None)
     }
 
-    pub(super) fn probe_sign_in_with_reading(
+    pub(super) fn probe_sign_in_keeping_agy(
         &self,
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
+        keep: Option<&mut agy_usage::LaunchInspection>,
         fresh_reading: &mut Option<String>,
     ) -> Result<AccountResult> {
         let registered = snapshot.clone();
@@ -310,7 +319,7 @@ impl Service {
             snapshot,
             principal,
             after,
-            fresh_reading,
+            (keep, fresh_reading),
             |_| true,
         )?
         .ok_or_else(internal)
@@ -324,7 +333,10 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
-        fresh_reading: &mut Option<String>,
+        (keep, fresh_reading): (
+            Option<&mut agy_usage::LaunchInspection>,
+            &mut Option<String>,
+        ),
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
@@ -333,8 +345,14 @@ impl Service {
         let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let client = snapshot.account.client;
+        let mut inspection = agy_usage::LaunchInspection::default();
         let (answer, windows) = if client == AccountClient::Antigravity {
-            agy_probe(self, &snapshot, started)
+            agy_probe(
+                self,
+                &snapshot,
+                started,
+                keep.is_some().then_some(&mut inspection),
+            )
         } else if rebinds && client == AccountClient::OpenCode2 {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
             (Some(snapshot.account.sign_in.clone()), None)
@@ -355,6 +373,9 @@ impl Service {
             None => {
                 if client == AccountClient::Antigravity {
                     self.accounts.limits.note_agy(&snapshot.account.id, started);
+                    if let Some(keep) = keep {
+                        *keep = inspection;
+                    }
                 }
                 let store = self.store_handle().ok_or_else(internal)?;
                 let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
@@ -446,18 +467,12 @@ impl Service {
         row.charges
             .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
-        // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
-        // owner's `none`: the file says the opposite of what that answer assumed.
-        if matches!(
-            row.account.overage,
-            AccountOverage::Unknown | AccountOverage::None
-        ) && agy_usage::credits_on(&row)
-        {
-            row.set_person_overage(AccountOverage::Possible);
-        }
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
             // A complete report replaces the windows. Authentication required clears them.
+            let observation = agy_usage::credits_at(row.canonical.as_path())
+                .is_ok_and(|on| on)
+                .then(|| super::extra_usage::Observation::antigravity_credits_on(started));
             if let Some(windows) = windows {
                 let reading =
                     self.accounts
@@ -465,12 +480,20 @@ impl Service {
                         .reading(LimitSource::AgyUsage, windows, true, at);
                 let read_at = reading.read_at.clone();
                 if store
-                    .save_limit_answer(&mut row, reading, None, started, at)
+                    .save_limit_answer_and_charges(
+                        &mut row,
+                        reading,
+                        None,
+                        (started, at),
+                        observation,
+                    )
                     .map_err(store_error)?
                 {
                     *fresh_reading = Some(read_at);
                 }
             } else {
+                row.charges.evidence.program = observation;
+                row.charges.contradicted |= observation.is_some();
                 store
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?;
@@ -488,6 +511,9 @@ impl Service {
             .map_err(store_error)?;
         if changed {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
+        }
+        if let Some(keep) = keep {
+            *keep = inspection;
         }
         Ok(Some(AccountResult {
             account: self.publish_account_with_limit_answer(&store, row, limit_terms),
@@ -520,12 +546,12 @@ impl Service {
                     .as_ref()
                     .filter(|live| live.state != SignInState::Unknown)
                 {
-                    self.client_told(row, live);
+                    self.client_told(row, live, None);
                 }
                 told
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
-            AccountClient::Antigravity => agy_probe(self, row, at).0,
+            AccountClient::Antigravity => agy_probe(self, row, at, None).0,
             // Only `sign_in_tab_exited` comes here with it: its tab stored a sign-in.
             AccountClient::OpenCode2 => after_tab.then(|| AccountSignIn {
                 state: SignInState::Configured,
@@ -634,7 +660,7 @@ impl Service {
         turn: Turn,
         until: Instant,
     ) -> Option<AccountSignIn> {
-        let at = now();
+        let (at, mark) = (now(), self.sign_in_mark(row));
         let output = match self.claude_status_command(row, cwd) {
             None => None,
             Some(spec) => {
@@ -656,14 +682,20 @@ impl Service {
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
         if let Some(live) = &told {
-            self.client_told(row, live);
+            self.client_told(row, live, Some(mark));
         }
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
-    /// Remembers the answer. The windows get the account where it shows another payer now.
-    pub(super) fn client_told(&self, row: &AccountRecord, live: &AccountSignIn) {
-        if !self.accounts.proofs.told(row, live) {
+    /// Remembers the answer, and for Claude Code how the sign-in looked before the question. The
+    /// windows get the account where it shows another payer now.
+    pub(super) fn client_told(
+        &self,
+        row: &AccountRecord,
+        live: &AccountSignIn,
+        mark: Option<Mark>,
+    ) {
+        if !self.accounts.proofs.told(row, live, mark) {
             return;
         }
         let Some(store) = self.store_handle() else {
@@ -819,8 +851,27 @@ fn agy_probe(
     service: &Service,
     row: &AccountRecord,
     at: i64,
+    keep: Option<&mut agy_usage::LaunchInspection>,
 ) -> (Option<AccountSignIn>, Option<Vec<AccountLimitWindow>>) {
-    match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout) {
+    let mut inspection = agy_usage::LaunchInspection::default();
+    let collect = keep.is_some();
+    let answer = agy_usage::inspect(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        collect.then_some(&mut inspection.proof),
+        collect.then_some(&mut inspection.version),
+        true,
+    );
+    if let Some(keep) = keep {
+        inspection.unanswered = answer.is_none()
+            && inspection
+                .version
+                .as_ref()
+                .is_some_and(agy_usage::LaunchVersion::supports_subscription_proof);
+        *keep = inspection;
+    }
+    match answer {
         Some(agy_usage::Answer::Windows(windows)) => (
             Some(AccountSignIn {
                 state: SignInState::SignedIn,
@@ -929,6 +980,7 @@ mod tests {
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
                 extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),

@@ -200,8 +200,15 @@ const onToken = (accounts: readonly string[]) =>
     ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка`
     : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки`;
 /** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const antigravityProof = {
+  missing: "Не удалось подтвердить подписку Antigravity.",
+  checkSignIn: "Откройте Antigravity и проверьте вход.",
+  retry: "adehq попробует снова сам.",
+};
 const unseenPayer = (program: string) =>
-  `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
+  program === "Antigravity"
+    ? antigravityProof.missing
+    : `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, поэтому не выбирает ${accounts.length === 1 ? "его" : "их"} сам`;
@@ -1099,6 +1106,8 @@ export const ru: typeof en = {
     conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
+      warning:
+        "Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
       provider: (version: string) =>
         `Агент не запущен: в этой версии Antigravity ваша настройка modelProvider перевела бы его с подписки на оплату по ключу API. Обновите Antigravity до ${version} или новее либо уберите modelProvider.`,
       cloud: (version: string) =>
@@ -1123,6 +1132,12 @@ export const ru: typeof en = {
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
+      antigravity_version:
+        "Для автозапуска обновите Antigravity до версии 1.5.32 или новее.",
+      antigravity_settings: "Не удалось прочитать настройки Antigravity.",
+      antigravity_adc:
+        "Для запуска по подписке выключите вход через Google Cloud в настройках Antigravity (enableAdc).",
+      antigravity_subscription_unverified: `${antigravityProof.missing} ${antigravityProof.checkSignIn}`,
       home_missing:
         "Папки аккаунта нет: её удалили, переместили или это не папка",
       home_changed:
@@ -1208,6 +1223,7 @@ export const ru: typeof en = {
       chooseFullAccountHint:
         "Выберите аккаунт сами, чтобы всё равно запустить.",
       fullLimit: {
+        unknown: (name: string) => `Лимиты аккаунта «${name}» неизвестны.`,
         full: (name?: string) =>
           name
             ? `По последним данным лимит аккаунта «${name}» исчерпан.`
@@ -1232,6 +1248,18 @@ export const ru: typeof en = {
         resume: "Продолжить",
         cancel: "Отмена",
       },
+      overageUnknown: (account: string) =>
+        `Не проверено, берёт ли «${account}» деньги, когда лимит подписки кончится.`,
+      overagePossible: (account: string) =>
+        `Когда лимит подписки кончится, «${account}» может тратить деньги сверх неё.`,
+      moveNeedsChargeCheck: (account: string, quota: string) =>
+        `На аккаунте «${account}» осталось ${quota}, но adehq туда не перейдёт, пока вы не подтвердите, что там нет доплаты.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `На аккаунте «${account}» осталось ${quota}. Перед переходом adehq проверит доплату.`,
+      moveChargesPossible: (account: string, quota: string) =>
+        `На «${account}» осталось ${quota}, но возможна доплата.`,
+      currentLimitNearlyUsed: (account: string) =>
+        `Лимит «${account}» почти кончился.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет adehq: ${model}.`,
       newByPlan: (account: string) =>
@@ -1952,6 +1980,8 @@ export const ru: typeof en = {
   terminal: {
     changingRole: "Меняем сессию агента…",
     startingRole: "Запускаем агента…",
+    startLate:
+      "Запуск ещё готовится и продолжится сам, нажимать снова не нужно.",
     role: {
       title: "Агент",
       resume: "Продолжить",
@@ -2517,6 +2547,8 @@ export const ru: typeof en = {
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
+        downloading:
+          "Скачиваем Claude Code для диалога. Можно не ждать и запустить в терминале.",
         fetchFailed:
           "adehq не удалось загрузить или проверить свою копию Claude Code.",
         runInTerminal: "Запустить в терминале",
@@ -2995,6 +3027,7 @@ export const ru: typeof en = {
           : "программу агента нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
       metered: "работа на этом аккаунте может стоить денег",
+      extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
@@ -6581,10 +6614,11 @@ export const ru: typeof en = {
       signedIn: "Вход выполнен:",
       inBrowser: "Войдите в браузере в этот аккаунт.",
       where: {
-        claude_code: "раздел Usage credits должен быть выключен.",
+        claude_code: "если раздел Usage credits выключен, доплаты нет.",
         codex:
-          "Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
-        antigravity: "Команда /settings: поле Use AI Credits выключено.",
+          "Settings, Usage: если на балансе нет кредитов и автопополнение выключено, доплаты нет.",
+        antigravity:
+          "В Antigravity введите /settings: если Use AI Credits выключено, доплаты нет.",
       },
       answers: {
         none: "Доплаты нет",
@@ -6608,6 +6642,7 @@ export const ru: typeof en = {
       all: "На всех подключённых подписках",
       allHint:
         "И на тех, что вы подключите потом. Платные ключи сюда не входят.",
+      allAppliesNow: "Действует сразу, и для агентов, которые уже работают.",
       chosen: "Только на выбранных",
       chosenHint: "Отметьте нужные и расставьте по порядку.",
       pick: "adehq выбирает модель под задачу и берёт первый сверху аккаунт, где она есть и остался лимит.",
@@ -6673,7 +6708,9 @@ export const ru: typeof en = {
       byToken:
         "adehq не берёт его сам: он подключён по токену, и adehq не видит, чья это подписка.",
       payerUnseen: (program: string) =>
-        `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
+        program === "Antigravity"
+          ? antigravityProof.missing
+          : `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
       signedByKey: "adehq не берёт его сам: вход выполнен по платному ключу.",
       held: (until: string) =>
         `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
@@ -7462,6 +7499,9 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "Лимит сброшен. Запустите агента сами.",
+      resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",
       startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
       startWhenLimitFree:
         "adehq сам не продолжит: запустите агента, когда лимит освободится.",
@@ -7801,6 +7841,7 @@ export const ru: typeof en = {
       vendor: "Инструкция поставщика",
     },
     antigravity: {
+      proof: antigravityProof,
       fixed:
         "У Antigravity одна папка на пользователя системы, ~/.gemini/antigravity-cli, и adehq не может создать для него другую.",
       install: "Установите Antigravity CLI по инструкции Google.",
@@ -8553,6 +8594,8 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        extra_charges_unanswered: "ответа о доплате",
+        antigravity_subscription_unverified: "проверки подписки Antigravity",
         sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
@@ -8569,6 +8612,10 @@ export const ru: typeof en = {
       tryFailed: "попытка не удалась, запустите агента",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
+        waitingForCharges: (program: string) =>
+          `Агент вернётся, когда ${program} ответит, есть ли доплата.`,
+        chargesUnchecked:
+          "Не удалось проверить, возможна ли доплата. Запустите агента сами.",
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
@@ -8633,6 +8680,7 @@ export const ru: typeof en = {
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
         metered: "работа на этом аккаунте может стоить денег",
+        extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
         sign_in: "аккаунту нужен вход",
         checkout: "рабочей копии больше нет",
         identity_mismatch: "ответила другая сессия",
@@ -8655,6 +8703,30 @@ export const ru: typeof en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      successorAccountNames: ({
+        names,
+        more,
+      }: {
+        names: string[];
+        more: number;
+      }) => {
+        const quoted = names.map((name) => `«${name}»`);
+        return more ? `${quoted.join(", ")} и ещё ${more}` : quoted.join(" и ");
+      },
+      successorCharges: (possible: string, unchecked: string) => {
+        const details = !possible
+          ? `возможна ли доплата на ${unchecked}, не проверено`
+          : unchecked
+            ? `на ${possible} возможна доплата, на ${unchecked} она не проверена`
+            : `на ${possible} возможна доплата`;
+        return `Агент не восстановлен: не удалось подтвердить, что за прежний разговор платит подписка, а ${details}. Запустите агента сами.`;
+      },
+      freshAfterBilling: {
+        withContext:
+          "Прежний разговор не продолжен: не удалось подтвердить, что за него платит подписка. Начата новая сессия, контекст ей передан. Прежний сохранён.",
+        withoutContext:
+          "Прежний разговор не продолжен: не удалось подтвердить, что за него платит подписка. Начата новая сессия без контекста. Прежний сохранён.",
+      },
       restarted: (at: string) =>
         `adehq перезапустил роль после сброса лимита, ${moment(at)}`,
       saved: (title: string) => `«${title}»: восстановление сохранено.`,

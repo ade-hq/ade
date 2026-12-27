@@ -10,7 +10,10 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{
+        gate,
+        moves::{metered_refusal, unchecked},
+    },
     agents::turn_end::holds_until,
     claude::Generation,
     notifications::Stopped,
@@ -359,6 +362,15 @@ enum Cut {
     Ended,
     /// The turn after it could cost money, so nothing waited for it.
     EndedAtCost,
+    /// It was not possible to check whether another turn was free.
+    EndedWithUnknownCost,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnCost {
+    Free,
+    Paid,
+    Unknown,
 }
 
 /// Whether an agent over these bounds may have another turn, to read what its command brought.
@@ -375,20 +387,27 @@ fn allows_a_turn(checks: &[gate::Check]) -> bool {
         })
 }
 
-/// Whether a stop or a return of the core's may wait for a command of the agent's own: each wait ends
-/// with another turn, so only on an account where that costs no money. The settings of the account
-/// and of the project are read for it, so it is asked only where a command could be waited for.
-fn turn_is_free(
+/// A stop or a return may wait for a command only if another turn is free.
+/// An unchecked subscription can still have a payer named in its settings.
+fn turn_cost(
     service: &Service,
     account: Option<&AccountRecord>,
     adapter: &Generation,
     cwd: &Path,
-) -> bool {
+) -> TurnCost {
+    let Some(account) = account else {
+        return TurnCost::Unknown;
+    };
+    let metered = metered_refusal(account).is_some();
+    if metered && !unchecked(account) {
+        return TurnCost::Paid;
+    }
     let session = adapter.binding.session.id.as_deref();
-    account.is_some_and(|account| {
-        metered_refusal(account).is_none()
-            && super::moves::paid_elsewhere(service, account, session, cwd).is_none()
-    })
+    match super::moves::paid_elsewhere(service, account, session, cwd) {
+        Some(payer) if !payer.is_unnamed() => TurnCost::Paid,
+        None if !metered => TurnCost::Free,
+        _ => TurnCost::Unknown,
+    }
 }
 
 impl Manager {
@@ -823,18 +842,18 @@ impl Manager {
                     let at_rest = adapter
                         .as_ref()
                         .filter(|_| turn_ended && quiet_at.is_none());
-                    let free = match at_rest {
+                    let cost = match at_rest {
                         Some(adapter) => {
                             let tab = terminal(&store, &session.id)?;
                             let cwd = tab.cwd_canonical.as_path();
-                            turn_is_free(service, account.as_ref(), adapter, cwd)
+                            turn_cost(service, account.as_ref(), adapter, cwd)
                         }
-                        None => false,
+                        None => TurnCost::Unknown,
                     };
                     // Taking the account out of the plan is the person's own act and waits for
                     // nothing. There and where a turn is not free the command is asked after for the
                     // notice alone.
-                    let holds = !removed && free;
+                    let holds = !removed && cost == TurnCost::Free;
                     let command = at_rest
                         .filter(|_| !holds || allows)
                         .and_then(|adapter| process.work_since(service, adapter, &session.id));
@@ -885,9 +904,10 @@ impl Manager {
                             check,
                             account.map(|row| row.account.label),
                             plan.is_some_and(|plan| plan.plan.auto_move),
-                            command.map(|_| match removed || free {
-                                true => Cut::Ended,
-                                false => Cut::EndedAtCost,
+                            command.map(|_| match (removed, cost) {
+                                (true, _) | (_, TurnCost::Free) => Cut::Ended,
+                                (_, TurnCost::Paid) => Cut::EndedAtCost,
+                                (_, TurnCost::Unknown) => Cut::EndedWithUnknownCost,
                             }),
                         )
                     }
@@ -968,6 +988,7 @@ impl Manager {
                     let with_command = cut.map(|cut| match cut {
                         Cut::Ended => Stopped::WithCommand(&why),
                         Cut::EndedAtCost => Stopped::WithCommandAtCost(&why),
+                        Cut::EndedWithUnknownCost => Stopped::WithCommandWithUnknownCost(&why),
                     });
                     agent.gate_stopped(service, with_command.as_ref().unwrap_or(&why), &after);
                 }
@@ -1215,12 +1236,12 @@ impl Manager {
                 .work_since(service, &adapter, &session.id)
                 .and_then(|since| holds_until(since, now()))
                 .is_some()
-                && turn_is_free(
+                && turn_cost(
                     service,
                     here.as_ref(),
                     &adapter,
                     tab.cwd_canonical.as_path(),
-                )
+                ) == TurnCost::Free
             {
                 show(&db, &checked_return, AccountReturnReason::Working);
                 return Ok(());

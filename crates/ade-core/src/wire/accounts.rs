@@ -26,6 +26,7 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const CONFIRM_FULL_LIMIT_FEATURE: &str = "confirm_full_limit";
+pub(crate) const CONFIRM_UNKNOWN_LIMIT_FEATURE: &str = "confirm_unknown_limit";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
 /// `accounts: "all"` in a plan. A window offers it only where the core names it.
 pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
@@ -271,6 +272,9 @@ pub struct Account {
     pub overage: AccountOverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_charges: Option<ExtraCharges>,
+    /// The Antigravity launch may use Google Cloud instead of this subscription.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub antigravity_google_cloud: bool,
     pub home: AccountHome,
     pub is_default: bool,
     pub sign_in: AccountSignIn,
@@ -428,6 +432,10 @@ impl PaidElsewhere {
             path: None,
             variable: None,
         }
+    }
+
+    pub(crate) fn is_unnamed(&self) -> bool {
+        !self.is_key() && self.path.is_none() && self.variable.is_none()
     }
 
     /// Something hides who pays, and there is no file or variable to name for it.
@@ -774,6 +782,19 @@ pub struct UnansweredSignIn {
     pub client: AccountClient,
     /// When the client was silent for the first time.
     pub since: Timestamp,
+    /// The question under way. The store alone keeps it, and nobody else is told.
+    #[serde(skip)]
+    pub(crate) asking: Option<SignInQuestion>,
+}
+
+/// A question that has been put and has no answer yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignInQuestion {
+    /// The running core that puts it (`instance_id`). In the record of another core it was cut off.
+    pub(crate) core: String,
+    /// It stands in for one that was cut off before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) repeats: bool,
 }
 
 impl AccountMoveSkip {

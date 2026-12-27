@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::DateTime;
@@ -30,6 +33,15 @@ pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 /// and the managed settings files (usage.md 2.2).
 pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     claude_usage::unavailable(row)
+}
+
+#[derive(Default)]
+pub(super) struct LimitRead {
+    pub(super) fresh: Option<String>,
+    pub(super) floor_until: Option<i64>,
+    pub(super) waiting: Option<super::recovery_payer::Waiting>,
+    /// Present only for a recovery that needs the charge answer.
+    pub(super) charge_question: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) struct Policy {
@@ -61,7 +73,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
+    pub(super) fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
         let mut probes = self.probes.lock().expect("account probes poisoned");
         probes.retain(|_, lock| lock.strong_count() != 0);
         if let Some(lock) = probes.get(id).and_then(Weak::upgrade) {
@@ -89,10 +101,12 @@ impl Policy {
             .is_some_and(|last| at.saturating_sub(*last) < self.min_interval_ms)
     }
 
-    fn asked_beside(&self, id: &str, at: i64, within: i64) -> bool {
+    fn beside_floor(&self, id: &str, at: i64, within: i64) -> Option<i64> {
         let beside = self.beside.lock().expect("account probes poisoned");
-        let age = beside.get(id).map(|asked| at.saturating_sub(*asked));
-        age.is_some_and(|age| (0..within).contains(&age))
+        beside
+            .get(id)
+            .filter(|asked| (0..within).contains(&at.saturating_sub(**asked)))
+            .map(|asked| asked.saturating_add(within))
     }
 
     #[cfg(test)]
@@ -285,29 +299,70 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Never, &mut None)
+        self.read_limits(id, Beside::Never)
     }
 
     /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Standing, &mut None)
+        self.read_limits(id, Beside::Standing)
     }
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
     pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<Option<String>> {
-        let mut fresh = None;
-        self.read_limits(id, Beside::Start, &mut fresh)?;
-        Ok(fresh)
+        let mut read = LimitRead::default();
+        self.read_limits_with(id, Beside::Start, &mut read, None)?;
+        Ok(read.fresh)
     }
 
-    fn read_limits(
+    pub(crate) fn read_limits_for_recovery(
+        &self,
+        id: &str,
+        waiting: Option<super::recovery_payer::Waiting>,
+    ) -> Result<ReadLimitsResult> {
+        let mut read = LimitRead {
+            waiting,
+            ..LimitRead::default()
+        };
+        self.read_limits_with(id, Beside::Start, &mut read, None)
+    }
+
+    /// Share the reader's interval and report whether the question reached the program.
+    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> (bool, Option<i64>) {
+        let sent = Arc::new(AtomicBool::new(false));
+        let mut read = LimitRead {
+            charge_question: Some(Arc::clone(&sent)),
+            ..LimitRead::default()
+        };
+        let _ = self.read_limits_with(id, Beside::Start, &mut read, None);
+        (sent.load(Ordering::Relaxed), read.floor_until)
+    }
+
+    pub(super) fn read_pressed_limits(
+        &self,
+        id: &str,
+    ) -> Result<super::extra_usage::PressedLimitAnswer> {
+        let mut read = LimitRead::default();
+        let mut proof = None;
+        self.read_limits_with(id, Beside::Start, &mut read, Some(&mut proof))?;
+        Ok(super::extra_usage::PressedLimitAnswer {
+            fresh: read.fresh,
+            proof,
+        })
+    }
+
+    fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+        self.read_limits_with(id, beside, &mut LimitRead::default(), None)
+    }
+
+    fn read_limits_with(
         &self,
         id: &str,
         beside: Beside,
-        fresh: &mut Option<String>,
+        read: &mut LimitRead,
+        proof: Option<&mut Option<super::agy_usage::Proof>>,
     ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
@@ -322,9 +377,9 @@ impl Service {
                 }
                 drop(store);
                 return match beside {
-                    Beside::Standing => self.ask_beside_session(id, beside, fresh),
-                    Beside::Start if live => self.ask_beside_session(id, beside, fresh),
-                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, fresh),
+                    Beside::Standing => self.ask_beside_session(id, beside, read),
+                    Beside::Start if live => self.ask_beside_session(id, beside, read),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, read),
                 };
             }
         }
@@ -338,7 +393,10 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
             self.require_account_home(&row)?;
-            if source == LimitSource::AgyUsage && self.accounts.limits.asked_agy(id, at) {
+            if source == LimitSource::AgyUsage
+                && proof.is_none()
+                && self.accounts.limits.asked_agy(id, at)
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             // A first check or authentication error stores its time with unknown.
@@ -364,40 +422,60 @@ impl Service {
                 .flatten()
                 .filter(|(why, _)| *why == UsageNoneWhy::NoReading)
                 .map(|(_, when)| at.saturating_sub(when));
-            if [failure_age, reading_age, failed_start_at]
-                .into_iter()
-                .flatten()
-                .any(|age| age < self.accounts.limits.min_interval_ms)
+            let interval = self.accounts.limits.min_interval_ms;
+            // A press needs its own Antigravity proof. Other reads keep the interval.
+            if !(source == LimitSource::AgyUsage && proof.is_some())
+                && let Some(age) = [failure_age, reading_age, failed_start_at]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .filter(|age| *age < interval)
             {
+                read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             (row, source)
         };
 
         if source == LimitSource::OpenCode2Console {
-            return self.read_opencode_limits(&row, fresh);
+            return self.read_opencode_limits(&row, &mut read.fresh);
         }
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in_with_reading(row, None, After::Request, fresh)?;
+            let mut inspection = super::agy_usage::LaunchInspection::default();
+            let result = self.probe_sign_in_keeping_agy(
+                row,
+                None,
+                After::Request,
+                proof.is_some().then_some(&mut inspection),
+                &mut read.fresh,
+            )?;
+            if let Some(proof) = proof {
+                *proof = inspection.proof;
+            }
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;
         let mut reset_grants = None;
         self.require_account_home(&row)?;
         let asked_at = now();
-        let windows = codex::read_report(&self.platform, &row, self.accounts.vendor_timeout)
-            .and_then(|reading| {
-                let windows = reading.windows;
-                credits = reading.credits;
-                reset_grants = reading.reset_grants;
-                (windows.len() <= 32
-                    && windows.iter().all(|window| {
-                        window.name.chars().count() <= 64 && window.window_minutes != Some(0)
-                    }))
-                .then_some(windows)
-            });
+        let windows = codex::read_report(
+            &self.platform,
+            &row,
+            self.accounts.vendor_timeout,
+            read.charge_question.as_deref(),
+        )
+        .and_then(|reading| {
+            let windows = reading.windows;
+            credits = reading.credits;
+            reset_grants = reading.reset_grants;
+            (windows.len() <= 32
+                && windows.iter().all(|window| {
+                    window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+                }))
+            .then_some(windows)
+        });
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, id)?;
         self.require_account_home(&row)?;
@@ -445,7 +523,7 @@ impl Service {
                 )
                 .map_err(store_error)?
             {
-                *fresh = read_at;
+                read.fresh = read_at;
                 self.notify_extra_charges(previous, &current.account);
                 self.publish_account_after_limit_answer(&store, current.clone());
             }
@@ -460,7 +538,7 @@ impl Service {
         &self,
         id: &str,
         beside: Beside,
-        fresh: &mut Option<String>,
+        read: &mut LimitRead,
     ) -> Result<ReadLimitsResult> {
         let limits = &self.accounts.limits;
         let interval = limits.min_interval_ms;
@@ -472,19 +550,22 @@ impl Service {
             let row = get(&handle.lock().expect("store poisoned"), id)?;
             // Whether the stored reading is enough is for the caller to say: one that shows room can
             // lack the window that a share needs.
-            if limits.asked_beside(id, at, interval) {
+            if let Some(until) = limits.beside_floor(id, at, interval) {
+                read.floor_until = Some(until);
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             true
         } else {
             // Such roles can ask one after another. That must not hold a start back for longer
             // than one interval.
-            !limits.asked_beside(id, at, interval.saturating_mul(2))
+            limits
+                .beside_floor(id, at, interval.saturating_mul(2))
+                .is_none()
         };
         if counts {
             limits.note_beside(id, at);
         }
-        self.read_claude_limits(id, true, fresh)
+        self.read_claude_limits(id, true, read)
     }
 
     pub(super) fn limit_result(
@@ -614,6 +695,8 @@ impl Service {
             return Ok(None);
         }
         let (windows, complete) = claude_windows(rate_limits);
+        let verdict = |row: &AccountRecord| Some(row.account.limits.as_ref()?.verdict);
+        let before = verdict(&row);
         let revokes = began_at
             .zip(*confirmed_at)
             .is_some_and(|(began, confirmed)| {
@@ -659,6 +742,10 @@ impl Service {
                 return Ok(revokes.then_some(row.account.id));
             }
         }
+        let asked = match &row.account.limits {
+            Some(reading) => store.limit_evidence_at(&row.account.id, reading)?,
+            None => None,
+        };
         let reading =
             self.accounts
                 .limits
@@ -667,7 +754,13 @@ impl Service {
             return Ok(revokes.then_some(row.account.id));
         }
         let id = row.account.id.clone();
-        self.publish_account(row, false);
+        // The same room says more to an agent that has stopped since the last question.
+        if verdict(&row) == before && !store.stopped_at_limit_between(&id, asked, at)? {
+            self.publish_account(row, false);
+        } else {
+            // Agents that stopped at this account's limit can now know that it is over.
+            self.publish_account_after_limit_answer(store, row);
+        }
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }
@@ -923,6 +1016,7 @@ mod qwen_tests {
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
                 extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),

@@ -144,7 +144,11 @@ function bridge(setup: Setup) {
   const previews: ((limits: Read["limits"]) => void)[] = [];
   const questions: (() => void)[] = [];
   let failSave = () => {};
-  const seen = { previews, planReads: 0 };
+  const seen = {
+    previews,
+    planReads: 0,
+    ...(setup.holdQuestions ? { roleQuestions: 0 } : {}),
+  };
   Object.assign(window, { ADE_SAVED_CHOICES: saves, ADE_CHOICE_SEEN: seen });
   document.addEventListener("preview-answers", (event) =>
     previews.shift()?.((event as CustomEvent<Read["limits"]>).detail),
@@ -423,8 +427,10 @@ function bridge(setup: Setup) {
             skipped: [],
           });
         if (plan && setup.holdPreviews) return void previews.push(reply);
-        if (!plan && setup.holdQuestions)
+        if (!plan && seen.roleQuestions !== undefined) {
+          seen.roleQuestions++;
           return void questions.push(() => reply([]));
+        }
         return reply([]);
       }
       case "account.plan.set": {
@@ -1039,13 +1045,12 @@ test("@chromium the choice tells of a program that never shows who pays, and of 
     working: [studio, home],
   });
   const line = block.locator(".account-choice-few");
-  const why =
-    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  const why = "Не удалось подтвердить подписку Antigravity.";
   await expect(line.locator("p")).toHaveText(
     `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. ${why}`,
   );
   await expect(block.locator(`li[data-account="${free.id}"]`)).toContainText(
-    "adehq не берёт его сам: Antigravity не показывает, кто платит за работу.",
+    "Не удалось подтвердить подписку Antigravity.",
   );
   await expect(block.locator(`li[data-account="${byKey.id}"]`)).toContainText(
     "adehq не берёт его сам: вход выполнен по платному ключу.",
@@ -1363,12 +1368,19 @@ test("@chromium who leaves is not said in part while the core is asked", async (
   };
   // The saved list holds the account of neither agent, so the core is asked about both.
   const block = await open(page, {
-    plan: list([row(work)]),
+    plan: list([row(work)], { auto_move: false }),
     accounts: [work, studio, key, other],
     working: [key, other],
     holdQuestions: true,
   });
+  const questionsBeforeEdit = await page.evaluate(
+    () =>
+      (window as unknown as { ADE_CHOICE_SEEN: { roleQuestions?: number } })
+        .ADE_CHOICE_SEEN.roleQuestions,
+  );
+  expect(questionsBeforeEdit).toBe(0);
   await mode(block, words.all).check();
+  await block.getByRole("switch").check();
   await expect(save(block)).toBeVisible();
   await expect(
     block.getByText(ru.accounts.plan.checking, { exact: true }),
@@ -1383,6 +1395,35 @@ test("@chromium who leaves is not said in part while the core is asked", async (
   await expect(
     block.getByText(ru.accounts.plan.checking, { exact: true }),
   ).toBeVisible();
+  await event(page, "question-answer");
+  await expect(warning).toContainText(words.movesAll(["Разработка", "ПМ"]));
+});
+
+test("@chromium who leaves waits for both agents when automatic moves are already on", async ({
+  page,
+}) => {
+  const other: Common_Account = {
+    ...key,
+    id: accountId(6),
+    label: "Второй ключ",
+  };
+  const block = await open(page, {
+    plan: list([row(work)], { auto_move: true }),
+    accounts: [work, studio, key, other],
+    working: [key, other],
+    holdQuestions: true,
+  });
+  await mode(block, words.all).check();
+  await expect(
+    block.getByText(ru.accounts.plan.checking, { exact: true }),
+  ).toBeVisible();
+  const warning = block.locator(".account-choice-warning");
+  await expect(warning).toHaveCount(0);
+  await event(page, "question-answer");
+  await event(page, "account-changes");
+  await expect(block).toContainText(`${work.label}.`);
+  await expect(warning).toHaveCount(0);
+  await event(page, "question-answer");
   await event(page, "question-answer");
   await expect(warning).toContainText(words.movesAll(["Разработка", "ПМ"]));
 });

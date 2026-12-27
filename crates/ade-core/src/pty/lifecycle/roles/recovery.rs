@@ -4,10 +4,14 @@
 
 use crate::{
     accounts::{
-        billing_route::CodexBilling,
+        billing_route::{
+            AntigravityReading, AntigravityRefusal, CodexBilling, read_antigravity_for_recovery,
+        },
         claude_usage::PROOF_MS,
         gate,
         moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
+        recovery_payer::{self, Waiting},
+        sign_in_mark::Mark,
     },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
@@ -20,13 +24,17 @@ use crate::{
     },
     supervisor::{
         duty::{self, MAX_ATTEMPTS},
-        recovery_reason::RecoveryEndReason,
+        recovery_reason::{FreshAfterBilling, RecoveryEndReason},
     },
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
+        accounts::{
+            AccountOverage, LimitGateState, LimitVerdict, MoveSkipReason, SignInState,
+            parse_limit_timestamp,
+        },
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
+            RecoverySuccessorCharges,
         },
         control::{ControlSet, RoleResult},
     },
@@ -75,6 +83,28 @@ pub(crate) enum Attempt {
 
 /// The client of an account did not say who is signed in: it is asked again.
 pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
+pub(crate) const EXTRA_CHARGES_UNANSWERED: &str = "extra_charges_unanswered";
+pub(crate) const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
+
+fn unanswered_charges(row: &AccountRecord) -> bool {
+    matches!(
+        row.account.client,
+        AccountClient::ClaudeCode
+            | AccountClient::Codex
+            | AccountClient::QwenCode
+            | AccountClient::Antigravity
+    ) && row.account.overage == AccountOverage::Unknown
+        && crate::accounts::moves::unchecked(row)
+}
+
+fn reached_blocker(
+    blockers: &[(&'static str, Option<i64>)],
+) -> Option<(&'static str, Option<i64>, bool)> {
+    let &(reason, _) = blockers.first()?;
+    let known = blockers.iter().all(|(_, reset)| reset.is_some());
+    let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
+    Some((reason, until.filter(|_| known), known))
+}
 
 impl Attempt {
     /// Something was slow or busy and passes.
@@ -100,7 +130,12 @@ impl Attempt {
     /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
     /// because its lift wakes the wait; a reading wakes its own.
     fn or_overloaded(self, other: Self) -> Self {
-        let Self::Wait { until: free, .. } = &other else {
+        let Self::Wait {
+            until: free,
+            reason: other_reason,
+            ..
+        } = &other
+        else {
             return other;
         };
         match self {
@@ -122,17 +157,9 @@ impl Attempt {
                 evidence: true,
                 account,
                 ..
-            } if matches!(
-                other,
+            } if free.is_none() && matches!(*other_reason, SIGN_IN_CHECK | ANTIGRAVITY_PROOF) => {
                 Self::Wait {
-                    reason: SIGN_IN_CHECK,
-                    until: None,
-                    ..
-                }
-            ) =>
-            {
-                Self::Wait {
-                    reason: SIGN_IN_CHECK,
+                    reason: other_reason,
                     until,
                     evidence: true,
                     account,
@@ -145,7 +172,7 @@ impl Attempt {
 
     /// An account passed over because the role left it at a limit takes the role again at `reset`.
     /// A wait with no time, a past one or a later one gets that hour, so that it neither ends nor
-    /// asks on before it. A wait for a hold or a sign-in keeps its reason: the person can end it.
+    /// asks on before it. A hold, sign-in, or charges wait keeps its account and reason.
     /// `nobody`: the session's own account cannot take it and there was no other to choose. That
     /// end waits for this account too, but for a missing client, which no account of it mends.
     fn or_left(self, account: &str, reset: i64, now: i64, nobody: bool) -> Self {
@@ -169,7 +196,14 @@ impl Attempt {
                 account: own,
                 ..
             } => {
-                let theirs = !matches!(reason, "account_held" | "sign_in" | "sign_in_check");
+                let theirs = !matches!(
+                    reason,
+                    "account_held"
+                        | "sign_in"
+                        | SIGN_IN_CHECK
+                        | EXTRA_CHARGES_UNANSWERED
+                        | ANTIGRAVITY_PROOF
+                );
                 Self::Wait {
                     reason: if theirs { "limit" } else { reason },
                     until: Some(reset),
@@ -206,6 +240,45 @@ fn passed_over(
     Ok(passed)
 }
 
+/// Use the picker's full list of blockers. An account also blocked by its limits, sign-in,
+/// settings or model must not be presented as a choice that only needs a decision about charges.
+fn successor_charges(
+    store: &Store,
+    refusal: &Failure,
+    excluded: &std::collections::BTreeSet<String>,
+) -> Result<Option<RecoverySuccessorCharges>> {
+    let Some(candidates) = refusal
+        .details
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let mut seen = excluded.clone();
+    let mut possible = Vec::new();
+    let mut unchecked = Vec::new();
+    for candidate in candidates {
+        let Some(id) = candidate["account_id"]
+            .as_str()
+            .filter(|_| candidate["reasons"] == json!(["metered"]))
+        else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        match row.account.overage {
+            AccountOverage::Possible => possible.push(row.account.label),
+            AccountOverage::Unknown => unchecked.push(row.account.label),
+            AccountOverage::None => {}
+        }
+    }
+    Ok(RecoverySuccessorCharges::from_names(possible, unchecked))
+}
+
 /// What the plan's pick did for the session on another account.
 enum Carried {
     Started(JsonObject),
@@ -237,6 +310,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     left_silent: bool,
     /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
+    fresh_after_billing: Option<FreshAfterBilling>,
+    mark: Option<(ade_platform::FileId, Mark)>,
 }
 
 /// The refusal of a start whose answer about the sign-in has aged.
@@ -267,6 +342,7 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         Some("stopped") => Attempt::Cancel(RecoveryEndReason::Stopped),
         Some("policy") => Attempt::Cancel(RecoveryEndReason::AuthorityChanged),
         Some("reading" | "account") => wait("reading"),
+        Some("sign_in_changed") => wait(SIGN_IN_CHECK),
         Some("plan_changed") => wait("plan_changed"),
         Some("account_policy") => Attempt::GiveUp(RecoveryEndReason::AccountPolicy),
         Some("attempts") => Attempt::GiveUp(RecoveryEndReason::Attempts),
@@ -280,6 +356,15 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         ) =>
         {
             Attempt::Cancel(RecoveryEndReason::Superseded)
+        }
+        _ if policy == Some(ANTIGRAVITY_PROOF) => wait(ANTIGRAVITY_PROOF),
+        _ if policy == Some("metered") => Attempt::GiveUp(RecoveryEndReason::Metered),
+        _ if matches!(
+            policy,
+            Some("antigravity_adc" | "antigravity_settings" | "antigravity_version" | "paid_key")
+        ) =>
+        {
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute)
         }
         _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
         // Who pays became known since the look, and the end is the one that the look would give.
@@ -373,6 +458,7 @@ fn route_key(row: &AccountRecord) -> String {
 /// is asked while no lock is held, and the attempt then begins anew.
 enum Question {
     Limits(String),
+    Charges(Box<duty::ChargeLook>),
     Route(Box<RouteQuestion>),
 }
 
@@ -390,7 +476,7 @@ fn continuation_billing<'a>(
     session: Option<&'a str>,
 ) -> Option<CodexBilling<'a>> {
     if account.account.client == AccountClient::Codex {
-        service.codex_resume_billing(account, session?, false).ok()
+        service.codex_recovery_billing(account, session?).ok()
     } else {
         Some(CodexBilling::New)
     }
@@ -400,7 +486,9 @@ struct RouteAnswer {
     route: String,
     check: OwnRecoveryRoute,
     at: i64,
+    mark: Option<(ade_platform::FileId, Mark)>,
     told: std::result::Result<(), RouteFailure>,
+    agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
 
 /// What Claude Code answered to one question, and when.
@@ -421,20 +509,61 @@ struct Timed {
 struct Heard {
     open: Option<Question>,
     limits: bool,
+    charge_look: Option<Box<duty::ChargeLook>>,
     routes: u8,
     route: Option<RouteAnswer>,
 }
 
 impl Heard {
-    fn answer(&mut self, service: &Service, question: Question) {
+    fn answer(
+        &mut self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        share: bool,
+        question: Question,
+    ) {
+        let scoped = recovery_payer::scoped()
+            && episode
+                .session
+                .as_ref()
+                .is_some_and(|(client, _)| *client == AccountClient::ClaudeCode);
+        let waiting = |id: &str| {
+            scoped.then(|| {
+                Waiting::before_question(&store.lock().expect("store poisoned"), episode, id, share)
+            })
+        };
         match question {
             Question::Limits(account) => {
                 self.limits = true;
-                let _ = service.read_limits_for_start(&account);
+                let _ = service.read_limits_for_recovery(&account, waiting(&account));
+            }
+            Question::Charges(mut look) => {
+                self.limits = true;
+                look.ask();
+                self.charge_look = Some(look);
             }
             Question::Route(question) => {
                 self.routes += 1;
                 let (account, cwd) = (&question.account, &question.cwd);
+                let route = route_key(account);
+                if scoped
+                    && question.check == OwnRecoveryRoute::Again
+                    && let Some((at, mark)) = service.take_recovery_payer(account, episode, cwd)
+                {
+                    self.route = Some(RouteAnswer {
+                        route,
+                        check: question.check,
+                        at,
+                        mark: Some((account.file_id.clone(), mark)),
+                        told: Ok(()),
+                        agy: None,
+                    });
+                    return;
+                }
+                let waiting = waiting(&account.account.id);
+                let at = now();
+                let mark = scoped.then(|| service.sign_in_mark(account));
                 let told = continuation_billing(service, account, question.session.as_deref())
                     .ok_or(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute))
                     .and_then(|codex| {
@@ -446,11 +575,22 @@ impl Heard {
                             question.check,
                         )
                     });
+                if matches!(told, Ok(true))
+                    && question.check == OwnRecoveryRoute::Again
+                    && let (Some(mut waiting), Some(mark)) = (waiting, mark.clone())
+                {
+                    waiting.take(episode);
+                    service.keep_recovery_payer(account, waiting, Some(cwd), at, mark);
+                }
+                let agy = (told.is_ok() && account.account.client == AccountClient::Antigravity)
+                    .then(|| read_antigravity_for_recovery(service, account));
                 self.route = Some(RouteAnswer {
-                    route: route_key(&question.account),
+                    route,
                     check: question.check,
-                    at: now(),
-                    told,
+                    at: if scoped { at } else { now() },
+                    mark: mark.map(|mark| (account.file_id.clone(), mark)),
+                    told: told.map(drop),
+                    agy,
                 });
             }
         }
@@ -533,6 +673,20 @@ fn refused(reason: &str) -> Failure {
 }
 
 impl Admission {
+    pub(super) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    pub(in crate::pty::lifecycle) fn fresh_after_billing(&self) -> Option<FreshAfterBilling> {
+        self.fresh_after_billing
+    }
+
+    pub(in crate::pty::lifecycle) fn set_handover_context(&mut self, has_context: bool) {
+        if self.fresh_after_billing.is_some() && !has_context {
+            self.fresh_after_billing = Some(FreshAfterBilling::WithoutContext);
+        }
+    }
+
     /// Whether the announced reset of its account is what lets this attempt go on.
     pub(in crate::pty::lifecycle) fn by_time(&self) -> bool {
         self.by_time
@@ -572,6 +726,11 @@ impl Admission {
             .map_err(|_| refused("account"))?;
         if route_key(&account) != self.route {
             return Err(refused("account"));
+        }
+        if let Some((folder, mark)) = &self.mark
+            && (*folder != account.file_id || !mark.allows_start(&service.sign_in_mark(&account)))
+        {
+            return Err(refused("sign_in_changed"));
         }
         let account = self.judged(service, &account);
         let verdict = match self.purpose {
@@ -653,7 +812,9 @@ impl Admission {
         {
             return Err(refused("stopped"));
         }
-        if now() >= episode.deadline_at {
+        let at = now();
+        episode.finish_charge_wait(at);
+        if at >= episode.deadline_at {
             return Err(refused("deadline"));
         }
         #[cfg(test)]
@@ -732,6 +893,9 @@ impl Admission {
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
         episode.wait_reason = None;
+        episode.reason = self
+            .fresh_after_billing
+            .map(|outcome| outcome.code().into());
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
         episode.wait_due_at = if self.left_silent {
@@ -754,7 +918,6 @@ impl Admission {
             sent.op_id = Some(self.op_id.clone());
             rows.push(sent);
         }
-        service.recovery.took(&self.account_id);
         Ok((episode, rows))
     }
 }
@@ -836,16 +999,31 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-    ) -> (Attempt, Option<i64>) {
+    ) -> (Attempt, Option<i64>, Option<Box<duty::ChargeLook>>) {
         let mut seen = None;
-        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        let mut heard = Heard::default();
+        let mut done = self.recover_role_inner(
+            service,
+            store,
+            episode,
+            op_id,
+            duty,
+            (&mut seen, &mut heard),
+        );
         // No lock is held while the package is downloaded, so every check is made again.
         if done.as_ref().is_err_and(managed_package::is_missing)
             && managed_package::prepare(service).is_ok()
         {
             #[cfg(test)]
             self.pass_gate(&episode.role_id);
-            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+            done = self.recover_role_inner(
+                service,
+                store,
+                episode,
+                op_id,
+                duty,
+                (&mut seen, &mut heard),
+            );
         }
         let attempt = match done {
             Ok(attempt) => {
@@ -854,7 +1032,13 @@ impl Manager {
                     ..
                 } = &attempt
                     && self
-                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .recovery_waits_for_hold(
+                            service,
+                            store,
+                            episode,
+                            Vec::new(),
+                            &Default::default(),
+                        )
                         .is_err()
                 {
                     service.trace("recovery.hold_wait_failed");
@@ -904,7 +1088,7 @@ impl Manager {
         let attempt = or_sign_in(store, episode, attempt, &mut seen);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
-        (attempt, seen)
+        (attempt, seen, heard.charge_look)
     }
 
     /// The role is stopped, and a hold keeps it from its own account or from every other one:
@@ -915,6 +1099,7 @@ impl Manager {
         store: &SharedStore,
         episode: &Episode,
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
+        billing: &super::super::managed_plan::MoveBilling,
     ) -> Result<()> {
         use super::super::managed_plan::{Looked, held_skip, wait_for_account};
         let mut store = store.lock().expect("store poisoned");
@@ -936,7 +1121,7 @@ impl Manager {
             episode.current_generation,
             &account.account_id,
             Looked::InRecovery,
-            skipped,
+            (skipped, billing),
         )
     }
 
@@ -957,9 +1142,8 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        seen: &mut Option<i64>,
+        (seen, heard): (&mut Option<i64>, &mut Heard),
     ) -> Result<Attempt> {
-        let mut heard = Heard::default();
         let mut timed = Timed::default();
         loop {
             let attempt = self.recover_role_once(
@@ -969,7 +1153,7 @@ impl Manager {
                 op_id,
                 duty,
                 seen,
-                (&mut heard, &mut timed),
+                (heard, &mut timed),
             )?;
             let Some(question) = heard.open.take() else {
                 // The account that was left can still answer, so the recovery does not end on what
@@ -984,7 +1168,11 @@ impl Manager {
                     attempt => attempt,
                 });
             };
-            heard.answer(service, question);
+            heard.answer(service, store, episode, duty.is_none(), question);
+            // The stop of the core cut the question off: the next core puts it again.
+            if self.check_stopping().is_err() {
+                return Ok(Attempt::Later);
+            }
         }
     }
 
@@ -1057,7 +1245,7 @@ impl Manager {
             .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
         if left.is_some() {
             drop(order.take());
-            let kept = (spare, &mut *timed);
+            let kept = (spare, &mut *timed, false);
             match self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)? {
                 None
                 | Some(Attempt::Wait {
@@ -1115,10 +1303,15 @@ impl Manager {
                 return Ok(otherwise);
             }
             drop(order.take());
-            let kept = (spare, &mut *timed);
+            let billing_refused =
+                matches!(otherwise, Attempt::GiveUp(RecoveryEndReason::BillingRoute));
+            let kept = (spare, &mut *timed, billing_refused);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
-            let nobody = other.is_none();
+            let nobody = matches!(
+                other,
+                None | Some(Attempt::GiveUp(RecoveryEndReason::SuccessorCharges(_)))
+            );
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -1174,6 +1367,104 @@ impl Manager {
         if !exact.resume_supported {
             return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
         }
+        if matches!(exact.refusal, Some(RecoveryEndReason::Metered)) {
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(source)
+                .map_err(store_failure)?;
+            if let Some(account) = account.filter(unanswered_charges) {
+                let env =
+                    super::super::moves::billing_environment(service, account.account.client)?;
+                if service
+                    .paid_elsewhere(
+                        &account,
+                        binding.id.as_deref(),
+                        exact.location.cwd.as_path(),
+                        &env,
+                    )
+                    .is_some_and(|payer| {
+                        payer.is_key() || payer.path.is_some() || payer.variable.is_some()
+                    })
+                {
+                    return replace(Attempt::GiveUp(RecoveryEndReason::Metered));
+                }
+                if !matches!(
+                    account.account.client,
+                    AccountClient::ClaudeCode | AccountClient::Codex
+                ) {
+                    return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
+                }
+                if account.account.sign_in.state != SignInState::SignedIn {
+                    return replace(wait(SIGN_IN_CHECK, None, false));
+                }
+
+                let db = store.lock().expect("store poisoned");
+                if let Some(hold) = Hold::on(&db, source, now()).map_err(store_failure)? {
+                    drop(db);
+                    return replace(wait("account_held", Some(hold.until), true));
+                }
+                let reset =
+                    duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
+                let mut blockers = Vec::new();
+                if service.start_verdict(&account) == LimitVerdict::Full {
+                    let limit = account
+                        .account
+                        .limits
+                        .as_ref()
+                        .and_then(|reading| service.accounts.limits.closed_until(reading));
+                    blockers.push(("limit", limit.or(reset)));
+                }
+                blockers.extend(
+                    gate::checks(
+                        &db,
+                        &account,
+                        Some(&project.id),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .filter(|check| check.gate.state == LimitGateState::At)
+                    .map(|check| {
+                        let reason =
+                            if check.kind == crate::wire::accounts::LimitGateKind::VendorLimit {
+                                "limit"
+                            } else {
+                                "gate"
+                            };
+                        (
+                            reason,
+                            parse_limit_timestamp(
+                                check.gate.resets_at.as_deref().unwrap_or_default(),
+                            ),
+                        )
+                    }),
+                );
+                if let Some((reason, until, known)) = reached_blocker(&blockers) {
+                    drop(db);
+                    return replace(wait(reason, until, known));
+                }
+                if account.account.client == AccountClient::ClaudeCode
+                    && crate::accounts::claude_usage::not_asked(&account)
+                    || managed_plan::charge_read_gates(service, &db, &account, &project.id)?
+                        .is_none()
+                {
+                    drop(db);
+                    return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
+                }
+                if !heard.limits
+                    && let Some(look) =
+                        duty::claim_charge_look(service, &db, &account, reset, now())
+                            .map_err(store_failure)?
+                {
+                    heard.open = Some(Question::Charges(Box::new(look)));
+                    return Ok(Attempt::busy(source));
+                }
+                drop(db);
+                return replace(wait(EXTRA_CHARGES_UNANSWERED, reset, false));
+            }
+        }
         if !heard.limits
             && matches!(
                 exact.refusal.as_ref(),
@@ -1201,6 +1492,15 @@ impl Manager {
                 )
             });
         };
+        // These starts go one per pass. Keep a waiting start's payer answer for the pass in
+        // which it can actually launch.
+        if recovery_payer::scoped()
+            && account.account.client == AccountClient::ClaudeCode
+            && duty.is_none()
+            && service.recovery.taken(&account.account.id)
+        {
+            return Ok(Attempt::Later);
+        }
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
         let hold = Hold::on(
             &store.lock().expect("store poisoned"),
@@ -1284,7 +1584,14 @@ impl Manager {
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));
                 }
-                _ => return replace(wait("reading", recorded_reset, recorded_reset.is_some())),
+                _ => {
+                    let reason = if account.account.client == AccountClient::Antigravity {
+                        ANTIGRAVITY_PROOF
+                    } else {
+                        "reading"
+                    };
+                    return replace(wait(reason, recorded_reset, recorded_reset.is_some()));
+                }
             }
         }
         // Every blocker counts: the latest known reset among the full
@@ -1309,10 +1616,8 @@ impl Manager {
             .filter(|(reason, _)| !undated || *reason != gate::VENDOR_UNKNOWN)
             .map(|(_, reset)| ("gate", reset)),
         );
-        if let Some((reason, _)) = blockers.first() {
-            let known = blockers.iter().all(|(_, reset)| reset.is_some());
-            let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
-            return replace(wait(reason, until.filter(|_| known), known));
+        if let Some((reason, until, known)) = reached_blocker(&blockers) {
+            return replace(wait(reason, until, known));
         }
         // Prove the billing route and live sign-in for this continuation.
         let env = super::super::moves::billing_environment(service, binding.client)?;
@@ -1346,9 +1651,16 @@ impl Manager {
         };
         let told = match heard.told(&route, check) {
             // The person can have changed the settings since the question.
-            Some(told) => {
-                told.and_then(|()| service.recovery_route_stands(&account, cwd, &env, codex))
-            }
+            Some(told) => told.and_then(|()| {
+                if let Some((folder, mark)) =
+                    heard.route.as_ref().and_then(|answer| answer.mark.as_ref())
+                    && (*folder != account.file_id
+                        || !mark.allows_start(&service.sign_in_mark(&account)))
+                {
+                    return Err(RouteFailure::Wait(SIGN_IN_CHECK));
+                }
+                service.recovery_route_stands(&account, cwd, &env, codex)
+            }),
             None if heard.routes < 2 => {
                 heard.open = Some(Question::Route(Box::new(RouteQuestion {
                     cwd: cwd.to_owned(),
@@ -1431,7 +1743,34 @@ impl Manager {
         // The route the check proved is the one this spawn gets: the billing
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
-        if !super::super::moves::pin_plan_billing_route(
+        if account.account.client == AccountClient::Antigravity {
+            let proof = heard.route.as_ref().and_then(|answer| answer.agy.as_ref());
+            let pinned = match proof {
+                Some(Ok(reading)) => crate::accounts::billing_route::pin_antigravity_subscription(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    Some(reading),
+                ),
+                Some(Err(cause)) => Err(*cause),
+                None => Err(AntigravityRefusal::SubscriptionUnverified),
+            };
+            if let Err(cause) = pinned {
+                let refused = match cause {
+                    AntigravityRefusal::SubscriptionUnverified => {
+                        wait(ANTIGRAVITY_PROOF, None, false)
+                    }
+                    AntigravityRefusal::Limit | AntigravityRefusal::Ceiling => {
+                        wait("limit", None, false)
+                    }
+                    AntigravityRefusal::ExtraCharges => Attempt::GiveUp(RecoveryEndReason::Metered),
+                    _ => Attempt::GiveUp(RecoveryEndReason::BillingRoute),
+                };
+                drop(_fence);
+                drop(turn);
+                return replace(refused);
+            }
+        } else if !super::super::moves::pin_plan_billing_route(
             service,
             &account,
             &mut launch.plan,
@@ -1466,8 +1805,10 @@ impl Manager {
             asked: heard
                 .route
                 .as_ref()
-                .filter(|_| check != OwnRecoveryRoute::Again)
+                .filter(|answer| check != OwnRecoveryRoute::Again || answer.mark.is_some())
                 .map(|answer| answer.at),
+            fresh_after_billing: None,
+            mark: heard.route.as_ref().and_then(|answer| answer.mark.clone()),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -1505,8 +1846,26 @@ impl Manager {
                 if admitted {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
-                let refused = refused_start(&failure, Some(source));
-                Ok(refused
+                if account.account.client == AccountClient::Antigravity
+                    && matches!(
+                        failure
+                            .details
+                            .get("reason")
+                            .and_then(|value| value.as_str()),
+                        Some(
+                            ANTIGRAVITY_PROOF
+                                | "metered"
+                                | "antigravity_adc"
+                                | "antigravity_settings"
+                                | "antigravity_version"
+                        )
+                    )
+                    && let Some(refused) = refused_start(&failure, Some(source))
+                {
+                    drop(_fence);
+                    return replace(refused);
+                }
+                Ok(refused_start(&failure, Some(source))
                     .unwrap_or_else(|| Attempt::GiveUp(RecoveryEndReason::from_error_code(&code))))
             }
         }
@@ -1521,7 +1880,7 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        (spare, timed): (Option<&duty::LeftBound>, &mut Timed),
+        (spare, timed, billing_refused): (Option<&duty::LeftBound>, &mut Timed, bool),
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1583,6 +1942,7 @@ impl Manager {
         let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
+            let mut billing = managed_plan::MoveBilling::new();
             let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
@@ -1590,7 +1950,12 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
+                (
+                    excluded.clone(),
+                    Some(asked.clone()),
+                    by_time.as_deref(),
+                    &mut billing,
+                ),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -1608,14 +1973,31 @@ impl Manager {
                         &excluded,
                         skipped.clone(),
                     )?;
-                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    if let Some(reason) = unanswered {
+                    let charges = if billing_refused && free.is_none() {
+                        let db = store.lock().expect("store poisoned");
+                        successor_charges(&db, &cause, &excluded)?
+                    } else {
+                        None
+                    };
+                    self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
+                    let silent = cause
+                        .details
+                        .get(ANTIGRAVITY_PROOF)
+                        .and_then(|value| value.as_str());
+                    if let Some((reason, account)) =
+                        unanswered.or_else(|| silent.map(|id| (ANTIGRAVITY_PROOF, id.to_owned())))
+                    {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
                             evidence: false,
-                            account: Some(exact.source.clone()),
+                            account: Some(account),
                         }));
+                    }
+                    if let Some(charges) = charges {
+                        return Ok(Some(Attempt::GiveUp(RecoveryEndReason::SuccessorCharges(
+                            charges,
+                        ))));
                     }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
                 }
@@ -1718,7 +2100,7 @@ impl Manager {
                     }
                     // Another account can take the agent now. With none, all are asked again.
                     Err(RouteFailure::Wait(_)) => {
-                        unanswered = Some(SIGN_IN_CHECK);
+                        unanswered = Some((SIGN_IN_CHECK, exact.source.clone()));
                         excluded.insert(account.account.id);
                         continue;
                     }
@@ -1752,20 +2134,28 @@ impl Manager {
                 by_time: proven,
                 left_silent: timed.left_silent,
                 asked: asked_at,
+                mark: None,
+                fresh_after_billing: None,
             };
-            let resume =
-                if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
-                    self.resume_on_successor(
-                        service,
-                        store,
-                        exact,
-                        (&adapter, id),
-                        (pick.clone(), admission),
-                        duty,
-                    )?
-                } else {
-                    Err(not_resumable("different_client"))
-                };
+            let retry_fresh = matches!(
+                &request.intent,
+                crate::pick::Intent::Successor(successor) if successor.fresh.contains(&account.account.id)
+            );
+            let resume = if exact.resume_supported
+                && pick.selected.tuple.client == exact.binding.client
+                && !retry_fresh
+            {
+                self.resume_on_successor(
+                    service,
+                    store,
+                    exact,
+                    (&adapter, id),
+                    (pick.clone(), admission),
+                    duty,
+                )?
+            } else {
+                Err(not_resumable("different_client"))
+            };
             let result = match resume {
                 Ok(Carried::Overloaded(until)) => {
                     return Ok(Some(Attempt::overloaded(until, &exact.source)));
@@ -1799,6 +2189,9 @@ impl Manager {
                                 by_time: proven,
                                 left_silent: timed.left_silent,
                                 asked: asked_at,
+                                fresh_after_billing: billing_refused
+                                    .then_some(FreshAfterBilling::WithContext),
+                                mark: None,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -1837,10 +2230,14 @@ impl Manager {
             {
                 return Ok(Some(refused));
             }
-            if crate::accounts::moves::no_answer(&cause) {
-                unanswered = Some(SIGN_IN_CHECK);
+            if cause.details.get("reason").and_then(|value| value.as_str())
+                == Some(ANTIGRAVITY_PROOF)
+            {
+                unanswered = Some((ANTIGRAVITY_PROOF, account.account.id.clone()));
+            } else if crate::accounts::moves::no_answer(&cause) {
+                unanswered = Some((SIGN_IN_CHECK, exact.source.clone()));
             } else if codex_rights::unanswered(&cause) {
-                unanswered = unanswered.or(Some("busy"));
+                unanswered = unanswered.or_else(|| Some(("busy", exact.source.clone())));
             }
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
@@ -1864,7 +2261,7 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (target, mut role, location, codex_source) = {
+        let (target, mut role, location) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
@@ -1878,6 +2275,21 @@ impl Manager {
                 current.worktree_id.as_deref(),
             )?;
             let location = role_location(service, &db, &exact.project.id, &role_cwd(&current))?;
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            if exact.binding.client == AccountClient::Codex {
+                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
+                    return Ok(Err(not_resumable("missing_account")));
+                };
+                if let Err(cause) = service
+                    .check_codex_move_home(&source)
+                    .and_then(|()| service.check_codex_move_home(&target))
+                {
+                    return Ok(Err(cause));
+                }
+            }
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
@@ -1886,27 +2298,8 @@ impl Manager {
                 Err(cause) if not_admitted(&cause) => return Ok(Err(cause)),
                 admitted => admitted?,
             };
-            let target = match pick.recheck(service, &db, None) {
-                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
-                checked => checked?,
-            };
-            let codex_source = if exact.binding.client == AccountClient::Codex {
-                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
-                    return Ok(Err(not_resumable("missing_account")));
-                };
-                Some(source)
-            } else {
-                None
-            };
-            (target, role, location, codex_source)
+            (target, role, location)
         };
-        if let Some(source) = codex_source
-            && let Err(cause) = service
-                .check_codex_move_home(&source)
-                .and_then(|()| service.check_codex_move_home(&target))
-        {
-            return Ok(Err(cause));
-        }
         pick.apply(&mut role);
         let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         if line.is_some()
@@ -1943,7 +2336,9 @@ impl Manager {
             Ok(launch) => launch,
             Err(cause) => return Ok(Err(cause)),
         };
-        pick.pin(service, &target, &mut launch.plan)?;
+        if let Err(cause) = pick.pin(service, &target, &mut launch.plan) {
+            return Ok(Err(cause));
+        }
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
@@ -2609,5 +3004,32 @@ mod tests {
             let forwarded = matches!(reason, RecoveryEndReason::Forwarded(_));
             assert!(!forwarded, "{word}");
         }
+    }
+}
+
+#[cfg(test)]
+mod charge_wait_tests {
+    use super::*;
+
+    #[test]
+    fn another_accounts_reset_preserves_the_charge_wait_and_its_account() {
+        let wait = Attempt::Wait {
+            reason: EXTRA_CHARGES_UNANSWERED,
+            until: None,
+            evidence: false,
+            account: Some("own".into()),
+        };
+        assert!(
+            matches!(
+                wait.or_left("left", 253, 100, true),
+                Attempt::Wait {
+                    reason: EXTRA_CHARGES_UNANSWERED,
+                    until: Some(253),
+                    evidence: true,
+                    account: Some(account),
+                } if account == "own"
+            ),
+            "the earlier reset keeps the wait for the own account's charge answer"
+        );
     }
 }

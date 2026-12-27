@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     fs,
     net::{Ipv4Addr, SocketAddr, TcpListener},
@@ -521,7 +522,7 @@ impl Core {
             .collect();
         let over = now() - zero;
         format!(
-            "{}; {more} more; {left}; over at {over} ms",
+            "{}; {more} more; {left}; over at {over} ms; core_stopping_utc_ms={zero}",
             steps.join(", ")
         )
     }
@@ -545,10 +546,7 @@ impl Core {
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
         let (client, server) = tokio::io::duplex(65_536);
-        let mut client = Client {
-            stream: client,
-            id: 0,
-        };
+        let mut client = Client::new(client);
         let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"ct2-fixture","version":"1"},"features":features});
         if let Some(auth) = auth {
             hello["auth"] = auth;
@@ -703,9 +701,22 @@ impl Drop for Core {
 struct Client {
     stream: DuplexStream,
     id: u32,
+    pending_events: Option<VecDeque<Value>>,
 }
 
 impl Client {
+    fn new(stream: DuplexStream) -> Self {
+        Self {
+            stream,
+            id: 0,
+            pending_events: None,
+        }
+    }
+
+    fn keep_events(&mut self) {
+        self.pending_events.get_or_insert_default();
+    }
+
     async fn send(&mut self, frame: &Value) {
         let bytes = serde_json::to_vec(frame).unwrap();
         self.stream
@@ -717,15 +728,20 @@ impl Client {
     }
 
     async fn read(&mut self) -> Value {
-        tokio::time::timeout(BOUND, async {
-            let len = self.stream.read_u32().await.unwrap();
-            assert_eq!(self.stream.read_u8().await.unwrap(), 0);
-            let mut body = vec![0; usize::try_from(len - 1).unwrap()];
-            self.stream.read_exact(&mut body).await.unwrap();
-            serde_json::from_slice(&body).unwrap()
-        })
-        .await
-        .unwrap()
+        if let Some(event) = self.pending_events.as_mut().and_then(VecDeque::pop_front) {
+            return event;
+        }
+        tokio::time::timeout(BOUND, self.read_frame())
+            .await
+            .unwrap()
+    }
+
+    async fn read_frame(&mut self) -> Value {
+        let len = self.stream.read_u32().await.unwrap();
+        assert_eq!(self.stream.read_u8().await.unwrap(), 0);
+        let mut body = vec![0; usize::try_from(len - 1).unwrap()];
+        self.stream.read_exact(&mut body).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
     }
 
     async fn req(&mut self, op: &str, args: Value) -> Value {
@@ -765,10 +781,71 @@ impl Client {
             request["op_id"] = json!(op_id);
         }
         self.send(&request).await;
-        let response = self.read().await;
-        assert_eq!(response["id"], self.id);
-        response
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let frame = self.read_frame().await;
+                if frame["t"] == "evt"
+                    && let Some(events) = &mut self.pending_events
+                {
+                    events.push_back(frame);
+                    continue;
+                }
+                assert!(
+                    frame["t"] == "res" && frame["id"] == self.id,
+                    "{op}: expected response id {}, received {frame}",
+                    self.id
+                );
+                return frame;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{op}: timed out waiting for response id {}", self.id))
     }
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = r#"terminal.list: expected response id 1, received {"data":{"terminal":{"id":"worker","limit_goes_on":false}},"ev":1,"name":"terminal.updated","sub":1,"t":"evt"}"#
+)]
+async fn control_call_names_the_operation_and_full_foreign_frame() {
+    let (local, remote) = tokio::io::duplex(4096);
+    let mut client = Client::new(local);
+    let mut server = Client::new(remote);
+    server
+        .send(&json!({
+            "data": {"terminal": {"id": "worker", "limit_goes_on": false}},
+            "ev": 1, "name": "terminal.updated", "sub": 1, "t": "evt"
+        }))
+        .await;
+    server
+        .send(&json!({"t":"res","id":1,"ok":true,"ev":1,"result":{"terminals":[]}}))
+        .await;
+    client.req("terminal.list", json!({})).await;
+}
+
+#[tokio::test]
+async fn subscribed_control_call_keeps_events_before_its_reply_in_order() {
+    let (local, remote) = tokio::io::duplex(4096);
+    let mut client = Client::new(local);
+    let mut server = Client::new(remote);
+    client.keep_events();
+    let event = |ev, answer: Value| {
+        json!({
+            "t": "evt", "sub": 1, "ev": ev, "name": "terminal.updated",
+            "data": {"terminal": {"id": "worker", "limit_goes_on": answer}}
+        })
+    };
+    let first = event(1, Value::Null);
+    let second = event(2, json!(false));
+    let later = event(3, json!(true));
+    let reply = json!({"t":"res","id":1,"ok":true,"ev":2,"result":{"terminals":[]}});
+    for frame in [&first, &second, &reply, &later] {
+        server.send(frame).await;
+    }
+    assert_eq!(client.req("terminal.list", json!({})).await, reply);
+    assert_eq!(client.read().await, first);
+    assert_eq!(client.read().await, second);
+    assert_eq!(client.read().await, later);
 }
 
 fn ok(response: &Value) -> &Value {

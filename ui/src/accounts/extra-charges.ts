@@ -9,6 +9,7 @@ import type {
 import { isFullReason } from "../core/holds";
 import { strings } from "../strings";
 import { clientFacts, reportedKind } from "./clients";
+import { paidBilling } from "./paid-billing";
 
 /** The programs whose own pages say whether extra use can be charged, in the window's order. */
 export const chargePages = {
@@ -41,7 +42,7 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
   );
 
 export const programChecksCharges = ({ client }: Common_Account) =>
-  client === "claude_code" || client === "codex";
+  client === "claude_code" || client === "codex" || client === "antigravity";
 
 export function lastNoWithoutCurrentAnswer(account: Common_Account) {
   const last = account.extra_charges?.last_known;
@@ -99,9 +100,74 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
   sign_in.state !== "signed_out" &&
   sign_in.method === "oauth_token";
 
-/** Nothing shows there who pays for a session, whatever the person has said of extra charges. */
-export const payerUnseen = ({ client }: Pick<Common_Account, "client">) =>
-  !clientFacts[client].payerShown;
+/** Whether the account still lacks payer evidence for the plan's local estimate. */
+export const payerUnseen = ({
+  client,
+  extra_charges,
+}: Pick<Common_Account, "client" | "extra_charges">) =>
+  client === "antigravity"
+    ? extra_charges?.source !== "person" &&
+      extra_charges?.source !== "antigravity_settings"
+    : !clientFacts[client].payerShown;
+
+const canCheckCharges = (account: Common_Account) =>
+  account.sign_in.state === "signed_in" &&
+  !paidBilling(account) &&
+  (account.client === "antigravity" || !payerUnseen(account)) &&
+  !signedInByToken(account) &&
+  askedAccounts([account]).length > 0;
+
+/** A subscription whose extra charges the person can check on the account. */
+export const canCheckUnknownCharges = (account: Common_Account) =>
+  account.overage === "unknown" && canCheckCharges(account);
+
+export const formatMoveQuota = (remaining: number) =>
+  strings.quota.amount(remaining) ?? strings.quota.left(remaining);
+
+/** The core names a usable account for which the charge check is the only blocker. */
+export function moveChargeCheck(
+  evidence: unknown,
+  accounts: readonly Common_Account[],
+) {
+  if (
+    !evidence ||
+    typeof evidence !== "object" ||
+    !("charge_check" in evidence)
+  )
+    return undefined;
+  const check = evidence.charge_check;
+  if (
+    !check ||
+    typeof check !== "object" ||
+    !("account_id" in check) ||
+    !("remaining_percent" in check)
+  )
+    return undefined;
+  const { remaining_percent: remaining } = check;
+  if (typeof remaining !== "number" || !(remaining > 0 && remaining <= 100))
+    return undefined;
+  const account = accounts.find(({ id }) => id === check.account_id);
+  if (!account || !canCheckCharges(account)) return undefined;
+  const program = programChecksCharges(account);
+  const answer = account.extra_charges;
+  const expiredPossible =
+    program &&
+    account.overage === "possible" &&
+    !answer?.checked_at &&
+    answer?.last_known?.overage === "possible" &&
+    (answer.source === "codex_credits" || answer.source === "claude_usage");
+  if (account.overage !== "unknown" && !expiredPossible) return undefined;
+  const last = lastNoWithoutCurrentAnswer(account);
+  if (program && last && !last.check_failed) return undefined;
+  const quota = formatMoveQuota(remaining);
+  return {
+    accountId: account.id,
+    line:
+      program && !answer?.ask_codex_top_up
+        ? strings.core.launchAccount.moveChecksProgram(account.label, quota)
+        : strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
+  };
+}
 
 /** One account that the core passed over, with the first reason against it. */
 export interface PassedOver {
@@ -128,6 +194,22 @@ export function chargedAccounts(
       ),
   );
 }
+
+/** The plan needs the person's answer before it may take this subscription. */
+export const needsAntigravityChargeAnswer = (
+  passed: readonly PassedOver[],
+  client: Common_AccountClient | undefined,
+  accounts: readonly Common_Account[],
+) =>
+  (!client || client === "antigravity") &&
+  askedAccounts(accounts).some(
+    (account) =>
+      account.client === "antigravity" &&
+      account.overage === "unknown" &&
+      passed.some(
+        (row) => row.account_id === account.id && row.reason === "metered",
+      ),
+  );
 
 /** What the core says first of a token, by the answer on extra charges. */
 const tokenReasons: readonly unknown[] = ["metered", "billing_unverified"];

@@ -457,8 +457,7 @@ test("the lines of the choice follow how many accounts and agents there are", ()
   expect(russian.few(1, 3, ["X"])).toBe(
     `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
   );
-  const unseen =
-    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  const unseen = "Не удалось подтвердить подписку Antigravity.";
   expect(russian.few(1, 2, [], ["Antigravity"])).toBe(
     `adehq сам выбирает только 1 из 2 аккаунтов. ${unseen}`,
   );
@@ -466,7 +465,7 @@ test("the lines of the choice follow how many accounts and agents there are", ()
     `Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token} ${unseen}`,
   );
   expect(english.few(1, 2, [], ["Antigravity"])).toBe(
-    "adehq picks only 1 of 2 accounts by itself. adehq does not pick the Antigravity account by itself: the program does not show who pays for the work.",
+    "adehq picks only 1 of 2 accounts by itself. Could not confirm the Antigravity subscription.",
   );
   expect(russian.few(0, 4, ["X", "Y"])).toBe(
     "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На 2 из них не проверено, возможна ли доплата после лимита. Аккаунты «X» и «Y» подключены по токену, и adehq не видит, чьи это подписки.",
@@ -501,4 +500,13 @@ test("a changed limit is kept on a chosen account only", () => {
   const choice = choiceOf(list(entry("one")), accounts);
   expect(changed(choice, "one", { week: 25 }).chosen.one!.week).toBe(25);
   expect(changed(choice, "two", { week: 25 })).toBe(choice);
+});
+
+test("the plan does not promise a restart on Antigravity with Google Cloud enabled", () => {
+  const agy = account("Antigravity", {
+    client: "antigravity",
+    extra_charges: { source: "person" },
+  });
+  expect(pickable(agy)).toBe(true);
+  expect(pickable({ ...agy, antigravity_google_cloud: true })).toBe(false);
 });

@@ -1,11 +1,25 @@
 //! What a refusal names: the file or the variable and its kind, and nothing that is written there.
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use ade_platform::fake::{FakeConfig, platform};
 use serde_json::json;
 
 use super::*;
+use crate::homes::fs::{Entry, Meta};
+
+/// One answer of a file: with the token of a subscription as another payer, or without it.
+fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown {
+    let says = claude_file(fs, root, file);
+    if token { says.beside_a_token } else { says.any }
+}
 
 /// Stands for a key, a token or an address.
 const VALUE: &str = "fixture-value-that-nobody-may-see";
@@ -99,6 +113,12 @@ fn the_token_of_a_subscription_leaves_an_agent_at_work_only_where_it_stands_alon
         (CLAUDE_ADDRESS, Kind::Address),
     ] {
         files.names(files.claude(beside(name), true), "settings.json", kind);
+        // For everybody else the token is one more way to pay, and that stands above the others.
+        files.names(
+            files.claude(beside(name), false),
+            "settings.json",
+            Kind::Way,
+        );
     }
     let command = json!({"env": {CLAUDE_TOKEN: VALUE}, "apiKeyHelper": VALUE}).to_string();
     files.names(
@@ -228,5 +248,178 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
         format!("profile = \"home\"\n[profiles.work]\nmodel_provider = \"{VALUE}\"\n"),
     ] {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
+    }
+}
+
+const AGY_QUOTA_AT: i64 = 1_000_000;
+
+fn antigravity_quota() -> Vec<AccountLimitWindow> {
+    [
+        "Gemini Models.weekly",
+        "Gemini Models.5h",
+        "Claude and GPT models.weekly",
+        "Claude and GPT models.5h",
+    ]
+    .into_iter()
+    .map(|name| AccountLimitWindow {
+        name: name.into(),
+        model: None,
+        used_percent: Some(10.into()),
+        resets_at: Some(crate::supervisor::timestamp(AGY_QUOTA_AT + 60_000)),
+        window_minutes: None,
+        reached: false,
+    })
+    .collect()
+}
+
+#[test]
+fn an_unused_antigravity_window_needs_no_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = None;
+    assert_eq!(antigravity_windows(&quota, None, AGY_QUOTA_AT), Ok(()));
+}
+
+#[test]
+fn a_used_antigravity_window_needs_a_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].resets_at = None;
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}
+
+#[test]
+fn an_antigravity_window_with_a_past_reset_does_not_prove_the_subscription() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = Some(crate::supervisor::timestamp(AGY_QUOTA_AT - 1));
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}
+
+#[test]
+fn antigravity_path_alias_finds_the_observed_version() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(platform.paths.home()).unwrap();
+    let client = AccountClient::Antigravity;
+    let program = bin.join(client.program());
+    fs::write(&program, "fixture Antigravity executable").unwrap();
+    machine.register_program(
+        &program,
+        Arc::new(|ctx, args| {
+            assert_eq!(args, ["--version"]);
+            ctx.write_out(b"1.5.32\n").unwrap();
+        }),
+    );
+    let canonical = platform.paths.canonicalize(&program).unwrap();
+    let alias = root.path().join("path-alias");
+    let search = if ade_platform::fake::fixture_file_symlink(&bin, &alias).unwrap() {
+        alias
+    } else {
+        // On Windows std returns the extended path spelling.
+        bin.canonicalize().unwrap()
+    };
+    let mut env = Environment::new();
+    env.set("PATH", search.as_os_str());
+    assert_ne!(
+        detection::program(&platform, client, &env).unwrap(),
+        canonical.as_path()
+    );
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let projects = platform.paths.canonicalize(root.path()).unwrap();
+    let service = Service::new(
+        platform,
+        guard,
+        projects,
+        crate::ipc::default_limits(),
+        crate::pty::Manager::new(8192, 32, Duration::from_secs(1)),
+    )
+    .unwrap();
+    // The model reader records the version under the canonical executable.
+    assert_eq!(
+        versions::verified_program(
+            &service,
+            client,
+            canonical.as_path().to_owned(),
+            &env,
+            Duration::from_secs(5),
+        )
+        .as_deref(),
+        Some("1.5.32")
+    );
+    assert_eq!(
+        antigravity_version(&service, &env, None),
+        Ok(()),
+        "the PATH spelling should find the version without running the client again"
+    );
+}
+
+/// Somebody writes the settings right after each read of them.
+struct WrittenAfterARead {
+    fs: StdFs,
+    file: PathBuf,
+    next: String,
+    reads: AtomicUsize,
+}
+
+impl HomeFs for WrittenAfterARead {
+    fn metadata(&self, path: &Path) -> io::Result<Meta> {
+        self.fs.metadata(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        self.fs.read_dir(path)
+    }
+
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let read = self.fs.read(path, limit);
+        if path.ends_with("settings.json") {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            fs::write(&self.file, &self.next).unwrap();
+        }
+        read
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.fs.canonicalize(path)
+    }
+}
+
+/// Event: an editor writes another payer into the settings while adehq looks for a token there. No
+/// version of the file names a token, so none is found.
+#[test]
+fn a_payer_written_between_two_looks_is_no_token() {
+    let files = Files::new();
+    let (home, project) = (files.path("home"), files.path("project"));
+    for folder in [&home, &project] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let mut env = Environment::new();
+    env.set("ProgramFiles", files.path("programs").as_os_str());
+    for (first, next, token) in [
+        ("{}".to_owned(), with(CLAUDE_ADDRESS), false),
+        (with(CLAUDE_TOKEN), with(CLAUDE_KEY), true),
+        (with(CLAUDE_KEY), with(CLAUDE_TOKEN), false),
+    ] {
+        let file = home.join("settings.json");
+        fs::write(&file, &first).unwrap();
+        let (platform, _) = platform(FakeConfig::new(files.root.path())).unwrap();
+        let written = WrittenAfterARead {
+            fs: StdFs::new(Arc::clone(&platform.paths)),
+            file,
+            next,
+            reads: AtomicUsize::new(0),
+        };
+        let found = only_a_token(&written, &home, &project, &env);
+        assert_eq!(found, token, "{first}");
+        assert_eq!(written.reads.load(Ordering::SeqCst), 1, "{first}");
     }
 }

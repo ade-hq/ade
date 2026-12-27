@@ -23,6 +23,8 @@ pub(crate) enum Stopped<'a> {
     WithCommand(&'a Stopped<'a>),
     /// The same, where nothing waited for the command since one more turn could cost money.
     WithCommandAtCost(&'a Stopped<'a>),
+    /// The same, where adehq could not check whether another turn was free.
+    WithCommandWithUnknownCost(&'a Stopped<'a>),
 }
 
 /// What keeps an account from the agent until the person acts, with the account's name.
@@ -338,6 +340,11 @@ impl Stopped<'_> {
                                on this account could cost money";
                 return format!("{}. {command}", why.english());
             }
+            Self::WithCommandWithUnknownCost(why) => {
+                let command = "Its background command had not finished and was ended: it could not be \
+                               checked whether one more turn on this account would cost money";
+                return format!("{}. {command}", why.english());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("{label} reached its {limit}% ceiling")
             }
@@ -368,6 +375,11 @@ impl Stopped<'_> {
             Self::WithCommandAtCost(why) => {
                 let command = "Его фоновая команда не успела закончиться и прервана: ещё один ход \
                                на этом аккаунте может стоить денег";
+                return format!("{}. {command}", why.russian());
+            }
+            Self::WithCommandWithUnknownCost(why) => {
+                let command = "Его фоновая команда не успела закончиться и прервана: не удалось \
+                               проверить, возможна ли доплата за ещё один ход на этом аккаунте";
                 return format!("{}. {command}", why.russian());
             }
             Self::Gate(Gate::Ceiling, limit, label) => {

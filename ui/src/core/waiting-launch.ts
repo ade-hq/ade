@@ -15,6 +15,7 @@ import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
+import { canCheckFullPlan } from "./FullLimitConfirmation";
 import { isFullReason } from "./holds";
 import {
   accountName,
@@ -165,6 +166,7 @@ export function startWaitingRole(
     model?: string;
   } = {},
   resolution?: ShownResolution,
+  keepFullAccountUnpinned?: boolean,
 ) {
   controls.mutateRole(
     "agent.start",
@@ -190,6 +192,7 @@ export function startWaitingRole(
     undefined,
     undefined,
     resolution,
+    keepFullAccountUnpinned,
   );
 }
 
@@ -255,12 +258,15 @@ export function createWaitingLaunch(
   /** The core has not named the account yet, so a press starts nothing. */
   const naming = () => mode() === "loading" || loading();
   const account = () => shownAccount(preview());
-  /** No account is named. The press of a paused project goes to the core, which weighs it. */
+  const canCheckPlanLimit = () =>
+    canCheckFullPlan(controls.client(), preview());
+  /** A paused plan or a checkable limit still needs the core's answer to a press. */
   const unseen = () =>
     mode() !== "none" &&
     !account() &&
     !isPaused(preview()) &&
-    !chargeCheckHint(preview());
+    !chargeCheckHint(preview()) &&
+    !canCheckPlanLimit();
   const unnamed = createUnnamedPress(unseen);
   /**
    * The client and the model that start. A model of the role's own keeps its client; without one
@@ -283,6 +289,7 @@ export function createWaitingLaunch(
     preview,
     account,
     refusal,
+    canCheckPlanLimit,
     /** The same where the project's accounts are only full: nothing to set up, only to wait. */
     full: () => {
       const refused = refusal();
@@ -347,7 +354,12 @@ export function createWaitingLaunch(
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
     /** A picked account is explicit. The plan's account is an expectation. */
-    start(picked?: string, model?: string, fromCard?: ShownResolution) {
+    start(
+      picked?: string,
+      model?: string,
+      fromCard?: ShownResolution,
+      defaultFullAccount?: string,
+    ) {
       if (!picked) {
         if (naming()) return;
         // A pause that came during the press is drawn after it.
@@ -366,15 +378,18 @@ export function createWaitingLaunch(
         undefined,
         {
           ...(picked ? { account_id: picked } : shownArgs(preview())),
-          ...(resolution
-            ? { expect_account_id: resolution.resolution.binding.account_id }
-            : {}),
+          ...(defaultFullAccount
+            ? { expect_account_id: defaultFullAccount }
+            : resolution
+              ? { expect_account_id: resolution.resolution.binding.account_id }
+              : {}),
           ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
             ? { client_chosen: true }
             : {}),
           ...(model ? { model } : {}),
         },
         resolution,
+        Boolean(defaultFullAccount),
       );
     },
   };
