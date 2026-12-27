@@ -115,6 +115,7 @@ lift-halves)
   payer=the_word_is_for_the_payer_that_the_person_was_shown
   silence=the_person_lets_the_agent_go_on_while_the_client_is_silent
   open=an_open_wait_hands_over_all_in_order_after_the_press
+  event=the_tab_says_that_an_event_waits_without_a_letter
   change $B 'read.keeps = changed && !lifted;' 'read.keeps = { let _ = lifted; changed };'
   half "the press lifts nothing" "$once=the message" "$plan=the message" "$payer=the message" "$open=after the press"
   change $B 'row.filter(|_| shown.is_some_and(|shown| shown.id == args.id))' 'row.filter(|_| { let _ = &shown; true })'
@@ -129,6 +130,11 @@ lift-halves)
   half "nobody says that the client is silent" "$silence=silence is not shown"
   change $B 'if read.keeps && !told {' 'if read.keeps && { let _ = told; true } {'
   half "each look is another change" "$once=one change has one id" "$plan=payer_changed" "$payer=payer_changed" "$open=payer_changed"
+  change $B 'let waiting = letters || read.holds_event();' 'let waiting = letters;'
+  half "only a letter makes the tab say it" "$event=nothing says that an event waits"
+  change $B '            process.forgets_an_event();' '            let _ = process;'
+  change $B '(self.event_held_at).is_some_and(|at| (0..LOOK_AGAIN_MS).contains(&(now() - at)))' 'self.event_held_at.is_some()'
+  half "the note outlives the wait" "$event=the line outlived the wait"
   change $B 'is_some_and(|word| word.about == args.id)' 'is_some_and(|word| { let _ = &word.about; false })'
   half "a second press is refused" "$once=payer_changed" ;;
 halves)
