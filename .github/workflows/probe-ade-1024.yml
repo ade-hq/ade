@@ -88,7 +88,7 @@ jobs:
             ADE_MEASURE=1 cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::an_answer_within_the_hour_starts_the_stopped_agent_once" --nocapture > r.log 2>&1 || red=1
             echo "##### round $i"
             grep -aE '^test result|panicked at|^MOVE|^STALL' r.log | cut -c1-1500 || true
-            node "$RUNNER_TEMP/tell.mjs" r.log "$([ $i = 1 ] && echo every)" | cut -c1-300 | head -500
+            node "$RUNNER_TEMP/tell.mjs" r.log "$([ $i = 1 ] && echo every)" | cut -c1-300 | sed -n 1,500p
           done
           [ "$red" = 0 ]
       - name: The store beside a long copy, before
@@ -157,7 +157,7 @@ jobs:
             ADE_MEASURE=1 cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::an_answer_within_the_hour_starts_the_stopped_agent_once" --nocapture > r.log 2>&1 || red=1
             echo "##### round $i"
             grep -aE '^test result|panicked at|^MOVE|^STALL' r.log | cut -c1-1500 || true
-            node "$RUNNER_TEMP/tell.mjs" r.log "$([ $i = 1 ] && echo every)" | cut -c1-300 | head -500
+            node "$RUNNER_TEMP/tell.mjs" r.log "$([ $i = 1 ] && echo every)" | cut -c1-300 | sed -n 1,500p
           done
           [ "$red" = 0 ]
       - name: The case alone and the whole group in turn, three times each
@@ -171,9 +171,9 @@ jobs:
               took=$(( $(date +%s%3N) - began ))
               echo "##### $what $i took $took ms"
               for kind in timer "flush of a kept file" "new file with a flush"; do
-                grep -a "BEAT $kind late" c.log | sed -E 's/.* late ([0-9]+) ms.*/\1/' | awk -v k="$kind" -v t=$took '{n++; s+=$1; if ($1>m) m=$1} END {printf "LATE %s: %d, sum %d ms, longest %d ms, %.1f a minute\n", k, n, s, m, n*60000/t}'
+                { grep -a "BEAT $kind late" c.log || true; } | sed -E 's/.* late ([0-9]+) ms.*/\1/' | awk -v k="$kind" -v t=$took '{n++; s+=$1; if ($1>m) m=$1} END {printf "LATE %s: %d, sum %d ms, longest %d ms, %.1f a minute\n", k, n, s, m, n*60000/t}'
               done
-              grep -aE '^test result|panicked at|FAILED$|^STALL' c.log | cut -c1-400 | head -40 || true
+              grep -aE '^test result|panicked at|FAILED$|^STALL' c.log | cut -c1-400 | sed -n 1,40p || true
             done
           done
           [ "$red" = 0 ]
