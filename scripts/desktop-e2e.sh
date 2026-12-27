@@ -1175,6 +1175,9 @@ async function setup() {
       { client: "claude_code", label, kind: "subscription", make_default: true },
       true,
     );
+    // The lead starts agents below, and each such start asks the client who pays. In a folder with
+    // this file the stand-in names the plan and has room, as for the accounts of the display pass.
+    await writeFile(join(account.home.canonical_path, ".ade-display-pass-account"), "");
     await client.request("control.overage.set", {
       project_id: project.id,
       account_id: account.id,

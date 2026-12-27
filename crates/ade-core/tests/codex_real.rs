@@ -185,7 +185,12 @@ impl Bench {
             if core.screen(&id).contains(TRUST) {
                 core.types(&id, "2");
                 thread::sleep(Duration::from_secs(1));
-                if core.screen(&id).contains(TRUST) {
+                let screen = core.screen(&id);
+                if screen.lines().any(|line| {
+                    line.trim_start()
+                        .strip_prefix('›')
+                        .is_some_and(|selected| selected.contains(TRUST))
+                }) {
                     core.types(&id, "\r");
                 }
             }
