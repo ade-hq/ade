@@ -11,6 +11,10 @@ struct Vendor {
 
 impl Vendor {
     fn install(core: &Core) -> Self {
+        Self::install_with_usage(core, agy_usage)
+    }
+
+    fn install_with_usage(core: &Core, usage: fn() -> Vec<u8>) -> Self {
         let models = Arc::new(AtomicUsize::new(0));
         let silent = Arc::new(AtomicBool::new(false));
         let version_silent = Arc::new(AtomicBool::new(false));
@@ -31,7 +35,7 @@ impl Vendor {
                     if unanswered.load(Ordering::Acquire) {
                         ctx.exit(1);
                     } else {
-                        ctx.write_out(&agy_usage()).unwrap();
+                        ctx.write_out(&usage()).unwrap();
                     }
                 } else if args == ["--output-format", "json", "models"] {
                     reads.fetch_add(1, Ordering::AcqRel);
@@ -598,7 +602,17 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     let mut owner = core.owner().await;
     let project = core.project("team");
     let (account, _, _) = agy(&core, &mut owner).await;
-    let vendor = Vendor::install(&core);
+    // The project can use this Gemini-only account for the review. The general quota fixture
+    // also advertises hosted Claude, which would provide an independent reviewer.
+    let vendor = Vendor::install_with_usage(&core, || {
+        let mut usage: Value = serde_json::from_slice(&agy_usage()).unwrap();
+        usage["command"]["data"]["groups"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|group| group["name"] == "Gemini Models");
+        usage.to_string().into_bytes()
+    });
+    check(&mut owner, &account).await;
     let claude = Account::register(
         &core,
         &mut owner,
@@ -687,6 +701,12 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
         )
         .unwrap();
     plan(&core, &project, &[(&account, None)], &[], false);
+    let shared = core.service().store_handle().unwrap();
+    let makers = crate::strictness::makers(&shared.lock().unwrap(), &project).unwrap();
+    assert_eq!(
+        makers.into_iter().collect::<Vec<_>>(),
+        [crate::wire::tasks::TaskVendor::Google]
+    );
     let review = lead_peer.mutation("task.dispatch", json!({
         "task_id":task,"to":{"kind":"role","role_id":reviewer["role"]["id"]},"purpose":"review",
         "same_maker":{"why":"No other maker is available"}
