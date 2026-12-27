@@ -1,0 +1,40 @@
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+@@ -413 +413,22 @@
+-    check_gates(&core, &pair.project);
++    let (release, held) = std::sync::mpsc::channel::<()>();
++    let service = core.service();
++    let project = pair.project.clone();
++    let setup_check = tokio::task::spawn_blocking(move || {
++        if held.recv().is_ok() {
++            service
++                .pty
++                .test_enforce_gate_scope(&service, GateScope::Project(project));
++        }
++    });
++
++    // Give the periodic account check's work its own turn while the earlier
++    // project check is held. Account scope does not call follow_plan.
++    let service = core.service();
++    let account = pair.first.id.clone();
++    tokio::task::spawn_blocking(move || {
++        service
++            .pty
++            .test_enforce_gate_scope(&service, GateScope::Account(account));
++    })
++    .await
++    .unwrap();
+@@ -444,0 +466,10 @@
++    let mut answers = limit_tab_answers(&mut events, &worker).await;
++    println!("project check after the plan write: {answers:?}");
++    assert_eq!(answers, vec![json!(true)]);
++
++    release.send(()).unwrap();
++    setup_check.await.unwrap();
++    let late = limit_tab_answers(&mut events, &worker).await;
++    println!("held setup project check: {late:?}");
++    answers.extend(late);
++
+@@ -446 +477 @@
+-        limit_tab_answers(&mut events, &worker).await,
++        answers,
