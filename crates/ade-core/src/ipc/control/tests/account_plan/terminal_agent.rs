@@ -109,16 +109,6 @@ async fn a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs() {
             Some(selected.home.as_os_str())
         );
         assert_eq!(tab["shell"]["args"], json!([]));
-
-        if client == AccountClient::ClaudeCode {
-            selected.reading(&core, 100, now() + FIVE_HOURS);
-            let refused = start(&mut owner, &project, client, &selected.id, None).await;
-            assert_eq!(
-                refused["error"]["details"]["reason"], "vendor_limit_reached",
-                "{refused}"
-            );
-            assert!(launches.try_recv().is_err());
-        }
     }
     let (selected, _, launches) = agy(&core, &mut owner).await;
     own_tab(
@@ -126,6 +116,77 @@ async fn a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs() {
         &selected,
     );
     launches.recv_timeout(BOUND).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_tab_refuses_a_full_account_listed_in_the_project_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::ClaudeCode;
+    let launches = stand_in(
+        &core,
+        core.root.path().join("bin").join(client.program()),
+        "2.1.341 (Claude Code)\n",
+    );
+    let full = Account::register(&core, &mut owner, "full", client, false).await;
+    full.reading(&core, 100, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&full, None)], &[], false);
+
+    let refused = start(&mut owner, &project, client, &full.id, None).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "vendor_limit_reached",
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err());
+    let count: i64 = core
+        .db()
+        .query_row("SELECT COUNT(*) FROM terminals", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_project_plan_a_full_claude_account_starts_a_tab_and_a_role() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::ClaudeCode;
+    let launches = stand_in(
+        &core,
+        core.root.path().join("bin").join(client.program()),
+        "2.1.341 (Claude Code)\n",
+    );
+    let full = Account::register(&core, &mut owner, "full", client, false).await;
+    full.reading(&core, 100, now() + FIVE_HOURS);
+
+    let tab = own_tab(
+        &start(&mut owner, &project, client, &full.id, None).await,
+        &full,
+    );
+    let (env, _) = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(
+        env.get(OsStr::new("ADE_TERMINAL_ID")),
+        Some(OsStr::new(tab["id"].as_str().unwrap()))
+    );
+
+    let role = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": project, "role": {"key":"worker","title":"Worker"},
+                "client": client, "account_id": full.id,
+                "cwd": {"kind":"project"}, "control": {"set":"worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_account(ok(&role), &full);
+    let (env, _) = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(
+        env.get(OsStr::new("ADE_TERMINAL_ID")),
+        Some(OsStr::new(ok(&role)["terminal"]["id"].as_str().unwrap()))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

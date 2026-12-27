@@ -1402,11 +1402,13 @@ export function ProjectTerminals(props: {
 
   // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
   // or running a client's CLI with the account the line under it names.
+  const launchClientName = (program: TerminalAgentProgram) =>
+    strings.accounts.clients[terminalAgentClients[program]];
+  const launchQuestion = (program: TerminalAgentProgram) =>
+    `${text.single.separateAgent(launchClientName(program))}?`;
   const launchName = (program: TerminalAgentProgram) =>
     props.single
-      ? text.single.separateAgent(
-          strings.accounts.clients[terminalAgentClients[program]],
-        )
+      ? text.single.separateAgent(launchClientName(program))
       : program === "qwen"
         ? text.launchQwen
         : program === "agy"
@@ -1724,6 +1726,9 @@ export function ProjectTerminals(props: {
           ]}
           onChange={(value) => props.controls.setWorktree(value)}
         />
+        <Show when={menu.available()}>
+          <h5 class="terminal-agent-heading">{text.separateAgents}</h5>
+        </Show>
         <For each={menu.available() ? terminalAgentPrograms : agentPrograms}>
           {(program) => {
             const hintId = createUniqueId();
@@ -1774,7 +1779,11 @@ export function ProjectTerminals(props: {
               >
                 <ClientMark client={terminalAgentClients[program]} />
                 <span class="terminal-launch-text">
-                  {launchName(program)}
+                  <span>
+                    {menu.available()
+                      ? launchClientName(program)
+                      : launchName(program)}
+                  </span>
                   {/* Named by its label. The line is its description:
                       the account it uses or why it goes without (review
                       2, N2), or the start list's line when it cannot
@@ -1782,9 +1791,11 @@ export function ProjectTerminals(props: {
                   <Show when={hint()}>
                     {(detail) => (
                       <span id={hintId} class="terminal-launch-hint">
-                        {detail()}
+                        <span>{detail()}</span>
                         <Show when={choice()?.cost}>
-                          {(cost) => <> {cost()}</>}
+                          {(cost) => (
+                            <span class="terminal-launch-cost">{cost()}</span>
+                          )}
                         </Show>
                       </span>
                     )}
@@ -2173,13 +2184,17 @@ export function ProjectTerminals(props: {
               fresh={
                 menu.available()
                   ? {
-                      get confirm() {
-                        return menu.choice(program).confirmKey;
-                      },
-                      get note() {
+                      get confirmation() {
                         const choice = menu.choice(program);
                         return choice.confirmKey
-                          ? [choice.hint, choice.cost].filter(Boolean).join(" ")
+                          ? {
+                              question: launchQuestion(program),
+                              label: text.single.startClient(
+                                launchClientName(program),
+                              ),
+                              note: choice.hint,
+                              cost: choice.cost,
+                            }
                           : undefined;
                       },
                       get disabled() {
@@ -2201,8 +2216,8 @@ export function ProjectTerminals(props: {
             <TerminalAgentPrompt
               choices={menu.choice(program)}
               needsModel={program === "opencode2"}
-              title={strings.accounts.clients[terminalAgentClients[program]]}
-              label={launchName(program)}
+              title={launchQuestion(program)}
+              label={text.single.startClient(launchClientName(program))}
               controls={props.controls}
               start={(model) => launchFresh(program, model)}
               operationError={() => operationError()}

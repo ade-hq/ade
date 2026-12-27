@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   accounts,
@@ -99,16 +99,19 @@ async function openMenu(
 
 test("@webkit the five agent launch rows fit on a phone", async ({ page }) => {
   const menu = await openMenu(page);
+  await expect(menu.getByRole("heading")).toHaveText(
+    "Start as a separate agent",
+  );
   await expect(
     menu.getByRole("button", { name: "Start OpenCode 2 as a separate agent" }),
   ).toBeVisible();
   for (const { name } of programs) {
-    await expect(
-      menu.getByRole("button", {
-        name: `Start ${name} as a separate agent`,
-        exact: true,
-      }),
-    ).toBeInViewport({ ratio: 1 });
+    const row = menu.getByRole("button", {
+      name: `Start ${name} as a separate agent`,
+      exact: true,
+    });
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect(row.getByText(name, { exact: true })).toBeVisible();
   }
   await expect(
     menu.getByRole("button", { name: "Build a team", exact: true }),
@@ -137,6 +140,20 @@ test("@webkit the five agent launch rows fit on a phone", async ({ page }) => {
 });
 
 const launchButton = (name: string) => `Start ${name} as a separate agent`;
+async function moneyBelowAccount(account: Locator, money: Locator) {
+  await expect(account).toBeVisible();
+  await expect(money).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [a, m] = await Promise.all([
+        account.boundingBox(),
+        money.boundingBox(),
+      ]);
+      return a !== null && m !== null && m.y >= a.y + a.height - 1;
+    })
+    .toBe(true);
+}
+
 const creates = async (page: Page) =>
   (await controlRequests(page)).filter(
     (request) => request.op === "terminal.create",
@@ -161,7 +178,9 @@ test(
       name: launchButton("OpenCode 2"),
       exact: true,
     });
-    await expect(openCode).toHaveAccessibleDescription("No account in adehq");
+    await expect(openCode).toHaveAccessibleDescription(
+      "No account in adehq. Add one",
+    );
     await openCode.click();
     await expect(page).toHaveURL(/[?&]settings=accounts/);
     expect(await creates(page)).toEqual([]);
@@ -173,14 +192,25 @@ test(
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     const menu = await openMenu(page, { width: 1200, key: true });
-    await menu
-      .getByRole("button", { name: launchButton("Codex"), exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", { name: "Codex" });
-    await expect(dialog.getByText(/work costs money/)).toBeVisible();
+    const codex = menu.getByRole("button", {
+      name: launchButton("Codex"),
+      exact: true,
+    });
+    await moneyBelowAccount(
+      codex.getByText(/Codex test account.*default/),
+      codex.getByText(/work costs money/),
+    );
+    await codex.click();
+    const dialog = page.getByRole("dialog", {
+      name: `${launchButton("Codex")}?`,
+    });
+    await moneyBelowAccount(
+      dialog.getByText(/Codex test account.*default/),
+      dialog.getByText(/work costs money/),
+    );
     expect(await creates(page)).toEqual([]);
     await dialog
-      .getByRole("button", { name: launchButton("Codex"), exact: true })
+      .getByRole("button", { name: "Start Codex", exact: true })
       .click();
     await expect
       .poll(() => creates(page))
@@ -201,6 +231,10 @@ test(
       exact: true,
     });
     await expect(antigravity).toHaveAccessibleDescription(/may cost extra/);
+    await moneyBelowAccount(
+      antigravity.getByText(/Antigravity test account.*default/),
+      antigravity.getByText(/may cost extra/),
+    );
     await antigravity.click();
     await expect
       .poll(() => creates(page))
@@ -218,6 +252,28 @@ test(
   },
 );
 
+test("@webkit the Russian paid launch leaves the money sentence below the account on a phone", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, { language: "ru", key: true });
+  await expect(menu.getByRole("heading")).toHaveText(
+    "Запустить отдельно от агента проекта",
+  );
+  const label = "Запустить Codex отдельно от агента проекта";
+  const codex = menu.getByRole("button", { name: label, exact: true });
+  const account = /Codex test account.*по умолчанию/;
+  const money = /Аккаунт платный/;
+  await moneyBelowAccount(codex.getByText(account), codex.getByText(money));
+  await codex.click();
+
+  const dialog = page.getByRole("dialog", { name: `${label}?` });
+  await moneyBelowAccount(dialog.getByText(account), dialog.getByText(money));
+  await expect(
+    dialog.getByRole("button", { name: "Запустить Codex", exact: true }),
+  ).toBeEnabled();
+  expect(await creates(page)).toEqual([]);
+});
+
 test(
   "the OpenCode tab waits for the person's model",
   { tag: ["@chromium", "@nightly-webkit"] },
@@ -226,9 +282,11 @@ test(
     await menu
       .getByRole("button", { name: launchButton("OpenCode 2"), exact: true })
       .click();
-    const dialog = page.getByRole("dialog", { name: "OpenCode 2" });
+    const dialog = page.getByRole("dialog", {
+      name: `${launchButton("OpenCode 2")}?`,
+    });
     const start = dialog.getByRole("button", {
-      name: launchButton("OpenCode 2"),
+      name: "Start OpenCode 2",
       exact: true,
     });
     await expect(start).toBeDisabled();
