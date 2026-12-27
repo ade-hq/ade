@@ -6,8 +6,7 @@ use crate::{
     agents::standing::shows_room,
     pick::Purpose,
     store::{Store, StoreError},
-    supervisor::Service,
-    terminals::now,
+    supervisor::{Service, now},
     wire::{
         accounts::{AccountLimitReading, LimitSource, LimitVerdict, parse_limit_timestamp},
         agents::AccountClient,
@@ -21,8 +20,9 @@ const EARLY_MARGIN: u8 = 10;
 
 #[derive(Clone, Copy)]
 pub(crate) enum By<'a> {
-    /// A person's move: a reading of the account that shows room now.
-    Hand,
+    /// A person's move: a reading of the account that shows room now. `since`: where the press
+    /// has just asked the account, the earliest time of an answer to it.
+    Hand { since: Option<i64> },
     /// adehq's own: the reading is taken well after the leave and shows room to spare.
     Itself { project: Option<&'a str> },
 }
@@ -60,8 +60,8 @@ impl Service {
         Ok((!reading.incomplete && !before).then_some((reading, verdict, read_at, left)))
     }
 
-    /// Whether the account has just answered in full and shows no room, asked at `since` or a
-    /// reading interval before. The refusal of a person's move says which of the two it found.
+    /// Whether the account has just answered in full and shows no room, read no earlier than
+    /// `since`. The refusal of a person's move says which of the two it found.
     pub(crate) fn answered_full(
         &self,
         store: &Store,
@@ -71,7 +71,6 @@ impl Service {
         let Some(row) = store.account(account)? else {
             return Ok(false);
         };
-        let since = since.saturating_sub(self.accounts.limits.min_interval_ms);
         let answer = self.own_answer(row.account.limits.as_ref());
         Ok(row.limit_failure.is_none()
             && answer.is_some_and(|(reading, verdict)| {
@@ -101,8 +100,9 @@ impl Service {
         if verdict != LimitVerdict::Room || !shows_room(reading, read_at) {
             return Ok(false);
         }
-        let By::Itself { project } = by else {
-            return Ok(true);
+        let project = match by {
+            By::Hand { since } => return Ok(since.is_none_or(|since| read_at >= since)),
+            By::Itself { project } => project,
         };
         let Some(left) = left else {
             return Ok(false);

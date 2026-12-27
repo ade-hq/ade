@@ -786,7 +786,13 @@ impl Manager {
         };
         // The announced reset, or before it the proof of an early one (accounts.md 5.3, check 2),
         // which this return takes from what was read anyway.
-        let is_back = |db: &Store, role: &str, project: &str, source: &str, reset, window: &str| {
+        let is_back = |db: &Store,
+                       role: &str,
+                       project: &str,
+                       source: &str,
+                       reset: i64,
+                       window: &str|
+         -> Result<bool> {
             if reset <= now() {
                 return reset_proved(db, source, reset, window);
             }

@@ -326,8 +326,13 @@ impl Service {
                 if asks_now {
                     let _ = self.read_limits_for_start(id);
                 }
+                // The press that asked goes by the answer to it: one that was read no earlier
+                // than a reading interval before.
+                let client = row.account.client.definition();
+                let since = (asks_now && client.capabilities.limit_probe.is_some())
+                    .then(|| asked_at.saturating_sub(self.accounts.limits.min_interval_ms));
                 let by = if request.by_hand {
-                    By::Hand
+                    By::Hand { since }
                 } else {
                     By::Itself {
                         project: request.project,
@@ -339,9 +344,8 @@ impl Service {
                     let mut refusal = skipped(id, MoveSkipReason::LeftOnLimit);
                     refusal.details["skipped"]["until"] = json!(timestamp(until));
                     // Only a person's move asked, so only its refusal says what came of it.
-                    let client = row.account.client.definition();
-                    if asks_now && client.capabilities.limit_probe.is_some() {
-                        let full = self.answered_full(&store, id, asked_at);
+                    if let Some(since) = since {
+                        let full = self.answered_full(&store, id, since);
                         let asked = if full.map_err(super::store_error)? {
                             MoveAsked::NoRoom
                         } else {

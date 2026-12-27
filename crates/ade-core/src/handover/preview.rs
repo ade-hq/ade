@@ -456,7 +456,12 @@ impl Snapshot {
         match departure {
             Some(Some(until)) if until > now() => {
                 let proved = service
-                    .reset_early(store, &self.role.id, &target.account.id, By::Hand)
+                    .reset_early(
+                        store,
+                        &self.role.id,
+                        &target.account.id,
+                        By::Hand { since: None },
+                    )
                     .map_err(|_| internal())?;
                 if !proved {
                     let limits = target.account.limits.as_ref();
