@@ -260,6 +260,10 @@ impl Agent {
         }
         let who = (self.project_name.as_str(), self.name.as_str());
         if wait.reason == WaitReason::PayerChanged {
+            if wait.paid_elsewhere.is_none() {
+                // A silent client is told of once for its account (`Manager::tells_of_silence`).
+                return;
+            }
             let tab = (self.terminal.as_str(), self.project_id.as_str());
             return service.notifications.payer_changed(service, who, tab);
         }

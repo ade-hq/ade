@@ -17,7 +17,7 @@ async fn window(core: &Core) -> Client {
 }
 
 /// The agent's tab, as the window gets it.
-async fn tab(core: &Core, role: &Role) -> Value {
+pub(super) async fn tab(core: &Core, role: &Role) -> Value {
     let list = window(core).await.req("terminal.list", json!({})).await;
     let tabs = ok(&list)["terminals"].as_array().unwrap();
     let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
@@ -25,11 +25,11 @@ async fn tab(core: &Core, role: &Role) -> Value {
 }
 
 /// Why it holds the letters.
-async fn held(core: &Core, role: &Role) -> Value {
+pub(super) async fn held(core: &Core, role: &Role) -> Value {
     tab(core, role).await["letters_held"].clone()
 }
 
-async fn press(core: &Core, role: &Role, held: &Value) -> Value {
+pub(super) async fn press(core: &Core, role: &Role, held: &Value) -> Value {
     let args = json!({"terminal_id": role.terminal["id"], "id": held["id"]});
     window(core).await.req("agent.go_on", args).await
 }

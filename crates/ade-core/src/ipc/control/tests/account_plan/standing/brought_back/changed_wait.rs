@@ -8,8 +8,12 @@ use crate::wire::control::ControlApprovalLetter;
 
 /// An agent at rest on the plan, which hears its letters in its own wait.
 pub(super) async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+    at_rest_as(core, owner, pair, "dev").await
+}
+
+pub(super) async fn at_rest_as(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role {
     let (started, launch) = core
-        .launch(owner, &pair.project, &pair.first.id, "dev", "worker")
+        .launch(owner, &pair.project, &pair.first.id, key, "worker")
         .await;
     let terminal = started["terminal"].clone();
     let mut peer = verified_claude(core, &terminal, &launch, false).await;

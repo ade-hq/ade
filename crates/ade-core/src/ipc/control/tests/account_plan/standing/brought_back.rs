@@ -10,6 +10,7 @@ use payer_files::{Names, assert_value_stays_in, is_only_brought_back, only_broug
 mod changed_payer;
 mod changed_wait;
 mod lifted;
+mod long_silence;
 
 fn letter(core: &Core, pair: &Pair, role: &Role) {
     let letter = NewMail {
