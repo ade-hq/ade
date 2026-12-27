@@ -475,31 +475,50 @@ fn claude_settings(
 fn claude_environment(env: &Environment) -> Vec<Shown> {
     claude_names()
         .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| Err(in_environment(claude_kind(name), name, env, CLAUDE_ADDRESS)))
+        .map(|name| {
+            Err(in_environment_with_host(
+                claude_kind(name),
+                name,
+                env,
+                CLAUDE_ADDRESS,
+            ))
+        })
         .collect()
 }
 
-fn in_environment(kind: Kind, name: &str, env: &Environment, address: &str) -> NoPlan {
-    let host = if name == address {
-        route_host(env.get(OsStr::new(name)).and_then(OsStr::to_str))
-    } else {
-        None
-    };
+fn in_environment(kind: Kind, name: &str) -> NoPlan {
     NoPlan::Named(
         PaidElsewhere {
             kind,
             path: None,
             variable: Some(name.into()),
         },
-        host,
+        None,
     )
+}
+
+fn in_environment_with_host(kind: Kind, name: &str, env: &Environment, address: &str) -> NoPlan {
+    let mut failure = in_environment(kind, name);
+    if name == address
+        && let NoPlan::Named(_, host) = &mut failure
+    {
+        *host = route_host(env.get(OsStr::new(name)).and_then(OsStr::to_str));
+    }
+    failure
 }
 
 fn codex_environment(env: &Environment) -> impl Iterator<Item = Shown> + '_ {
     CODEX_ROUTE
         .iter()
         .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| Err(in_environment(Kind::Way, name, env, "OPENAI_BASE_URL")))
+        .map(|name| {
+            Err(in_environment_with_host(
+                Kind::Way,
+                name,
+                env,
+                "OPENAI_BASE_URL",
+            ))
+        })
 }
 
 fn claude_names() -> impl Iterator<Item = &'static str> {

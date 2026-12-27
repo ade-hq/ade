@@ -463,7 +463,7 @@ fn a_variable_of_the_environment_is_named_without_its_value() {
     ] {
         env.set(name, VALUE);
         let shown = first_of(claude_environment(&env));
-        assert_eq!(shown, Err(in_environment(kind, name, &env, CLAUDE_ADDRESS)));
+        assert_eq!(shown, Err(in_environment(kind, name)));
         assert!(!format!("{shown:?}").contains(VALUE), "{shown:?}");
     }
 }
