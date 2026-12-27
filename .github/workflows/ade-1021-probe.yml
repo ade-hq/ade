@@ -35,8 +35,9 @@ jobs:
         name: Check public content and the product parent
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = fd43c871ee3a4fb2f66e4d6cac1c5e8ac1fd84e6
-          git diff --exit-code HEAD^ HEAD -- crates ui/src contracts
+          product=ed35cfdd6a5b38afe75ca8f6a0bc57326b39c11c
+          test "$(git rev-parse HEAD^2)" = "$product"
+          git diff --exit-code "$product" HEAD -- crates ui/src contracts
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - &install
         run: bun install --frozen-lockfile
