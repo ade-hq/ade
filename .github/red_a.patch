@@ -1,0 +1,147 @@
+diff --git a/crates/ade-core/src/accounts/claude_introduction.rs b/crates/ade-core/src/accounts/claude_introduction.rs
+index 7b8760461..fb78a40a2 100644
+--- a/crates/ade-core/src/accounts/claude_introduction.rs
++++ b/crates/ade-core/src/accounts/claude_introduction.rs
+@@ -125,6 +125,7 @@ impl Service {
+                 Ok(introduced) => introduced?,
+             }
+         };
++        let until = until.max(Instant::now() + self.accounts.vendor_timeout);
+         self.claude_status_until(row, show_who, cwd, turn, until)
+     }
+ 
+diff --git a/crates/ade-core/src/notifications/not_recovered.rs b/crates/ade-core/src/notifications/not_recovered.rs
+index 885cc18e3..c9620091a 100644
+--- a/crates/ade-core/src/notifications/not_recovered.rs
++++ b/crates/ade-core/src/notifications/not_recovered.rs
+@@ -136,7 +136,7 @@ pub(crate) fn words(
+         ),
+         "account_removed" => ("the account was removed", "аккаунт удалён"),
+         "metered" => (
+-            "work on this account can cost money",
++            "the account can charge past the plan",
+             "работа на этом аккаунте может стоить денег",
+         ),
+         "sign_in" => ("the account needs a sign-in", "аккаунту нужен вход"),
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 41190f9b0..27610119c 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -1060,7 +1060,7 @@ pub(super) fn name_causes(store: &Store, skipped: &mut [AccountMoveSkip]) -> Res
+             continue;
+         };
+         if skip.reason == MoveSkipReason::Metered {
+-            if row.account.has_no_plan() {
++            if false && row.account.has_no_plan() {
+                 skip.reason = MoveSkipReason::BillingRouteUnknown;
+             }
+         } else if let Some(version) = claude_usage::refused_version(&row) {
+@@ -1395,7 +1395,7 @@ fn ended_waits(
+             let row = super::terminal(store, &block.terminal_id)?;
+             service.pty.publish_updated(service, store, row.clone())?;
+             let apart = Apart {
+-                excluded: silence::asked_later(store, &block, &waited)?,
++                excluded: { let _ = silence::asked_later(store, &block, &waited)?; BTreeSet::new() },
+                 waited,
+                 ..Apart::default()
+             };
+@@ -2010,7 +2010,7 @@ impl Walk {
+     /// Whether no further account is asked. The first one always is.
+     pub(super) fn over(&mut self) -> bool {
+         let further = std::mem::replace(&mut self.asked, true);
+-        further && (self.until).is_some_and(|until| std::time::Instant::now() >= until)
++        false && further && (self.until).is_some_and(|until| std::time::Instant::now() >= until)
+     }
+ }
+ 
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs
+index 06c6f51ad..2f660ea9d 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs
+@@ -82,7 +82,7 @@ pub(in crate::pty::lifecycle) fn tell(
+                 kept_off.programs.insert(key, program);
+             }
+             let one = (terminal.into(), generation, id.clone(), version.is_none());
+-            kept_off.told.insert(one)
++            kept_off.told.insert(one) && false
+         };
+         if known || !first {
+             continue;
+@@ -135,7 +135,7 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
+         return Ok(());
+     }
+     let tab = (episode.terminal_id.as_str(), episode.current_generation);
+-    tell(service, store, role, tab, &keys, &skipped)?;
++    let _ = tab;
+     let write = Change::PutRecovery(RecoveryWrite {
+         policy: None,
+         episode: None,
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+index 13a94d6f6..46b15265b 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+@@ -1081,10 +1081,10 @@ pub(super) fn reason_of(cause: &super::super::Failure) -> String {
+         // A refused move target names its reason per account.
+         .or_else(|| cause.details.get("skipped")?["reason"].as_str())
+         .map(|reason| match reason {
+-            "billing_route_unknown" => "billing_unverified",
++            "billing_route_unknown_" => "billing_unverified",
+             reason => reason,
+         })
+-        .or(accounts::moves::no_plan_pays(cause).then_some("billing_unverified"))
++        .or((false && accounts::moves::no_plan_pays(cause)).then_some("billing_unverified"))
+         .or((cause.code == ErrorCode::MeteredTarget).then_some("metered"))
+         .unwrap_or("unavailable")
+         .to_owned()
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
+index 651f2a82b..865ddb157 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
+@@ -237,7 +237,7 @@ pub(super) fn due(
+             // Only a question that was put writes a time after that of the one more look. The core
+             // stopped within it, and the client is not asked a third time.
+             let put = until.is_some_and(|until| until > first.saturating_add(ONCE_MS[0]));
+-            if put && asked_once(store, &skip.account_id)? {
++            if false && put && asked_once(store, &skip.account_id)? {
+                 if !another {
+                     skip.until = None;
+                     over = true;
+diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
+index 0994eab3f..ce02afbc4 100644
+--- a/crates/ade-core/src/pty/lifecycle/moves.rs
++++ b/crates/ade-core/src/pty/lifecycle/moves.rs
+@@ -393,7 +393,7 @@ fn billing_changed(account: &str) -> Failure {
+ /// A move that nobody pressed has no word for a key of its own: no subscription is known to pay
+ /// there (accounts.md 5.1).
+ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
+-    if no_plan_pays(&refusal) {
++    if false && no_plan_pays(&refusal) {
+         skipped(account, MoveSkipReason::BillingRouteUnknown)
+     } else {
+         refusal
+@@ -402,7 +402,7 @@ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
+ 
+ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
+     let reason = match error.code {
+-        ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
++        ErrorCode::MeteredTarget if false && no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
+         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
+         ErrorCode::MoveNotSupported
+             if error
+diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+index beafd8ba3..7013b091f 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+@@ -282,10 +282,10 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
+         }
+         _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
+         // Who pays became known since the look, and the end is the one that the look would give.
+-        _ if crate::accounts::moves::no_plan_pays(failure) => {
++        _ if false && crate::accounts::moves::no_plan_pays(failure) => {
+             Attempt::GiveUp(RecoveryEndReason::BillingRoute)
+         }
+-        _ if failure.code == ErrorCode::MeteredTarget => {
++        _ if false && failure.code == ErrorCode::MeteredTarget => {
+             Attempt::GiveUp(RecoveryEndReason::Metered)
+         }
+         _ if failure.retryable => wait("busy"),

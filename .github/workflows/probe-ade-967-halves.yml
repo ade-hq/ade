@@ -1,0 +1,110 @@
+name: probe ADE-967 the halves
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-halves-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  red:
+    name: red halves ${{ matrix.patch }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            patch: a
+            expected: 13
+            cases: >-
+              a_core_that_stops_within_the_one_look_asks_no_third_time
+              a_key_behind_a_silent_client_starts_nobody_after_a_stop
+              only_a_key_that_the_client_named_is_told_by_the_name_of_the_account
+              an_agent_whose_recovery_is_on_tells_of_a_key_once_in_all_its_looks
+              an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try
+              a_try_for_another_account_does_not_ask_the_silent_client_before_its_time
+              an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word
+              a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way
+              an_agents_start_asks_no_further_account_once_its_time_is_over
+              a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charges
+              a_start_refused_for_good_ends_the_recovery_with_a_word_of_its_own
+              a_late_introduction_and_a_silent_status_share_the_time_of_one_question
+              automatic_move_names_a_key_that_shows_during_the_launch_planning
+          - os: ubuntu-24.04
+            patch: b
+            expected: 1
+            cases: an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply --recount .github/red_${{ matrix.patch }}.patch
+      - name: Each case without its repair
+        env:
+          CASES: ${{ matrix.cases }}
+          EXPECTED: ${{ matrix.expected }}
+          CARGO_TERM_COLOR: never
+        run: |
+          grep_shown() { grep "$@" || [ $? = 1 ]; }
+          targets="--lib --test claude_adapter --test conformance"
+          # shellcheck disable=SC2086
+          cargo test --locked -p ade-core --features test-loopback,sandbox $targets --no-run
+          ran=0; reds=0
+          : > red.log
+          for case in $CASES; do
+            found=0
+            for target in "--lib" "--test claude_adapter" "--test conformance"; do
+              # shellcheck disable=SC2086
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox $target -- --list > list.txt 2> list.err || { cat list.err; exit 1; }
+              name=$(grep_shown -E "(^|::)$case: test$" list.txt | sed 's/: test$//')
+              [ -n "$name" ] || continue
+              [ "$(wc -l <<< "$name")" = 1 ] || { echo "MORE THAN ONE: $name"; exit 1; }
+              found=1
+              echo "##### $name"
+              # shellcheck disable=SC2086
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox $target -- --exact "$name" --nocapture > one.log 2>&1 || true
+              cat one.log >> red.log
+              # Only a case that ran to its own result counts, not a cargo that stopped before it.
+              if grep -aqE '^test result: FAILED\. 0 passed; 1 failed;' one.log; then
+                ran=$((ran + 1)); reds=$((reds + 1)); echo "RED: $name"
+              elif grep -aqE '^test result: ok\. 1 passed; 0 failed;' one.log; then
+                ran=$((ran + 1)); echo "STILL GREEN: $name"
+              else
+                echo "DID NOT RUN: $name"; tail -20 one.log
+              fi
+              grep_shown -aE -A5 'panicked at' one.log > why.txt
+              cut -c1-600 why.txt | sed -n 1,14p
+              break
+            done
+            [ $found = 1 ] || echo "NOT FOUND: $case"
+          done
+          echo "RAN $ran of $EXPECTED, RED $reds of $EXPECTED"
+          [ "$ran" = "$EXPECTED" ] || { echo "REFUSED: not every case ran"; exit 1; }
+          [ "$reds" = "$EXPECTED" ] || { echo "REFUSED: a case is green without its repair"; exit 1; }
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: red ${{ matrix.patch }} ${{ matrix.os }}
+          path: red.log
+          retention-days: 7
