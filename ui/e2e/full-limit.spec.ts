@@ -439,3 +439,118 @@ test(
       ]);
   },
 );
+
+test(
+  "ADE-1010 switching terminal tabs cancels the full Codex credit question",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const matchedKey = accounts[2]!;
+    const account = {
+      ...matchedKey,
+      label: "Codex subscription",
+      kind: "subscription" as const,
+      overage: "none" as const,
+      sign_in: { ...matchedKey.sign_in, method: "chatgpt" as const },
+    };
+    const previous = terminals[0]!;
+    const role = { ...roles[1]!, client: "codex" as const, model: "gpt-5.6" };
+    const other = {
+      ...terminals[1]!,
+      project_id: role.project_id,
+      title_user: "Shell",
+      shell: { program: "/usr/bin/bash", args: [] },
+      agent: undefined,
+      accounts: [],
+      position: 1,
+    };
+    const readAt = "2026-12-27T07:00:00.000Z";
+    const stopped = {
+      ...previous,
+      state: "exited" as const,
+      accounts: [
+        {
+          client: account.client,
+          account_id: account.id,
+          resolved_by: "role" as const,
+        },
+      ],
+      agent: {
+        ...previous.agent!,
+        client: account.client,
+        model: role.model,
+        session: {
+          ...previous.agent!.session,
+          client: account.client,
+          resumable: false,
+        },
+      },
+    };
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [account],
+      roles: [role],
+      terminals: [stopped, other],
+      launches: ["started"],
+      fullLimit: { account: account.id, readAt, mayChargeExtra: true },
+      planPreviews: {
+        [role.id]: {
+          active: null,
+          next: null,
+          outcome: null,
+          retry_at: null,
+          reason: "vendor_limit_reached",
+          limits: [],
+          auto_move: false,
+          skipped: [],
+          choice: {
+            account_id: account.id,
+            client: account.client,
+            applies: true,
+            reason: "vendor_limit_reached",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    const project = `/?project=${role.project_id}`;
+    const original = `${project}&tab=terminals&terminal=${previous.id}`;
+    await page.goto(original);
+    const start = page.locator(".project-terminals").getByRole("button", {
+      name: en.terminal.role.start,
+      exact: true,
+    });
+    await start.click();
+    const text = en.core.launchAccount.fullLimit;
+    const dialog = page.getByRole("dialog", { name: text.full(account.label) });
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByText(en.core.launchAccount.overageStart, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: text.cancel }),
+    ).toBeFocused();
+
+    const address = page.url();
+    const otherTab = page.locator(`[role="tab"][data-terminal="${other.id}"]`);
+    // A background selection can change the terminal while the dialog is modal.
+    await otherTab.dispatchEvent("click");
+    await expect(otherTab).toHaveAttribute("aria-selected", "true");
+    await expect(page).toHaveURL(address);
+    await expect(dialog).toHaveCount(0);
+    await page.locator(`[role="tab"][data-terminal="${previous.id}"]`).click();
+    await expect(start).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    const requests = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch" || op === "agent.stop",
+    );
+    expect(requests.map(({ op }) => op)).toEqual(["agent.relaunch"]);
+    expect(requests[0]?.args.confirm_full_limit).toBeUndefined();
+  },
+);
