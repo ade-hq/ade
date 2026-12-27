@@ -109,7 +109,8 @@ pub fn carry(route: &Route) -> Result<Carried, CarryError> {
 }
 
 /// A whole copy that lies beside its target under a name that no client reads. It goes when it is
-/// dropped before it is put in place.
+/// dropped before it is put in place. The folder of the project stays, also where it was made for this
+/// copy: another start may be about to write into it.
 pub struct Staged {
     route: Route,
     staging: PathBuf,
@@ -117,22 +118,13 @@ pub struct Staged {
     copied: Option<Seen>,
     bytes: u64,
     sha256: String,
-    /// The folder of the project was made for this copy.
-    made_folder: bool,
     placed: bool,
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if self.placed {
-            return;
-        }
-        let _ = fs::remove_file(&self.staging);
-        if self.made_folder
-            && let Some(folder) = self.staging.parent()
-        {
-            // Only an empty one goes.
-            let _ = fs::remove_dir(folder);
+        if !self.placed {
+            let _ = fs::remove_file(&self.staging);
         }
     }
 }
@@ -171,9 +163,14 @@ impl Staged {
 /// Copy the transcript to the disk beside its target. Two starts of one session can do so at once,
 /// so each copy has a name of its own.
 pub fn stage(route: &Route) -> Result<Staged, CarryError> {
+    stage_after(route, || ())
+}
+
+/// `folder_stands` runs once the folder of the project is there, before anything is written into it.
+fn stage_after(route: &Route, folder_stands: impl FnOnce()) -> Result<Staged, CarryError> {
     let parent = route.target.parent().ok_or(CarryError::Missing)?;
-    let made_folder = !parent.exists();
     fs::create_dir_all(parent)?;
+    folder_stands();
     let mut name = route
         .target
         .file_name()
@@ -188,7 +185,6 @@ pub fn stage(route: &Route) -> Result<Staged, CarryError> {
         copied,
         bytes: 0,
         sha256: String::new(),
-        made_folder,
         placed: false,
     };
     let mut copy = File::create_new(&staged.staging)?;
@@ -358,7 +354,25 @@ mod tests {
         fs::remove_dir_all(to.join("projects/work")).unwrap();
         let route = super::route(&from, &to, ID).unwrap();
         drop(stage(&route).unwrap());
-        assert!(!to.join("projects/work").exists());
+        assert_eq!(files(&to), [] as [PathBuf; 0]);
+    }
+
+    /// Event: two conversations of one project start on an account that has nothing of the project,
+    /// and the first is refused just before the second is written there.
+    #[test]
+    fn a_copy_that_goes_leaves_the_folder_to_the_one_that_is_about_to_come() {
+        const OTHER: &str = "018f0000-0000-7000-8000-000000000002";
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (home(root.path(), "from"), root.path().join("to"));
+        fs::create_dir_all(to.join("projects")).unwrap();
+        put(&from, b"one\n");
+        fs::write(from.join(format!("projects/work/{OTHER}.jsonl")), b"two\n").unwrap();
+        let first = stage(&route(&from, &to, ID).unwrap()).unwrap();
+        let second = route(&from, &to, OTHER).unwrap();
+        let staged = stage_after(&second, || drop(first));
+        assert!(staged.is_ok(), "the second copy fails: {:?}", staged.err());
+        staged.unwrap().place().unwrap();
+        assert_eq!(files(&to), std::slice::from_ref(&second.target));
     }
 
     #[test]
