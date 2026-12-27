@@ -21,7 +21,10 @@ const suite = config.suite ?? (config.realCore ? "real-core" : "connection");
 
 export default defineConfig({
   testDir: "./e2e-phone",
-  testMatch: `${suite}.spec.ts`,
+  testMatch:
+    suite === "accounts"
+      ? ["accounts.spec.ts", "accounts-terminal-agent-menu.spec.ts"]
+      : `${suite}.spec.ts`,
   outputDir:
     suite === "connection"
       ? "../artifacts/phone/browser"
