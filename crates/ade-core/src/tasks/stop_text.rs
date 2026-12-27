@@ -329,3 +329,8 @@ pub(crate) fn clock(at: Millis, today: Millis) -> String {
         (None, _) => crate::supervisor::timestamp(at),
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_move_refusal(skipped: &[AccountMoveSkip], billing: &MoveBilling) -> String {
+    move_refusal(skipped, billing, |_| None)
+}

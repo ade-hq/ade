@@ -689,8 +689,6 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
         .and_then(|(_, text)| text.lines().next())
         .and_then(|line| line.split_once(" stopped. "))
         .map(|(_, reason)| reason);
-    // ADE-1080 will give the letter the specific reason the account was skipped.
-    assert_eq!(reason, Some("This account is unavailable for the move."));
     let features = [FEATURES, &["limit_goes_on"]].concat();
     let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
     let reply = window
@@ -706,6 +704,21 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
     assert!(tab["account_move_blocked"].is_null(), "{tab}");
     assert!(team.vendor.launches.try_recv().is_err());
     assert!(terminal_generation(&core, terminal, 2).is_none());
+
+    assert_eq!(
+        (reason, &tab["account_move_skips"][0]["explanation"],),
+        (
+            Some("Extra charges beyond the subscription are possible here."),
+            &json!({"reason":"possible_overage"}),
+        ),
+        "move explanation for {}: letters={letters:?}, tab={tab}",
+        team.antigravity.id,
+    );
+    assert_eq!(tab["account_move_skips"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        tab["account_move_skips"][0]["account_id"],
+        team.antigravity.id
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -3869,3 +3869,6 @@ pub(super) fn start_hint(
         _ => None,
     })
 }
+
+#[cfg(test)]
+mod displayed_move_tests;
