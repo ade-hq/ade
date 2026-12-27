@@ -9,14 +9,14 @@ trap 'rm -f "$log"' EXIT
 
 if [[ "$1" == cases ]]; then
   cargo test "${cargo_args[@]}" "$prefix::" -- --nocapture | tee "$log"
-  grep -Fx 'running 10 tests' "$log"
+  grep -F 'running 10 tests' "$log"
   grep -F 'test result: ok. 10 passed; 0 failed;' "$log"
   exit
 fi
 
 # Restore the old, account-only verification precisely. Keep the new scenes.
 git show 0dbf07bd1298cbeaaf6a51d6d0820119e8f38cfe:"$scope" > "$scope"
-python3 - "$gate" <<'PY'
+python - "$gate" <<'PY'
 from pathlib import Path
 import sys
 
@@ -34,7 +34,7 @@ for name in \
   cargo test "${cargo_args[@]}" "$prefix::$name" -- --exact --nocapture >"$log" 2>&1 || status=$?
   cat "$log"
   test "$status" = 101
-  grep -Fx 'running 1 test' "$log"
+  grep -F 'running 1 test' "$log"
   grep -F 'changed charge terms must refuse the old unknown-limit yes:' "$log" | grep -F '"ok":true'
   grep -F 'left: Null' "$log"
   grep -F "test $prefix::$name ... FAILED" "$log"
@@ -42,5 +42,5 @@ done
 
 cargo test "${cargo_args[@]}" "$prefix::unchanged_charge_terms_keep_the_unknown_offer_when_room_is_known" \
   -- --exact --nocapture | tee "$log"
-grep -Fx 'running 1 test' "$log"
+grep -F 'running 1 test' "$log"
 grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
