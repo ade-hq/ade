@@ -1,0 +1,91 @@
+name: Codex hook trust after the marked-option repair
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-codex-guard"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  ADE_BASE: 244c95d0a320639b6ea11ccbd14ca017f5e9b357
+  ADE_HEAD: b6eb2b5a57d22dbd7952afe18a45ee5ca88062e3
+  ADE_CONTROL: required
+
+jobs:
+  real-codex:
+    name: Codex ${{ matrix.version }} (same runner)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["0.178.0", "0.180.0"]
+        include:
+          - version: "0.178.0"
+            sha256: 0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f
+          - version: "0.180.0"
+            sha256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Download the official build and check its hash
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          name=codex-x86_64-unknown-linux-musl
+          url=https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o "$RUNNER_TEMP/codex.tar.gz" || {
+            echo "::error title=Download failed::$url could not be fetched. Nothing about ADE or Codex was checked."
+            exit 1
+          }
+          echo "$SHA256  $RUNNER_TEMP/codex.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex" "$name"
+          mv "$RUNNER_TEMP/codex/$name" "$RUNNER_TEMP/codex/codex"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 5
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # Restored here and saved only by gate.yml on main (see there).
+      - name: Name the package cache entry
+        id: packages
+        timeout-minutes: 1
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key build user-bus
+
+      - name: Restore the Ubuntu packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+
+      - name: Install pinned Bun, the build libraries and a user bus
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus
+
+      - name: Build both exact trees on this runner
+        timeout-minutes: 25
+        env:
+          VERSION: ${{ matrix.version }}
+        run: bash scripts/ci/ade-1000-codex-paired.sh build
+
+      - name: Alternate full rounds on the same runner
+        timeout-minutes: 30
+        env:
+          VERSION: ${{ matrix.version }}
+        run: bash scripts/ci/ade-1000-codex-paired.sh compare
