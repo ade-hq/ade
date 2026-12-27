@@ -1,0 +1,75 @@
+name: probe ADE-967 the steps of a stop on Windows
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-967-stop-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  stops:
+    name: ${{ matrix.part }}, ${{ matrix.n }}, on Windows
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: the other cases, n: 1 }
+          - { part: the other cases, n: 2 }
+          - { part: the other cases, n: 3 }
+          - { part: the other cases, n: 4 }
+          - { part: the standing agents, n: 1 }
+          - { part: the standing agents, n: 2 }
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/stop_steps.py .github/disk_steps_old.py .github/stop_report.py "$RUNNER_TEMP/"
+          git checkout -q --detach 470c214b210aac037150cca95e486e03c4fc019f
+          echo "TREE UNDER TEST $(git rev-parse HEAD)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: python "$RUNNER_TEMP/stop_steps.py" "$RUNNER_TEMP/disk_steps_old.py" && git diff --stat
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The group three times, with every step of a stop
+        env:
+          GROUP: ${{ matrix.part == 'the other cases' && 'account_plan --skip account_plan::standing' || 'account_plan::standing' }}
+        run: |
+          red=0
+          read -ra cases <<< "$GROUP"
+          for i in 1 2 3; do
+            echo "##### round $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "${cases[@]}" --nocapture > "round$i.log" 2>&1 || red=1
+            { grep -aE '^test result|^error|did not stop by itself' "round$i.log" || { red=1; echo 'NO RESULT'; tail -20 "round$i.log"; }; } | cut -c1-300
+            { grep -a -A1 'panicked at' "round$i.log" || true; } | cut -c1-400 | head -40
+            { grep -aoE 'keep_model::[a-z_]+ \.\.\.' "round$i.log" || true; } | sort -u | wc -l
+            python "$RUNNER_TEMP/stop_report.py" "round$i.log" || red=1
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stops, ${{ matrix.part }}, ${{ matrix.n }}
+          path: round*.log
+          retention-days: 7
