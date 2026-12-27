@@ -158,10 +158,26 @@ for (const [language, terminalsLabel, menuLabel, lastLabel] of [
       await trigger.click();
       const clients = menu.locator(":scope > button[aria-label]");
       await expect(clients).toHaveCount(5);
+      const first = menu.locator(":scope > button").first();
       const last = menu.locator(":scope > button").last();
       await expect(last).toHaveAccessibleName(lastLabel);
       await expect(last).toBeDisabled();
       await expect(menu).toBeInViewport({ ratio: 1 });
+      await expect(first).toBeInViewport({ ratio: 1 });
+      await expect(trigger).toBeFocused();
+      const geometry = await menu.evaluate((list) => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scrollHeight: list.scrollHeight,
+        clientHeight: list.clientHeight,
+        scrollTop: list.scrollTop,
+      }));
+      console.log(
+        `Phone agent menu (${language}): ${JSON.stringify(geometry)}`,
+      );
+      expect(geometry.scrollHeight).toBeGreaterThan(geometry.clientHeight);
+      expect(geometry.scrollTop).toBe(0);
+      await expect(menu).not.toHaveAttribute("data-more-above", "");
       await expect(menu).toHaveAttribute("data-more-below", "");
       await expect(menu).toHaveCSS("touch-action", "pan-y");
       expect(
@@ -200,12 +216,22 @@ for (const [language, terminalsLabel, menuLabel, lastLabel] of [
         .toBeGreaterThan(beforeScroll);
       await expect(last).toBeInViewport({ ratio: 1 });
       await expect(menu).not.toHaveAttribute("data-more-below", "");
+      await expect(menu).toHaveAttribute("data-more-above", "");
       await page.screenshot({
         path: info.outputPath(`agent-menu-${language}-${width}-end.png`),
       });
 
       await ciTab.click();
       await expect(ciTab).toHaveAttribute("aria-selected", "true");
+      await expect(menu).toBeHidden();
+
+      await terminalsTab.click();
+      await trigger.click();
+      await expect(first).toBeInViewport({ ratio: 1 });
+      await expect(trigger).toBeFocused();
+      await expect(menu).toHaveAttribute("data-more-below", "");
+      await expect(menu).not.toHaveAttribute("data-more-above", "");
+      await page.keyboard.press("Escape");
       await expect(menu).toBeHidden();
     }
   });

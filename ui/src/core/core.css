@@ -567,12 +567,23 @@
   inline-size: min(25rem, calc(100vw - 1rem));
   max-inline-size: calc(100vw - 1rem);
   touch-action: pan-y;
-  scroll-padding-block-end: var(--space-4);
+  scroll-padding-block: var(--space-4);
+}
+
+.terminal-agent-menu > .more-menu-list[data-more-above] {
+  --menu-visible-start: var(--space-4);
 }
 
 .terminal-agent-menu > .more-menu-list[data-more-below] {
+  --menu-visible-end: calc(100% - var(--space-4));
+}
+
+.terminal-agent-menu
+  > .more-menu-list:is([data-more-above], [data-more-below]) {
   mask-image: linear-gradient(
-    var(--surface) calc(100% - var(--space-4)),
+    transparent,
+    var(--surface) var(--menu-visible-start, 0%),
+    var(--surface) var(--menu-visible-end, 100%),
     transparent
   );
 }

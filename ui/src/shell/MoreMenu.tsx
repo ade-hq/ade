@@ -40,11 +40,13 @@ export function placeUnder(
       if (!state) return;
       const showMore = () => {
         const box = panel();
-        if (box && state.expanded && viewportTop)
+        if (box && state.expanded && viewportTop) {
+          box.toggleAttribute("data-more-above", box.scrollTop > 1);
           box.toggleAttribute(
             "data-more-below",
             box.scrollHeight - box.clientHeight - box.scrollTop > 1,
           );
+        }
       };
       const place = () => {
         const button = toggle();
@@ -111,6 +113,13 @@ export function placeUnder(
         showMore();
       };
       place();
+      const box = panel();
+      if (box && state.expanded && viewportTop) {
+        // The same list remains mounted while closed. Start a new visit at
+        // its first row instead of restoring the previous scroll position.
+        box.scrollTop = 0;
+        showMore();
+      }
       window.addEventListener("resize", place);
       // A role menu stays fixed during live header updates. Opening or closing
       // its editor explicitly refits it after the menu content changes.
@@ -130,7 +139,6 @@ export function placeUnder(
         place();
       };
       const frame = requestAnimationFrame(place);
-      const box = panel();
       const observer =
         box && state.expanded ? new ResizeObserver(place) : undefined;
       if (observer && box) {
@@ -275,7 +283,11 @@ export function MoreMenu(props: {
           toggle = element;
           props.toggleRef?.(element);
         }}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={(event) => {
+          if (!open() && props.fitViewport)
+            event.currentTarget.focus({ preventScroll: true });
+          setOpen((shown) => !shown);
+        }}
       >
         {props.toggle ?? props.icon ?? <MoreIcon />}
       </button>
