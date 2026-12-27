@@ -203,6 +203,7 @@ fn synthetic_key() -> String {
 
 struct HoldDeletion {
     store: Arc<dyn SecretStore>,
+    partial_listing: bool,
     held: Mutex<Option<SecretKey>>,
     wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
     reads: AtomicUsize,
@@ -248,7 +249,9 @@ impl SecretStore for HoldDeletion {
     }
 
     fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
-        self.store.list(interaction)
+        let mut list = self.store.list(interaction)?;
+        list.partial |= self.partial_listing && interaction == Interaction::Allowed;
+        Ok(list)
     }
 }
 
@@ -384,6 +387,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
+        partial_listing: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
@@ -459,6 +463,7 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
     let (resume, release) = mpsc::channel();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
+        partial_listing: false,
         held: Mutex::new(None),
         wait: Some((entered, Mutex::new(release))),
         reads: AtomicUsize::new(0),
@@ -691,10 +696,22 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();
     let vendor = Vendor::start(vec![(&stand_in, 200)]);
-    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        partial_listing: true,
+        held: Mutex::new(None),
+        wait: None,
+        reads: AtomicUsize::new(0),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
     let (op, id) = add(&core, &mut *stream, &stand_in);
-    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
-    machine.lock_secrets(true);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    let db = rusqlite::Connection::open(database).unwrap();
     for operation in ["account.key_remove", "account.remove"] {
         let refused = write(
             &core,
@@ -702,6 +719,13 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
             operation,
             Uuid::now_v7(),
             json!({"account_id": id}),
+        );
+        assert!(
+            store
+                .get(&slot, Interaction::NotAllowed)
+                .unwrap()
+                .is_some_and(|key| key.expose() == stand_in.as_bytes()),
+            "a partial listing must leave the selected key in the store"
         );
         assert_eq!(refused["error"]["details"]["reason"], "store_locked");
         let list = core.request(
@@ -714,19 +738,11 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
             list["result"]["accounts"][0]["id"], id,
             "a cancelled deletion must keep the account"
         );
+        let state: String = db.query_row("SELECT json_extract(key_binding, '$.key.state') FROM accounts WHERE id = ?1 AND removed_at IS NULL", [id.as_str().unwrap()], |row| row.get(0)).unwrap();
+        assert_eq!(state, "stored");
+        assert_eq!(list["result"]["accounts"][0]["key"]["state"], "stored");
     }
-    machine.lock_secrets(false);
-    let slot = SecretKey {
-        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
-    };
-    assert!(
-        machine
-            .another_instance()
-            .secrets
-            .get(&slot, Interaction::NotAllowed)
-            .unwrap()
-            .is_some()
-    );
+    drop(db);
     core.stop(&mut *stream);
     vendor.finish();
 }
@@ -834,6 +850,7 @@ fn a_locked_store_is_asked_once_on_startup_for_all_owned_keys() {
     let mut platform = machine.another_instance();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
+        partial_listing: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
