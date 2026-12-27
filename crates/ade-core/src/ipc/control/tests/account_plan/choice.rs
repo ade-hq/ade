@@ -1826,6 +1826,8 @@ async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    // Removing the account from the plan clears earlier choices. Name it after that edit.
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
     let worker = Working::start(
         &core,
         &mut owner,
@@ -1834,7 +1836,10 @@ async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
         &pair.first,
     )
     .await;
-    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    assert_eq!(
+        person_choice(&core, &worker.started).as_deref(),
+        Some(pair.first.id.as_str())
+    );
     let at = now();
     pair.first.reading_at(&core, 100, at + HOUR, at);
 
