@@ -587,8 +587,103 @@ export function createDemoUsageSource(
   return {
     watchLimits(scope) {
       const [busy, setBusy] = createSignal<string | null>(null);
+      const query = new URLSearchParams(location.search);
+      const sequence = query.has("ade973_sequence");
+      const [phase, setPhase] = createSignal(0);
+      if (sequence)
+        window.addEventListener("probe-ade973-reading", (event) =>
+          setPhase((event as CustomEvent<number>).detail),
+        );
       return {
-        ...settled(scope, ({ projectId }) => limits(projectId)),
+        ...settled(scope, ({ projectId }): LimitsResult => {
+          const result = limits(projectId);
+          if (projectId !== "demo-lotos") return result;
+          if (query.has("ade973_gap")) {
+            const labels = [
+              "codex-1",
+              "claude-1",
+              "claude-2",
+              "codex-2",
+              "gemini-1",
+              "claude-6",
+              "claude-7",
+              "codex-5",
+            ];
+            return {
+              ...result,
+              accounts: labels.map((label, index): LimitsAccount => {
+                const source = result.accounts.find(
+                  (row) => row.label === label,
+                );
+                if (!source) throw new Error(`Missing demo account ${label}`);
+                const bound = index < 2;
+                return {
+                  ...source,
+                  place: bound ? "bound" : "used",
+                  projects: [
+                    {
+                      project_id: projectId,
+                      name: "Lotos",
+                      relations: bound ? ["bound", "used"] : ["used"],
+                    },
+                  ],
+                };
+              }),
+            };
+          }
+          const working = Number(query.get("ade973_height_working"));
+          if (![3, 4].includes(working)) return result;
+          const sample = result.accounts.find(
+            ({ label }) => label === "claude-1",
+          );
+          if (!sample || !("windows" in sample.reading)) return result;
+          const idle = query.get("ade973_height_idle") === "1";
+          const eight = query.has("ade973_eight");
+          const loaded = phase();
+          const reading = {
+            ...sample.reading,
+            windows: sample.reading.windows
+              .filter(
+                (item) => item.class === "five_hour" || item.class === "week",
+              )
+              .map((window) => ({
+                ...window,
+                forecast: { verdict: "not_enough_data" as const },
+              })),
+          };
+          return {
+            ...result,
+            accounts: Array.from(
+              { length: eight ? 8 : working + Number(idle) },
+              (_, index): LimitsAccount => {
+                const active = index < working;
+                const missing =
+                  sequence &&
+                  active &&
+                  (loaded < 0 ? index === working - 1 : index >= loaded);
+                return {
+                  ...sample,
+                  account_id: `probe-ade-973-account-${index + 1}`,
+                  label: `Account ${index + 1}`,
+                  is_default: false,
+                  reading: missing
+                    ? { state: "none", why: "no_reading" }
+                    : eight && index === 2
+                      ? { ...reading, windows: reading.windows.slice(0, 1) }
+                      : reading,
+                  place: active ? "bound" : "used",
+                  projects: [
+                    {
+                      project_id: projectId,
+                      name: "Lotos",
+                      relations: active ? ["bound", "used"] : ["used"],
+                    },
+                  ],
+                };
+              },
+            ),
+          };
+        }),
         reading: (id) => busy() === id,
         readFailed: () => false,
         // The demo has no client to ask: it only shows how a read looks.
