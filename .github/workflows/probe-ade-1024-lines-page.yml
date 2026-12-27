@@ -1,0 +1,84 @@
+name: probe ADE-1024 lines, the page
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1024-lines-page"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  page:
+    name: the page and its frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_lines.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_lines.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = fc497ef8d2c93f324f80de7076326f897b089bcf ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run format:check
+      - if: success() || failure()
+        run: bun run lint
+      - if: success() || failure()
+        run: bun run types
+      - if: success() || failure()
+        run: node ui/src/ipc/generate-wire.mjs --check
+      - if: success() || failure()
+        run: node node_modules/vitest/vitest.mjs run --config ui/vite.config.ts gates.test english.test
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+        env: { ADE_CONTAINER_ENGINE: docker }
+      - name: The cases of the limit
+        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker }
+        run: bun run e2e:browser --workers="$(nproc)" role-tab.spec.ts -g "limit gates"
+      - name: Without the core's word that nothing starts it, without the next limit
+        env: { ADE_PLAYWRIGHT_CONTAINER: "1", ADE_CONTAINER_ENGINE: docker }
+        run: |
+          mkdir -p "$RUNNER_TEMP/keep" && cp -r artifacts "$RUNNER_TEMP/keep/"
+          bad=0
+          half() { # name, file, old, new, case, words
+            echo "##### $1"
+            python3 - "$2" "$3" "$4" <<'PY'
+          import sys
+          p,a,b=sys.argv[1:]; s=open(p).read(); assert s.count(a)==1,s.count(a); open(p,'w').write(s.replace(a,b))
+          PY
+            bun run build > /dev/null
+            bun run e2e:browser --project=chromium role-tab.spec.ts -g "$5" > r.log 2>&1 && { echo "NOT RED: $1"; bad=1; }
+            { grep -aE '^ +[0-9]+ (passed|failed)|Error:|Expected|Received|Locator:' r.log || true; } | sed -n 1,12p
+            grep -aqF "$6" r.log || { echo "NOT AT ITS WORDS: $1"; bad=1; }
+            git checkout -q -- "$2"
+          }
+          git -c user.name=probe -c user.email=probe@users.noreply.github.com commit -qm probe
+          half goes_on ui/src/accounts/gates.ts ' || goesOn !== false) return null;' ') return null;' 'leaves the start to the person, en' 'toHaveCount'
+          half next_limit ui/src/core/RoleTabHeader.tsx '    reachedLimit()
+                ? null
+                : limitOverLine(' '    limitOverLine(' 'an account at its next limit' 'toHaveCount'
+          [ "$bad" = 0 ]
+      - if: always()
+        run: rm -rf artifacts && cp -r "$RUNNER_TEMP/keep/artifacts" . || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frames
+          path: artifacts/
+          retention-days: 7

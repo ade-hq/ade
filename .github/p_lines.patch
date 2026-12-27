@@ -17878,7 +17878,7 @@ index cd5912a6b..dc2348e8e 100644
      reset:
        "We’ll check Codex 1 after its weekly window resets Thursday at 14:00.",
 diff --git a/ui/e2e/role-tab.spec.ts b/ui/e2e/role-tab.spec.ts
-index 709a6f13f..75553e3df 100644
+index 709a6f13f..a3455026e 100644
 --- a/ui/e2e/role-tab.spec.ts
 +++ b/ui/e2e/role-tab.spec.ts
 @@ -1114,9 +1114,9 @@ for (const width of [390, 1024, 1200, 1440]) {
@@ -17894,7 +17894,7 @@ index 709a6f13f..75553e3df 100644
            if (hasStandaloneDialogue) {
              await actionRow
                .getByRole("button", { name: dialogue, exact: true })
-@@ -3053,6 +3053,151 @@ test.describe("limit gates", () => {
+@@ -3053,6 +3053,159 @@ test.describe("limit gates", () => {
      }
    });
  
@@ -17955,7 +17955,13 @@ index 709a6f13f..75553e3df 100644
 +          ) => void;
 +          send(value);
 +        }, next);
-+      const line = page.locator(".role-tab-header .role-tab-gate");
++      // The project's overview, not shown here, has the same header.
++      const line = page
++        .getByRole("tabpanel", {
++          name: { ru: "Терминалы", en: "Terminals" }[language],
++          exact: true,
++        })
++        .locator(".role-tab-header .role-tab-gate");
 +      for (const width of [390, 1200]) {
 +        await page.setViewportSize({
 +          width,
@@ -18038,7 +18044,9 @@ index 709a6f13f..75553e3df 100644
 +    await page.goto(
 +      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
 +    );
-+    const header = page.locator(".role-tab-header");
++    const header = page
++      .getByRole("tabpanel", { name: "Терминалы", exact: true })
++      .locator(".role-tab-header");
 +    await expect(header.locator(".role-tab-limit p")).toBeVisible();
 +    await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
 +  });
@@ -18046,7 +18054,7 @@ index 709a6f13f..75553e3df 100644
    const projectSettings = {
      project_id: projectId,
      auto_move: false,
-@@ -3211,7 +3356,9 @@ test.describe("limit gates", () => {
+@@ -3211,7 +3364,9 @@ test.describe("limit gates", () => {
          block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
        ).toBeVisible();
        await expect(
