@@ -424,6 +424,11 @@ async fn question_without_charges(all: bool) -> (Case, Account, Value) {
             json!({"account_id": account.id, "overage": "none"}),
         )
         .await);
+    if all {
+        // A previous number keeps this account out of the never-numbered exception.
+        let observed = now() - FIVE_HOURS;
+        account.reading_at(&case.core, 20, observed + FIVE_HOURS, observed);
+    }
     // The person has disabled extra charges. Codex can report an empty credit
     // balance even when it has no quota windows to report.
     fs::write(
