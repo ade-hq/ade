@@ -14,6 +14,8 @@ import {
   untrack,
   useContext,
 } from "solid-js";
+import { ConsentRouteProvider } from "./actions/consent-route";
+import { FullLimitConfirmationProvider } from "./core/FullLimitConfirmation";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { tellDesktopMenu, watchDesktopMenu } from "./core/desktop-menu";
 import {
@@ -751,8 +753,24 @@ export function App(props: {
       <DesktopWindowClose />
     </NoticeProvider>
   );
+  const consentRoute = () => {
+    const project = navigation.projectId();
+    return JSON.stringify([
+      sections.section(),
+      project,
+      project && navigation.tab(project),
+      project && navigation.agentSection(project),
+      wizard()?.step(),
+    ]);
+  };
   const renderWaiting = () => (
-    <WaitingContext value={waiting}>{renderShell()}</WaitingContext>
+    <WaitingContext value={waiting}>
+      <ConsentRouteProvider route={consentRoute()}>
+        <FullLimitConfirmationProvider>
+          {renderShell()}
+        </FullLimitConfirmationProvider>
+      </ConsentRouteProvider>
+    </WaitingContext>
   );
   return backups ? (
     <DailyBackupsContext value={backups}>{renderWaiting()}</DailyBackupsContext>

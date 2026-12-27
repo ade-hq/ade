@@ -17,6 +17,7 @@ import {
   roles,
   terminals,
 } from "./support/control-core";
+import { heldEnterProof, repeatEnterOn } from "./support/held-enter";
 
 const newest = "49a74f00-4a17-442e-b4ca-d660142e17d2";
 type Locale = "ru" | "en";
@@ -707,6 +708,28 @@ async function openClaudeDialog(page: Page) {
     .click();
   return page.getByRole("dialog", { name: "Claude Code" });
 }
+
+test(
+  "ADE-1010 the past session form requires a new Enter",
+  heldEnterProof,
+  async ({ page }) => {
+    await open(page, "terminals");
+    const dialog = await openClaudeDialog(page);
+    const press = dialog.getByRole("button", {
+      name: "Continue session",
+      exact: true,
+    });
+    await repeatEnterOn(page, press);
+    expect(
+      await page.evaluate(
+        () => (window as Window & { ADE_PAST_CALLS?: Launch[] }).ADE_PAST_CALLS,
+      ),
+      "a repeated Enter submitted the past session form",
+    ).toEqual([]);
+    await press.press("Enter");
+    expect(await launch(page)).toMatchObject({ op: "terminal.create" });
+  },
+);
 
 test(
   "the chevron checks the source and copy target independently of the fresh launch",

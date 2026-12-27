@@ -17,7 +17,7 @@ use crate::{
     supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
-        accounts::LimitGateState,
+        accounts::{LimitGateKind, LimitGateState},
         agents::{AccountClient, AdapterSession},
     },
 };
@@ -563,7 +563,7 @@ impl Manager {
                 process.show_command_wait(None);
                 return Ok(());
             }
-            let checks = if let Some(row) = &account {
+            let mut checks = if let Some(row) = &account {
                 gate::checks(
                     &store,
                     row,
@@ -575,6 +575,23 @@ impl Manager {
             } else {
                 Vec::new()
             };
+            if let Some(reading) = account.as_ref().and_then(|row| row.account.limits.as_ref())
+                && checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+                && store
+                    .claude_generation(&session.id, target.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|own| {
+                        own.vendor_quota_confirmed_at.is_some_and(|confirmed| {
+                            reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+                                || crate::wire::accounts::parse_limit_timestamp(&reading.read_at)
+                                    == Some(confirmed)
+                        })
+                    })
+            {
+                checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+            }
             if checks.is_empty() && plan.is_none() {
                 process.end_command_wait();
                 return Ok(());
@@ -654,7 +671,13 @@ impl Manager {
                                 command: command.is_some(),
                             };
                             if let Some(check) = &check {
-                                adapter.binding.gate_stop = Some(check.stop_record());
+                                let stop = check.stop_record();
+                                if target.client == AccountClient::ClaudeCode
+                                    && stop.gate == LimitGateKind::VendorLimit
+                                {
+                                    adapter.vendor_gate_stopped_at = Some(now());
+                                }
+                                adapter.binding.gate_stop = Some(stop);
                                 adapter.failback_plan = plan
                                     .as_ref()
                                     .filter(|plan| plan.plan.auto_move)

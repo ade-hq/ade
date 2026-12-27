@@ -15,6 +15,7 @@ import { notConnected } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import { ManagedQuestion } from "./ManagedQuestion";
 import {
@@ -387,6 +388,7 @@ function RequestCard(props: ApprovalProps & { requestId: string }) {
             type="button"
             class="primary"
             disabled={props.disabled || !complete()}
+            ref={requireFreshEnter}
             onClick={allow}
           >
             {questions() ? text.answer : text.allow}

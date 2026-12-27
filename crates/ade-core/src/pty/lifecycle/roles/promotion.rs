@@ -71,6 +71,7 @@ impl Manager {
                 expect_generation: row.generation,
                 session: AdapterSessionMode::Resume,
                 expect_account_id: account.clone(),
+                confirm_full_limit: None,
                 account_id: account,
                 wait_ms: Some(1),
                 local: None,
