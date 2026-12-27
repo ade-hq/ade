@@ -493,7 +493,7 @@ index 4489106d1cbca6413d1f2854b6575993ef89f6f3..228a821a42353dead3bee1202a3ef555
   * The reason a role header shows (accounts.md 4.4): the stop the core
   * recorded, until its window resets; otherwise the gate that stops the role at
 diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
-index 28f69725edf9ac5a5e26bb495e37230eed4b8e53..47581cb048a7c4c91287817d1165887fa7e32544 100644
+index 28f69725edf9ac5a5e26bb495e37230eed4b8e53..a9cae1e2e6eac003233040d96ac91d1208405a30 100644
 --- a/ui/src/core/RoleTabHeader.tsx
 +++ b/ui/src/core/RoleTabHeader.tsx
 @@ -21,13 +21,14 @@ import {
@@ -512,7 +512,7 @@ index 28f69725edf9ac5a5e26bb495e37230eed4b8e53..47581cb048a7c4c91287817d1165887f
    nextGateReset,
    roleGateLine,
    type RoleGate,
-@@ -958,28 +959,53 @@ export function RoleTabHeader(props: {
+@@ -958,28 +959,57 @@ export function RoleTabHeader(props: {
    };
    // The limit that stopped the role is over and only the person starts it. An account
    // that has reached its next limit since still refuses the start, and its line says so.
@@ -526,15 +526,19 @@ index 28f69725edf9ac5a5e26bb495e37230eed4b8e53..47581cb048a7c4c91287817d1165887f
 -          props.terminal.limit_room,
 -        );
 +  const ownStart = () => {
++    const stop = agent().gate_stop;
++    const goesOn = props.terminal.limit_goes_on;
++    // The account's facts are read for such a stop alone, not in every tab.
++    if (!stop || goesOn !== false) return null;
 +    const account = currentAccount();
 +    const planned = accountPlan.enabled()
 +      ? accountPlan.preview.result()?.limits
 +      : undefined;
 +    const signIn = readingAccount()?.sign_in.state;
 +    return ownStartLine({
-+      stop: agent().gate_stop,
++      stop,
 +      now: clock(),
-+      goesOn: props.terminal.limit_goes_on,
++      goesOn,
 +      room: props.terminal.limit_room,
 +      lifted: props.terminal.bound_lifted,
 +      gates: gates(),
@@ -584,7 +588,7 @@ index 28f69725edf9ac5a5e26bb495e37230eed4b8e53..47581cb048a7c4c91287817d1165887f
    /** The role account's reading, as the core last published it or listed it. */
    const readingAccount = () =>
      liveAccount() ??
-@@ -2431,6 +2457,14 @@ export function RoleTabHeader(props: {
+@@ -2431,6 +2461,14 @@ export function RoleTabHeader(props: {
          {(reason) => (
            <p class="role-tab-gate" role="status">
              {reason()}
@@ -599,7 +603,7 @@ index 28f69725edf9ac5a5e26bb495e37230eed4b8e53..47581cb048a7c4c91287817d1165887f
            </p>
          )}
        </Show>
-@@ -3716,7 +3750,8 @@ export function RoleTabHeader(props: {
+@@ -3716,7 +3754,8 @@ export function RoleTabHeader(props: {
                props.terminal,
                accountLabel,
                clock(),

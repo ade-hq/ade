@@ -25509,7 +25509,7 @@ index 7c7e13f5a93af6d588c7057713abb45a252d61c0..7a0e786900d7de3a12737b68e26a0f92
                        onClick={() => {
                          const tab = current();
 diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
-index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887fa7e32544 100644
+index e3a77331a490eddca42f7c99adcad00659b49641..a9cae1e2e6eac003233040d96ac91d1208405a30 100644
 --- a/ui/src/core/RoleTabHeader.tsx
 +++ b/ui/src/core/RoleTabHeader.tsx
 @@ -15,13 +15,20 @@ import { RestartIcon, SwapIcon } from "../team/icons";
@@ -25787,22 +25787,26 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    const losesLine = press.hold(() => props.terminal.unsent_line);
    const moveUnverified = () => !moveBilling()?.verified;
    const billingUnverified = press.hold(moveUnverified);
-@@ -852,18 +957,55 @@ export function RoleTabHeader(props: {
+@@ -852,18 +957,59 @@ export function RoleTabHeader(props: {
        { kind: "share", limit: share?.limit, gate: share?.gate },
      ];
    };
 +  // The limit that stopped the role is over and only the person starts it. An account
 +  // that has reached its next limit since still refuses the start, and its line says so.
 +  const ownStart = () => {
++    const stop = agent().gate_stop;
++    const goesOn = props.terminal.limit_goes_on;
++    // The account's facts are read for such a stop alone, not in every tab.
++    if (!stop || goesOn !== false) return null;
 +    const account = currentAccount();
 +    const planned = accountPlan.enabled()
 +      ? accountPlan.preview.result()?.limits
 +      : undefined;
 +    const signIn = readingAccount()?.sign_in.state;
 +    return ownStartLine({
-+      stop: agent().gate_stop,
++      stop,
 +      now: clock(),
-+      goesOn: props.terminal.limit_goes_on,
++      goesOn,
 +      room: props.terminal.limit_room,
 +      lifted: props.terminal.bound_lifted,
 +      gates: gates(),
@@ -25851,7 +25855,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    /** The role account's reading, as the core last published it or listed it. */
    const readingAccount = () =>
      liveAccount() ??
-@@ -1072,7 +1214,7 @@ export function RoleTabHeader(props: {
+@@ -1072,7 +1218,7 @@ export function RoleTabHeader(props: {
    const busyWith = () =>
      !props.controls.client() || props.controls.elsewhere()
        ? "disconnected"
@@ -25860,7 +25864,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
          ? "busy"
          : handingOver()
            ? "handover"
-@@ -1087,7 +1229,9 @@ export function RoleTabHeader(props: {
+@@ -1087,7 +1233,9 @@ export function RoleTabHeader(props: {
    const sessionFileReason = () => moveSessionFileReason(props.terminal);
    const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
    const resumeReason = () =>
@@ -25871,7 +25875,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    /** Why the session itself cannot go on, apart from what the role waits for. */
    const sessionReason = () => {
      const { session, notes } = agent();
-@@ -1389,6 +1533,28 @@ export function RoleTabHeader(props: {
+@@ -1389,6 +1537,28 @@ export function RoleTabHeader(props: {
            account_id: restoreLimit() ? currentAccount() : undefined,
            expect_account_id: resolution?.resolution.binding.account_id,
          };
@@ -25900,7 +25904,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    /** Restart the role on the account shown at the press, whatever a confirmation takes. */
    const relaunches =
      (
-@@ -1402,16 +1568,18 @@ export function RoleTabHeader(props: {
+@@ -1402,16 +1572,18 @@ export function RoleTabHeader(props: {
        const resolution = legacyVisible()
          ? resolutions[session].shown()
          : undefined;
@@ -25924,7 +25928,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
          const args = request(target());
          then(() =>
            props.controls.refuseLaunch(
-@@ -1427,6 +1595,15 @@ export function RoleTabHeader(props: {
+@@ -1427,6 +1599,15 @@ export function RoleTabHeader(props: {
          return;
        }
        const shown = request(target());
@@ -25940,7 +25944,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
        const chargeAccount = () =>
          pressChargeAccount(
            launchPreviews[session].preview(),
-@@ -1440,19 +1617,28 @@ export function RoleTabHeader(props: {
+@@ -1440,19 +1621,28 @@ export function RoleTabHeader(props: {
        then(
          guarded(
            label,
@@ -25972,7 +25976,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
          ),
        );
      };
-@@ -1668,7 +1854,11 @@ export function RoleTabHeader(props: {
+@@ -1668,7 +1858,11 @@ export function RoleTabHeader(props: {
        if (current && current !== pack.previous) closeOptions();
        else if (error) {
          setPressedPack(undefined);
@@ -25985,7 +25989,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
        }
      },
    );
-@@ -1688,33 +1878,35 @@ export function RoleTabHeader(props: {
+@@ -1688,33 +1882,35 @@ export function RoleTabHeader(props: {
            }),
          },
        };
@@ -26037,7 +26041,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
        const args = { ...request.args, ...target() };
        setReplaced(args.expect_generation);
        props.controls.setPressedForm(agent().role_id);
-@@ -1725,9 +1917,27 @@ export function RoleTabHeader(props: {
+@@ -1725,9 +1921,27 @@ export function RoleTabHeader(props: {
        );
        return;
      }
@@ -26068,7 +26072,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    };
    const openMenu = () => {
      // A role that starts gets the actions of a running one. For a stopped
-@@ -1881,11 +2091,14 @@ export function RoleTabHeader(props: {
+@@ -1881,11 +2095,14 @@ export function RoleTabHeader(props: {
        ),
      );
    };
@@ -26086,7 +26090,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    const managedNoteId = createUniqueId();
    /** The account «Запустить» of a stopped agent starts on. */
    const startAccount = () =>
-@@ -1927,11 +2140,17 @@ export function RoleTabHeader(props: {
+@@ -1927,11 +2144,17 @@ export function RoleTabHeader(props: {
        (!props.startOnly || (props.rosterStart && launch.roster)) &&
        props.controls.action.running() &&
        props.controls.activity() === "startingRole" &&
@@ -26104,7 +26108,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
      (props.startRefused && !resolutions[startSession()].retrying())
        ? undefined
        : startAccount();
-@@ -2018,7 +2237,7 @@ export function RoleTabHeader(props: {
+@@ -2018,7 +2241,7 @@ export function RoleTabHeader(props: {
    const startAction = () => (
      <RoleAction
        label={
@@ -26113,7 +26117,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
            ? strings.core.launchAccount.checkingCharges
            : props.startOnly && !props.rosterStart
              ? startsResume()
-@@ -2026,13 +2245,16 @@ export function RoleTabHeader(props: {
+@@ -2026,13 +2249,16 @@ export function RoleTabHeader(props: {
                : text.newSession
              : text.start
        }
@@ -26131,7 +26135,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
        keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
        describedBy={
          props.startOnly
-@@ -2235,6 +2457,14 @@ export function RoleTabHeader(props: {
+@@ -2235,6 +2461,14 @@ export function RoleTabHeader(props: {
          {(reason) => (
            <p class="role-tab-gate" role="status">
              {reason()}
@@ -26146,7 +26150,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
            </p>
          )}
        </Show>
-@@ -2358,10 +2588,8 @@ export function RoleTabHeader(props: {
+@@ -2358,10 +2592,8 @@ export function RoleTabHeader(props: {
            class="core-confirm"
            role="group"
            aria-label={text.confirmRunning}
@@ -26159,7 +26163,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
            onKeyDown={(event) => {
              if (event.key !== "Escape") return;
              if (panel()) closeOptions();
-@@ -2374,13 +2602,26 @@ export function RoleTabHeader(props: {
+@@ -2374,13 +2606,26 @@ export function RoleTabHeader(props: {
                  ? text.returnStopWarning
                  : text.confirmDetail(action().label))}
            </p>
@@ -26189,7 +26193,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
              onClick={() => confirm(action())}
            >
              {confirmedCharge() && chargeProgress.active()
-@@ -2390,6 +2631,7 @@ export function RoleTabHeader(props: {
+@@ -2390,6 +2635,7 @@ export function RoleTabHeader(props: {
            <button
              type="button"
              class="quiet"
@@ -26197,7 +26201,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
              onClick={() => setPending(undefined)}
            >
              {text.cancel}
-@@ -2438,8 +2680,8 @@ export function RoleTabHeader(props: {
+@@ -2438,8 +2684,8 @@ export function RoleTabHeader(props: {
                kind: "unavailable",
                reason: strings.actions.reasons.running,
              };
@@ -26208,7 +26212,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
            if (managedFallback()) return answer(undefined);
            return answer(startReason());
          case "role.stop":
-@@ -2868,6 +3110,7 @@ export function RoleTabHeader(props: {
+@@ -2868,6 +3114,7 @@ export function RoleTabHeader(props: {
                  <Show when={menu()?.resume}>
                    <RoleAction
                      label={text.restartSession}
@@ -26216,7 +26220,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
                      icon={<RestartIcon />}
                      unavailable={Boolean(resumeReason() ?? naming("resume"))}
                      hint={
-@@ -2889,6 +3132,7 @@ export function RoleTabHeader(props: {
+@@ -2889,6 +3136,7 @@ export function RoleTabHeader(props: {
                  <Show when={menu()?.newSession}>
                    <RoleAction
                      label={text.newSession}
@@ -26224,7 +26228,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
                      icon={<PlusIcon />}
                      unavailable={Boolean(busyReason() ?? naming("new"))}
                      describedBy={busyLineId()}
-@@ -3087,6 +3331,7 @@ export function RoleTabHeader(props: {
+@@ -3087,6 +3335,7 @@ export function RoleTabHeader(props: {
                    label={text.goOn}
                    reason={busyReason()}
                    run={goOn}
@@ -26232,7 +26236,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
                    compact
                  />
                </Show>
-@@ -3279,7 +3524,7 @@ export function RoleTabHeader(props: {
+@@ -3279,7 +3528,7 @@ export function RoleTabHeader(props: {
                  aria-label={text.moveAction}
                  ref={(element) => {
                    optionsForm = element;
@@ -26241,7 +26245,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
                  }}
                  onPointerDown={press.begin}
                  onKeyDown={(event) => {
-@@ -3506,6 +3751,7 @@ export function RoleTabHeader(props: {
+@@ -3506,6 +3755,7 @@ export function RoleTabHeader(props: {
                accountLabel,
                clock(),
                limitNote()?.limit,
@@ -26249,7 +26253,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
              )}
              <Show when={blockedByHold(props.terminal)}>
                {" "}
-@@ -3604,6 +3850,8 @@ export function RoleAction(props: {
+@@ -3604,6 +3854,8 @@ export function RoleAction(props: {
    keepFocus?: boolean;
    danger?: boolean;
    buttonRef?: (element: HTMLButtonElement) => void;
@@ -26258,7 +26262,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..47581cb048a7c4c91287817d1165887f
    run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
    onPointerDown?: (event: PointerEvent) => void;
    primary?: boolean;
-@@ -3666,7 +3914,10 @@ export function RoleAction(props: {
+@@ -3666,7 +3918,10 @@ export function RoleAction(props: {
      <div class="role-tab-action">
        <button
          type="button"
