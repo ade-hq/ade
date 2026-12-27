@@ -646,6 +646,16 @@ mod tests {
     }
 
     #[test]
+    fn a_numeric_full_answer_only_dates_the_stop_with_an_upcoming_reset() {
+        let mut full = window("codex.primary", 100, Some(RESET));
+        full.reached = false;
+        let fresh = reading(CodexAppServer, LIMIT + 1, vec![full.clone()]);
+        assert_eq!(read_reset(&fresh, LIMIT), Some(RESET));
+        let stale = reading(CodexAppServer, RESET + 1, vec![full]);
+        assert_eq!(read_reset(&stale, LIMIT), None);
+    }
+
+    #[test]
     fn a_fresh_service_sample_cannot_make_an_older_claude_question_prove_the_reset() {
         let mut standing = standing();
         let at = RESET + 1000;
