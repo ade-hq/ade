@@ -134,8 +134,8 @@ const projectUsed = (
 };
 const accountQuotaLeft = (remaining: number, period: string) =>
   remaining > 0
-    ? `У аккаунта ${quota.left(remaining)} (${period.toLowerCase()})`
-    : `Лимит аккаунта исчерпан (${period.toLowerCase()})`;
+    ? `У аккаунта ${quota.left(remaining)} (${period})`
+    : `Лимит аккаунта исчерпан (${period})`;
 const weeklyQuotaLeft = (remaining: number) => {
   const amount = quota.amount(remaining);
   return amount === null ? "Лимит исчерпан" : `осталось ${amount} недели`;
@@ -6700,8 +6700,8 @@ export const ru: typeof en = {
           : "Сессия продолжится, если программа агента подтвердит перенос",
       fresh: "Начнёт новую сессию с передачей контекста",
       start: "Начнёт новую сессию",
-      total: (value: number, period = "неделя") =>
-        accountQuotaLeft(quotaRemaining(value), period),
+      total: (value: number, period = "неделя", reached = false) =>
+        accountQuotaLeft(quotaRemaining(value, reached), period),
       use: (name: string, value: number, cap: number | null) =>
         projectUsed(value, cap, name || null, true),
       reset: (when: string) => `Сброс: ${when}`,

@@ -8003,13 +8003,39 @@ test.describe("ADE-1055 quota rounding", () => {
       ],
     })),
   });
+  const activePreview = (
+    account: Common_Account,
+    window: typeof week,
+    transition: "start" | "resume",
+  ): Preview => ({
+    ...preview(account, transition),
+    active: { account_id: account.id, client: account.client },
+    limits: [
+      {
+        account_id: account.id,
+        gates: [
+          {
+            kind: "project_share",
+            limit_percent: 30,
+            gate: {
+              state: "under",
+              percent: 24,
+              window: window.name,
+              resets_at: window.resets_at,
+            },
+            vendor_percent: Math.floor(window.used_percent),
+          },
+        ],
+      },
+    ],
+  });
   const scene = {
     accounts: options,
     planOf: options,
     usageLimits: usageFor(options),
     previews: {
-      new: preview(measured, "start"),
-      resume: preview(measured, "resume"),
+      new: activePreview(measured, week, "start"),
+      resume: activePreview(measured, week, "resume"),
     },
   };
 
@@ -8019,9 +8045,8 @@ test.describe("ADE-1055 quota rounding", () => {
   for (const language of languages)
     for (const width of widths)
       test(
-        `one reading of 42.5% used shows 57% left in the ring, Limits and account list (${language}, ${width})`,
+        `one reading of 42.5% used shows 57% left in the ring, Limits, account list and plan (${language}, ${width})`,
         {
-          tag: "@webkit",
           annotation: [
             {
               type: "why-widths",
@@ -8126,8 +8151,116 @@ test.describe("ADE-1055 quota rounding", () => {
           );
           await expect(option).toHaveAccessibleDescription(listHint);
           await capture("account-list");
+
+          await page.goto(
+            `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+          );
+          await expect(
+            page
+              .locator(".account-plan-usage")
+              .getByText(
+                language === "ru"
+                  ? "У аккаунта осталось 57 % (неделя)"
+                  : "Account has 57% left (week)",
+                { exact: true },
+              ),
+          ).toBeVisible();
         },
       );
+
+  test("ADE-1055 the role and plan show the Sonnet window below 1% even when Opus is spent", async ({
+    page,
+  }, info) => {
+    const sonnet = {
+      ...week,
+      name: "seven_day_sonnet",
+      model: "Sonnet",
+      window_minutes: 10_080,
+      used_percent: 99.6,
+    };
+    const scopedAccount: Common_Account = {
+      ...claude,
+      label: "Aspen",
+      kind: "subscription",
+      limits: {
+        source: "claude_usage_command",
+        read_at: readAt,
+        verdict: "room",
+        windows: [
+          { ...week, used_percent: 42.5 },
+          sonnet,
+          {
+            ...week,
+            name: "seven_day_opus",
+            model: "Opus",
+            used_percent: 100,
+            reached: true,
+          },
+        ],
+      },
+    };
+    const source = terminals[0]!;
+    const agent = source.agent!;
+    const model = "claude-sonnet-4-6";
+    const saved = roles.find((role) => role.id === agent.role_id)!;
+    await page.clock.setFixedTime(new Date(readAt));
+    const view = await open(page, "ru", 390, {
+      accounts: [scopedAccount],
+      planOf: [scopedAccount],
+      roles: [{ ...saved, model }],
+      previews: {
+        new: activePreview(scopedAccount, sonnet, "start"),
+        resume: activePreview(scopedAccount, sonnet, "resume"),
+      },
+      terminal: {
+        ...source,
+        state: "running",
+        accounts: [
+          {
+            client: scopedAccount.client,
+            account_id: scopedAccount.id,
+            resolved_by: "explicit",
+          },
+        ],
+        agent: {
+          ...agent,
+          client: scopedAccount.client,
+          model,
+          state: "waiting_input",
+          limit: null,
+          notes: [],
+        },
+      },
+    });
+    const plan = page.locator(".account-plan-usage");
+    const left = plan.getByText(
+      "У аккаунта осталось меньше 1 % (неделя (Sonnet))",
+      {
+        exact: true,
+      },
+    );
+    await expect(left).toBeVisible();
+    await expect(
+      plan.getByText(
+        "Израсходовано 24 % при пределе проекта 30 % (неделя (Sonnet))",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: view.role.details, exact: true })
+      .click();
+    await expect(
+      page
+        .locator(".role-tab-facts")
+        .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
+    ).toBeVisible();
+    if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+      await shot(page, {
+        path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),
+        animations: "disabled",
+      });
+    }
+  });
 
   const toneAccounts = [
     { account: measured, left: 12, tone: "warn" },
@@ -8210,7 +8343,7 @@ test.describe("ADE-1055 quota rounding", () => {
     );
   });
 
-  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours @webkit", async ({
+  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours", async ({
     page,
   }, info) => {
     await page.clock.setFixedTime(new Date(readAt));

@@ -45,6 +45,7 @@ interface Choice {
   detail: string | null;
   /** Why this choice will not work now: a spent account. */
   warning: string | null;
+  exhausted: boolean;
   current: boolean;
 }
 
@@ -224,6 +225,7 @@ function AgentPanel(props: {
             value: account.name,
             label: account.name,
             detail: confirm.account.usage(account.fiveHour, account.week),
+            exhausted: isExhausted(account),
             warning:
               isExhausted(account) && account.reset
                 ? confirm.account.exhausted(account.reset)
@@ -237,7 +239,7 @@ function AgentPanel(props: {
   /** The choice offered first: not the current one, and one that works. */
   const firstChoice = () => {
     const open = choices().filter((choice) => !choice.current);
-    return (open.find((choice) => !choice.warning) ?? open[0])?.value ?? null;
+    return (open.find((choice) => !choice.exhausted) ?? open[0])?.value ?? null;
   };
 
   const ask = (action: Action, button: HTMLButtonElement) => {
@@ -610,7 +612,15 @@ function AgentPanel(props: {
                           </span>{" "}
                           <Show when={choice.detail}>
                             {(detail) => (
-                              <span class="choice-detail">{detail()}</span>
+                              <span
+                                class="choice-detail"
+                                classList={{
+                                  "choice-warning":
+                                    choice.exhausted && !choice.warning,
+                                }}
+                              >
+                                {detail()}
+                              </span>
                             )}
                           </Show>{" "}
                           <Show when={choice.warning}>

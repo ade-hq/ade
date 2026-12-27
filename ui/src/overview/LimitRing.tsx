@@ -48,6 +48,7 @@ export function LimitRing(
   const note = () =>
     props.note ?? (reached() ? strings.usage.limits.reached : null);
   const spentNote = () => {
+    if (!reached()) return null;
     const status = note();
     const { reached, quotaReached } = strings.usage.limits;
     return status === reached || status === quotaReached ? status : null;

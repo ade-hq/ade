@@ -203,6 +203,22 @@ describe("the line under a ring", () => {
     });
   });
 
+  test.each([
+    ["reset", limits.wasReset(at)],
+    ["ended", limits.ended(at)],
+  ] as const)("a spent window that %s has no current quota", (state, note) => {
+    const old = fiveHour(100, { reached: true, state });
+    const ring = windowRing(old, [old]);
+    expect(ring).toMatchObject({
+      percent: null,
+      reached: false,
+      resetsAt: null,
+      note,
+      end: null,
+    });
+    expect(ringLevel(ring.reached, ring.percent)).toBe("none");
+  });
+
   test("a window that can still be used shows the time left alone", () => {
     const usable = fiveHour(96, { resets_at: later, ends_at: later });
     expect(ringLine(windowRing(usable, [usable]), now)).toEqual({
