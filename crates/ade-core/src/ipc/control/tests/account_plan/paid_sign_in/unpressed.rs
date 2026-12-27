@@ -617,42 +617,59 @@ async fn no_move_and_no_recovery_brings_an_agent_of_all_accounts_to_a_token() {
 }
 
 /// Event: the same, and the account with room is one of Antigravity, of which the person said that
-/// nothing extra can be charged. The program never shows who pays, so nobody is brought there.
+/// nothing extra can be charged. The program never shows who pays, so nobody is brought there. adehq
+/// reads no list of its models yet, which would hold it too, so the reason is looked at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_move_and_no_recovery_brings_an_agent_to_a_program_that_never_shows_who_pays() {
-    for restarts in [false, true] {
+    let mut came = Vec::new();
+    for road in ["a move", "a recovery"] {
         let mut case = Case::new(AccountClient::ClaudeCode).await;
-        let role = case.working().await;
-        reboot_policy(&mut case.owner, &role.started).await;
+        // The work could begin anew in another program here.
+        pack_git(&case.core, true);
+        let Working { started, peer, .. } = case.working().await;
+        reboot_policy(&mut case.owner, &started).await;
         let (free, _, launches) = agy(&case.core, &mut case.owner).await;
         // The other account of Claude Code takes nobody without its name.
         let paid = ("subscription", "possible", Some("claude.ai"));
         stands(&case.core, &case.other, paid);
         works_on_all(&case.core, &case.project);
-        let terminal = role.terminal().clone();
         case.own.reading(&case.core, 100, now() + HOUR);
-        if restarts {
-            drop(role);
+        if road == "a recovery" {
+            drop(peer);
             case.core.restart();
         } else {
             check_gates(&case.core, &case.project);
-            wait("the stop at the limit", || {
-                let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
-                (case.core.db())
-                    .query_row(ended, [terminal["id"].as_str()], |row| {
-                        row.get::<_, Option<String>>(0)
-                    })
-                    .unwrap()
-            })
-            .await;
         }
+        // The first choice was the one of the start.
+        let choice = wait("the choice of another account", || {
+            keep_model::decisions(&case.core, &started)
+                .into_iter()
+                .nth(1)
+        })
+        .await;
+        println!("{road}: {choice}");
+        let mut there = (choice["considered"].as_array().unwrap().iter())
+            .filter(|row| row["account_id"] == json!(free.id))
+            .peekable();
+        let by_payer = there.peek().is_some()
+            && there.all(|row| {
+                let mut blockers = row["blockers"].as_array().unwrap().iter();
+                blockers.any(|by| by["reason"] == "billing_unverified")
+            });
         // Time for the start that would follow.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        println!("after a restart {restarts}, {} is left alone", free.id);
-        assert!(launches.try_recv().is_err(), "after a restart {restarts}");
-        case.nobody_launched();
-        assert!(terminal_generation(&case.core, &terminal, 2).is_none());
+        let next = terminal_generation(&case.core, &started["terminal"], 2);
+        let somebody = next.is_some() || launches.try_recv().is_ok();
+        let result = choice["result"]["kind"].clone();
+        came.push((road, result, by_payer, somebody));
+        assert_no_launch(&case.core);
     }
+    let left_out = |road| (road, json!("refused"), true, false);
+    assert_eq!(
+        came,
+        [left_out("a move"), left_out("a recovery")],
+        "the road, the choice, whether the payer keeps Antigravity out, whether anybody came"
+    );
 }
 
 /// Event: an agent comes to the limit of its account, and its session cannot go to the other one,

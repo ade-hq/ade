@@ -170,8 +170,10 @@ async fn antigravity_without_extra_charges_hides_no_unchecked_account() {
     assert_eq!(came, expected, "who asks, the open account or the refusal");
 }
 
-/// Event: the only account that a plan may take is used up, and Antigravity beside it has room and no
-/// extra charges. The plan's own refusal stands, and nobody is brought to Antigravity.
+/// Event: the only account that a plan may take is used up, Antigravity beside it has room and no
+/// extra charges, and a person or an agent starts a worker without naming a program. The plan has
+/// models of Antigravity for such work, and leaves it out because nobody can tell who pays there.
+/// adehq reads no list of its models yet, which would hold it too, so the reason is looked at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_that_has_no_room_brings_nobody_to_antigravity() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -181,17 +183,50 @@ async fn a_plan_that_has_no_room_brings_nobody_to_antigravity() {
     says(&mut owner, &free, "none").await;
     let checked = unchecked(&core, &mut owner, "checked").await;
     says(&mut owner, &checked, "none").await;
+    // The PM works on an account that starts nobody without its name.
+    let seat = unchecked(&core, &mut owner, "seat").await;
+    can_charge(&mut owner, &seat).await;
     works_on_all(&core, &project);
+    let (_, process) = core
+        .launch(&mut owner, &project, &seat.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let by_plan = |key: &str| {
+        json!({"project_id":project, "role":{"key":key,"title":key}, "cwd":{"kind":"project"},
+            "control":{"set":"worker"}, "prompt":"Count the rows"})
+    };
 
-    let args = unnamed(&project, "worker", "claude_code");
+    checked.reading(&core, 100, now() + 3_600_000);
+    let mut came = Vec::new();
+    for (asker, key, caller) in [
+        ("a person", "first", &mut owner),
+        ("an agent", "second", &mut pm),
+    ] {
+        let args = by_plan(key);
+        let answer = caller.mutation("agent.start", args, Uuid::now_v7()).await;
+        println!("the plan, {asker}: {answer}");
+        let candidates = answer["error"]["details"]["candidates"].as_array();
+        let mut there = (candidates.into_iter().flatten())
+            .filter(|row| row["account_id"] == json!(free.id))
+            .peekable();
+        let unpaid = json!("billing_unverified");
+        let by_payer = there.peek().is_some()
+            && there.all(|row| row["reasons"].as_array().unwrap().contains(&unpaid));
+        let code = answer["error"]["code"].clone();
+        came.push((asker, code, by_payer, launches.try_recv().is_ok()));
+    }
+    let left_out = |asker| (asker, json!("no_account"), true, false);
+    assert_eq!(
+        came,
+        [left_out("a person"), left_out("an agent")],
+        "who asks, the code, whether the payer keeps Antigravity out, whether it started"
+    );
+    assert_no_launch(&core);
+
+    // With room on the other account the same press goes there.
+    checked.reading(&core, 20, now() + 3_600_000);
+    let args = by_plan("worker");
     let taken = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     assert_account(ok(&taken), &checked);
     assert_home(&last_launch(&core), &checked);
-
-    checked.reading(&core, 100, now() + 3_600_000);
-    let args = unnamed(&project, "other", "claude_code");
-    let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
-    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
-    assert!(launches.try_recv().is_err());
-    assert_no_launch(&core);
 }
