@@ -1,0 +1,175 @@
+name: ADE-1027 stopped-tab charge updates and refusals
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-limit-notice"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CASE_MODULE: "ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::unknown_charges::"
+  NOTICE_MODULE: "ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::"
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - name: Clippy standalone core
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  check:
+    needs: clippy
+    name: Charge cases (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode: [product, control]
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Confirm the native charge refusals
+        if: matrix.mode == 'product'
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$CASE_MODULE" -- --nocapture
+      - name: Check stopped tabs after a charge answer
+        if: matrix.mode == 'product' && !cancelled()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "NOT RUN on Windows: ${NOTICE_MODULE}a_claude_usage_read_changes_the_stopped_tabs_answer_even_when_its_numbers_are_superseded"
+            name="${NOTICE_MODULE}a_codex_credit_read_changes_the_stopped_tabs_answer"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact --nocapture
+          else
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$NOTICE_MODULE" -- --nocapture
+          fi
+      - name: Run the full account plan suite
+        if: matrix.mode == 'product' && runner.os == 'Linux' && !cancelled()
+        run: "cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::"
+      - name: Drop the charge checks in each road
+        if: matrix.mode == 'control'
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          function replace(path, before, after) {
+            const source = readFileSync(path, 'utf8');
+            if (source.split(before).length !== 2) throw new Error(`Expected one match: ${path}`);
+            writeFileSync(path, source.replace(before, after));
+          }
+          replace(
+            'crates/ade-core/src/wire/accounts.rs',
+            'self.has_no_plan() || self.overage != AccountOverage::None',
+            'self.has_no_plan() || (self.overage != AccountOverage::None && !(self.client == AccountClient::ClaudeCode && self.overage == AccountOverage::Unknown))',
+          );
+          replace(
+            'crates/ade-core/src/control/consent.rs',
+            'if account.account.overage != AccountOverage::None {',
+            'if account.account.overage != AccountOverage::None && !(account.account.client == crate::wire::accounts::AccountClient::ClaudeCode && account.account.overage == AccountOverage::Unknown) {',
+          );
+          JS
+          # This guard drives the lead and queue approvals. Recovery only reads is_metered.
+          run_control() {
+            case_name="$1"
+            log=$(mktemp)
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+            code=${PIPESTATUS[0]}
+            set -e
+            if [ "$code" -ne 0 ] &&
+               grep -qE '^running 1 test[[:space:]]*$' "$log" &&
+               grep -qF "test $case_name ... FAILED" "$log" &&
+               grep -qF "$2" "$log"; then
+              echo "Observed expected failure: $case_name"
+              return 0
+            fi
+            echo "::error::Wrong outcome for $case_name"
+            return 1
+          }
+          unexpected=0
+          run_control "${CASE_MODULE}unknown_charges_keep_the_lead_from_starting_by_the_plan" 'the plan start lost its extra-charge refusal:' || unexpected=1
+          run_control "${CASE_MODULE}unknown_charges_keep_the_queued_task_from_starting_its_worker" 'the queued task lost its extra-charge refusal:' || unexpected=1
+          git restore -- crates/ade-core/src/control/consent.rs
+          run_control "${CASE_MODULE}unknown_charges_keep_recovery_from_starting_after_a_reboot" 'the reboot recovery lost its extra-charge refusal:' || unexpected=1
+          git restore -- crates/ade-core/src/wire/accounts.rs
+
+          old_notice() {
+            node --input-type=module - "$1" <<'JS'
+            import {readFileSync, writeFileSync} from 'node:fs';
+            const road = process.argv[2];
+            const codex = road === 'codex';
+            const path = codex ? 'crates/ade-core/src/accounts/limits.rs' : 'crates/ade-core/src/accounts/claude_question.rs';
+            const before = codex
+              ? 'self.publish_account_with_limit_answer(&store, current.clone(), limit_terms);'
+              : 'self.publish_account_with_limit_answer(&store, current, limit_terms);';
+            const after = codex
+              ? 'self.publish_account(current.clone(), false);'
+              : 'self.publish_account(current, false);';
+            const parts = readFileSync(path, 'utf8').split(before);
+            if (parts.length !== (codex ? 2 : 4)) throw new Error(`Unexpected number of publish calls: ${path}`);
+            // Leave the existing sign-out call intact. The other Claude calls are the
+            // charge-only write followed by the normal usage write.
+            const index = codex ? 1 : road === 'superseded' ? 2 : 3;
+            const changed = parts.reduce((source, part, i) =>
+              i === 0 ? part : source + (i === index ? after : before) + part, '');
+            writeFileSync(path, changed);
+          JS
+          }
+          old_notice codex
+          run_control "${NOTICE_MODULE}a_codex_credit_read_changes_the_stopped_tabs_answer" 'the Codex credit read must tell the stopped tab once' || unexpected=1
+          git restore -- crates/ade-core/src/accounts/limits.rs
+          if [ "$RUNNER_OS" = Linux ]; then
+            name="${NOTICE_MODULE}a_claude_usage_read_changes_the_stopped_tabs_answer_even_when_its_numbers_are_superseded"
+            old_notice ordinary
+            run_control "$name" 'the Claude usage read must tell the stopped tab once (superseded=false)' || unexpected=1
+            git restore -- crates/ade-core/src/accounts/claude_question.rs
+            old_notice superseded
+            run_control "$name" 'the Claude usage read must tell the stopped tab once (superseded=true)' || unexpected=1
+          fi
+          if [ "$unexpected" -eq 0 ]; then exit 1; fi
+          exit 2
