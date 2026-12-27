@@ -178,14 +178,6 @@ impl vt100::Callbacks for Callbacks {
         params: &[&[u16]],
         command: char,
     ) {
-        if matches!(
-            (prefix, intermediate, params, command),
-            (Some(b'?'), None, [[5]], 'W')
-        ) {
-            self.tabs[usize::from(screen.alternate_screen())] =
-                TabStops::new(screen.size().1.get());
-            return;
-        }
         if (prefix, intermediate) == (None, None) && matches!(command, 'I' | 'Z' | 'g') {
             let value = params
                 .first()
@@ -1329,28 +1321,21 @@ mod tests {
 
     #[test]
     fn tab_stops_survive_resize_and_full_reset_restores_defaults() {
-        let mut screen = printed(NARROW, "\x1b[6G\x1bH\x1b[9G\x1b[g\x1b[22G\x1bH");
+        let mut screen = printed(NARROW, "\x1b[6G\x1bH\x1b[9G\x1b[g\x1b[21G\x1bH");
         screen.resize(Size { cols: 12, rows: 4 });
         assert!(screen.parser.callbacks().tabs[0].is_custom());
         replies(&mut screen, b"\r\t");
         assert_eq!(screen.parser.screen().cursor_position(), (0, 5));
         screen.resize(NARROW);
         replies(&mut screen, b"\x1b[2I");
-        assert_eq!(screen.parser.screen().cursor_position(), (0, 21));
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 20));
 
         screen.resize(Size { cols: 36, rows: 4 });
         replies(&mut screen, b"\x1b[I");
-        assert_eq!(screen.parser.screen().cursor_position(), (0, 29));
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 28));
 
         replies(&mut screen, b"\x1bc\x1b[I");
         assert_eq!(screen.parser.screen().cursor_position(), (0, 8));
-    }
-
-    #[test]
-    fn decst8c_replaces_custom_stops_with_stops_every_eight_columns() {
-        let mut screen = printed(NARROW, "\x1b[3g\x1b[5G\x1bH\r\tA");
-        replies(&mut screen, b"\x1b[?5W\r\tB\x1b[IC");
-        assert_eq!(texts(screen.parser.screen())[0], "    A   B       C");
     }
 
     #[test]
