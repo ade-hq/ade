@@ -1,0 +1,58 @@
+name: ADE-1027 recovery regression proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-recovery-r7"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  linux:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the nine exact cases three times
+        shell: bash
+        run: |
+          status=0
+          prefix=ipc::control::tests::account_plan::
+          for repeat in 1 2 3; do
+            for suffix in \
+              paid_sign_in::unpressed::remembered::a_recovery_on_another_account_goes_by_the_numbers_from_before_the_restart \
+              standing::beside::an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on \
+              standing::limit_move::a_held_message_puts_an_agent_that_a_person_stopped_back_under_the_plan \
+              standing::limit_move::the_next_agent_moves_by_the_proof_that_the_first_one_got \
+              standing::missing_package::a_recovery_on_another_account_fetches_the_claude_that_is_not_there \
+              standing::restart::a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on \
+              standing::resumed::a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_it \
+              standing::resumed::the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message \
+              standing::stopped_work::own_stops::announced_reset::an_askable_spare_does_not_inherit_the_left_accounts_announced_reset
+            do
+              echo "Repeat $repeat: $prefix$suffix"
+              log=$(mktemp)
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$prefix$suffix" -- --exact --nocapture | tee "$log" || status=1
+              grep -qE '^running 1 test[[:space:]]*$' "$log" || status=1
+              rm "$log"
+            done
+          done
+          exit "$status"
+      - name: Run the full account plan suite
+        if: steps.clippy.outcome == 'success' && !cancelled()
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::
