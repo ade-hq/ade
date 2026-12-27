@@ -119,7 +119,7 @@ export function ExtraChargesDialog(props: {
       <h2 id={id}>{text.title}</h2>
       <Show when={reading()}>
         <p role="status" class="muted">
-          {strings.accounts.plan.checking}
+          {strings.core.launchAccount.checkingCharges}
         </p>
       </Show>
       <Show when={!reading()}>
@@ -135,7 +135,17 @@ export function ExtraChargesDialog(props: {
               <Show when={line() || asksTopUp()}>
                 <section>
                   <h3 translate="no">{account.label}</h3>
-                  <Show when={line()}>{(reading) => <p>{reading()}</p>}</Show>
+                  <Show when={line()}>
+                    {(reading) => (
+                      <p>
+                        {reading()}
+                        <Show when={account.overage === "possible"}>
+                          {" "}
+                          {text.noAutoMove}
+                        </Show>
+                      </p>
+                    )}
+                  </Show>
                   <Show when={creditBalance(account)}>
                     {(balance) => <p>{balance()}</p>}
                   </Show>
@@ -244,7 +254,13 @@ export function ExtraChargesDialog(props: {
                                       }))
                                     }
                                   />
-                                  <span>{text.answers[one]}</span>
+                                  <span>
+                                    {text.answers[one]}
+                                    <Show when={one === "possible"}>
+                                      {". "}
+                                      {text.noAutoMove}
+                                    </Show>
+                                  </span>
                                 </label>
                               )}
                             </For>
@@ -279,7 +295,7 @@ export function ExtraChargesDialog(props: {
           class="ov-button"
           onClick={() => dialog?.close()}
         >
-          {text.later}
+          {!reading() && manual().length === 0 ? text.close : text.later}
         </button>
       </div>
     </dialog>
