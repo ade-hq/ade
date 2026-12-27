@@ -170,7 +170,7 @@ impl Snapshot {
                 .then_some(claude_version.as_deref())
                 .flatten()
         };
-        Build {
+        let build = Build {
             id,
             at: &timestamp(now()),
             role: &self.role,
@@ -205,13 +205,16 @@ impl Snapshot {
             deadline,
             tasks: service,
             messages: service,
-        }
-        .pack(self.cut_turn.then(|| {
-            match crate::notifications::Language::chosen(service) {
+        };
+        if self.cut_turn {
+            let notice = match crate::notifications::Language::chosen(service) {
                 crate::notifications::Language::English => "The usage limit cut this turn short.",
                 crate::notifications::Language::Russian => "Лимит использования прервал этот ход.",
-            }
-        }))
+            };
+            build.pack_with_notice(Some(notice))
+        } else {
+            build.pack()
+        }
     }
 }
 

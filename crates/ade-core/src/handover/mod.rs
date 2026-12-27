@@ -214,7 +214,11 @@ fn heading(text: &mut String, heading: &str, body: &str) {
 }
 
 impl Build<'_> {
-    fn pack(&self, notice: Option<&str>) -> Pack {
+    pub fn pack(&self) -> Pack {
+        self.pack_with_notice(None)
+    }
+
+    fn pack_with_notice(&self, notice: Option<&str>) -> Pack {
         let mut files = Files::new();
         let mut parts = Vec::new();
         let mut main = String::new();
