@@ -224,11 +224,15 @@ fn a_codex_key_refuses_the_address_in_the_selected_profile() {
     });
 }
 
-fn owned_codex_include_refuses(config_file: &str) {
+fn owned_codex_include_refuses(project: bool) {
     let files = Files::new();
     let home = files.path("home");
     let cwd = files.path("project");
-    let config = files.path(config_file);
+    let config = if project {
+        cwd.join(".codex/config.toml")
+    } else {
+        home.join("config.toml")
+    };
     fs::create_dir_all(&home).unwrap();
     fs::create_dir_all(&cwd).unwrap();
     fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -260,12 +264,12 @@ fn owned_codex_include_refuses(config_file: &str) {
 
 #[test]
 fn an_owned_codex_key_refuses_an_include_in_the_account() {
-    owned_codex_include_refuses("home/config.toml");
+    owned_codex_include_refuses(false);
 }
 
 #[test]
 fn an_owned_codex_key_refuses_an_include_in_the_project() {
-    owned_codex_include_refuses("project/.codex/config.toml");
+    owned_codex_include_refuses(true);
 }
 
 fn owned_codex_home_policy_refuses(file: &str, os: HostOs) {
@@ -300,7 +304,7 @@ fn an_owned_codex_key_refuses_windows_home_managed_config() {
     owned_codex_home_policy_refuses("managed_config.toml", HostOs::Windows);
 }
 
-fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &str) {
+fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &[&str]) {
     use crate::agents::policy_files::codex_preferences;
 
     let files = Files::new();
@@ -313,7 +317,11 @@ fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &str) {
     .into_iter()
     .map(|path| files.root.path().join(path.strip_prefix("/").unwrap()))
     .collect::<Vec<_>>();
-    let path = files.path(relative);
+    let path = relative
+        .iter()
+        .fold(files.path("Library/Managed Preferences"), |path, part| {
+            path.join(part)
+        });
     assert!(layers.contains(&path));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "<plist/>").unwrap();
@@ -325,10 +333,31 @@ fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &str) {
 }
 
 #[test]
+fn claude_refuses_settings_with_a_policy_helper() {
+    let files = Files::new();
+    let settings = json!({"policyHelper": {"path": VALUE}}).to_string();
+    assert_eq!(
+        files.claude(settings, false),
+        Err(in_file(Kind::Way, &files.path("settings.json"))),
+    );
+}
+
+#[test]
+fn an_empty_policy_user_falls_back_to_login_name_then_home() {
+    let mut env = Environment::new();
+    env.set("USER", "");
+    env.set("LOGNAME", "login-user");
+    env.set("HOME", "fixture/home-user");
+    assert_eq!(policy_user(&env), Some(OsStr::new("login-user")));
+    env.set("LOGNAME", "");
+    assert_eq!(policy_user(&env), Some(OsStr::new("home-user")));
+}
+
+#[test]
 fn an_owned_codex_key_refuses_user_managed_preferences() {
     owned_key_refuses_macos_preferences(
         AccountClient::Codex,
-        "Library/Managed Preferences/fixture/com.openai.codex.plist",
+        &["fixture", "com.openai.codex.plist"],
     );
 }
 
@@ -336,7 +365,7 @@ fn an_owned_codex_key_refuses_user_managed_preferences() {
 fn an_owned_claude_key_refuses_machine_managed_preferences() {
     owned_key_refuses_macos_preferences(
         AccountClient::ClaudeCode,
-        "Library/Managed Preferences/com.anthropic.claudecode.plist",
+        &["com.anthropic.claudecode.plist"],
     );
 }
 
@@ -344,7 +373,7 @@ fn an_owned_claude_key_refuses_machine_managed_preferences() {
 fn an_owned_claude_key_refuses_user_managed_preferences() {
     owned_key_refuses_macos_preferences(
         AccountClient::ClaudeCode,
-        "Library/Managed Preferences/fixture/com.anthropic.claudecode.plist",
+        &["fixture", "com.anthropic.claudecode.plist"],
     );
 }
 

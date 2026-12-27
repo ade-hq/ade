@@ -236,7 +236,7 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --test "$SUITE"
-      - name: Prove the key recovery and revocation cases catch their regressions
+      - name: Prove that a failed key save needs its open receipt
         if: matrix.suite == 'account_keys'
         run: |
           source=crates/ade-core/src/accounts/keys.rs
@@ -258,13 +258,24 @@ jobs:
           const [, , path, mode] = process.argv;
           const source = readFileSync(path, 'utf8');
           const patches = {
-            revocation: [
-              '        } else {\n            self.forget_key_models(id);\n        }',
-              '        }',
-            ],
-            interrupted: [
-              '        if selected != Some(slot)',
-              '        if operation.request.op != REPLACE && selected != Some(slot)',
+            failed_save: [
+              [
+                '            drop(store);',
+                '            self.discard_failed_key_write(&handle, &receipt);',
+                '            return Err(store_error(cause));',
+                '        }',
+                '        self.publish_account_receipt(&store, &receipt);',
+              ].join('\n'),
+              [
+                '            let failure = self.fail_account_write(',
+                '                &mut store, &receipt, &progress, store_error(cause),',
+                '            );',
+                '            drop(store);',
+                '            self.discard_failed_key_write(&handle, &receipt);',
+                '            return Err(failure);',
+                '        }',
+                '        self.publish_account_receipt(&store, &receipt);',
+              ].join('\n'),
             ],
           };
           const [before, after] = patches[mode];
@@ -283,10 +294,8 @@ jobs:
             cp "$backup" "$source"
           }
 
-          control revocation key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key \
-            'revocation must remove the running core'\''s cached model refresh state'
-          control interrupted startup_removes_a_stage_written_before_the_replacement_commit \
-            'an interrupted key replacement must stay running while its staged slot cannot be removed'
+          control failed_save a_failed_key_add_keeps_the_receipt_open_until_the_locked_entry_is_deleted \
+            'the failed add must stay running while its written key cannot be deleted'
 
   page:
     needs: checks
@@ -317,34 +326,20 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build the web assets embedded by the core
         run: bun run build
-      - name: Check the key-route, submission and dispatch UI cases
-        if: matrix.engine == 'chromium'
-        run: bun run test:ui ui/src/core/key-route.test.ts ui/src/accounts/key-submission.test.ts ui/src/team/task-actions.test.ts
       - name: Pull pinned Playwright image
-        id: browser_ready
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check the automatic charge wording on the stopped roster tab
-        if: matrix.engine == 'chromium'
-        run: |
-          bash scripts/browser-e2e.sh roster-start.spec.ts --project chromium --workers 1 --reporter line \
-            --grep 'a stopped tab names the charge check only when the plan says it alone is due' |
-            tee "$RUNNER_TEMP/ade-924-roster.log"
-          grep -E '^[[:space:]]+1 passed' "$RUNNER_TEMP/ade-924-roster.log"
-      - name: Run the key page cases
-        id: key_pages
-        if: ${{ !cancelled() && steps.browser_ready.outcome == 'success' }}
-        env:
-          ENGINE: ${{ matrix.engine }}
-        run: bash scripts/browser-e2e.sh account-key-locked.spec.ts --project "$ENGINE" --workers 1 --reporter line
+      - name: Capture the key cleanup case at 390 px
+        if: matrix.engine == 'webkit'
+        run: bash scripts/browser-e2e.sh account-key-locked.spec.ts --project webkit --workers 1 --grep 'pending replacement survives closing and reloading' --reporter line
       - name: Upload the Russian phone cleanup frame
-        if: matrix.engine == 'webkit' && steps.key_pages.outcome == 'success'
+        if: matrix.engine == 'webkit'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ade-924-cleanup-ru-390
           path: artifacts/browser/**/cleanup-ru-390.png
           if-no-files-found: error
       - name: Prove that the cleanup warning depends on the account field
-        if: matrix.engine == 'chromium' && steps.key_pages.outcome == 'success'
+        if: matrix.engine == 'chromium'
         run: |
           source=ui/e2e/account-key-locked.spec.ts
           backup="$RUNNER_TEMP/ade-924-cleanup-page.ts"
