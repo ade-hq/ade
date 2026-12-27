@@ -179,6 +179,13 @@ type Setup = FixtureBuild & {
 function bridge(setup: Setup) {
   localStorage.setItem("ade.ui.language.v1", setup.language);
   const at = new Date().toISOString();
+  const usagePeriod = {
+    as_of: at,
+    from: new Date(Date.parse(at) - 7 * 24 * 3_600_000).toISOString(),
+    to: at,
+    coverage: { model_filter_ignored: false, clients: [] },
+    rates: [],
+  };
   const epoch = "01a254bc-f780-7008-8006-5eed00000485";
   const core = {
     build: setup.build,
@@ -273,6 +280,43 @@ function bridge(setup: Setup) {
             accounts: [],
           },
         );
+      case "usage.spend": {
+        const { by, period } = args as Args<"usage.spend">;
+        return result({
+          ...usagePeriod,
+          by,
+          period,
+          total: {
+            tokens: {
+              input_tokens: 0,
+              cache_write_tokens: 0,
+              cache_read_tokens: 0,
+              output_tokens: 0,
+              reasoning_tokens: 0,
+            },
+            counted_tokens: 0,
+            sessions: 0,
+            equivalent: {
+              state: "none",
+              amount_micros: 0,
+              currency: "USD",
+              unpriced_tokens: 0,
+              lower_bound: false,
+            },
+          },
+          rows: [],
+          unallocated: [],
+        } satisfies Result<"usage.spend">);
+      }
+      case "usage.models": {
+        const { period } = args as Args<"usage.models">;
+        return result({
+          ...usagePeriod,
+          period,
+          models: [],
+          outcomes: { state: "unavailable", reason: "no_task_journal" },
+        } satisfies Result<"usage.models">);
+      }
       case "terminal.list": {
         const { past_sessions } = args as Args<"terminal.list">;
         const sessions = past_sessions && setup.past?.[past_sessions.client];
