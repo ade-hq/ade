@@ -101,6 +101,9 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
+/// The client was asked for its status alone, and no later step for the account asks at all: whether
+/// it said nothing.
+const ASKED_ALONE: &str = "asked_alone";
 
 /// What `Service::route` found, as the reason for which a move leaves the account out.
 fn left_out(row: &AccountRecord, cause: RouteFailure) -> crate::wire::common::Error<ErrorCode> {
@@ -123,6 +126,12 @@ fn left_out(row: &AccountRecord, cause: RouteFailure) -> crate::wire::common::Er
 /// Whether this refusal says only that the client did not answer.
 pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
     refusal.details.contains_key(UNANSWERED)
+}
+
+/// Where the next step for this account would ask nobody and go by what is stored, although its
+/// client has just been asked: whether that one said nothing.
+pub(crate) fn asked_alone(refusal: &crate::wire::common::Error<ErrorCode>) -> Option<bool> {
+    refusal.details.get(ASKED_ALONE)?.as_bool()
 }
 
 /// Whether an account was left out only because its client did not answer.
@@ -457,17 +466,26 @@ impl Service {
             } else {
                 Start::ByHand
             };
+            let alone = asks == Asks::SignIn
+                && start == Start::ByHand
+                && super::claude_usage::goes_by_stored(&row);
+            let said = |mut refusal: crate::wire::common::Error<ErrorCode>| {
+                if alone {
+                    refusal.details.insert(ASKED_ALONE.into(), json!(false));
+                }
+                Err(refusal)
+            };
             match self.live_claude_sign_in(&row, request.cwd, start)? {
                 Live::SignIn(live)
                     if live.state == SignInState::SignedIn
                         && live.method.as_deref() == Some("claude.ai") => {}
                 // A plan pays, and adehq cannot tell whose.
                 Live::SignIn(live) if live.method.as_deref() == Some("oauth_token") => {
-                    return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+                    return said(skipped(id, MoveSkipReason::BillingRouteUnknown));
                 }
-                Live::SignIn(_) => return Err(metered(id, request.confirm_spend)),
-                Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
-                Live::NoAnswer => {
+                Live::SignIn(_) => return said(metered(id, request.confirm_spend)),
+                Live::Nobody => return said(skipped(id, MoveSkipReason::SignedOut)),
+                live @ (Live::NoAnswer | Live::Silent) => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
                     let reason = match self.target_verdict(&row) {
                         LimitVerdict::Full => MoveSkipReason::ReadingFull,
@@ -475,8 +493,12 @@ impl Service {
                     };
                     let mut refusal = skipped(id, reason);
                     // Only the core itself reads this, to ask such an account again (5.3).
-                    if start == Start::Automatic && reason == MoveSkipReason::ReadingUnknown {
-                        refusal.details.insert(UNANSWERED.into(), json!(true));
+                    if reason == MoveSkipReason::ReadingUnknown {
+                        if start == Start::Automatic {
+                            refusal.details.insert(UNANSWERED.into(), json!(true));
+                        } else if asks == Asks::SignIn && matches!(live, Live::Silent) {
+                            refusal.details.insert(ASKED_ALONE.into(), json!(true));
+                        }
                     }
                     return Err(refusal);
                 }
@@ -747,7 +769,7 @@ impl Service {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
                 Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
-                Ok(Live::NoAnswer) | Err(_) => {
+                Ok(Live::NoAnswer | Live::Silent) | Err(_) => {
                     // A program that is not there gives no answer either, and no later check
                     // brings one: a launch would be refused for good, and so is this.
                     return Err(if self.claude_missing() {

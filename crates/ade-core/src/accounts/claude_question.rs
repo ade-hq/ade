@@ -88,6 +88,9 @@ pub(super) enum Live {
     SignIn(AccountSignIn),
     Nobody,
     NoAnswer,
+    /// No answer to a move by hand, where a start that nobody pressed asks nothing and would go by
+    /// what is stored (`claude_usage::goes_by_stored`).
+    Silent,
 }
 
 /// The sign-in as the answer to the question tells it: a plan of claude.ai.
@@ -750,8 +753,10 @@ impl Service {
             Start::Again => self.claude_turn(row),
             _ => waited_turn(),
         };
+        let by_hand = start == Start::ByHand;
+        let mut alone = by_hand && claude_usage::goes_by_stored(row);
         let Some(turn) = next_turn() else {
-            return Ok(Live::NoAnswer);
+            return Ok(if alone { Live::Silent } else { Live::NoAnswer });
         };
         // What another check has learned while this one waited for the folder counts here too.
         let handle = self.store_handle().ok_or_else(internal)?;
@@ -790,15 +795,25 @@ impl Service {
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
-            Asked::Unable(_, turn) if start == Start::ByHand => Some(turn),
-            Asked::Said(Some(Said::Organisation), turn) if start == Start::ByHand => turn,
+            Asked::Unable(_, turn) if by_hand => {
+                alone = !claude_usage::told_since_refused(row);
+                Some(turn)
+            }
+            Asked::Said(Some(Said::Organisation), turn) if by_hand => {
+                alone = true;
+                turn
+            }
             Asked::Unable(..) | Asked::Said(Some(Said::Organisation), _) => return Ok(stored()),
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
-        let Some(turn) = turn.or_else(next_turn) else {
-            return Ok(Live::NoAnswer);
+        let live = match turn.or_else(next_turn) {
+            Some(turn) => self.live_status(row, cwd, turn),
+            None => Live::NoAnswer,
         };
-        Ok(self.live_status(row, cwd, turn))
+        Ok(match live {
+            Live::NoAnswer if alone => Live::Silent,
+            live => live,
+        })
     }
 
     fn live_status(&self, row: &AccountRecord, cwd: &Path, turn: Turn) -> Live {
