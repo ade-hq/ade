@@ -1937,7 +1937,10 @@ fn prepare(
             let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
                 // A list goes by what the client has named since. A start asks it again.
                 false
-            } else if request.purpose == pick::Purpose::Start {
+            } else if request.purpose == pick::Purpose::Start
+                || (client == AccountClient::Codex
+                    && matches!(&request.intent, pick::Intent::Successor(_)))
+            {
                 if scan.refresh && client == AccountClient::Codex {
                     service.new_plan_route(&row, cwd, &env).is_ok()
                 } else {

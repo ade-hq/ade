@@ -1839,7 +1839,7 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (target, mut role, location) = {
+        let (target, mut role, location, codex_source) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
@@ -1865,20 +1865,23 @@ impl Manager {
                 Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
                 checked => checked?,
             };
-            if exact.binding.client == AccountClient::Codex {
-                let source = db.account(&exact.source).map_err(store_failure)?;
-                let Some(source) = source else {
+            let codex_source = if exact.binding.client == AccountClient::Codex {
+                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
                     return Ok(Err(not_resumable("missing_account")));
                 };
-                if let Err(cause) = service
-                    .check_codex_move_home(&source)
-                    .and_then(|()| service.check_codex_move_home(&target))
-                {
-                    return Ok(Err(cause));
-                }
-            }
-            (target, role, location)
+                Some(source)
+            } else {
+                None
+            };
+            (target, role, location, codex_source)
         };
+        if let Some(source) = codex_source
+            && let Err(cause) = service
+                .check_codex_move_home(&source)
+                .and_then(|()| service.check_codex_move_home(&target))
+        {
+            return Ok(Err(cause));
+        }
         pick.apply(&mut role);
         let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         if line.is_some()

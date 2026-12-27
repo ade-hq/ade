@@ -185,6 +185,14 @@ pub(super) fn resume_codex_provider(
     (id, store): (&str, CodexResumeStore),
 ) -> Result<Option<bool>, NoPlan> {
     let fs = StdFs::new(service.platform.paths.clone());
+    for (root, file) in codex_outer_configs(&fs, home, cwd) {
+        if read_codex_config(&fs, root, file)?
+            .is_some_and(|config| config.contains_key("sqlite_home"))
+        {
+            // This file may choose a different database from the account's settings.
+            return Err(NoPlan::Unproven);
+        }
+    }
     let config = read_codex_config(&fs, home, "config.toml")?;
     let configured = config.as_ref().and_then(|config| config.get("sqlite_home"));
     let inherited = env
@@ -339,7 +347,6 @@ fn prepare_codex(
         .map(|name| Err(in_environment(Kind::Way, name)))
         .collect();
     let mut names = Vec::new();
-    let canonical_home = fs.canonicalize(home).ok();
     let check = |root: &Path, file, names: &mut Vec<String>, allow_sqlite| {
         if allow_sqlite {
             codex_config(fs, root, file, names)
@@ -353,22 +360,9 @@ fn prepare_codex(
         &mut names,
         !matches!(codex, CodexBilling::Move { .. }),
     ));
-    let new_session = matches!(codex, CodexBilling::New);
-    for root in project_ancestors(cwd) {
-        let dot_codex = root.join(".codex");
-        let of_account = dot_codex == home
-            || canonical_home.as_ref().is_some_and(|home| {
-                fs.canonicalize(&dot_codex)
-                    .as_ref()
-                    .is_ok_and(|dir| dir == home)
-            });
-        if !of_account {
-            found.push(check(root, ".codex/config.toml", &mut names, new_session));
-        }
-    }
-    if std::env::consts::OS == "linux" {
-        let machine = Path::new("/etc/codex");
-        found.push(check(machine, "config.toml", &mut names, new_session));
+    let allow_sqlite = !matches!(codex, CodexBilling::Move { .. });
+    for (root, file) in codex_outer_configs(fs, home, cwd) {
+        found.push(check(root, file, &mut names, allow_sqlite));
     }
     first_of(found)?;
     // Only the automatic target spawn uses this environment. Keep the verified
@@ -378,6 +372,31 @@ fn prepare_codex(
         env.remove(OsStr::new(&name));
     }
     Ok(())
+}
+
+fn codex_outer_configs<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &'a Path,
+) -> Vec<(&'a Path, &'static str)> {
+    let canonical_home = fs.canonicalize(home).ok();
+    let mut files = Vec::new();
+    for root in project_ancestors(cwd) {
+        let dot_codex = root.join(".codex");
+        let of_account = dot_codex == home
+            || canonical_home.as_ref().is_some_and(|home| {
+                fs.canonicalize(&dot_codex)
+                    .as_ref()
+                    .is_ok_and(|dir| dir == home)
+            });
+        if !of_account {
+            files.push((root, ".codex/config.toml"));
+        }
+    }
+    if std::env::consts::OS == "linux" {
+        files.push((Path::new("/etc/codex"), "config.toml"));
+    }
+    files
 }
 
 /// Match the default vendor root search, including .git files in linked worktrees.

@@ -347,7 +347,9 @@ impl Service {
         }
         let id = session?;
         let home = self.account_home(row)?;
-        let store = self.codex_resume_store(row, true).ok()?;
+        let Ok(store) = self.codex_resume_store(row, true) else {
+            return Some(PaidElsewhere::unnamed());
+        };
         let provider =
             super::billing_route::resume_codex_provider(self, &home, cwd, env, (id, store));
         matches!(provider, Ok(Some(false)) | Err(_)).then(PaidElsewhere::unnamed)
