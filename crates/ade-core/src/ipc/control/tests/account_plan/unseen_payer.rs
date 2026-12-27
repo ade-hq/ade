@@ -404,7 +404,7 @@ async fn no_extra_charges_end_no_question_in_a_project_that_never_chose_its_acco
 }
 
 /// The person starts a worker on Antigravity, by the account's name or without it, and is not asked.
-async fn the_person_starts(
+pub(super) async fn the_person_starts(
     owner: &mut Client,
     project: &str,
     launches: &mpsc::Receiver<u32>,
@@ -430,7 +430,7 @@ async fn restarts(agent: &mut Client, started: &Value, generation: u64, session:
 }
 
 /// The agent's session is proven and has its record, so it can go on.
-async fn has_a_session(core: &Core, account: &Account, terminal: &Value) -> String {
+pub(super) async fn has_a_session(core: &Core, account: &Account, terminal: &Value) -> String {
     let session = Uuid::now_v7().to_string();
     let logs = (account.home.join("brain").join(&session)).join(".system_generated/logs");
     fs::create_dir_all(&logs).unwrap();
@@ -534,6 +534,34 @@ async fn an_agent_that_has_said_nothing_since_its_return_goes_on_unasked() {
         assert_eq!(binding["session"]["verification"], "pending", "it spoke");
     }
     assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_antigravity_resume_checks_credits_again() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, false)).await;
+    has_a_session(&core, &account, &started["terminal"]).await;
+    let resumed = restarts(&mut pm, &started, 1, "resume").await;
+    let idle = ok(&resumed);
+    launches.recv_timeout(BOUND).unwrap();
+    let binding = adapter(&core, &idle["terminal"]).unwrap();
+    assert_eq!(binding["binding"]["session"]["verification"], "pending");
+
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+    let refused = restarts(&mut pm, &started, 2, "resume").await;
+
+    assert_eq!(
+        refused["error"]["details"]["reason"], "metered",
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &started["terminal"], 3).is_none());
 }
 
 /// The worker waits for its person, on a client that was too old for adehq when it started.
@@ -678,7 +706,7 @@ async fn reboot_recovers_antigravity_when_the_subscription_is_proved() {
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let mut owner = core.owner().await;
-    let (project, account, launches, _pm) = a_team(&core, &mut owner, "unknown", false).await;
+    let (project, account, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
     fs::write(
         account.home.join("settings.json"),
         r#"{"useG1Credits":false}"#,
@@ -712,6 +740,28 @@ async fn reboot_recovers_antigravity_when_the_subscription_is_proved() {
     );
     launches.recv_timeout(BOUND).unwrap();
     assert_eq!(began(&core, &started, 2), (json!("resume"), json!(session)));
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_does_not_start_an_antigravity_account_with_an_open_charge_answer() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let (project, account, launches, _pm) = a_team(&core, &mut owner, "unknown", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    has_a_session(&core, &account, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let last = wait_recovery(&mut owner, &project, &started, "failed").await;
+    assert_eq!(last["reason"], "metered", "{last}");
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
     assert_nobody_is_asked(&mut owner, &project).await;
 }
 

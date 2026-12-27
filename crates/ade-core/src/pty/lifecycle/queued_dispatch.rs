@@ -128,10 +128,13 @@ impl Manager {
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
             if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
-                let times = asked.map_or(1, |asked| asked.times + 1);
+                let times = asked.map_or(1, |asked| asked.times.saturating_add(1));
+                let waiting_for_subscription = error.details["reason"]
+                    == crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                        .reason();
                 let silent = codex_rights::unanswered(&error)
                     || super::managed_plan::is_payer_unanswered(&error);
-                if silent && times < ASKED_AT_MOST {
+                if waiting_for_subscription || (silent && times < ASKED_AT_MOST) {
                     let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
                     let pause = Duration::from_millis(pause.unsigned_abs());
                     let again_at = Instant::now() + pause;
@@ -352,6 +355,9 @@ impl Manager {
             None,
             Some(&args),
         )?;
+        if proof.is_none() {
+            launch.pin_antigravity_resume(service, shared)?;
+        }
         launch.task_start = Some(TaskStart {
             caller,
             args,

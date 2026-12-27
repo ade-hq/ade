@@ -734,6 +734,70 @@ async fn two_dispatches_to_a_pristine_resume_launch_only_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_antigravity_dispatch_checks_credits_again() {
+    use super::{
+        failed_answers::agy,
+        unseen_payer::{has_a_session, the_person_starts},
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (account, _, launches) = agy(&core, &mut team.owner).await;
+    let first =
+        the_person_starts(&mut team.owner, &team.project, &launches, (&account, false)).await;
+    has_a_session(&core, &account, &first["terminal"]).await;
+    let mut args = stop(&first);
+    args["session"] = json!("resume");
+    let resumed = team
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    let idle = ok(&resumed);
+    launches.recv_timeout(BOUND).unwrap();
+
+    plan(&core, &team.project, &[(&account, None)], &[], false);
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+    let args = team
+        .assignment(idle, "A task after credits were switched on")
+        .await;
+    let task = args["task_id"].as_str().unwrap().to_owned();
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let response = dispatch(&mut lead, args).await;
+    let queue = &ok(&response)["queued_dispatch"];
+    let op = queue["op_id"].as_str().expect("dispatch was not queued");
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let dispatch = wait("the queued dispatch was decided", || {
+        shared
+            .lock()
+            .unwrap()
+            .task_dispatches(&task)
+            .unwrap()
+            .into_iter()
+            .find(|entry| {
+                entry.op_id.to_string() == op
+                    && entry.state != crate::wire::tasks::TaskDispatchQueueState::Queued
+            })
+    })
+    .await;
+
+    assert_eq!(
+        dispatch
+            .error
+            .as_ref()
+            .map(|error| &error.details["reason"]),
+        Some(&json!("metered")),
+        "{dispatch:?}"
+    );
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &first["terminal"], 3).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_resume_reads_the_unread_dispatch_of_its_open_assignment() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
