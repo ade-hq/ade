@@ -248,8 +248,17 @@ jobs:
         if: matrix.engine == 'chromium'
         run: bun run test:ui ui/src/core/key-route.test.ts
       - name: Pull pinned Playwright image
+        id: browser_ready
         run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check the automatic charge wording on the stopped roster tab
+        if: matrix.engine == 'chromium'
+        run: |
+          bash scripts/browser-e2e.sh roster-start.spec.ts --project chromium --workers 1 --reporter line \
+            --grep 'a stopped tab names the charge check only when the plan says it alone is due' |
+            tee "$RUNNER_TEMP/ade-924-roster.log"
+          grep -E '^[[:space:]]+1 passed' "$RUNNER_TEMP/ade-924-roster.log"
       - name: Run the key page cases
+        if: ${{ !cancelled() && steps.browser_ready.outcome == 'success' }}
         env:
           ENGINE: ${{ matrix.engine }}
         run: bash scripts/browser-e2e.sh account-key-locked.spec.ts --project "$ENGINE" --workers 1 --reporter line
