@@ -249,10 +249,12 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
     check_launch();
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_precedence() {
-    use std::os::unix::fs::PermissionsExt;
+    if std::env::consts::OS != "linux" {
+        eprintln!("OpenCode 2 vendor-path launch is Linux-only; no client was started.");
+        return;
+    }
 
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = owner(&core).await;
@@ -288,7 +290,12 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
         .join(".local/bin/opencode2");
     fs::create_dir_all(vendor.parent().unwrap()).unwrap();
     let vendor_launch = stand_in(&core, vendor.clone(), "opencode v2.5.1\n");
-    fs::set_permissions(&vendor, fs::Permissions::from_mode(0o700)).unwrap();
+    let chmod = std::process::Command::new("chmod")
+        .arg("700")
+        .arg(&vendor)
+        .status()
+        .unwrap();
+    assert!(chmod.success(), "could not make the stand-in executable");
     let competing = stand_in(&core, path_program, "opencode v2.4.1\n");
     let found = detect(&owner.req("account.detect", json!({})).await);
     assert_eq!(found["installed"], true, "{found}");
