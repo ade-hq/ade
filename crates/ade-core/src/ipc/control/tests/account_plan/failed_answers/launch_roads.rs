@@ -723,10 +723,31 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
         "{review}"
     );
 
-    // The queued review can go on once the reviewer leaves its current generation.
-    ok(&owner
-        .mutation("agent.stop", stop(resumed), Uuid::now_v7())
-        .await);
+    // Finish the pending return-stop before the queue can resume the reviewer.
+    let mut args = stop(resumed);
+    args["stop_now"] = json!(true);
+    let stopped = owner.mutation("agent.stop", args, Uuid::now_v7()).await;
+    assert!(
+        matches!(
+            ok(&stopped)["outcome"].as_str(),
+            Some("graceful" | "forced")
+        ),
+        "{stopped}"
+    );
+    let generation = core
+        .service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .generation(terminal["id"].as_str().unwrap(), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(generation.state, crate::store::GenerationState::Ended);
+    assert_eq!(
+        generation.survivors,
+        crate::wire::terminals::Survivors::None
+    );
     let task_id = task.as_str().unwrap();
     let first = pending_review(
         &core,
@@ -806,6 +827,7 @@ async fn pending_review(
                 .unwrap();
             let generation = generation.map(|row| (row.n, row.state, row.survivors));
             let current = current.map(|row| (row.generation, row.state));
+            drop(store);
             panic!(
                 "waiting for {reason}: {answer}; dispatches {queued:?}; reviewer generation {generation:?}, current {current:?}"
             );
