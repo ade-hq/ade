@@ -599,6 +599,12 @@ pub(super) fn apply_changes(
             }
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
             Change::PutRecovery(write) => super::recovery::put(connection, write)?,
+            Change::RecoveryDrain {
+                terminal,
+                generation,
+                at,
+                at_limit,
+            } => super::recovery::put_drain(connection, terminal, *generation, *at, *at_limit)?,
             Change::RecoveryLimit {
                 terminal,
                 generation,
