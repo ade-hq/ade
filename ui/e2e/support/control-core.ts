@@ -710,6 +710,7 @@ export type ControlSetup = {
     readAt: string;
     resetsAt?: string;
     mayChargeExtra?: boolean;
+    staleUndated?: true;
     fresh?: true;
     chargeAfterFirstYes?: true;
     legacy?: true;
@@ -1887,6 +1888,9 @@ function controlBridge(setup: BridgeSetup) {
               confirm_full_limit: {
                 read_at: readAt,
                 ...(setup.fullLimit.fresh ? { fresh: true } : {}),
+                ...(setup.fullLimit.staleUndated
+                  ? { stale_undated: true }
+                  : {}),
                 ...(mayChargeExtra ? { may_charge_extra: true } : {}),
               },
             });

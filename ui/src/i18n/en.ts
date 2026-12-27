@@ -1140,6 +1140,8 @@ export const en = {
           name
             ? `The account “${name}” is at its limit.`
             : "This account is at its limit.",
+        stale: (time: string) =>
+          `At ${time} the limit was used up; there is no newer data.`,
         resetMoment: (time: string) => moment(time),
         reset: (time: string) => `Expected reset: ${time}.`,
         noReset: "The reset time is unknown.",

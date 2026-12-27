@@ -30,6 +30,7 @@ export async function openFullLimit(
     | "legacy"
     | "changing-terms"
     | "fresh"
+    | "stale-undated"
     | "restored" = "click",
   neighbors: readonly { role: Common_AdapterRole; tab: Common_Terminal }[] = [],
 ) {
@@ -82,6 +83,7 @@ export async function openFullLimit(
       resetsAt: resetAt,
       mayChargeExtra: mayPay,
       ...(access === "fresh" ? { fresh: true } : {}),
+      ...(access === "stale-undated" ? { staleUndated: true } : {}),
       ...(access === "restored" ? { reason: "restore_limit" as const } : {}),
       ...(access === "legacy" ? { legacy: true } : {}),
       ...(access === "changing-terms" ? { chargeAfterFirstYes: true } : {}),
@@ -113,7 +115,10 @@ export async function openFullLimit(
     exact: true,
   });
   const dialog = page.getByRole("dialog", {
-    name: (access === "fresh" ? text.fresh : text.full)(account.label),
+    name:
+      access === "stale-undated"
+        ? account.label
+        : (access === "fresh" ? text.fresh : text.full)(account.label),
   });
   const progress = page.getByText(catalog[language].terminal.startingRole, {
     exact: true,
@@ -137,7 +142,12 @@ export async function openFullLimit(
     await expect(
       dialog.getByText(text.resumeQuestion, { exact: true }),
     ).toBeVisible();
-    if (shown) {
+    if (access === "stale-undated") {
+      await expect(
+        dialog.getByText(text.stale(text.resetMoment(readAt)), { exact: true }),
+        "the warning dates the stale undated reading",
+      ).toBeVisible();
+    } else if (shown) {
       await expect(
         dialog.getByText(text.reset(shown.formattedReset), { exact: true }),
       ).toBeVisible();

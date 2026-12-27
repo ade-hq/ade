@@ -46,6 +46,41 @@ test(
 );
 
 test(
+  "a stale undated full reading dates the charge warning",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, snapshot, text } = await openFullLimit(
+      page,
+      390,
+      "ru",
+      true,
+      undefined,
+      "global",
+      "stale-undated",
+    );
+    await expect(
+      dialog.getByText(/^В .+ лимит был исчерпан, новее данных нет\.$/),
+    ).toBeVisible();
+    await dialog
+      .getByRole("button", { name: text.resume, exact: true })
+      .click();
+    const relaunches = async () =>
+      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
+    await expect.poll(relaunches).toHaveLength(2);
+    expect((await relaunches())[0]?.args).not.toHaveProperty(
+      "confirm_full_limit",
+    );
+    expect((await relaunches())[1]?.args).toMatchObject({
+      expect_account_id: snapshot.account,
+      confirm_full_limit: {
+        read_at: snapshot.readAt,
+        confirm_extra_charge: true,
+      },
+    });
+  },
+);
+
+test(
   "a full account asks once about resuming and extra charges",
   { tag: "@webkit" },
   async ({ page }) => {

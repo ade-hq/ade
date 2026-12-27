@@ -1144,6 +1144,8 @@ export const ru: typeof en = {
           name
             ? `Лимит аккаунта «${name}» исчерпан.`
             : "Лимит аккаунта исчерпан.",
+        stale: (time: string) =>
+          `В ${time} лимит был исчерпан, новее данных нет.`,
         resetMoment: (time: string) => longMoment(time),
         reset: (time: string) => `Ожидаемый сброс: ${time}.`,
         noReset: "Время сброса неизвестно.",

@@ -19,6 +19,7 @@ interface Refusal {
   readAt: string;
   resetsAt?: string;
   fresh: boolean;
+  staleUndated: boolean;
   client?: Common_AccountClient;
   mayChargeExtra: boolean;
 }
@@ -109,6 +110,8 @@ export function fullLimitRefusal(
     readAt: confirmation.read_at,
     resetsAt: typeof resetsAt === "string" ? resetsAt : undefined,
     fresh: "fresh" in confirmation && confirmation.fresh === true,
+    staleUndated:
+      "stale_undated" in confirmation && confirmation.stale_undated === true,
     client: accountClients.find((client) => client === accountClient),
     mayChargeExtra:
       "may_charge_extra" in confirmation &&
@@ -204,12 +207,18 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
           {(question) => (
             <div class="team-dialog-body">
               <h4 id={heading}>
-                {question().fresh
-                  ? text.fresh(question().accountName)
-                  : text.full(question().accountName)}
+                {question().staleUndated
+                  ? (question().accountName ?? text.full())
+                  : question().fresh
+                    ? text.fresh(question().accountName)
+                    : text.full(question().accountName)}
               </h4>
               <div id={details}>
-                <p>{reset(question().resetsAt)}</p>
+                <p>
+                  {question().staleUndated
+                    ? text.stale(text.resetMoment(question().readAt))
+                    : reset(question().resetsAt)}
+                </p>
                 <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>
                 <p>
                   {question().resume ? text.resumeQuestion : text.startQuestion}
