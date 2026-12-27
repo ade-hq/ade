@@ -38,6 +38,7 @@ import "./account-plan.css";
 
 const text = strings.accounts.plan;
 export const PLAN_RETRY_MS = 1_500;
+export const SLOW_CHECK_MS = 500;
 
 export function planReadRefusal(
   code: string,

@@ -455,6 +455,10 @@
   width: 100%;
 }
 
+.saved-role-start > [data-check-wait] {
+  visibility: hidden;
+}
+
 /* ADE-817: the model of a role that has none; a typed identifier is long. */
 .saved-role-start > .single-agent-field {
   inline-size: min(100%, 24rem);
