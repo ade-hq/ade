@@ -1,0 +1,84 @@
+name: ADE-1002 terminal screen validation
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-terminal-screen-validation"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REVISION: 8ecef4416e1cb628b28844e3c706ff906916a356
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  core:
+    name: Core Clippy and backward tab (10 runs)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8ecef4416e1cb628b28844e3c706ff906916a356
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &revision
+        name: Verify the source revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test -z "$(git status --porcelain)"
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run and count the exact case
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          test -x "$exe"
+          case_name=pty::screen::tests::backward_tab_rewrites_the_same_cell_after_snapshot_replay
+          passed=0
+          failed=0
+          for round in {1..10}; do
+            printf 'Round %s/10\n' "$round"
+            status=0
+            "$exe" "$case_name" --exact --nocapture > "$RUNNER_TEMP/case.log" 2>&1 || status=$?
+            cat "$RUNNER_TEMP/case.log"
+            test "$(grep -cF "test $case_name ... " "$RUNNER_TEMP/case.log")" = 1
+            if [[ "$status" == 0 ]]; then
+              grep -q '^test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/case.log"
+              passed=$((passed+1))
+            else
+              grep -q '^test result: FAILED. 0 passed; 1 failed;' "$RUNNER_TEMP/case.log"
+              failed=$((failed+1))
+            fi
+          done
+          printf 'Named case executions: %s passed, %s failed.\n' "$passed" "$failed"
+          test "$((passed+failed))" = 10
+          test "$failed" = 0
+
+      - name: Run screen cases including custom stops, reset and both buffers
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib pty::screen::tests:: -- --show-output |
+            tee "$RUNNER_TEMP/screen.log"
+          for case in custom_tabs_work_for_split_sequences_and_ordinary_tab_characters \
+            tab_stops_survive_resize_and_full_reset_restores_defaults \
+            decst8c_replaces_custom_stops_with_stops_every_eight_columns \
+            snapshot_restores_the_separate_tab_stops_on_both_buffers \
+            unknown_terminal_commands_are_deduplicated_without_parameters; do
+            grep -F "test pty::screen::tests::$case ... ok" "$RUNNER_TEMP/screen.log"
+          done
