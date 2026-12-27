@@ -197,6 +197,11 @@ impl AntigravityPreflight {
         }
     }
 
+    pub(super) fn metered_account(&self) -> Option<&str> {
+        matches!(self.answer.reading, Err(AntigravityRefusal::ExtraCharges))
+            .then_some(self.account.account.id.as_str())
+    }
+
     pub(super) fn payer(
         self,
         service: &Service,

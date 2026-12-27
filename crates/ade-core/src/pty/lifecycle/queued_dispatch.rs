@@ -76,6 +76,7 @@ impl Manager {
         principal: &Principal,
         (row, role): (&TerminalRecord, &AdapterRole),
         binding: &AdapterSession,
+        metered: Option<&str>,
     ) -> Result<bool> {
         // A task that a person gives puts the agent to work, as a message does.
         if !super::managed_plan::is_person(principal)
@@ -109,8 +110,10 @@ impl Manager {
         // on its source, so leave the assignment as mail when that source is excluded.
         Ok(
             crate::accounts::gate::managed::entry(&plan.plan, &account_id).is_some()
-                && account
-                    .is_some_and(|row| crate::accounts::moves::metered_refusal(&row).is_none()),
+                && account.is_some_and(|row| {
+                    metered == Some(account_id.as_str())
+                        || crate::accounts::moves::metered_refusal(&row).is_none()
+                }),
         )
     }
 
@@ -163,7 +166,7 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
     ) -> Result<()> {
-        let source = |store: &Store| -> Result<_> {
+        let source = |store: &Store, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(store, &role)?;
             if row.generation != entry.target_generation {
@@ -189,13 +192,13 @@ impl Manager {
             super::managed_plan::check_pause(service, store, &entry.principal, project_id)?;
             super::handovers::refuse(store, &role.id)?;
             let binding = if stopping {
-                self.dispatch_idle(
+                self.dispatch_idle_with_refusal(
                     service,
                     store,
                     &entry.principal,
-                    &row,
-                    &role,
+                    (&row, &role),
                     &entry.view.task_id,
+                    metered,
                 )?
                 .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
@@ -214,6 +217,7 @@ impl Manager {
                     &entry.principal,
                     (&row, &role),
                     &binding,
+                    metered,
                 )?
             {
                 return Err(chain::conflict("changed"));
@@ -223,7 +227,7 @@ impl Manager {
         };
         let (project_id, managed, antigravity_account) = {
             let store = shared.lock().expect("store poisoned");
-            let Some((_, _, role, row, binding, account, _)) = source(&store)? else {
+            let Some((_, _, role, row, binding, account, _)) = source(&store, None)? else {
                 return Ok(());
             };
             let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
@@ -261,12 +265,26 @@ impl Manager {
         let turn = roles::repository_turn(service, shared, &project_id)?;
         let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
             let store = shared.lock().expect("store poisoned");
-            let Some((task, caller, role, row, binding, account, stopping)) = source(&store)?
+            // The read can record that credits are on. Recheck the idle source and the plan
+            // before reporting that refusal, even if billing would now keep the dispatch out.
+            let metered = antigravity
+                .as_ref()
+                .and_then(AntigravityPreflight::metered_account);
+            let Some((task, caller, role, row, binding, account, stopping)) =
+                source(&store, metered)?
             else {
                 return Ok(());
             };
             if role.project_id != project_id {
                 return Err(chain::conflict("changed"));
+            }
+            if let Some(metered) = metered {
+                if account.as_deref() != Some(metered) {
+                    return Err(chain::conflict("changed"));
+                }
+                return Err(
+                    crate::accounts::billing_route::AntigravityRefusal::ExtraCharges.error(metered),
+                );
             }
             let checkout = returns::Checkout::load(&store, &task, None)?;
             let location =
