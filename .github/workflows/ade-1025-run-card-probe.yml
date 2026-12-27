@@ -1,0 +1,121 @@
+name: ADE-1025 Run card request pressure
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1025-run-card-r5]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Run card in ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and install Bun
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Build the candidate
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the whole Run card browser file
+        shell: bash
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=1 --retries=0 \
+            --reporter=list --trace=retain-on-failure ui/e2e/run-button.spec.ts
+      - name: Verify the four request pressure controls
+        shell: bash
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          source_file=ui/src/core/ProjectRun.tsx
+          logs="$RUNNER_TEMP/run-card-controls"
+          mkdir -p "$logs"
+          for control in retry opening press leave; do
+            git restore -- "$source_file"
+            case "$control" in
+              retry)
+                title='Run retries its read after a refusal before admission'
+                expected='.toEqual({ answered: 2, refused: 1 })'
+                missing='background, read: true, signal'
+                replacement='background, signal'
+                ;;
+              opening)
+                title='Run reads on opening while 56 requests are held'
+                expected='await expect(button).toBeEnabled()'
+                missing='void reads.poke(false);'
+                replacement='void reads.poke(true);'
+                ;;
+              press)
+                title='Run refreshes after a press while 56 requests are held'
+                expected='.toEqual({ answered: 2, refused: 0 })'
+                missing='backgroundRead?.abort();'
+                replacement='void backgroundRead;'
+                ;;
+              leave)
+                title='Run cancels its unsent read when leaving the project'
+                expected='expect(await runReads(page)).toEqual({ answered: 0, refused: 0 });'
+                missing='visit.abort();'
+                replacement=''
+                ;;
+            esac
+            node --input-type=module - "$source_file" "$missing" "$replacement" <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const [path, before, after] = process.argv.slice(2);
+          const source = readFileSync(path, "utf8");
+          if (!source.includes(before)) throw Error("Control no longer matches");
+          writeFileSync(path, source.replace(before, after));
+          JS
+            bun run build > "$logs/$control-build.log" 2>&1 || {
+              tail -60 "$logs/$control-build.log"
+              exit 1
+            }
+            if bash scripts/browser-e2e.sh --project="$ENGINE" --workers=1 --retries=0 \
+                --reporter=list --trace=retain-on-failure --grep "$title" \
+                ui/e2e/run-button.spec.ts > "$logs/$control.log" 2>&1; then
+              tail -80 "$logs/$control.log"
+              echo "The $control control unexpectedly passed"
+              exit 1
+            fi
+            sed -E -i $'s/\x1b\\[[0-9;]*[[:alpha:]]//g' "$logs/$control.log"
+            tail -68 "$logs/$control.log"
+            grep -F "$title" "$logs/$control.log"
+            grep -F '1 failed' "$logs/$control.log"
+            grep -F "$expected" "$logs/$control.log"
+            if [[ "$control" == leave ]]; then
+              grep -F '+   "answered": 1,' "$logs/$control.log"
+            fi
+            echo "The $control control failed at the expected assertion"
+          done
+          git restore -- "$source_file"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: run-card-${{ matrix.engine }}
+          path: |
+            artifacts/browser/
+            ${{ runner.temp }}/run-card-controls/
+          if-no-files-found: warn
+          retention-days: 7
