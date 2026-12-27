@@ -12,10 +12,30 @@ index 2d926ea18..bf6953739 100644
      "AccountMoveBlocked": {
        "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",
 diff --git a/crates/ade-core/src/accounts/claude_question.rs b/crates/ade-core/src/accounts/claude_question.rs
-index 9dffb3a17..039c48bbd 100644
+index 9dffb3a17..50c9af19b 100644
 --- a/crates/ade-core/src/accounts/claude_question.rs
 +++ b/crates/ade-core/src/accounts/claude_question.rs
-@@ -149,6 +149,8 @@ pub(crate) struct Proofs {
+@@ -7,7 +7,10 @@
+ use std::{
+     collections::HashMap,
+     path::{Path, PathBuf},
+-    sync::Mutex,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, Instant},
+ };
+ 
+@@ -17,6 +20,7 @@ use super::{
+     Result,
+     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
+     get,
++    limits::LimitRead,
+     model_catalog::claude_list,
+     store_error,
+     whole_run::{self, HELD, Input, Look, Run, Turn},
+@@ -149,6 +153,8 @@ pub(crate) struct Proofs {
      /// What the client last named where that was another sign-in than the plan's, or none. Numbers
      /// prove nothing there until it names the plan again.
      denied: Mutex<HashMap<String, (FileId, AccountSignIn)>>,
@@ -24,7 +44,7 @@ index 9dffb3a17..039c48bbd 100644
  }
  
  struct ChargeQuestion {
-@@ -165,6 +167,7 @@ impl Default for Proofs {
+@@ -165,6 +171,7 @@ impl Default for Proofs {
              logins: Mutex::default(),
              charge_questions: Mutex::default(),
              denied: Mutex::default(),
@@ -32,7 +52,7 @@ index 9dffb3a17..039c48bbd 100644
          }
      }
  }
-@@ -220,9 +223,12 @@ impl Proofs {
+@@ -220,9 +227,12 @@ impl Proofs {
          let plan = live.state == SignInState::SignedIn && live.method.as_deref() == Some(word);
          let id = &row.account.id;
          let mut denied = self.denied.lock().expect("proofs poisoned");
@@ -45,7 +65,7 @@ index 9dffb3a17..039c48bbd 100644
              denied.insert(id.clone(), (row.file_id.clone(), live.clone()));
          }
      }
-@@ -233,6 +239,13 @@ impl Proofs {
+@@ -233,6 +243,13 @@ impl Proofs {
          (*folder == row.file_id).then(|| live.clone())
      }
  
@@ -59,7 +79,7 @@ index 9dffb3a17..039c48bbd 100644
      /// Whether the client has named a key since it last named the plan, whatever is stored.
      pub(crate) fn names_a_key(&self, row: &AccountRecord) -> bool {
          self.named_key(row).is_some()
-@@ -274,6 +287,13 @@ impl Proofs {
+@@ -274,6 +291,13 @@ impl Proofs {
          let mut proofs = self.given.lock().expect("proofs poisoned");
          proofs.values_mut().for_each(|(_, given)| *given -= by);
      }
@@ -73,7 +93,7 @@ index 9dffb3a17..039c48bbd 100644
  }
  
  /// An answer that named a plan.
-@@ -380,8 +400,15 @@ impl Service {
+@@ -380,8 +404,13 @@ impl Service {
      }
  
      /// The reading of a Claude Code account from its client (accounts.md 4.1).
@@ -83,32 +103,37 @@ index 9dffb3a17..039c48bbd 100644
 +        &self,
 +        id: &str,
 +        beside: bool,
-+        floor_until: &mut Option<i64>,
++        reading: &mut LimitRead,
 +    ) -> Result<ReadLimitsResult> {
-+        Ok(self
-+            .claude_reading_with_floor(id, beside, false, floor_until)?
-+            .0)
++        Ok(self.claude_reading_with(id, beside, false, reading)?.0)
      }
  
      /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
-@@ -391,6 +418,16 @@ impl Service {
+@@ -391,6 +420,16 @@ impl Service {
          id: &str,
          beside: bool,
          for_models: bool,
 +    ) -> Result<(ReadLimitsResult, bool)> {
-+        self.claude_reading_with_floor(id, beside, for_models, &mut None)
++        self.claude_reading_with(id, beside, for_models, &mut LimitRead::default())
 +    }
 +
-+    fn claude_reading_with_floor(
++    fn claude_reading_with(
 +        &self,
 +        id: &str,
 +        beside: bool,
 +        for_models: bool,
-+        floor_until: &mut Option<i64>,
++        reading: &mut LimitRead,
      ) -> Result<(ReadLimitsResult, bool)> {
          let handle = self.store_handle().ok_or_else(internal)?;
          let before = get(&handle.lock().expect("store poisoned"), id)?;
-@@ -437,11 +474,11 @@ impl Service {
+@@ -433,15 +472,17 @@ impl Service {
+             // repeat that answer, and the core would have to hold it.
+             let read = (row.account.limits.as_ref())
+                 .and_then(|reading| parse_limit_timestamp(&reading.read_at));
+-            let repeats = unavailable.is_none()
++            // The newer numbers cannot answer a question that recovery still needs to put.
++            let repeats = reading.charge_question.is_none()
++                && unavailable.is_none()
                  && read
                      .zip(self.accounts.proofs.given(&row))
                      .is_some_and(|(read, given)| read > given);
@@ -118,14 +143,57 @@ index 9dffb3a17..039c48bbd 100644
 -                })
 -            {
 +            let interval = self.accounts.limits.min_interval_ms;
-+            *floor_until = asked
++            reading.floor_until = asked
 +                .filter(|asked| at.saturating_sub(*asked) < interval)
 +                .map(|asked| asked.saturating_add(interval));
-+            if repeats || floor_until.is_some() {
++            if repeats || reading.floor_until.is_some() {
                  return Ok((self.limit_result(id, row.account.limits, at), false));
              }
              if let Some(why) = unavailable {
-@@ -645,7 +682,8 @@ impl Service {
+@@ -476,7 +517,13 @@ impl Service {
+                 } else {
+                     Models::NotAsked
+                 };
+-                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask, models)? {
++                if let Asked::Unable(why, _turn) = self.ask_claude_recording(
++                    &row,
++                    turn,
++                    ask,
++                    models,
++                    reading.charge_question.clone(),
++                )? {
+                     self.store_claude_answer(&row, Answer::none(why), None, ask)?;
+                 } else {
+                     asked = true;
+@@ -495,6 +542,17 @@ impl Service {
+         turn: Turn,
+         ask: Ask,
+         models: Models,
++    ) -> Result<Asked> {
++        self.ask_claude_recording(row, turn, ask, models, None)
++    }
++
++    fn ask_claude_recording(
++        &self,
++        row: &AccountRecord,
++        turn: Turn,
++        ask: Ask,
++        models: Models,
++        charge_question: Option<Arc<AtomicBool>>,
+     ) -> Result<Asked> {
+         let timeout = self.accounts.vendor_timeout;
+         let until = Instant::now() + timeout;
+@@ -550,6 +608,9 @@ impl Service {
+             let service = self.self_weak.get().cloned();
+             let row = row.clone();
+             Box::new(move || {
++                if let Some(sent) = charge_question {
++                    sent.store(true, Ordering::Relaxed);
++                }
+                 if let Some(service) = service.and_then(|service| service.upgrade()) {
+                     service.accounts.proofs.asked_about_charges(&row, asked);
+                 }
+@@ -645,7 +706,8 @@ impl Service {
  
      /// The client did not answer in time. The last reading stays, with its own time.
      fn no_claude_answer(&self, row: &AccountRecord, ask: Ask) -> Result<()> {
@@ -135,6 +203,134 @@ index 9dffb3a17..039c48bbd 100644
              return Ok(());
          }
          let handle = self.store_handle().ok_or_else(internal)?;
+diff --git a/crates/ade-core/src/accounts/codex.rs b/crates/ade-core/src/accounts/codex.rs
+index b2fddaa75..ac9f62219 100644
+--- a/crates/ade-core/src/accounts/codex.rs
++++ b/crates/ade-core/src/accounts/codex.rs
+@@ -4,7 +4,10 @@ use std::{
+     collections::BTreeMap,
+     io::{BufRead, BufReader, Read, Write},
+     path::Path,
+-    sync::mpsc,
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        mpsc,
++    },
+     thread,
+     time::{Duration, Instant},
+ };
+@@ -110,7 +113,7 @@ pub(super) fn sign_in_at(
+     at: i64,
+ ) -> Option<AccountSignIn> {
+     let status: AccountStatus =
+-        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
++        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ, None)?).ok()?;
+     let checked_at = Some(timestamp(at));
+     if status.account.is_null() {
+         // Another provider can work without an OpenAI account. This is an answer even
+@@ -152,13 +155,14 @@ pub fn read_limits(
+     row: &AccountRecord,
+     timeout: Duration,
+ ) -> Option<Vec<AccountLimitWindow>> {
+-    read_report(platform, row, timeout).map(|report| report.windows)
++    read_report(platform, row, timeout, None).map(|report| report.windows)
+ }
+ 
+ pub(super) fn read_report(
+     platform: &Platform,
+     row: &AccountRecord,
+     timeout: Duration,
++    sent: Option<&AtomicBool>,
+ ) -> Option<Reading> {
+     parse_limits(probe(
+         platform,
+@@ -166,6 +170,7 @@ pub(super) fn read_report(
+         row.canonical.as_path(),
+         timeout,
+         LIMITS_READ,
++        sent,
+     )?)
+ }
+ 
+@@ -253,6 +258,7 @@ fn probe(
+     cwd: &Path,
+     timeout: Duration,
+     request: &'static str,
++    sent: Option<&AtomicBool>,
+ ) -> Option<Value> {
+     if row.account.client != AccountClient::Codex {
+         return None;
+@@ -271,7 +277,7 @@ fn probe(
+     };
+     let until = Instant::now() + timeout;
+     home_binding::check(platform.paths.as_ref(), row).ok()?;
+-    let result = ask(platform, &spec, request, until);
++    let result = ask(platform, &spec, request, until, sent);
+     home_binding::check(platform.paths.as_ref(), row).ok()?;
+     result
+ }
+@@ -292,6 +298,7 @@ pub(crate) fn read_settings(
+         &spec,
+         &format!("{request}\n"),
+         Instant::now() + timeout,
++        None,
+     )?
+     .as_object_mut()?
+     .remove("config")
+@@ -299,7 +306,13 @@ pub(crate) fn read_settings(
+ }
+ 
+ /// Start the app-server of `spec` for one question and stop it again.
+-fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) -> Option<Value> {
++fn ask(
++    platform: &Platform,
++    spec: &LaunchSpec,
++    request: &str,
++    until: Instant,
++    sent: Option<&AtomicBool>,
++) -> Option<Value> {
+     let spec = crate::clients::start::expand(platform, spec).ok()?;
+     let mut child = platform
+         .processes
+@@ -316,16 +329,27 @@ fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) ->
+         .stdin
+         .take()
+         .zip(child.stdout.take())
+-        .and_then(|(input, output)| exchange(input, output, request, until));
++        .and_then(|(input, output)| exchange_recording(input, output, request, until, sent));
+     let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+     result
+ }
+ 
++#[cfg(test)]
+ fn exchange(
++    input: Box<dyn Write + Send>,
++    output: Box<dyn Read + Send>,
++    request: &str,
++    until: Instant,
++) -> Option<Value> {
++    exchange_recording(input, output, request, until, None)
++}
++
++fn exchange_recording(
+     mut input: Box<dyn Write + Send>,
+     output: Box<dyn Read + Send>,
+     request: &str,
+     until: Instant,
++    sent: Option<&AtomicBool>,
+ ) -> Option<Value> {
+     let (tx, rx) = mpsc::sync_channel(1);
+     thread::Builder::new()
+@@ -358,6 +382,9 @@ fn exchange(
+     input.write_all(INITIALIZED.as_bytes()).ok()?;
+     input.write_all(request.as_bytes()).ok()?;
+     input.flush().ok()?;
++    if let Some(sent) = sent {
++        sent.store(true, Ordering::Relaxed);
++    }
+     receive()
+ }
+ 
 diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
 index 857bd178a..50c597efe 100644
 --- a/crates/ade-core/src/accounts/extra_usage.rs
@@ -171,10 +367,36 @@ index 857bd178a..50c597efe 100644
  
      fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 07fcd4171..f76e951eb 100644
+index 07fcd4171..7a0c0c9bc 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
-@@ -89,10 +89,12 @@ impl Policy {
+@@ -2,7 +2,10 @@
+ 
+ use std::{
+     collections::HashMap,
+-    sync::{Arc, Mutex, Weak},
++    sync::{
++        Arc, Mutex, Weak,
++        atomic::{AtomicBool, Ordering},
++    },
+ };
+ 
+ use chrono::DateTime;
+@@ -32,6 +35,13 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
+     claude_usage::unavailable(row)
+ }
+ 
++#[derive(Default)]
++pub(super) struct LimitRead {
++    pub(super) floor_until: Option<i64>,
++    /// Present only for a recovery that needs the charge answer.
++    pub(super) charge_question: Option<Arc<AtomicBool>>,
++}
++
+ pub(crate) struct Policy {
+     pub(crate) room_percent: Room,
+     pub(crate) fresh_ms: i64,
+@@ -89,10 +99,12 @@ impl Policy {
              .is_some_and(|last| at.saturating_sub(*last) < self.min_interval_ms)
      }
  
@@ -190,47 +412,48 @@ index 07fcd4171..f76e951eb 100644
      }
  
      #[cfg(test)]
-@@ -290,7 +292,24 @@ impl Service {
+@@ -290,7 +302,27 @@ impl Service {
          self.read_limits(id, Beside::Start)
      }
  
-+    /// Recoveries share the reader's interval. A suppressed look returns the time at which it
-+    /// can run, so it does not consume a retry on the recovery schedule.
-+    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> Option<i64> {
-+        let mut floor_until = None;
-+        let _ = self.read_limits_with_floor(id, Beside::Start, &mut floor_until);
-+        floor_until
++    /// Share the reader's interval and report whether the question reached the program.
++    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> (bool, Option<i64>) {
++        let sent = Arc::new(AtomicBool::new(false));
++        let mut read = LimitRead {
++            charge_question: Some(Arc::clone(&sent)),
++            ..LimitRead::default()
++        };
++        let _ = self.read_limits_with(id, Beside::Start, &mut read);
++        (sent.load(Ordering::Relaxed), read.floor_until)
 +    }
 +
      fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
-+        self.read_limits_with_floor(id, beside, &mut None)
++        self.read_limits_with(id, beside, &mut LimitRead::default())
 +    }
 +
-+    fn read_limits_with_floor(
++    fn read_limits_with(
 +        &self,
 +        id: &str,
 +        beside: Beside,
-+        floor_until: &mut Option<i64>,
++        read: &mut LimitRead,
 +    ) -> Result<ReadLimitsResult> {
          let handle = self.store_handle().ok_or_else(internal)?;
          {
              let store = handle.lock().expect("store poisoned");
-@@ -304,9 +323,11 @@ impl Service {
+@@ -304,9 +336,9 @@ impl Service {
                  }
                  drop(store);
                  return match beside {
 -                    Beside::Standing => self.ask_beside_session(id, beside),
 -                    Beside::Start if live => self.ask_beside_session(id, beside),
 -                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
-+                    Beside::Standing => self.ask_beside_session(id, beside, floor_until),
-+                    Beside::Start if live => self.ask_beside_session(id, beside, floor_until),
-+                    Beside::Start | Beside::Never => {
-+                        self.read_claude_limits(id, false, floor_until)
-+                    }
++                    Beside::Standing => self.ask_beside_session(id, beside, read),
++                    Beside::Start if live => self.ask_beside_session(id, beside, read),
++                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, read),
                  };
              }
          }
-@@ -340,10 +361,9 @@ impl Service {
+@@ -340,10 +372,9 @@ impl Service {
                      source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                  })
                  .and_then(|reading| reading.age_ms(at));
@@ -240,11 +463,45 @@ index 07fcd4171..f76e951eb 100644
 -            {
 +            let interval = self.accounts.limits.min_interval_ms;
 +            if let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval) {
-+                *floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
++                read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                  return Ok(self.limit_result(id, row.account.limits, at));
              }
              (row, source)
-@@ -416,7 +436,12 @@ impl Service {
+@@ -362,17 +393,22 @@ impl Service {
+         let mut reset_grants = None;
+         self.require_account_home(&row)?;
+         let asked_at = now();
+-        let windows = codex::read_report(&self.platform, &row, self.accounts.vendor_timeout)
+-            .and_then(|reading| {
+-                let windows = reading.windows;
+-                credits = reading.credits;
+-                reset_grants = reading.reset_grants;
+-                (windows.len() <= 32
+-                    && windows.iter().all(|window| {
+-                        window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+-                    }))
+-                .then_some(windows)
+-            });
++        let windows = codex::read_report(
++            &self.platform,
++            &row,
++            self.accounts.vendor_timeout,
++            read.charge_question.as_deref(),
++        )
++        .and_then(|reading| {
++            let windows = reading.windows;
++            credits = reading.credits;
++            reset_grants = reading.reset_grants;
++            (windows.len() <= 32
++                && windows.iter().all(|window| {
++                    window.name.chars().count() <= 64 && window.window_minutes != Some(0)
++                }))
++            .then_some(windows)
++        });
+         let mut store = handle.lock().expect("store poisoned");
+         let mut current = get(&store, id)?;
+         self.require_account_home(&row)?;
+@@ -416,7 +452,12 @@ impl Service {
      /// Starts that come together wait here for one question, and one that failed is not repeated
      /// within the interval. A role that stands at its limit has its own times
      /// (`agents/standing.rs`) and is never held back.
@@ -253,18 +510,18 @@ index 07fcd4171..f76e951eb 100644
 +        &self,
 +        id: &str,
 +        beside: Beside,
-+        floor_until: &mut Option<i64>,
++        read: &mut LimitRead,
 +    ) -> Result<ReadLimitsResult> {
          let limits = &self.accounts.limits;
          let interval = limits.min_interval_ms;
          let lock = limits.probe_lock(id);
-@@ -427,19 +452,22 @@ impl Service {
+@@ -427,19 +468,22 @@ impl Service {
              let row = get(&handle.lock().expect("store poisoned"), id)?;
              // Whether the stored reading is enough is for the caller to say: one that shows room can
              // lack the window that a share needs.
 -            if limits.asked_beside(id, at, interval) {
 +            if let Some(until) = limits.beside_floor(id, at, interval) {
-+                *floor_until = Some(until);
++                read.floor_until = Some(until);
                  return Ok(self.limit_result(id, row.account.limits, at));
              }
              true
@@ -280,7 +537,7 @@ index 07fcd4171..f76e951eb 100644
              limits.note_beside(id, at);
          }
 -        self.read_claude_limits(id, true)
-+        self.read_claude_limits(id, true, floor_until)
++        self.read_claude_limits(id, true, read)
      }
  
      pub(super) fn limit_result(
@@ -833,13 +1090,14 @@ index cf40f2592..a79b40bad 100644
  mod goes_on;
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/charge_recovery.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/charge_recovery.rs
 new file mode 100644
-index 000000000..07d16774a
+index 000000000..8c148f221
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/charge_recovery.rs
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,491 @@
 +use super::*;
 +
 +mod cut_off;
++mod review;
 +
 +const WAIT: &str = "extra_charges_unanswered";
 +
@@ -849,13 +1107,18 @@ index 000000000..07d16774a
 +
 +/// Other account tests use an empty .git placeholder. Reconciliation at startup
 +/// needs a real repository in that same folder.
-+fn recovery_repo(core: &Core) {
-+    let root = core.root.path().canonicalize().unwrap();
++pub(super) fn recovery_repo(core: &Core) {
++    recovery_repo_in(core, "team");
++}
++
++fn recovery_repo_in(core: &Core, project: &str) {
++    let root = core.root.path();
++    let project_dir = root.join(project);
 +    let config = root.join("recovery-gitconfig");
 +    fs::write(&config, "").unwrap();
 +    let git = |args: &[&str]| {
 +        let output = std::process::Command::new("git")
-+            .current_dir(root.join("team"))
++            .current_dir(&project_dir)
 +            .env("GIT_CONFIG_GLOBAL", &config)
 +            .env("GIT_CONFIG_NOSYSTEM", "1")
 +            .args(args)
@@ -863,7 +1126,9 @@ index 000000000..07d16774a
 +            .unwrap();
 +        assert!(
 +            output.status.success(),
-+            "{args:?}: {}",
++            "git {args:?} in {project_dir:?} exited with {}\nstdout: {}\nstderr: {}",
++            output.status,
++            String::from_utf8_lossy(&output.stdout),
 +            String::from_utf8_lossy(&output.stderr)
 +        );
 +    };
@@ -1233,13 +1498,10 @@ index 000000000..07d16774a
 +    }
 +}
 +
-+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait() {
-+    use crate::ipc::control::tests::account_plan::extra_usage::codex_probe;
-+
-+    let mut core = Core::start_fixture(
++async fn codex_reboot_scene() -> (Core, Account, Value, Arc<AtomicUsize>) {
++    let core = Core::start_fixture(
 +        FakeContainment::Cgroup,
-+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
++        "recovery_tick_ms = 600000\nreading_min_interval_ms = 60000\n",
 +        None,
 +    );
 +    let requests = Arc::new(AtomicUsize::new(0));
@@ -1256,7 +1518,9 @@ index 000000000..07d16774a
 +    let account = Account::create_codex(&mut owner, "only").await;
 +    account.catalogue(&["gpt-6.2-sol"]);
 +    crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &account);
-+    account.reading(&core, 20, now() + 60 * MINUTE);
++    let seeded = now() - 2 * MINUTE;
++    let reset = now() + 60 * MINUTE;
++    account.reading_at(&core, 20, reset, seeded);
 +    plan(&core, &project, &[(&account, None)], &[], false);
 +    let started = start_codex(&mut owner, &project, &account, "worker").await;
 +    let terminal = &started["terminal"];
@@ -1265,12 +1529,34 @@ index 000000000..07d16774a
 +    prove_codex(&core, terminal, &launched, false).await;
 +    codex_notify(&mut owner, terminal, &launched.session).await;
 +    recover_after_reboot(&mut owner, &started).await;
++    let service = core.service();
++    service.pty.gates_due(&account.id, now());
++    wait("the old core's gate read is saved", || {
++        let read_at = store(&core)
++            .lock()
++            .unwrap()
++            .limits_stored_at(&account.id)
++            .unwrap()?;
++        (read_at > seeded && requests.load(Ordering::SeqCst) > 0).then_some(())
++    })
++    .await;
 +    ok(&owner
 +        .req(
 +            "account.update",
 +            json!({"account_id":account.id, "overage":"unknown"}),
 +        )
 +        .await);
++    // Recovery's first look must be due past the same reader interval.
++    account.reading_at(&core, 20, reset, now() - 2 * MINUTE);
++    (core, account, started, requests)
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait() {
++    use crate::ipc::control::tests::account_plan::extra_usage::codex_probe;
++
++    let (mut core, account, started, requests) = codex_reboot_scene().await;
++    let terminal = &started["terminal"];
 +    let before = requests.load(Ordering::SeqCst);
 +    restart_and_look(&mut core).await;
 +
@@ -1285,6 +1571,7 @@ index 000000000..07d16774a
 +        &core,
 +        json!({"hasCredits":true, "balance":"14", "unlimited":false}),
 +    );
++    account.reading_at(&core, 20, now() + 60 * MINUTE, now() - 2 * MINUTE);
 +    move_due_look_into_the_past(&core, &account, 1);
 +    look(&core);
 +    let last = store(&core)
@@ -1371,6 +1658,606 @@ index 000000000..fab423280
 +        assert_eq!(next.1 - next.0, step, "a second one {second}");
 +        assert_eq!(waiting_role(&core, &started).attempts, 0);
 +        assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
++    }
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/charge_recovery/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/charge_recovery/review.rs
+new file mode 100644
+index 000000000..a38935df2
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/charge_recovery/review.rs
+@@ -0,0 +1,594 @@
++use super::*;
++
++const NOTICE: &str = "notifications.recovery_waiting_for_charges";
++
++fn account_wait_started(core: &Core, account: &Account) -> i64 {
++    core.db()
++        .query_row(
++            "SELECT json_extract(extra_charge_evidence, '$.recovery_wait.started_at')
++             FROM accounts WHERE id = ?1",
++            [&account.id],
++            |row| row.get(0),
++        )
++        .unwrap()
++}
++
++fn age_account_wait(core: &Core, account: &Account) {
++    core.db()
++        .execute(
++            "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
++             '$.recovery_wait.started_at', ?2) WHERE id = ?1",
++            params![account.id, now() - 31 * MINUTE],
++        )
++        .unwrap();
++}
++
++fn due_episode(core: &Core, id: &str) {
++    core.db()
++        .execute(
++            "UPDATE recovery_episodes SET due_at = ?2 WHERE id = ?1",
++            params![id, now() - 1],
++        )
++        .unwrap();
++}
++
++fn episode(core: &Core, started: &Value) -> crate::store::Episode {
++    let id = started["role"]["id"].as_str().unwrap();
++    let result = store(core).lock().unwrap().episode_of(id, 1);
++    result.unwrap().expect("the stopped agent has a recovery")
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_first_repeat_reaches_the_program_after_the_default_reader_interval() {
++    if !has_a_probe() {
++        return;
++    }
++    let core = Core::start_fixture(
++        FakeContainment::Cgroup,
++        "recovery_tick_ms = 600000\nvendor_command_timeout_ms = 6000\n",
++        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++    );
++    let (mut core, vendor, mut owner, pair) = with_pair(core).await;
++    recovery_repo(&core);
++    vendor.updated.store(true, Ordering::SeqCst);
++    vendor.says(30, now() + 60 * MINUTE);
++    let account = &pair.first;
++    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
++    know_charges(&mut owner, account, "unknown").await;
++    core.db()
++        .execute(
++            "DELETE FROM account_readings WHERE account_id = ?1",
++            [&account.id],
++        )
++        .unwrap();
++    vendor.silent.store(true, Ordering::SeqCst);
++    let before = vendor.asked_of(account);
++    core.restart();
++    let _owner = core.owner().await;
++    let service = core.service();
++    let first = tokio::task::spawn_blocking(move || crate::supervisor::duty::tick(&service));
++    wait("the first question at the stand-in", || {
++        (vendor.asked_of(account) == before + 1).then_some(())
++    })
++    .await;
++    // The first question takes longer than a recovery tick and ends without usable figures.
++    tokio::time::sleep(Duration::from_millis(1300)).await;
++    *vendor.five_hour.lock().unwrap() = None;
++    vendor.silent.store(false, Ordering::SeqCst);
++    first.await.unwrap();
++    assert!(core.service().accounts.folders.wait_idle(BOUND));
++    let waiting = waiting_role(&core, &started);
++    assert_eq!(
++        vendor.asked_of(account),
++        before + 1,
++        "the stand-in received the first question"
++    );
++
++    let next = waiting.due_at.expect("the first repeat has a due time");
++    let shift = next - now() + 100;
++    let db = core.db();
++    // Advance the wait and the reader's floor by the same amount.
++    db.execute(
++        "UPDATE account_readings SET read_at = read_at - ?2 WHERE account_id = ?1",
++        params![account.id, shift],
++    )
++    .unwrap();
++    db.execute(
++        "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
++         '$.recovery_wait.next_at', ?2) WHERE id = ?1",
++        params![account.id, next - shift],
++    )
++    .unwrap();
++    db.execute(
++        "UPDATE recovery_episodes SET due_at = ?2 WHERE id = ?1",
++        params![waiting.id, next - shift],
++    )
++    .unwrap();
++    vendor.says(30, now() + 60 * MINUTE);
++    look(&core);
++    assert_eq!(
++        vendor.asked_of(account),
++        before + 2,
++        "the first scheduled repeat reaches the stand-in program"
++    );
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_new_wait_after_switching_off_the_last_waiter_gets_its_own_minute() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let (old, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "old").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let waiting = waiting_role(&core, &old);
++    let mut owner = core.owner().await;
++    ok(&owner
++        .req(
++            "role.recovery.set",
++            json!({
++                "role_id":waiting.role_id, "on_reboot":false, "on_reset":false, "on_crash":false,
++                "authority":"ade", "expect_revision":waiting.revision,
++            }),
++        )
++        .await);
++    age_account_wait(&core, account);
++
++    know_charges(&mut owner, account, "none").await;
++    let (new, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "new").await;
++    let held = hold(&core, &pair.project, account).await;
++    know_charges(&mut owner, account, "unknown").await;
++    let before = vendor.asked_of(account);
++    restart_and_look(&mut core).await;
++    assert_eq!(
++        traced(&core, NOTICE),
++        0,
++        "the old wait cannot send an immediate notice"
++    );
++    let blocked = episode(&core, &new);
++    assert_eq!(blocked.wait_reason.as_deref(), Some("account_held"));
++    let until = parse_limit_timestamp(held["until"].as_str().unwrap()).unwrap();
++    assert_eq!(blocked.wait_due_at, Some(until));
++    assert_eq!(
++        vendor.asked_of(account),
++        before,
++        "a held account is not questioned"
++    );
++    lift(&core, &pair.project, &held).await;
++    look(&core);
++    waiting_role(&core, &new);
++    assert_eq!(vendor.asked_of(account), before + 1);
++    let (asked_at, next_at) = next_look(&core, account);
++    assert_eq!(
++        next_at - asked_at,
++        MINUTE,
++        "the new wait has its own first minute"
++    );
++    assert_eq!(traced(&core, NOTICE), 0);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn one_episode_gets_a_new_charge_schedule_after_its_limit_wait() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let first = waiting_role(&core, &started);
++    age_account_wait(&core, account);
++    let old = account_wait_started(&core, account);
++
++    let mut owner = core.owner().await;
++    let last_read = parse_limit_timestamp(stored(&core, account)["read_at"].as_str().unwrap())
++        .expect("the first program reading has a timestamp");
++    let reset = now() + 60 * MINUTE;
++    account.reading(&core, 100, reset);
++    know_charges(&mut owner, account, "none").await;
++    due_episode(&core, &first.id);
++    look(&core);
++    let blocked = episode(&core, &started);
++    assert_eq!(blocked.wait_reason.as_deref(), Some("limit"));
++
++    // The limit clears on a reading that does not supersede the last program answer.
++    account.reading_at(&core, 30, now() + 60 * MINUTE, last_read - 1);
++    know_charges(&mut owner, account, "unknown").await;
++    move_due_look_into_the_past(&core, account, 1);
++    due_episode(&core, &first.id);
++    let before = vendor.asked_of(account);
++    look(&core);
++    assert_eq!(waiting_role(&core, &started).id, first.id);
++    assert_eq!(vendor.asked_of(account), before + 1);
++    assert!(
++        account_wait_started(&core, account) > old,
++        "a limit ends the earlier charge wait"
++    );
++    let (asked_at, next_at) = next_look(&core, account);
++    assert_eq!(next_at - asked_at, MINUTE);
++    assert_eq!(traced(&core, NOTICE), 0);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_unknown_charge_answer_does_not_replace_a_reached_limit_reason() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let initial = waiting_role(&core, &started);
++    let reset = now() + 60 * MINUTE;
++    account.reading(&core, 100, reset);
++    let before = vendor.asked_of(account);
++    due_episode(&core, &initial.id);
++    look(&core);
++    let waiting = episode(&core, &started);
++    assert_eq!(
++        waiting.wait_reason.as_deref(),
++        Some("limit"),
++        "the reached limit names its own reason"
++    );
++    assert_eq!(waiting.wait_due_at, Some(reset));
++    assert_eq!(vendor.asked_of(account), before);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_charge_notice_ignores_a_removed_project_and_opens_the_live_agent() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, _, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let live_project = core.project("live");
++    recovery_repo_in(&core, "live");
++    plan(&core, &live_project, &[(account, None)], &[], false);
++    let (old, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "old").await;
++    let (live, launch) = core
++        .launch(
++            &mut owner,
++            &live_project,
++            &account.id,
++            "live-agent",
++            "worker",
++        )
++        .await;
++    let terminal = &live["terminal"];
++    let mut peer = verified_claude(&core, terminal, &launch, false).await;
++    idle(&core, &mut peer, terminal, &launch).await;
++    recover_after_reboot(&mut owner, &live).await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let old_wait = waiting_role(&core, &old);
++    let live_wait = waiting_role(&core, &live);
++    core.db()
++        .execute(
++            "UPDATE recovery_episodes SET opened_at = ?2, due_at = ?3 WHERE id = ?1",
++            params![old_wait.id, live_wait.opened_at - 1, now() + MINUTE],
++        )
++        .unwrap();
++    let mut owner = core.owner().await;
++    ok(&owner
++        .mutation(
++            "project.remove",
++            json!({"project_id":pair.project}),
++            Uuid::now_v7(),
++        )
++        .await);
++    assert_eq!(episode(&core, &old).wait_reason.as_deref(), Some(WAIT));
++    let service = core.service();
++    let paths = service.platform.paths.as_ref();
++    crate::lan::records::save_json(
++        paths,
++        &paths.dirs().state.join("ui-settings.json"),
++        &json!({"language":"en"}),
++    )
++    .unwrap();
++    service.notifications.test_capture(&service);
++    age_account_wait(&core, account);
++    look(&core);
++    let notices = service.notifications.test_desktop_notices();
++    assert_eq!(notices.len(), 1);
++    assert_eq!(
++        notices[0].title, "live-agent, live",
++        "a removed project contributes no waiter"
++    );
++    assert_eq!(
++        notices[0].address,
++        Some(format!(
++            "?project={live_project}&tab=worktree&terminal={}",
++            live_wait.terminal_id
++        )),
++    );
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_charge_wait_pauses_the_deadline_for_an_integrated_duty() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, _, mut owner, pair) = claude_wait_scene().await;
++    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
++    know_charges(&mut owner, &pair.first, "unknown").await;
++    restart_and_look(&mut core).await;
++    let waiting = waiting_role(&core, &started);
++    let db = core.db();
++    db.execute(
++        "UPDATE role_recovery SET authority = 'duty' WHERE role_id = ?1",
++        [&waiting.role_id],
++    )
++    .unwrap();
++    db.execute(
++        "UPDATE recovery_episodes SET deadline_at = ?2 WHERE id = ?1",
++        params![waiting.id, now() - 1],
++    )
++    .unwrap();
++    look(&core);
++    let still_waits = episode(&core, &started);
++    assert_eq!(
++        still_waits.state,
++        crate::store::EpisodeState::Waiting,
++        "the duty keeps waiting past the ordinary deadline"
++    );
++    assert_eq!(still_waits.wait_reason.as_deref(), Some(WAIT));
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_shared_charge_schedule_does_not_age_a_new_waiting_episode() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, _, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let (first, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "first").await;
++    let (second, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "second").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let first = waiting_role(&core, &first);
++    let second_wait = waiting_role(&core, &second);
++    age_account_wait(&core, account);
++    core.db().execute(
++        "UPDATE recovery_episodes SET wait_reason = 'limit', wait_started_at = NULL WHERE id = ?1",
++        [&second_wait.id],
++    ).unwrap();
++    due_episode(&core, &second_wait.id);
++    let before = now();
++    look(&core);
++    let second = waiting_role(&core, &second);
++    assert_ne!(second.id, first.id);
++    assert!(
++        second.wait_started_at.is_some_and(|at| at >= before),
++        "the second role has just begun waiting"
++    );
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_charge_wait_entered_after_an_ordinary_read_does_not_revive_an_old_notice() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let (old, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "old").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let old = waiting_role(&core, &old);
++    let mut owner = core.owner().await;
++    ok(&owner
++        .req(
++            "role.recovery.set",
++            json!({
++                "role_id":old.role_id, "on_reboot":false, "on_reset":false, "on_crash":false,
++                "authority":"ade", "expect_revision":old.revision,
++            }),
++        )
++        .await);
++    age_account_wait(&core, account);
++
++    know_charges(&mut owner, account, "none").await;
++    let (new, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "new").await;
++    core.db()
++        .execute(
++            "DELETE FROM account_readings WHERE account_id = ?1",
++            [&account.id],
++        )
++        .unwrap();
++    core.restart();
++    let mut owner = core.owner().await;
++    let before = vendor.asked_of(account);
++    vendor.silent.store(true, Ordering::SeqCst);
++    let service = core.service();
++    let run = tokio::task::spawn_blocking(move || crate::supervisor::duty::tick(&service));
++    wait("the ordinary limit question at the program", || {
++        (vendor.asked_of(account) == before + 1).then_some(())
++    })
++    .await;
++    know_charges(&mut owner, account, "unknown").await;
++    let changed = now();
++    vendor.silent.store(false, Ordering::SeqCst);
++    run.await.unwrap();
++
++    waiting_role(&core, &new);
++    assert_eq!(
++        vendor.asked_of(account),
++        before + 1,
++        "the ordinary reading was the only question"
++    );
++    assert_eq!(
++        traced(&core, NOTICE),
++        0,
++        "an old account record cannot send a notice for a new wait"
++    );
++    assert!(account_wait_started(&core, account) >= changed);
++    let (asked_at, next_at) = next_look(&core, account);
++    assert_eq!(asked_at, 0);
++    assert_eq!(next_at - account_wait_started(&core, account), MINUTE);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_newer_status_line_does_not_skip_the_waiting_roles_charge_question() {
++    if !has_a_probe() {
++        return;
++    }
++    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
++    let account = &pair.first;
++    let (stopped, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "stopped").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let waiting = waiting_role(&core, &stopped);
++    let mut owner = core.owner().await;
++    know_charges(&mut owner, account, "none").await;
++    let (started, launch) = core
++        .launch(&mut owner, &pair.project, &account.id, "reporter", "worker")
++        .await;
++    let terminal = started["terminal"].clone();
++    let peer = verified_claude(&core, &terminal, &launch, false).await;
++    let mut live = Role {
++        id: started["role"]["id"].clone(),
++        terminal,
++        launch,
++        peer,
++    };
++    let reading = stored(&core, account);
++    let last_read = parse_limit_timestamp(reading["read_at"].as_str().unwrap()).unwrap();
++    live.reports("UserPromptSubmit", json!({"prompt":"Check the build"}))
++        .await;
++    live.reports("Stop", json!({"background_tasks":[]})).await;
++    let shown = json!({
++        "session_id": live.launch.session, "prompt_id": "charge-wait-turn",
++        "rate_limits": {"five_hour": {"used_percentage": 21, "resets_at": now() / 1000 + 3600}}
++    });
++    live.peer
++        .send(&json!({"t":"ntf", "op":"adapter.report", "args":{
++            "terminal_id":live.terminal["id"], "generation":live.terminal["generation"],
++            "source":"claude_statusline", "event":null, "payload":shown, "truncated":false,
++            "payload_bytes":shown.to_string().len()
++        }}))
++        .await;
++    wait("a newer reading from the live session", || {
++        let stored = stored(&core, account);
++        let at = stored["read_at"].as_str().and_then(parse_limit_timestamp)?;
++        (stored["source"] == "claude_statusline" && at > last_read).then_some(())
++    })
++    .await;
++    idle(&core, &mut live.peer, &live.terminal, &live.launch).await;
++    know_charges(&mut owner, account, "unknown").await;
++    move_due_look_into_the_past(&core, account, 1);
++    let before = vendor.asked_of(account);
++    look(&core);
++    assert_eq!(
++        vendor.asked_of(account),
++        before + 1,
++        "a real status report cannot answer the waiting roles' charge question"
++    );
++    assert_eq!(waiting_role(&core, &stopped).id, waiting.id);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_busy_claude_folder_does_not_consume_the_charge_retry() {
++    if !has_a_probe() {
++        return;
++    }
++    let core = Core::start_fixture(
++        FakeContainment::Cgroup,
++        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\nvendor_command_timeout_ms = 6000\n",
++        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++    );
++    let (mut core, vendor, mut owner, pair) = with_pair(core).await;
++    recovery_repo(&core);
++    vendor.updated.store(true, Ordering::SeqCst);
++    vendor.says(30, now() + 60 * MINUTE);
++    let account = &pair.first;
++    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
++    know_charges(&mut owner, account, "unknown").await;
++    restart_and_look(&mut core).await;
++    let waiting = waiting_role(&core, &started);
++    let (previous_question, _) = next_look(&core, account);
++    assert!(previous_question > 0);
++
++    let service = core.service();
++    let id = account.id.clone();
++    let before = vendor.asked_of(account);
++    vendor.silent.store(true, Ordering::SeqCst);
++    let read = tokio::task::spawn_blocking(move || service.read_account_limits(&id));
++    wait(
++        "the ordinary reader reaches the stand-in and holds the home",
++        || (vendor.asked_of(account) == before + 1).then_some(()),
++    )
++    .await;
++    read.await.unwrap().unwrap();
++    let finished = now();
++    wait("the ordinary reader's one-millisecond floor passes", || {
++        (now() > finished + 1).then_some(())
++    })
++    .await;
++
++    move_due_look_into_the_past(&core, account, 1);
++    let began = now();
++    look(&core);
++    let ended = now();
++    vendor.silent.store(false, Ordering::SeqCst);
++    assert!(core.service().accounts.folders.wait_idle(BOUND));
++    assert_eq!(vendor.asked_of(account), before + 1);
++    let (asked_at, next_at) = next_look(&core, account);
++    assert_eq!(
++        asked_at, previous_question,
++        "the busy home sent no charge question"
++    );
++    assert!((began + MINUTE..=ended + MINUTE).contains(&next_at));
++    assert_eq!(waiting_role(&core, &started).id, waiting.id);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_codex_server_that_never_initializes_still_sends_one_wait_notice() {
++    let (mut core, account, started, _) = codex_reboot_scene().await;
++    let unfinished = Arc::new(AtomicUsize::new(0));
++    let observed = Arc::clone(&unfinished);
++    let program = core.root.path().join("bin/codex");
++    core.machine.register_program(
++        program,
++        Arc::new(move |ctx: ProcCtx, args| {
++            if args == ["--version"] {
++                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
++            } else if args.last().is_some_and(|arg| arg == "app-server")
++                && protocol_line(&ctx, &mut Vec::new())
++                    .is_some_and(|request| request["method"] == "initialize")
++            {
++                observed.fetch_add(1, Ordering::SeqCst);
++                // The server exits before it can receive a limits request.
++            }
++        }),
++    );
++    restart_and_look(&mut core).await;
++    let waiting = waiting_role(&core, &started);
++    assert_eq!(next_look(&core, &account).0, 0);
++    assert_eq!(traced(&core, NOTICE), 0);
++    age_account_wait(&core, &account);
++
++    for notices in [1, 1] {
++        let before = unfinished.load(Ordering::SeqCst);
++        account.reading_at(&core, 20, now() + 60 * MINUTE, now() - 2 * MINUTE);
++        move_due_look_into_the_past(&core, &account, 1);
++        core.db()
++            .execute(
++                "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
++                    '$.recovery_wait.floor_until', NULL) WHERE id = ?1",
++                [&account.id],
++            )
++            .unwrap();
++        look(&core);
++        assert_eq!(unfinished.load(Ordering::SeqCst), before + 1);
++        assert_eq!(next_look(&core, &account).0, 0);
++        assert_eq!(
++            traced(&core, NOTICE),
++            notices,
++            "one notice after half an hour even if no charge question could be sent"
++        );
++        assert_eq!(waiting_role(&core, &started).id, waiting.id);
 +    }
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs
@@ -1510,10 +2397,10 @@ index 000000000..5e8347a89
 +    assert_eq!(dialogue.told(), 1);
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
-index b4a160742..4a2613562 100644
+index b4a160742..4e23474a0 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
-@@ -207,6 +207,73 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
+@@ -207,6 +207,70 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
      );
  }
  
@@ -1560,10 +2447,7 @@ index b4a160742..4a2613562 100644
 +    crate::supervisor::duty::tick(&service);
 +    let waiting = episode().expect("clearing the answer keeps the same recovery open");
 +    assert_eq!(waiting.id, original.id);
-+    assert_eq!(
-+        waiting.wait_reason.as_deref(),
-+        Some("extra_charges_unanswered")
-+    );
++    assert_eq!(waiting.wait_reason.as_deref(), Some("limit"));
 +    assert!(terminal_generation(&core, terminal, 2).is_none());
 +
 +    under_lock(&core, || {
@@ -2082,6 +2966,72 @@ index 22de02211..8086aab09 100644
              _ => CUT_AT_COST[0],
          };
          assert!(told.contains(cut), "{told}");
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs
+index 384701999..487b0438e 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs
+@@ -334,3 +334,61 @@ async fn a_ceiling_waits_an_hour_at_most_for_the_command_of_an_antigravity_agent
+         assert_eq!(cut, !ends, "{told}");
+     }
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn antigravity_with_no_charge_answer_ends_recovery_as_unchecked() {
++    let mut core = Core::start_fixture(
++        FakeContainment::Cgroup,
++        "recovery_tick_ms = 600000\n",
++        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++    );
++    let mut owner = core.owner().await;
++    let agent = Agy::start(&core, &mut owner).await;
++    crate::ipc::control::tests::account_plan::standing::charge_recovery::recovery_repo(&core);
++    let logs = agent
++        .account
++        .home
++        .join("brain")
++        .join(&agent.session)
++        .join(".system_generated/logs");
++    fs::create_dir_all(&logs).unwrap();
++    fs::write(logs.join("transcript.jsonl"), "").unwrap();
++    agent.reports(&core, "SessionStart", json!({}));
++    wait("the Antigravity session can resume", || {
++        (adapter(&core, &agent.terminal)?["binding"]["session"]["resumable"] == true).then_some(())
++    })
++    .await;
++
++    let binding = adapter(&core, &agent.terminal).unwrap();
++    let role = binding["binding"]["role_id"].as_str().unwrap();
++    ok(&owner
++        .req(
++            "role.recovery.set",
++            json!({
++                "role_id":role, "on_reboot":true, "on_reset":false, "on_crash":false,
++                "authority":"ade", "expect_revision":0,
++            }),
++        )
++        .await);
++    ok(&owner
++        .req(
++            "account.update",
++            json!({
++                "account_id":agent.account.id, "overage":"unknown",
++            }),
++        )
++        .await);
++    core.restart();
++    let _owner = core.owner().await;
++    crate::supervisor::duty::tick(&core.service());
++    let result = store(&core).lock().unwrap().episode_of(role, 1);
++    let result = result
++        .unwrap()
++        .expect("the resumable role has a recovery episode");
++    assert_eq!(
++        result.reason.as_deref(),
++        Some("extra_charges_unchecked"),
++        "a subscription without an answer is unchecked"
++    );
++    assert!(terminal_generation(&core, &agent.terminal, 2).is_none());
++}
 diff --git a/crates/ade-core/src/notifications/mod.rs b/crates/ade-core/src/notifications/mod.rs
 index c73e087bc..e90509965 100644
 --- a/crates/ade-core/src/notifications/mod.rs
@@ -2700,7 +3650,7 @@ index 8b1fc0c69..e3b753cc1 100644
                  }
              };
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-index c3b137218..ba62de1cb 100644
+index c3b137218..5ce1d9750 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
 +++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
 @@ -24,7 +24,10 @@ use crate::{
@@ -2996,6 +3946,37 @@ index c3b137218..ba62de1cb 100644
          }
          // Prove the billing route and live sign-in for this continuation.
          let env = super::super::moves::billing_environment(service, binding.client)?;
+@@ -2608,3 +2758,30 @@ mod tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod charge_wait_tests {
++    use super::*;
++
++    #[test]
++    fn another_accounts_reset_preserves_the_charge_wait_and_its_account() {
++        let wait = Attempt::Wait {
++            reason: EXTRA_CHARGES_UNANSWERED,
++            until: None,
++            evidence: false,
++            account: Some("own".into()),
++        };
++        assert!(
++            matches!(
++                wait.or_left("left", 253, 100, true),
++                Attempt::Wait {
++                    reason: EXTRA_CHARGES_UNANSWERED,
++                    until: Some(253),
++                    evidence: true,
++                    account: Some(account),
++                } if account == "own"
++            ),
++            "the earlier reset keeps the wait for the own account's charge answer"
++        );
++    }
++}
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
 index 7688a92fa..8b64b25cc 100644
 --- a/crates/ade-core/src/pty/mod.rs
@@ -3264,7 +4245,7 @@ index 555e18d88..4816dba21 100644
               confirmed_at = excluded.confirmed_at, reason = excluded.reason,
               mail_id = excluded.mail_id, notice_id = excluded.notice_id,
 diff --git a/crates/ade-core/src/supervisor/duty.rs b/crates/ade-core/src/supervisor/duty.rs
-index 22619f0e8..51a779831 100644
+index 22619f0e8..d027fa6c3 100644
 --- a/crates/ade-core/src/supervisor/duty.rs
 +++ b/crates/ade-core/src/supervisor/duty.rs
 @@ -5,7 +5,7 @@
@@ -3598,7 +4579,7 @@ index 22619f0e8..51a779831 100644
      let history = if changed {
          let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
          row.reason = Some(reason.into());
-@@ -1266,6 +1410,109 @@ fn schedule_wait(
+@@ -1266,6 +1410,111 @@ fn schedule_wait(
      Ok(())
  }
  
@@ -3618,15 +4599,15 @@ index 22619f0e8..51a779831 100644
 +    service: Arc<Service>,
 +    account: AccountRecord,
 +    began: i64,
-+    finished: Option<(i64, Option<i64>)>,
++    finished: Option<(i64, bool, Option<i64>)>,
 +}
 +
 +impl ChargeLook {
 +    pub(crate) fn ask(&mut self) {
-+        let floor = self
++        let (sent, floor) = self
 +            .service
 +            .read_recovery_charge_limits(&self.account.account.id);
-+        self.finished = Some((now(), floor));
++        self.finished = Some((now(), sent, floor));
 +    }
 +
 +    fn matches(&self, row: &AccountRecord) -> bool {
@@ -3639,27 +4620,29 @@ index 22619f0e8..51a779831 100644
 +
 +    fn finish(&self, store: &Store, row: &AccountRecord) -> Result<Option<RecoveryWait>> {
 +        let previous = live_charge_wait(store, row)?;
-+        let Some((finished, floor)) = self.finished else {
++        let Some((finished, sent, floor)) = self.finished else {
 +            return Ok(previous.cloned());
 +        };
 +        if self.service.pty.check_stopping().is_err() {
 +            return Ok(previous.cloned());
 +        }
 +        let asked = previous.map_or(0, |wait| wait.asked_at);
-+        let delay = if asked == 0 {
++        let delay = if !sent || asked == 0 {
 +            FIRST_CHARGE_RECHECK_MS
 +        } else {
 +            CHARGE_RECHECK_MS
 +        };
++        let next_at = floor.unwrap_or_else(|| {
++            finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
++        });
 +        let wait = RecoveryWait {
 +            home: row.canonical.clone(),
 +            file_id: row.file_id.clone(),
 +            started_at: previous.map_or(self.began, |wait| wait.started_at),
-+            asked_at: floor.map_or(finished, |_| asked),
-+            next_at: floor.unwrap_or_else(|| {
-+                finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
-+            }),
-+            floor_until: floor,
++            asked_at: if sent { finished } else { asked },
++            next_at,
++            // A reset that brought this look forward must not bypass its short retry too.
++            floor_until: (!sent).then_some(next_at),
 +            notified: previous.is_some_and(|wait| wait.notified),
 +        };
 +        store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
@@ -3843,7 +4826,7 @@ index 73eda763e..3e9740f88 100644
  The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
  
 diff --git a/docs/contracts/recovery.md b/docs/contracts/recovery.md
-index d76000dae..c795900cd 100644
+index d76000dae..881b0eec4 100644
 --- a/docs/contracts/recovery.md
 +++ b/docs/contracts/recovery.md
 @@ -188,7 +188,8 @@ The core looks at a standing role once a second. It takes the first obstacle tha
@@ -3863,7 +4846,7 @@ index d76000dae..c795900cd 100644
 -An account that can cost money ends the recovery at once, before any number is asked for: a key never brings one. The reason is `billing_route` where no plan pays, because the account is stored as `api_key` or `prepaid`, its client names a key or its settings name another payer (accounts.md 1.7), and `metered` for a subscription that has overage or may have it. The overage is judged before the settings, so a key in the settings of a subscription whose overage is not ruled out ends as `metered` too. Where the plan moves agents by itself, another account is tried first, and the reason that is told is the one found on the agent's own account. Nothing opens an ended recovery again, also when the person signs in with the plan afterwards: the start is theirs then.
 +A confirmed paid route ends unattended recovery. The reason is `billing_route` where the account is stored as `api_key` or `prepaid` or its sign-in names a key, and `metered` for confirmed overage or where the account settings, project settings or environment name another payer. A named payer is checked before waiting for an answer about charges. Where the plan moves agents by itself, another account is tried first, and the reason that is told is the one found on the agent's own account.
 +
-+If the program has given no definite answer about extra charges, a recovery stays open as `extra_charges_unanswered` and uses no launch attempt. The first retry is one minute after the question ends. Later retries are due five minutes after the preceding question ends. A read held back by the usage reader’s minimum interval consumes no retry. The existing usage reader asks outside the project and store locks. Live roles waiting for the same account, home and sign-in share that schedule across restarts. When the last such role leaves the wait, the next wait begins a new schedule. After a long sleep only one overdue question runs. A question that the stop of adehq cuts off does not count: the core that closes writes no wait after it, and the next core asks again at once. A reset brings the next check forward, a fresh answer wakes recovery, and a person's own start supersedes it. A hold, a reached limit or an unconfirmed sign-in keeps its own reason while it prevents the question. Admission still requires a safe payer and room. After 30 minutes without an answer, the owner hears once for that account while recovery continues. Time spent waiting for a charge answer does not count toward the ordinary recovery deadline. Where the program cannot be asked, recovery ends as `extra_charges_unchecked` and asks the person to start the agent. Nothing opens an ended recovery again.
++If the program has given no definite answer about extra charges, a recovery stays open as `extra_charges_unanswered` and uses no launch attempt. The first retry is one minute after the question ends. Later retries are due five minutes after the preceding question ends. Only a question sent to the program consumes a retry. A look that sends no question keeps the previous question's time and tries again within a minute, subject to the usage reader’s minimum interval. The existing usage reader asks outside the project and store locks. Live roles waiting for the same account, home and sign-in share that schedule across restarts. When the last such role leaves the wait, the next wait begins a new schedule. After a long sleep only one overdue question runs. A question that the stop of adehq cuts off does not count: the core that closes writes no wait after it, and the next core asks again at once. A reset brings the next check forward, a fresh answer wakes recovery, and a person's own start supersedes it. A hold, a reached limit or an unconfirmed sign-in keeps its own reason while it prevents the question. Admission still requires a safe payer and room. After 30 minutes without an answer, the owner hears once for that account while recovery continues. Time spent waiting for a charge answer does not count toward the ordinary recovery deadline. Where the program cannot be asked, recovery ends as `extra_charges_unchecked` and asks the person to start the agent. Nothing opens an ended recovery again.
  
  Where adehq cannot ask Claude Code for an account's limits (Windows, a folder with an organisation's managed settings, or a plan that Claude Code does not answer for), the announced reset is the proof: once that time has passed, with the account signed in and nothing read since that shows it full, adehq makes one try on it. Every start of the recovery's own on such an account, and every start of it that rests on that time alone, asks Claude Code right before it who is signed in (ADE-835): it starts only on a plan's sign-in that Claude Code names then, not on the stored one and not on an answer that it gave earlier. Without an answer it waits and asks again, and no try is used. A Claude Code that is not found on the machine at all is not such a silence: the recovery ends there, as it does when a launch is refused for want of the program. A silent account that a move left is only left out of that look: the try goes to another account, asked in the same way, that start does not use up the one try of the account that was left, and the recovery history says that no answer came (`sign_in_unanswered`). A try that began after that time has used it up, also when it failed for another reason than the limit, as when the client did not start: there is no second one until a reading or a new time comes. When that try did not start and no time is left to wait for, the record of the stop says `try_failed` and promises nothing, and the PM and whoever gave out the work hear once that the try failed. The notice says to each what that reader can do: where the core lets them replace the role's agent and its session is verified, the command `ade role relaunch <key> --resume`; otherwise that a person has to start the agent. The recovery goes on waiting, and a later reading still starts it. While it waits, the role's recovery reports the waiting reason `try_failed` with no time of a next look, from the same mark; the episode keeps its own reason. A wait that a person has to end first (`project_paused`, `invalid_pick_policy`, `session_open`, `sign_in`) is reported as itself, and meanwhile neither the record of the stop nor the tab asks for the start; both do again once the recovery waits for a reading. While the account is put on hold, the role says that it waits for the hold; after it the mark stands as before, and nobody hears a second time. Only a wait for a new reset ends the mark. An account found signed out after the one try is waited for as `sign_in`, also where the plan moves no agents and would otherwise give up; that wait uses no try. A limit that the try meets is a new reading; without a new time nothing more is promised. So is a limit that Claude Code tells with its reset in a dialogue of adehq's on such an account: it is stored as that window of the account, reached until that time, which the one try, a start that somebody asked for and every other reader of the account then see. It does not stop the agent that stands at that limit, which stays as it is until somebody or its own recovery moves or restarts it. A limit told without a time says nothing of the account, and neither does the limit of one model, which is not read as a limit of the account. Where the client named no reset for the window of a person's bound, the end that the window's length gives serves. The try is admitted on the stored reading as it stands after that time, with the windows that have ended empty; that is never stored, and the choice history shows the account without a number. A try that shows its session and then meets the limit is a live agent at its limit, with the rule of [that section](#a-role-that-stands-at-its-limit-ade-484) for those.
  
