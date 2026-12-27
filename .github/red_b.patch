@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs
+index 06c6f51ad..864ad09a9 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan/kept_off.rs
+@@ -189,7 +189,7 @@ pub(super) fn updated(
+     let row = super::super::terminal(store, &block.terminal_id)?;
+     let mut kept_off = service.pty.kept_off.lock().expect("kept off poisoned");
+     let before = (kept_off.programs).insert((row.id, row.generation), program.clone());
+-    Ok(if before == Some(program) {
++    Ok(if true || before == Some(program) {
+         Vec::new()
+     } else {
+         accounts
