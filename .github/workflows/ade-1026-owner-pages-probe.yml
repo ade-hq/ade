@@ -1,0 +1,53 @@
+name: ADE-1026 owner-page frames
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1026-owner-pages-frames]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Linux WebKit owner-page frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and install Bun
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Build the product candidate
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Render both languages at all three widths
+        shell: bash
+        run: |
+          image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
+          test -n "$image"
+          mkdir -p artifacts/browser
+          docker run --rm --pull=missing --user "$(id -u):$(id -g)" \
+            --network=none --shm-size=1g \
+            --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
+            --env ADE_OWNER_PAGES_FRAMES=1 \
+            --volume "$PWD:/work" --workdir /work "$image" \
+            node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts \
+            --project=webkit --workers=1 --retries=0 --reporter=list \
+            --trace=retain-on-failure ui/e2e/owner-pages-empty.spec.ts
+          test "$(find artifacts/browser -type f -name '*.png' | wc -l)" -eq 24
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1026-owner-pages-frames
+          path: artifacts/browser/
+          if-no-files-found: warn
+          retention-days: 7
