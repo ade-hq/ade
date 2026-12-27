@@ -588,7 +588,53 @@ export function createDemoUsageSource(
     watchLimits(scope) {
       const [busy, setBusy] = createSignal<string | null>(null);
       return {
-        ...settled(scope, ({ projectId }) => limits(projectId)),
+        ...settled(scope, ({ projectId }): LimitsResult => {
+          const result = limits(projectId);
+          const query = new URLSearchParams(location.search);
+          const working = Number(query.get("ade973_height_working"));
+          if (projectId !== "demo-lotos" || ![3, 4, 5].includes(working))
+            return result;
+          const sample = result.accounts.find(
+            ({ label }) => label === "claude-1",
+          );
+          if (!sample || !("windows" in sample.reading)) return result;
+          const idle = query.get("ade973_height_idle") === "1";
+          const reading = {
+            ...sample.reading,
+            windows: sample.reading.windows
+              .filter(
+                (item) => item.class === "five_hour" || item.class === "week",
+              )
+              .map((window) => ({
+                ...window,
+                forecast: { verdict: "not_enough_data" as const },
+              })),
+          };
+          return {
+            ...result,
+            accounts: Array.from(
+              { length: working + Number(idle) },
+              (_, index): LimitsAccount => {
+                const active = index < working;
+                return {
+                  ...sample,
+                  account_id: `probe-ade-973-account-${index + 1}`,
+                  label: `Account ${index + 1}`,
+                  is_default: false,
+                  reading,
+                  place: active ? "bound" : "used",
+                  projects: [
+                    {
+                      project_id: projectId,
+                      name: "Lotos",
+                      relations: active ? ["bound", "used"] : ["used"],
+                    },
+                  ],
+                };
+              },
+            ),
+          };
+        }),
         reading: (id) => busy() === id,
         readFailed: () => false,
         // The demo has no client to ask: it only shows how a read looks.
