@@ -33,8 +33,7 @@ export function reportsKey(
  * Why adehq did not start the agent: at a check its program had named a key. That tells of that check
  * alone. That the subscription pays again is said only by a newer one, and an account that merely
  * shows no key says nothing. `account` is the one of the held start (`key_account_id`), which is not
- * always the one that the agent worked on. After a recovery that `gaveUp` these words stand in place
- * of its reason, which asks for a press, so they say what a press can cost.
+ * always the one that the agent worked on. Until then a press can cost money, and the words say so.
  */
 export function heldByKey(
   terminal: Pick<Common_Terminal, "state"> & {
@@ -44,7 +43,6 @@ export function heldByKey(
     > | null;
   },
   account: Common_Account | undefined,
-  gaveUp = false,
 ): string | undefined {
   const since = terminal.agent?.key_named_at;
   if (
@@ -54,7 +52,6 @@ export function heldByKey(
     terminal.state === "starting"
   )
     return undefined;
-  const then = text.heldByKey(since);
-  if (planSince(account, since)) return `${then} ${text.planAgain}`;
-  return gaveUp ? `${then} ${text.startByKey}` : then;
+  const now = planSince(account, since) ? text.planAgain : text.startByKey;
+  return `${text.heldByKey(since)} ${now}`;
 }

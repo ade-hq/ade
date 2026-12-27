@@ -206,7 +206,7 @@ for (const [width, height] of [
           held,
           account("api_key", NAMED),
         );
-        await stands(tab, then);
+        await stands(tab, `${then} ${text.startByKey}`);
         await frame(
           page,
           info.outputPath(`ade-1034-held-${language}-${size}.png`),
@@ -221,7 +221,7 @@ for (const [width, height] of [
         });
         const first = text.heldByKey(EARLIER);
         expect(first).not.toBe(then);
-        await stands(tab, first);
+        await stands(tab, `${first} ${text.startByKey}`);
 
         await changeAccount(page, account("claude.ai", ago(1)));
         await stands(tab, `${first} ${text.planAgain}`);
@@ -314,7 +314,7 @@ test(
       { ...held, agent: { ...held.agent!, key_account_id: other.id } },
       account("api_key", NAMED, "subscription", other),
     );
-    await stands(tab, then);
+    await stands(tab, `${then} ${text.startByKey}`);
     // The agent's own account names the subscription at a newer check. The tab's own event comes
     // after it, so its time in the words says that the page has heard of both.
     await changeAccount(page, account("claude.ai", ago(1)));
@@ -326,7 +326,7 @@ test(
         key_account_id: other.id,
       },
     });
-    await stands(tab, text.heldByKey(EARLIER));
+    await stands(tab, `${text.heldByKey(EARLIER)} ${text.startByKey}`);
 
     await changeAccount(
       page,

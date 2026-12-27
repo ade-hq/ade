@@ -86,8 +86,6 @@ import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
 import { RestoreTabNote } from "./RestoreSummary";
-import { comesBack } from "./comes-back";
-import { useRoleRecovery } from "./RoleControl";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -129,8 +127,6 @@ function StoppedCard(props: {
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
 }) {
-  const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
-  const gaveUp = () => comesBack(props.terminal, recovery())?.kind === "failed";
   const plain = () => {
     const at = props.terminal.exit?.at;
     return !at || stoppedRoleLabel(props.terminal) === text.stoppedRole.at(at);
@@ -143,7 +139,7 @@ function StoppedCard(props: {
             entry={entry()}
             words={
               entry().reason === "key"
-                ? heldByKey(props.terminal, props.account, gaveUp())
+                ? heldByKey(props.terminal, props.account)
                 : undefined
             }
           />

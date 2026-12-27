@@ -854,7 +854,7 @@ export function RoleTabHeader(props: {
   const readingAccount = () => accountOf(currentAccount());
   /** ADE-1034: why the last look did not start the agent. */
   const heldWords = () =>
-    heldByKey(props.terminal, accountOf(agent().key_account_id), gaveUp());
+    heldByKey(props.terminal, accountOf(agent().key_account_id));
   /** A key in the place of the plan, unless the row says it already. */
   const keyWords = () => {
     if (local() || props.sandbox) return undefined;
