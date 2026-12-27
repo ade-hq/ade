@@ -1,0 +1,109 @@
+name: ADE-1002 frame parity and command logging
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-terminal-screen-unicode"]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
+  FIX: 8ecef4416e1cb628b28844e3c706ff906916a356
+  LOGS: f37e24e2d12374ea61c58c745a1bec8862e21b8b
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  replay:
+    name: Compare captured frames and each synthetic sequence
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: antigravity-loopback-frames
+          run-id: 52077632070
+          github-token: ${{ github.token }}
+          path: artifacts/ade-1002-loopback/capture
+      - &setup
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Build the baseline and tab-fix screen probes
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-frame-target"
+          for variant in base fixed; do
+            case "$variant" in base) sha=$BASE ;; fixed) sha=$FIX ;; esac
+            work="$RUNNER_TEMP/ade-$variant"
+            git worktree add --detach "$work" "$sha"
+            test "$(git -C "$work" rev-parse HEAD)" = "$sha"
+            cp -R ui/dist "$work/ui/dist"
+            cp .github/probe-ade-1002/frames.rs "$work/crates/ade-core/src/pty/ade_1002_frames.rs"
+            printf '\n#[cfg(test)]\n#[path = "ade_1002_frames.rs"]\nmod ade_1002_frames;\n' \
+              >> "$work/crates/ade-core/src/pty/screen.rs"
+            (
+              cd "$work"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+                --message-format=json-render-diagnostics > "$RUNNER_TEMP/$variant.json"
+            )
+            exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/$variant.json")
+            test -x "$exe"
+            cp "$exe" "$RUNNER_TEMP/$variant-screen"
+          done
+      - name: Compare xterm.js and both core revisions after each update
+        run: |
+          node ui/e2e/ade-1002-frames.mjs artifacts/ade-1002-loopback/capture artifacts/ade-1002-loopback/result \
+            "$RUNNER_TEMP/base-screen" "$RUNNER_TEMP/fixed-screen" |
+            tee artifacts/ade-1002-loopback/replay.jsonl
+          test "$(wc -l < artifacts/ade-1002-loopback/replay.jsonl)" = 12
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-frame-comparison
+          path: |
+            artifacts/ade-1002-loopback/replay.jsonl
+            artifacts/ade-1002-loopback/result/comparison.json
+            artifacts/ade-1002-loopback/result/antigravity-frames/*/snapshot.bin
+          if-no-files-found: error
+
+  modes:
+    name: Clippy and the mode logging and terminal screen cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *node
+      - name: Verify the exact product head
+        run: |
+          git checkout --detach "$LOGS"
+          test "$(git rev-parse HEAD)" = "$LOGS"
+          test -z "$(git status --porcelain)"
+      - *setup
+      - *web
+      - run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run and count the screen cases
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib pty::screen::tests:: |
+            tee "$RUNNER_TEMP/screen.log"
+          test "$(grep -cF 'unknown_terminal_modes_are_logged_once_with_their_numbers ... ok' "$RUNNER_TEMP/screen.log")" = 1
+          test "$(grep -cF 'test result: ok. 28 passed; 0 failed;' "$RUNNER_TEMP/screen.log")" = 1
