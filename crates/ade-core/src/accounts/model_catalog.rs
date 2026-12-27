@@ -713,8 +713,9 @@ impl Service {
         &self,
         args: &ResolveArgs,
         cwd: &Path,
+        probe: bool,
     ) -> Result<ModelOptionsResult> {
-        self.read_model_catalog_inner(args, true, Some(cwd))
+        self.read_model_catalog_inner(args, probe, Some(cwd))
     }
 
     pub(crate) fn managed_catalogue_directory(

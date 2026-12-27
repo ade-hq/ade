@@ -2,6 +2,7 @@ import { For, Show, createUniqueId } from "solid-js";
 import { LiftHoldLink } from "../core/parts";
 import type {
   Common_Account,
+  Common_AccountPlanAutomaticAccount,
   Common_AccountPlanGate as Gate,
   Common_AccountPlanLimits as Limits,
 } from "../ipc/wire.generated";
@@ -94,6 +95,7 @@ export function AccountChoiceRow(props: {
   status: Limits | undefined;
   /** Its last one about the account itself, also while the next is awaited. */
   known: Limits | undefined;
+  automatic: Common_AccountPlanAutomaticAccount | undefined;
   disabled: boolean;
   limitOpen: boolean;
   onToggle: () => void;
@@ -225,6 +227,21 @@ export function AccountChoiceRow(props: {
     if (!subscription()) return words.key;
     if (props.now || signedOut()) return null;
     if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;
+    if (props.automatic) {
+      const { reason, charge_note } = props.automatic;
+      switch (charge_note) {
+        case "possible":
+          return words.possible;
+        case "token":
+          return words.byToken;
+        case "payer_unseen":
+          return words.payerUnseen(strings.accounts.clients[account().client]);
+        case "unchecked":
+          return words.unchecked;
+        default:
+          return reason ? planReason(reason, account().client) : null;
+      }
+    }
     if (askedAccounts([account()]).length > 0) {
       if (account().overage === "possible") return words.possible;
       if (signedInByToken(account())) return words.byToken;

@@ -2,13 +2,14 @@
 // of two ordered lists or `accounts: "all"`; a person ticks accounts in one list.
 import type {
   Common_Account,
+  Common_AccountPlanAutomaticAccount as AutomaticAccount,
   Common_AccountPlan as Plan,
   Common_AccountPlanEntry as Entry,
   Common_AccountPlanOverflow as Overflow,
 } from "../ipc/wire.generated";
 import type { WorkingAgent } from "../overview/working-agents";
 import type { strings } from "../strings";
-import { paidByKey, reportedKind } from "./clients";
+import { paidByKey } from "./clients";
 import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
 import { notStopped, unmeasured } from "./unmeasured";
 
@@ -245,21 +246,36 @@ export function uncheckedCharges(accounts: Accounts) {
  */
 export function chargesLine(
   accounts: Accounts,
+  rows: readonly AutomaticAccount[],
   words: typeof strings.accounts,
 ): string | null {
-  const { checked, unchecked, token, unseen, of } = uncheckedCharges(accounts);
+  const checked = rows.filter(({ reason }) => reason === null).length;
+  const unchecked = rows.filter(
+    ({ charge_note }) => charge_note === "unchecked",
+  ).length;
+  const of = rows.filter(
+    ({ charge_note }) => charge_note !== "possible",
+  ).length;
   if (checked === of) return null;
+  const token: string[] = [];
+  const programs: string[] = [];
+  for (const { account_id, charge_note } of rows) {
+    const account = accounts.find(({ id }) => id === account_id);
+    if (!account) continue;
+    if (charge_note === "token") token.push(account.label);
+    if (charge_note === "payer_unseen")
+      programs.push(words.clients[account.client]);
+  }
   if (token.length === of) return words.extraCharges.byToken(token);
-  const programs = unseen.map((client) => words.clients[client]);
   if (programs.length === of)
     return programs.map(words.choice.unseen).join(" ");
-  if (of === 1) return words.choice.oneUnchecked;
+  if (of === 1 && unchecked === 1) return words.choice.oneUnchecked;
   if (unchecked === of) return words.choice.noneChecked;
-  const all = accounts.filter(
-    ({ kind, sign_in }) =>
-      kind === "subscription" && reportedKind(sign_in) === "subscription",
-  ).length;
-  return words.choice.few(checked, all, token, programs, all - of);
+  if (!checked && !unchecked && !token.length && !programs.length)
+    return words.plan.noCandidate;
+  const others =
+    rows.length - checked - unchecked - token.length - programs.length;
+  return words.choice.few(checked, rows.length, token, programs, others);
 }
 
 /** The accounts of the choice: all subscriptions, or the ticked ones. */
