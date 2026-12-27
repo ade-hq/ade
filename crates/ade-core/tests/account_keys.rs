@@ -454,6 +454,193 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
 }
 
 #[test]
+fn startup_finishes_a_pending_key_retirement() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let held = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        partial_listing: false,
+        held: Mutex::new(None),
+        wait: None,
+        reads: AtomicUsize::new(0),
+    });
+    platform.secrets = held.clone();
+    let (mut core, machine, mut stream) = serve(platform, machine, &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{first}", id.as_str().unwrap()),
+    };
+    *held.held.lock().unwrap() = Some(previous.clone());
+    let op = Uuid::now_v7();
+    let pending = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(pending["error"]["code"], "op_in_progress");
+    assert_eq!(pending["error"]["admitted"], true);
+    core.stop(&mut *stream);
+    drop(core);
+    assert!(
+        held.get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+
+    let (mut restarted, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["result"]["operation"]["state"], "succeeded");
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    let checked = restarted.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+    assert_eq!(machine.prompts_shown(), 0);
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn startup_removes_a_stage_written_before_the_replacement_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&old, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    core.stop(&mut *stream);
+    drop(core);
+
+    // Recreate the persisted state immediately after the staged write, before selecting it.
+    let op = Uuid::now_v7();
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute(
+        "INSERT INTO operations (op_id, op, args_hash, target_kind, target_id, scope,
+            principal, state, trees, core_instance, created_at, updated_at)
+         SELECT ?1, 'account.key_replace', args_hash, target_kind, target_id, scope,
+            principal, 'running', trees, core_instance, created_at, updated_at
+         FROM operations WHERE op_id = ?2",
+        [op.to_string(), first.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let staged = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let secrets = machine.another_instance().secrets;
+    secrets
+        .set(
+            &staged,
+            "Stand-in stage",
+            &SecretValue::new(synthetic_key().into_bytes()).unwrap(),
+            Interaction::NotAllowed,
+        )
+        .unwrap();
+
+    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["result"]["operation"]["state"], "failed");
+    assert_eq!(
+        receipt["result"]["operation"]["error"]["code"],
+        "interrupted"
+    );
+    assert!(
+        secrets
+            .get(&staged, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    let checked = restarted.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn startup_cleans_a_known_leftover_and_keeps_an_unrecorded_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let op = Uuid::now_v7();
+    let replaced = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(replaced["ok"], true);
+    core.stop(&mut *stream);
+    drop(core);
+
+    let id = id.as_str().unwrap();
+    let leftover = SecretKey {
+        account: format!("account-key:{id}:{first}"),
+    };
+    let selected = SecretKey {
+        account: format!("account-key:{id}:{op}"),
+    };
+    let unknown = SecretKey {
+        account: format!("account-key:{id}:{}", Uuid::now_v7()),
+    };
+    let secrets = machine.another_instance().secrets;
+    for (entry, value) in [(&leftover, old), (&unknown, synthetic_key())] {
+        secrets
+            .set(
+                entry,
+                "Stand-in stage",
+                &SecretValue::new(value.into_bytes()).unwrap(),
+                Interaction::NotAllowed,
+            )
+            .unwrap();
+    }
+    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    assert!(
+        secrets
+            .get(&leftover, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        secrets
+            .get(&unknown, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        secrets
+            .get(&selected, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn a_waiting_key_store_leaves_the_project_list_available() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();
@@ -980,7 +1167,13 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
     let state = database.parent().unwrap();
 
     let stand_in = synthetic_key();
-    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let unrelated = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![
+        (&stand_in, 200),
+        (&unrelated, 200),
+        (&replacement, 200),
+    ]);
     let (mut core, machine, mut stream) = start(root.path(), &vendor);
     let reader = rusqlite::Connection::open(&database).unwrap();
     reader
@@ -1011,6 +1204,29 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
         serde_json::from_str::<Value>(&binding).unwrap()["slot"],
         json!(op)
     );
+    let (unrelated_op, unrelated_id) = add(&core, &mut *stream, &unrelated);
+    let replaced = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        Uuid::now_v7(),
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(replaced["ok"], true);
+    let unrelated_slot = SecretKey {
+        account: format!(
+            "account-key:{}:{unrelated_op}",
+            unrelated_id.as_str().unwrap()
+        ),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&unrelated_slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some_and(|key| key.expose() == unrelated.as_bytes())
+    );
 
     let backups: Vec<_> = fs::read_dir(state.join("backups"))
         .unwrap()
@@ -1029,13 +1245,15 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
     );
     for path in [&database, &wal].into_iter().chain(backups.iter()) {
         let bytes = fs::read(path).unwrap();
-        assert!(
-            !bytes
-                .windows(stand_in.len())
-                .any(|part| part == stand_in.as_bytes()),
-            "stand-in key found in {}",
-            path.display()
-        );
+        for stand_in in [&stand_in, &replacement, &unrelated] {
+            assert!(
+                !bytes
+                    .windows(stand_in.len())
+                    .any(|part| part == stand_in.as_bytes()),
+                "stand-in key found in {}",
+                path.display()
+            );
+        }
     }
     drop(connection);
     drop(reader);
