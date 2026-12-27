@@ -118,7 +118,9 @@ impl Prepared {
             .requested
             .model
             .as_ref()
-            .map_or_else(Vec::new, |model| vec!["--model".into(), model.clone()]);
+            .map_or_else(Vec::new, |model| {
+                vec!["--model".into(), model.clone(), "--standalone".into()]
+            });
         (
             Shell {
                 program: self.account.program.to_string_lossy().into_owned(),

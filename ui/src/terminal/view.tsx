@@ -28,7 +28,7 @@ import { ListIcon, UnplugIcon } from "../shell/icons";
 import { TOUCH_PHONE_QUERY, createMedia } from "../shell/phone";
 import { activeTheme } from "../shell/themes";
 import { strings } from "../strings";
-import type { AgentProgram } from "./agents";
+import type { TerminalAgentProgram } from "./agents";
 import { AnswerStrip, offersAnswers, type Refused } from "./AnswerStrip";
 import { TerminalAttachment } from "./attachment";
 import { leaveTerminal, takeLeft, type LeftTerminal } from "./given-away";
@@ -91,7 +91,7 @@ function actionKey(action: PanelAction) {
 export function TerminalView(props: {
   terminalId: string;
   generation?: number;
-  agent?: AgentProgram;
+  agent?: TerminalAgentProgram;
   role?: boolean;
   /** An agent, not a shell or another program, reads the keys now. */
   agentRuns?: boolean;

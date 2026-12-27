@@ -31,6 +31,7 @@ export type Start =
   | { kind: "none" }
   | { kind: "notInstalled" }
   | { kind: "unusable"; label: string; reason: string }
+  | { kind: "held"; label: string; reason: string }
   | { kind: "failed" };
 
 export type StartEntry = { client: Common_AccountClient; start: Start };
@@ -237,6 +238,12 @@ export function startLine(client: Common_AccountClient, start: Start): string {
         start.label,
         unusableReason(client, start.reason),
       );
+    case "held":
+      return text.start.account(
+        name,
+        start.label,
+        unusableReason(client, start.reason),
+      );
     case "failed":
       return text.start.failed(name);
   }
@@ -250,6 +257,8 @@ export function startHint(client: Common_AccountClient, start: Start): string {
       return hint.account(start.label, text.start.resolvedBy[start.by]);
     case "unusable":
       return hint.unusable(start.label, unusableReason(client, start.reason));
+    case "held":
+      return hint.account(start.label, unusableReason(client, start.reason));
     case "none":
     case "notInstalled":
     case "failed":

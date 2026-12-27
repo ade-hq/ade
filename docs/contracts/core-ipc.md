@@ -1083,7 +1083,9 @@ The owner or paired phone can include `adoption: {terminal_id, expect_generation
 
 #### 4.5.3 `terminal.create` (`op_id`)
 
-`{cwd, shell?, env?, size?, title?, accounts?}` returns `{terminal}`. The optional `accounts` bindings require the `accounts` feature and follow [accounts.md 3.3](accounts.md#33-ades-shell-tabs).
+`{cwd, shell?, env?, size?, title?, accounts?, agent?}` returns `{terminal}`. The optional `accounts` bindings require the `accounts` feature and follow [accounts.md 3.3](accounts.md#33-ades-shell-tabs).
+
+With `terminal_agent_launch` negotiated, the owner or a paired phone can send `agent: {client, account_id, model?}` for a project or worktree. This opens a separate tab on the named account and applies the limits of a start the person pressed. OpenCode 2 requires a `provider/model` in its isolated adehq account. Other clients use the model from their own settings. The request omits `shell`, `env`, `accounts`, and history fields. A restart reuses the saved account and model and checks the limits again. The window handles any payment confirmation before sending the request.
 
 - `cwd` is `{kind: "worktree", worktree_id}`, `{kind: "project", project_id}` (its main worktree) or `{kind: "path", path}`. It must be an existing directory (`cwd_invalid`); the path rules of 4.1 apply.
 - `shell` absent: `Shells::default_shell()`, program and arguments. `shell.program` given: it must exist (`shell_not_found`), and the arguments are `shell.args` or none. `shell.args` without `shell.program` is refused by the schema.

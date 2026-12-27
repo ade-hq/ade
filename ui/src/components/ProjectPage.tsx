@@ -450,6 +450,10 @@ export function ProjectPage(props: {
   // ADE-281: the palette opens an agent where the project shows it: its row
   // on «Агенты», or «Обзор» in single-agent mode.
   let article: HTMLElement | undefined;
+  const focusProjectMode = () =>
+    focusWhen(() =>
+      article?.querySelector<HTMLButtonElement>(".control-project-mode button"),
+    );
   /**
    * `then` once the roster knows the role: its read has answered, or the
    * role is in it. A role the palette found may come before the roster's
@@ -670,13 +674,7 @@ export function ProjectPage(props: {
                       onStartClient={setSingleClient}
                       adoption={roleAdoption}
                       modeHref={props.navigation.href(projectId, "settings")}
-                      onMode={() => {
-                        focusWhen(() =>
-                          article?.querySelector<HTMLButtonElement>(
-                            ".control-project-mode button",
-                          ),
-                        );
-                      }}
+                      onMode={focusProjectMode}
                       onOpenTerminal={(id) => openTerminal(id, "terminal")}
                       onTerminals={() => links.onTab("terminals")}
                       places={rolePlaces}
@@ -774,6 +772,8 @@ export function ProjectPage(props: {
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
                 places={rolePlaces}
                 single={single()}
+                modeHref={props.navigation.href(projectId, "settings")}
+                onMode={focusProjectMode}
                 agentEntry={() => (
                   <Show
                     when={

@@ -562,6 +562,10 @@
   overflow-wrap: anywhere;
 }
 
+.terminal-agent-menu .terminal-launch-hint {
+  overflow-wrap: normal;
+}
+
 .more-menu-list > .terminal-launch-hint {
   padding: 0 var(--space-4) var(--space-1);
 }

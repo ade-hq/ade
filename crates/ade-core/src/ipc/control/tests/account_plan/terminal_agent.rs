@@ -148,7 +148,7 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
     let tab = own_tab(&started, &selected);
     let check_launch = || {
         let (env, args) = launches.recv_timeout(BOUND).unwrap();
-        assert_eq!(args, ["--model", MODEL]);
+        assert_eq!(args, ["--model", MODEL, "--standalone"]);
         assert_eq!(
             env.get(OsStr::new("XDG_CONFIG_HOME")),
             Some(selected.home.join("config").as_os_str())

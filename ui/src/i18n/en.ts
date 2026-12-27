@@ -2260,6 +2260,12 @@ export const en = {
     projectTitle: "Project terminals",
     create: "New terminal",
     withClient: "Terminal with an agent",
+    launchQwen: "Start Qwen Code",
+    launchAntigravity: "Start Antigravity",
+    launchOpenCode: "Start OpenCode 2",
+    noAgentAccount: "No account in adehq",
+    checkingAgentPrograms: "Checking installed programs…",
+    agentProgramsFailed: "Could not check installed programs.",
     /** ADE-73, an empty Terminals tab: what opens one. */
     empty: (agentTab: string) =>
       `No terminals yet. Open “New terminal” or start the agent on the “${agentTab}” tab.`,
