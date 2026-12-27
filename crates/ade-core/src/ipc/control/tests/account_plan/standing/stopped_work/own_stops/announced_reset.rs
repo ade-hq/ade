@@ -1607,7 +1607,9 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
         client_says(&pair.first, method);
         client_says(&pair.second, "claude.ai");
         let before = admitted(&core).len();
-        let came = past_reset(&core, reset, || {}).await;
+        // Woken in the middle of its look, the recovery would look once more and ask again.
+        let came = reset_comes(&core, reset);
+        a_whole_pass(&core).await;
         eprintln!("ran: the reset came at {came}");
         let launch = last_launch(&core);
         let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
