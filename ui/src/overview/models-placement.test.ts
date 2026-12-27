@@ -5,23 +5,24 @@ import { watchModelsPlacement, type ModelsPreview } from "./models-placement";
 
 function observe(steps: readonly ModelsPreview[]) {
   const placements: ModelsPlacement[] = [];
-  createRoot((dispose) => {
-    try {
-      const [preview, setPreview] = createSignal<ModelsPreview>();
-      watchModelsPlacement(
-        () => "project",
-        preview,
-        (_, place) => placements.push(place),
-      );
-      flush();
-      for (const step of steps) {
-        setPreview(step);
-        flush();
-      }
-    } finally {
-      dispose();
-    }
+  const { dispose, setPreview } = createRoot((dispose) => {
+    const [preview, setPreview] = createSignal<ModelsPreview>();
+    watchModelsPlacement(
+      () => "project",
+      preview,
+      (_, place) => placements.push(place),
+    );
+    return { dispose, setPreview };
   });
+  try {
+    flush();
+    for (const step of steps) {
+      setPreview(step);
+      flush();
+    }
+  } finally {
+    dispose();
+  }
   return placements;
 }
 

@@ -46,6 +46,8 @@ export function watchModelsPlacement(
   const place = createMemo(() => decision()?.place ?? "below");
   createEffect(
     () => [projectId(), place()] as const,
-    ([id, next]) => onPlacement(id, next),
+    ([id, next]) => {
+      onPlacement(id, next);
+    },
   );
 }
