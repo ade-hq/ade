@@ -57,7 +57,7 @@ export function createProjectRun(
       setBindFeedback(undefined);
     },
   );
-  let runReads: ReturnType<typeof createReadPacer> | undefined;
+  let refresh: (() => Promise<void>) | undefined;
   let receivedSnapshot = false;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissResult() {
@@ -65,9 +65,6 @@ export function createProjectRun(
     setNoticeRunId(undefined);
   }
 
-  function refresh() {
-    return runReads?.poke(false);
-  }
   // Project updates can reevaluate active() without changing the connection.
   const activeClient = createMemo(() =>
     active() ? core.terminalClient() : undefined,
@@ -78,7 +75,12 @@ export function createProjectRun(
       return;
     }
     setConnection(client);
+    const visit = new AbortController();
+    let backgroundRead: AbortController | undefined;
     const reads = createReadPacer(0, async (background) => {
+      const request = background ? new AbortController() : visit;
+      if (background) backgroundRead = request;
+      const { signal } = request;
       try {
         const result = await client.request(
           "project.run.show",
@@ -86,9 +88,9 @@ export function createProjectRun(
             project_id: projectId,
           },
           undefined,
-          { background },
+          { background, read: true, signal },
         );
-        if (runReads !== reads) return;
+        if (signal.aborted) return;
         const previous = state()?.run;
         const run = result.run;
         // The first snapshot is history. Delivery updates to one result also
@@ -108,9 +110,15 @@ export function createProjectRun(
         setFresh(true);
       } catch {
         // Keep the last view for a transient reconnect.
+      } finally {
+        if (background) backgroundRead = undefined;
       }
     });
-    runReads = reads;
+    refresh = () => {
+      // An event read can be waiting for the places reserved for this press.
+      backgroundRead?.abort();
+      return reads.poke(false);
+    };
     const cancel = client.onEvent((event) => {
       if (!("ev" in event)) return;
       switch (event.name) {
@@ -128,11 +136,13 @@ export function createProjectRun(
           break;
       }
     });
-    void reads.poke(true);
+    void reads.poke(false);
     return () => {
       cancel();
-      runReads = undefined;
+      refresh = undefined;
       reads.stop();
+      visit.abort();
+      backgroundRead?.abort();
       receivedSnapshot = false;
       setFresh(false);
       dismissResult();
@@ -232,7 +242,7 @@ export function createProjectRun(
           }
           throw cause;
         } finally {
-          await refresh();
+          await refresh?.();
         }
       }, "shown");
     },
@@ -247,7 +257,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh();
+      await refresh?.();
     },
     async save(label: string, command: string, worktree: string) {
       const client = connection();
@@ -264,7 +274,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh();
+      await refresh?.();
     },
     async clear() {
       const client = connection();
@@ -276,7 +286,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh();
+      await refresh?.();
     },
   };
 }
