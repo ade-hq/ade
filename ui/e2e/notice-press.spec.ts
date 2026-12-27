@@ -887,7 +887,14 @@ for (const width of [390, 1200] as const)
 
       await expect(opener(page, readyTask)).toBeVisible();
       await opener(page, readyTask).click();
-      await expect(page.getByText(senderLine, { exact: true })).toBeVisible();
+      const thread = page.getByRole("region", {
+        name: copy.team.task.messages,
+        exact: true,
+      });
+      if (width === 390) await thread.getByRole("button").click();
+      const sender = thread.getByText(senderLine, { exact: true });
+      await expect(sender).toBeVisible();
+      await sender.scrollIntoViewIfNeeded();
       await frame("sender-thread");
 
       const reset = new Date(Date.now() + 60 * 60_000).toISOString();
@@ -904,11 +911,14 @@ for (const width of [390, 1200] as const)
       };
       await publishTerminal(page, dated);
       await expect(
-        page.getByText(copy.waiting.undatedLimit.sender("Claude Code", reset), {
-          exact: true,
-        }),
+        thread.getByText(
+          copy.waiting.undatedLimit.sender("Claude Code", reset),
+          {
+            exact: true,
+          },
+        ),
       ).toBeVisible();
-      await expect(page.getByText(senderLine, { exact: true })).toHaveCount(0);
+      await expect(sender).toHaveCount(0);
       await pressAddress(page, address);
       const limitLine = copy.terminal.role.limitLine;
       const resetWords = limitLine(null, reset).slice(
