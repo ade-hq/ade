@@ -1495,3 +1495,68 @@ for (const locale of locales)
     await expect(dialog.getByRole("radio")).toHaveCount(0);
     await expect(dialog.getByRole("status")).toHaveCount(0);
   });
+
+for (const locale of locales)
+  test(`ADE-997 frame: import replacing an account list, ${locale}-390`, async ({
+    page,
+  }, info) => {
+    const ru = locale === "ru";
+    const width = 390;
+    const name = "Fixture project";
+    const dialog = await openImport(page, width, {
+      locale,
+      previews: [
+        {
+          ...base,
+          pins: [
+            {
+              name,
+              project_id: project,
+              disposition: "keep",
+              issue: null,
+              original: ["work"],
+              reduced: ["work"],
+              current: ["Previous account"],
+              current_share: null,
+              share: null,
+              plan: {
+                managed: true,
+                current_auto_move: false,
+                auto_move: true,
+                quotas: [],
+                candidates: [],
+              },
+            },
+          ],
+        },
+      ],
+      receipts: [],
+    });
+    const heading = dialog.getByRole("heading", {
+      name: ru ? "Списки аккаунтов проектов" : "Project account lists",
+      exact: true,
+    });
+    await expect(heading).toBeVisible();
+    const row = dialog.locator("article").filter({
+      has: page.getByRole("heading", { name, exact: true }),
+    });
+    await row
+      .getByRole("checkbox", {
+        name: ru ? "Сохранить этот порядок" : "Apply this order",
+        exact: true,
+      })
+      .check();
+    const replaced = row.getByText(
+      ru
+        ? "При сохранении этот порядок заменит список аккаунтов проекта"
+        : "Applying this order replaces the project's list of accounts",
+      { exact: true },
+    );
+    await expect(replaced).toBeVisible();
+    await frame(
+      page,
+      dialog,
+      replaced,
+      info.outputPath(`ade-997-import-replace-${locale}-${width}.png`),
+    );
+  });

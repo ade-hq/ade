@@ -1,0 +1,56 @@
+name: ADE-997 reviewed wording and stopped tab frames
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-997-pm-frames
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Linux WebKit frames and wording cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build and prepare the browsers
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Capture the requested frames
+        run: |
+          bun run e2e:browser --project=webkit --workers=4 --retries=0 --reporter=list \
+            --grep 'ADE-997 (frame:|stopped frame:)' --output=artifacts/pm-frames \
+            ui/e2e/{approvals,import-rules,kept-reserve,start-account}.spec.ts
+      - name: Upload the captures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-997-pm-frames
+          path: artifacts/pm-frames/**/ade-997-*.png
+          retention-days: 7
+      - name: Check the affected assertions in both engines
+        if: success() || failure()
+        run: |
+          for engine in chromium webkit; do
+            bun run e2e:browser --project="$engine" --workers=4 --retries=0 --reporter=list \
+              --grep 'starts nothing on an account nobody saw after|Full access waits for a press after the plan mode answers late' \
+              ui/e2e/start-account.spec.ts
+            bun run e2e:browser --project="$engine" --workers=4 --retries=0 --reporter=list \
+              ui/e2e/import-plan.spec.ts ui/e2e/no-connection.spec.ts
+          done

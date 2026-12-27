@@ -2015,3 +2015,41 @@ test(
     );
   },
 );
+for (const language of ["ru", "en"] as const)
+  for (const width of [1200])
+    test(`ADE-997 frame: approval for a changed account, ${language}-${width}`, async ({
+      page,
+    }, info) => {
+      const { overage_account, api_account } = eachReason();
+      const request = {
+        ...overage_account,
+        subject: {
+          ...overage_account.subject,
+          account_label: api_account.subject.account_label,
+          terms: {
+            ...overage_account.subject.terms,
+            client: api_account.subject.terms.client,
+            account_id: api_account.subject.terms.account_id,
+          },
+        },
+      };
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await open(page, width, `/?project=${teamId}`, { approvals: [request] });
+      await page.setViewportSize({ width, height: 1000 });
+      const card = page.getByRole("region", { name: answers[language].card });
+      await approvalRow(card, request.id).click();
+      const item = approvalItem(card, request.id);
+      await expect(item.locator(".approval-changed")).toContainText(
+        language === "ru"
+          ? "работа на этом аккаунте может стоить денег"
+          : "work on this account can cost money",
+      );
+      await captureApproval(
+        item,
+        width,
+        info.outputPath(`ade-997-approval-api-key-${language}-${width}.png`),
+      );
+    });

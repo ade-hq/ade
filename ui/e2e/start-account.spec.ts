@@ -7418,3 +7418,51 @@ test(
     expect(args).not.toHaveProperty("expect_account_id");
   },
 );
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1200])
+    for (const state of ["before-answer", "unanswered"] as const)
+      test(`ADE-997 frame: account ${state}, ${language}-${width}`, async ({
+        page,
+      }, info) => {
+        const form = await openPlanForm(
+          page,
+          "new role",
+          language,
+          {
+            previews: byPlan,
+            naming: state === "before-answer" ? "hold" : "refuse",
+          },
+          width,
+        );
+        let subject = form.account;
+        if (state === "before-answer") {
+          await expect(form.account).toHaveText(
+            language === "ru"
+              ? "Аккаунт выбирает adehq"
+              : "adehq picks the account",
+          );
+          await expect(form.start).toBeDisabled();
+        } else {
+          await form.chooseFullAccess();
+          await form.start.click();
+          const sentence =
+            language === "ru"
+              ? "Не удалось узнать, какой аккаунт выберет adehq. Попробуйте ещё раз."
+              : "Could not find out which account adehq would pick. Try again.";
+          subject = form.note(sentence);
+          await expect(subject).toHaveText(sentence);
+          expect(await form.view.changed()).toEqual([]);
+        }
+        await page.evaluate(() => document.fonts.ready);
+        await subject.evaluate((element) =>
+          element.scrollIntoView({ block: "center", behavior: "instant" }),
+        );
+        await expect(subject).toBeInViewport({ ratio: 1 });
+        await shot(page, {
+          path: info.outputPath(
+            `ade-997-account-${state}-${language}-${width}.png`,
+          ),
+          animations: "disabled",
+        });
+      });
