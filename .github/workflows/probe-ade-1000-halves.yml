@@ -1,0 +1,45 @@
+name: ADE-1000 isolated rule checks and quota timing
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-halves"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1000_HEAD: 3da4a2ac15f56fe75e1882de7fc9ff4a6bb132e2
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: Clippy on the exact delivery head
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the delivery source
+        run: |
+          git rev-parse HEAD
+          git merge-base --is-ancestor "$ADE_1000_HEAD" HEAD
+          git diff --exit-code "$ADE_1000_HEAD" HEAD -- crates ui
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Check each missing rule and time one quota question
+        run: bash scripts/ci/ade-1000-halves.sh
