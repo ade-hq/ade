@@ -28,7 +28,7 @@ pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
 pub(crate) use moves::paid_elsewhere;
-pub(super) use moves::{check_own_account_pays, has_another_payer};
+pub(super) use moves::{check_own_account_pays, has_another_payer, named_in_settings};
 
 use std::{
     collections::HashSet,
@@ -1104,6 +1104,14 @@ impl Manager {
         {
             monitor.send_first(message);
         }
+        // From the launch, since a handover stores the account of its new session only later.
+        let payer = super::brought_back::Payer::at_start(
+            service,
+            &store.lock().expect("store poisoned"),
+            role.as_ref()
+                .and_then(|plan| plan.recorded["account_id"].as_str()),
+            row.cwd_canonical.as_path(),
+        );
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
             server: Mutex::new(server),
@@ -1137,7 +1145,7 @@ impl Manager {
                     .is_some_and(|plan| plan.generation.prompt_passed()),
             )),
             mail_wake: Default::default(),
-            payer: Default::default(),
+            payer,
             gate_pending: false.into(),
             returns: Mutex::default(),
             sign_in_account,

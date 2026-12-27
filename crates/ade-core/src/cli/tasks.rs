@@ -587,7 +587,15 @@ async fn say_dispatch(
     if let Some(unread) = result["unread_dispatch"].as_object() {
         let role = unread.get("role").and_then(Value::as_str).unwrap_or(target);
         let name = unread.get("title").and_then(Value::as_str).unwrap_or(role);
-        println!("Task assigned, but {name} will not read it on its own.");
+        if unread.get("kept").and_then(Value::as_str) == Some("asking") {
+            println!("Task assigned to {name}.");
+        } else {
+            println!("Task assigned, but {name} will not read it on its own.");
+        }
+        if let Some(why) = super::mail::kept(&result["unread_dispatch"]) {
+            println!("{why}");
+            return Ok(());
+        }
         if unread.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
             println!("Ask the owner to restart the agent in the same session.");
         } else {

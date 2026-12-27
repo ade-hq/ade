@@ -636,6 +636,8 @@ type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
   unreadWait?: "unread_wait" | "unread_wait_routing";
+  /** The core takes `agent.go_on`, and records it and `agent.stop`. */
+  lettersHeld?: true | "refuses";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -1122,6 +1124,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
+    ...(setup.lettersHeld ? ["letters_held"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
     ...(waiting?.notDone ? ["not_done"] : []),
@@ -1714,6 +1717,21 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, {});
       case "terminal.list":
         return reply(id, { terminals: setup.terminals });
+      case "agent.go_on": {
+        if (!setup.lettersHeld) break;
+        requests.push({ op, args });
+        if (setup.lettersHeld === "refuses")
+          return refuse(id, "conflict", { reason: "payer_changed" });
+        const { letters_held: _, ...rest } = setup.terminals.find(
+          (item) => item.id === args.terminal_id,
+        )!;
+        publishTab(rest);
+        return reply(id, {});
+      }
+      case "agent.stop":
+        if (!setup.lettersHeld) break;
+        requests.push({ op, args });
+        return reply(id, {});
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":

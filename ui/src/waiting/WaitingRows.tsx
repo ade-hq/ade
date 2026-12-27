@@ -369,6 +369,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   limit_reset: TerminalIcon,
   unread: InboxIcon,
   try_failed: TerminalIcon,
+  payer_changed: TerminalIcon,
 };
 
 /**
@@ -389,7 +390,10 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           icon={<Icon />}
           title={waitTitle(props.terminal, props.wait)}
           // What to do is its last word.
-          whole={props.wait.reason === "unread"}
+          whole={
+            props.wait.reason === "unread" ||
+            props.wait.reason === "payer_changed"
+          }
           where={[
             props.project,
             // Where the title says it, no reason under it says it again.

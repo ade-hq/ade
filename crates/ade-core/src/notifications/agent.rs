@@ -255,14 +255,17 @@ impl Agent {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.told.insert(wait.id.clone())
         };
-        if new {
-            service.notifications.wait_began(
-                service,
-                wait,
-                (&self.project_name, &self.name),
-                &self.terminal,
-            );
+        if !new {
+            return;
         }
+        let who = (self.project_name.as_str(), self.name.as_str());
+        if wait.reason == WaitReason::PayerChanged {
+            let tab = (self.terminal.as_str(), self.project_id.as_str());
+            return service.notifications.payer_changed(service, who, tab);
+        }
+        service
+            .notifications
+            .wait_began(service, wait, who, &self.terminal);
     }
 
     fn adapter(&self, store: &Store) -> Option<Generation> {

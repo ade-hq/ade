@@ -535,3 +535,38 @@ test("an accepted unread dispatch names the agent and points to its existing res
     flush();
   }
 });
+
+test("a task whose agent waits for its payer says why and offers no restart", () => {
+  const previous = language();
+  const unread = {
+    role: "worker",
+    title: "Worker",
+    resume: false,
+    resume_by_owner: false,
+  };
+  const said = {
+    en: {
+      key: "Task assigned, but Worker will not read it on its own. Its work may be billed to an API key, not to the subscription. Decide in the agent’s tab whether it goes on.",
+      unknown:
+        "Task assigned, but Worker will not read it on its own. It is not known who pays for its work. Decide in the agent’s tab whether it goes on.",
+      asking: "It waits: adehq is asking who pays for the agent’s work.",
+    },
+    ru: {
+      key: "Задача назначена, но агент Worker сам её не прочитает. Его работа может оплачиваться по ключу API, а не по подписке. Решите во вкладке агента, продолжать ли ему.",
+      unknown:
+        "Задача назначена, но агент Worker сам её не прочитает. Неизвестно, кто оплачивает его работу. Решите во вкладке агента, продолжать ли ему.",
+      asking: "Задача ждёт: adehq выясняет, кто оплачивает работу агента.",
+    },
+  } as const;
+  try {
+    for (const lang of ["en", "ru"] as const) {
+      setLanguage(lang);
+      flush();
+      for (const kept of ["key", "unknown", "asking"] as const)
+        expect(dispatchUnread({ ...unread, kept })).toBe(said[lang][kept]);
+    }
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});

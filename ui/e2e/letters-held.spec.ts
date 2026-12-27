@@ -1,0 +1,326 @@
+// ADE-1066: the payer of an agent's work changed while it worked. Its tab says why letters and
+// events wait, and offers to go on anyway and to stop the agent.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type {
+  Common_LettersHeld,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import {
+  addControlCore,
+  ago,
+  controlRequests,
+  publishTerminal,
+  roles,
+  teamId,
+  terminals,
+  workerTerminal,
+} from "./support/control-core";
+import { shot } from "./support/core-build";
+import { nothingWaits } from "./support/waiting-core";
+
+const words = {
+  ru: {
+    goOn: "Всё равно продолжить",
+    stop: "Остановить",
+    key: "Claude Code сообщает о ключе API: работа может оплачиваться по нему, а не по подписке. Письма и события для агента ждут.",
+    settings:
+      "В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке. Письма и события для агента ждут.",
+    token:
+      "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит. Письма и события для агента ждут.",
+    silent:
+      "Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
+    command:
+      "Фоновая команда агента ещё идёт, после неё он может продолжить сам.",
+    work: "Фоновая работа агента ещё идёт, после неё он может продолжить сам.",
+    failed: "Не получилось, нажмите ещё раз.",
+  },
+  en: {
+    goOn: "Go on anyway",
+    stop: "Stop",
+    key: "Claude Code reports an API key: work may be billed to it, not to the subscription. Letters and events for the agent are waiting.",
+    settings:
+      "The settings name an API key: work may be billed to it, not to the subscription. Letters and events for the agent are waiting.",
+    token:
+      "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it. Letters and events for the agent are waiting.",
+    silent:
+      "Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
+    command:
+      "The agent's background command is still running; it may go on by itself after it.",
+    work: "The agent's background work is still running; it may go on by itself after it.",
+    failed: "That did not work, press again.",
+  },
+} as const;
+
+const held = {
+  key: { id: "payer:1:1", since: ago(4), paid_elsewhere: { kind: "key" } },
+  settings: {
+    id: "payer:1:1",
+    since: ago(4),
+    paid_elsewhere: { kind: "key", path: "/home/me/.claude/settings.json" },
+  },
+  token: { id: "payer:1:1", since: ago(4), paid_elsewhere: { kind: "way" } },
+  silent: { id: "payer_unanswered:1:7", since: ago(4) },
+} as const satisfies Record<string, Common_LettersHeld>;
+
+async function open(
+  page: Page,
+  letters_held: Common_LettersHeld,
+  [language, width]: readonly ["ru" | "en", number],
+  lettersHeld: true | "refuses" = true,
+) {
+  await page.setViewportSize({ width, height: 844 });
+  const source = terminals.find(({ id }) => id === workerTerminal)!;
+  // It has worked and rests now, so nothing but the payer keeps the letters.
+  const agent = source.agent!;
+  const tab: Common_Terminal = {
+    ...source,
+    letters_held,
+    agent: {
+      ...agent,
+      state: "waiting_input",
+      state_since: ago(5),
+      idle_confirmed_at: ago(5),
+      session: { ...agent.session, verification: "verified" },
+    },
+  };
+  /** Another payer takes the place of the one that is shown. */
+  const changes = () =>
+    publishTerminal(page, {
+      ...tab,
+      letters_held: { ...held.token, id: "payer:1:2" },
+    });
+  const setup = nothingWaits();
+  setup.waiting.terminals = [tab];
+  await page.addInitScript(
+    (chosen) => localStorage.setItem("ade.ui.language.v1", chosen),
+    language,
+  );
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    ...setup,
+    lettersHeld,
+    roles: roles.map((role) =>
+      role.terminal_id === workerTerminal
+        ? {
+            ...role,
+            state: "waiting_input",
+            control: { ...role.control!, launch: null },
+          }
+        : role,
+    ),
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  const line = page.locator("[data-letters-held]");
+  const button = (name: string) =>
+    line.getByRole("button", { name, exact: true });
+  const lifts = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "agent.go_on");
+  return { line, button, changes, lifts, tab };
+}
+
+/** The whole line with its buttons is in the picture. */
+async function inSight(line: Locator, buttons: Locator[]) {
+  await line.evaluate((shown) => shown.scrollIntoView({ block: "center" }));
+  for (const each of buttons) await expect(each).toBeInViewport({ ratio: 1 });
+}
+
+for (const language of ["ru", "en"] as const) {
+  const text = words[language];
+  test(
+    `the line says that the agent may go on after its own work, ${language}`,
+    {
+      tag: "@chromium",
+      annotation: {
+        type: "why-languages",
+        description: "each language has a sentence of its own",
+      },
+    },
+    async ({ page }, info) => {
+      const { line, button, tab } = await open(page, held.key, [language, 390]);
+      const said = line.locator("p");
+      await expect(said, "without a command").toHaveText(text.key);
+      const background = { kind: "command", since: ago(3) } as const;
+      await publishTerminal(page, {
+        ...tab,
+        letters_held: held.silent,
+        background,
+      });
+      await expect(said, "silence with a command").toHaveText(text.silent);
+      await publishTerminal(page, {
+        ...tab,
+        letters_held: held.key,
+        background: { ...background, kind: "unknown" },
+      });
+      await expect(said, "other work of its own").toHaveText(
+        `${text.key} ${text.work}`,
+      );
+      for (const kind of ["key", "token", "settings"] as const) {
+        await publishTerminal(page, {
+          ...tab,
+          letters_held: held[kind],
+          background,
+        });
+        await expect(said, `${kind} with a command`).toHaveText(
+          `${text[kind]} ${text.command}`,
+        );
+      }
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({ width, height: 844 });
+        await inSight(line, [button(text.goOn), button(text.stop)]);
+        await shot(page, {
+          path: info.outputPath(
+            `letters-held-command-${language}-${String(width)}.png`,
+          ),
+        });
+      }
+    },
+  );
+  for (const kind of ["key", "settings", "token", "silent"] as const) {
+    test(
+      `the line offers to go on and to stop, ${kind} ${language}`,
+      {
+        tag: "@chromium",
+        annotation: {
+          type: "why-languages",
+          description: "each language has lines and buttons of its own",
+        },
+      },
+      async ({ page }, info) => {
+        const { line, button } = await open(page, held[kind], [language, 390]);
+        await expect(line.locator("p")).toHaveText(text[kind]);
+        await expect(
+          button(text.stop),
+          "the stop button on the line",
+        ).toBeVisible();
+        await expect(button(text.goOn)).toBeVisible();
+        for (const width of [390, 1200]) {
+          await page.setViewportSize({ width, height: 844 });
+          await expect(button(text.goOn)).toBeVisible();
+          await inSight(line, [button(text.goOn), button(text.stop)]);
+          await shot(page, {
+            path: info.outputPath(
+              `letters-held-${kind}-${language}-${String(width)}.png`,
+            ),
+          });
+        }
+        await button(text.goOn).click();
+        await expect(line).toHaveCount(0);
+        expect(await controlRequests(page)).toContainEqual({
+          op: "agent.go_on",
+          args: { terminal_id: workerTerminal, id: held[kind].id },
+        });
+      },
+    );
+  }
+}
+
+test(
+  "an agent at rest waits for the decision in yellow, and is not called free",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { line, tab } = await open(page, held.silent, ["ru", 1280]);
+    const chip = page.locator(".role-tab-header .role-tab-state:visible");
+    const works: Common_Terminal["agent"] = {
+      ...tab.agent!,
+      state: "running",
+      idle_confirmed_at: null,
+    };
+    for (const [name, terminal, word, tone] of [
+      ["silence", tab, "Свободен", "--accent-text"],
+      ["a key", { ...tab, letters_held: held.key }, "Ждёт", "--warn"],
+      ["settings", { ...tab, letters_held: held.settings }, "Ждёт", "--warn"],
+      ["a token", { ...tab, letters_held: held.token }, "Ждёт", "--warn"],
+      [
+        "at work with a key",
+        { ...tab, letters_held: held.key, agent: works },
+        "Работает",
+        "--ok",
+      ],
+    ] as const) {
+      await publishTerminal(page, terminal);
+      await expect(line, name).toHaveCount(1);
+      await expect(chip.first(), `the state with ${name}`).toHaveText(word);
+      const color = await page.evaluate((variable) => {
+        const sample = document.body.appendChild(document.createElement("i"));
+        sample.style.color = `var(${variable})`;
+        const shown = getComputedStyle(sample).color;
+        sample.remove();
+        return shown;
+      }, tone);
+      await expect(chip.first(), `the colour with ${name}`).toHaveCSS(
+        "color",
+        color,
+      );
+    }
+  },
+);
+
+test(
+  "the stop button of the line stops this agent",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { line, button } = await open(page, held.key, ["ru", 1280]);
+    await button(words.ru.stop).click();
+    // It asks first, as the tab's own stop does, since the agent runs.
+    await page.locator(".role-tab-header .core-confirm .danger").click();
+    await expect
+      .poll(async () => (await controlRequests(page)).map(({ op }) => op))
+      .toContain("agent.stop");
+    await expect(line).toBeVisible();
+  },
+);
+
+test(
+  "a refused press leaves the line and says that it did not work",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { line, button } = await open(page, held.key, ["ru", 390], "refuses");
+    await button(words.ru.goOn).click();
+    await expect(line.locator("p")).toContainText(words.ru.failed);
+    await expect(button(words.ru.goOn)).toBeEnabled();
+  },
+);
+
+for (const key of ["Enter", "Space"] as const) {
+  test(
+    `a held ${key} that began at one payer says nothing about the next`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-both",
+        description: "Enter presses again while it is held, Space at its end",
+      },
+    },
+    async ({ page }) => {
+      const { line, button, changes, lifts } = await open(
+        page,
+        held.key,
+        ["ru", 1280],
+        "refuses",
+      );
+      const goOn = button(words.ru.goOn);
+      await goOn.focus();
+      await page.keyboard.down(key);
+      if (key === "Enter")
+        await expect(line.locator("p")).toContainText(words.ru.failed);
+      await changes();
+      await expect(line).toHaveAttribute("data-letters-held", "payer:1:2");
+      await expect(goOn).toBeFocused();
+      const before = (await lifts()).length;
+      expect(before).toBe(key === "Enter" ? 1 : 0);
+      for (let n = 0; n < 3; n++) await page.keyboard.down(key);
+      await page.keyboard.up(key);
+      expect(await lifts(), "a press for another payer").toHaveLength(before);
+
+      await page.keyboard.press(key);
+      await expect
+        .poll(async () => (await lifts()).at(-1)?.args.id)
+        .toBe("payer:1:2");
+    },
+  );
+}
