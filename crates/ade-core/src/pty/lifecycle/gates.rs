@@ -23,7 +23,7 @@ use crate::{
             AccountLimitReading, LimitGateState, LimitVerdict, MoveSkipReason,
             parse_limit_timestamp,
         },
-        agents::{AccountClient, AdapterSession},
+        agents::{AccountClient, AdapterSession, AdapterState},
         terminals::{AccountReturnDelay, AccountReturnReason},
     },
 };
@@ -216,7 +216,8 @@ pub(super) fn refusal(cause: &Failure, source: &str) -> Option<AccountReturnReas
     let mut skips = Vec::new();
     super::managed_plan::move_skips(cause, &Default::default(), &Default::default(), &mut skips);
     if let Some(skip) = skips.into_iter().find(|skip| skip.account_id == source) {
-        return Some(blocked(skip.reason, skip.until));
+        return (skip.reason != MoveSkipReason::Unavailable)
+            .then(|| blocked(skip.reason, skip.until));
     }
     let skipped = cause.details.get("skipped");
     let reason = skipped
@@ -240,7 +241,7 @@ pub(super) fn refusal(cause: &Failure, source: &str) -> Option<AccountReturnReas
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-    Some(blocked(reason, until))
+    (reason != MoveSkipReason::Unavailable).then(|| blocked(reason, until))
 }
 
 /// The running role generations one gate check covers.
@@ -1206,6 +1207,7 @@ impl Manager {
             {
                 return Ok(());
             }
+            self.show_return_wait(service, &db, session, &process, None);
         }
         let moved = self.move_at_boundary(
             service,
@@ -1289,8 +1291,13 @@ impl Manager {
         else {
             return;
         };
-        let why = reason.unwrap_or_else(|| blocked(MoveSkipReason::Unavailable, None));
-        self.show_return_wait(service, db, session, &process, Some((check, why)));
+        self.show_return_wait(
+            service,
+            db,
+            session,
+            &process,
+            reason.map(|why| (check, why)),
+        );
     }
 
     /// The account that `left` ran on cannot take the session just now, for one because its client

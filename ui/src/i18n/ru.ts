@@ -1926,8 +1926,16 @@ export const ru: typeof en = {
         billing: (account: string) =>
           `не подтверждено, что запуск на «${account}» без доплаты`,
         signIn: (account: string) => `на «${account}» нужен вход`,
+        home: (account: string) => `папка аккаунта «${account}» недоступна`,
+        leftOnLimit: (account: string) => `лимит «${account}» ещё не сбросился`,
+        codexTrust: (account: string) =>
+          `Codex на «${account}» ещё не подтвердил хуки adehq`,
+        slowed: (account: string) =>
+          `лимит «${account}» на исходе, остаток сохранён`,
+        overloaded: (account: string) =>
+          `модель на «${account}» сейчас перегружена у поставщика`,
         retry: (account: string) =>
-          `adehq ещё раз проверит, можно ли вернуться на аккаунт «${account}»`,
+          `adehq ещё раз проверит, можно ли вернуться на «${account}»`,
       },
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
