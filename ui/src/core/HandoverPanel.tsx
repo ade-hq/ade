@@ -49,6 +49,7 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
+  describeAccountLimit,
   limitDetails,
   previewAccountHint,
   overloadedLine,
@@ -316,16 +317,15 @@ export function HandoverPanel(props: {
     const now = limitNow();
     const rows: DropdownOption<string>[] = accounts().map((each) => {
       const limit = accountLimitLeft(each, model(), now);
-      const prefix = recovering(each.id)
-        ? text.profile.attention
-        : sameClient() && each.id === props.currentAccount()
-          ? text.now
-          : undefined;
+      const unavailable = recovering(each.id);
+      const currentAccount = sameClient() && each.id === props.currentAccount();
       return {
         value: each.id,
         label: each.label,
-        ...limitDetails(prefix ? `${prefix} · ${limit}` : limit),
-        disabled: Boolean(recovering(each.id)),
+        ...(unavailable
+          ? { hint: text.profile.attention }
+          : limitDetails(currentAccount ? `${text.now} · ${limit}` : limit)),
+        disabled: Boolean(unavailable),
       };
     });
     const previous = attemptedProfiles().get(account());
@@ -345,7 +345,7 @@ export function HandoverPanel(props: {
           ...limitDetails(
             previewAccountHint(
               launch.preview(),
-              props.controls.accounts()?.list(),
+              accounts().filter(({ id }) => !recovering(id)),
               now,
             ),
           ),
@@ -367,7 +367,9 @@ export function HandoverPanel(props: {
             value: "",
             label: text.defaultAccount(next?.label ?? null),
             ...limitDetails(
-              next ? previewLimitLeft(next, model(), now) : undefined,
+              next && !recovering(next.id)
+                ? previewLimitLeft(next, model(), now)
+                : undefined,
             ),
           },
           ...rows,
@@ -1052,6 +1054,12 @@ export function HandoverPanel(props: {
                     class="handover-account"
                     fullValueTitle
                     showSelectedDescription
+                    describeSelectedOption={(id) =>
+                      !id ||
+                      describeAccountLimit(
+                        accounts().find((row) => row.id === id),
+                      )
+                    }
                     describedBy={
                       choiceLine() ? `${ids.account}-hint` : undefined
                     }

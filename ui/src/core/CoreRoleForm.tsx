@@ -61,6 +61,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   accountOptions,
+  describeAccountLimit,
   limitDetails,
   previewAccountHint,
   accountsOf,
@@ -767,6 +768,9 @@ export function CoreRoleForm(props: {
                   class="start-account"
                   fullValueTitle
                   showSelectedDescription
+                  describeSelectedOption={(id) =>
+                    !id || describeAccountLimit(pickedAccount())
+                  }
                   label={text.account}
                   describedBy={
                     [
@@ -793,7 +797,7 @@ export function CoreRoleForm(props: {
                           ? undefined
                           : previewAccountHint(
                               launch.preview(),
-                              props.controls.accounts()?.list(),
+                              accounts(),
                               limitNow(),
                             ),
                       ),

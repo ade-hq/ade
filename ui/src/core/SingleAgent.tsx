@@ -106,6 +106,7 @@ import {
 import {
   accountName,
   accountOptions,
+  describeAccountLimit,
   limitDetails,
   previewAccountHint,
   accountsOf,
@@ -1612,6 +1613,9 @@ export function StartForm(props: {
                     class="start-account"
                     fullValueTitle
                     showSelectedDescription
+                    describeSelectedOption={(id) =>
+                      !id || describeAccountLimit(pickedAccount())
+                    }
                     label={text.account}
                     describedBy={
                       unoffered()?.why
@@ -1634,7 +1638,7 @@ export function StartForm(props: {
                             selection()?.preview?.next?.account_id
                             ? previewAccountHint(
                                 selection()?.preview,
-                                props.controls.accounts()?.list(),
+                                accounts(),
                                 limitNow(),
                               )
                             : undefined,

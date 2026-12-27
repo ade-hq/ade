@@ -75,6 +75,8 @@ export function Dropdown<T extends string>(props: {
   fullValueTitle?: boolean;
   /** Show the selected option's description under the field. */
   showSelectedDescription?: boolean;
+  /** Whether the selected option's detail also describes the control itself. */
+  describeSelectedOption?: (value: T) => boolean;
   class?: string;
   onOpen?: () => void;
   onClose?: () => void;
@@ -141,7 +143,10 @@ export function Dropdown<T extends string>(props: {
   const describedBy = () =>
     [
       props.describedBy,
-      description() || emptyLabel() ? descriptionId : undefined,
+      emptyLabel() ||
+      (description() && (props.describeSelectedOption?.(props.value) ?? true))
+        ? descriptionId
+        : undefined,
     ]
       .filter(Boolean)
       .join(" ") || undefined;

@@ -378,6 +378,10 @@ export const limitDetails = (hint: string | undefined) => ({
   description: hint,
 });
 
+/** Only a saved reading or a known API-key route adds detail to the closed control. */
+export const describeAccountLimit = (account: Common_Account | undefined) =>
+  !!account && (account.kind === "api_key" || !!account.limits);
+
 /**
  * The accounts that a start form offers: the picked client's own, or those of every client under
  * its name while the plan gives the client.
