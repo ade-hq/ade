@@ -984,6 +984,51 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();
     let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&core, &mut *stream, &stand_in);
+    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+    machine.lock_secrets(true);
+    for operation in ["account.key_remove", "account.remove"] {
+        let refused = write(
+            &core,
+            &mut *stream,
+            operation,
+            Uuid::now_v7(),
+            json!({"account_id": id}),
+        );
+        assert_eq!(refused["error"]["details"]["reason"], "store_locked");
+        let list = core.request(
+            &mut *stream,
+            3,
+            "account.list",
+            json!({"client": "claude_code"}),
+        );
+        assert_eq!(
+            list["result"]["accounts"][0]["id"], id,
+            "a cancelled deletion must keep the account"
+        );
+    }
+    machine.lock_secrets(false);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_partial_listing_refuses_deletion_and_keeps_the_selected_key() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
     let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
@@ -1024,7 +1069,7 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
         );
         assert_eq!(
             list["result"]["accounts"][0]["id"], id,
-            "a cancelled deletion must keep the account"
+            "a partial listing must keep the account"
         );
         let state: String = db.query_row("SELECT json_extract(key_binding, '$.key.state') FROM accounts WHERE id = ?1 AND removed_at IS NULL", [id.as_str().unwrap()], |row| row.get(0)).unwrap();
         assert_eq!(state, "stored");
