@@ -296,6 +296,84 @@ async fn idle_dispatch_asks_for_unknown_overage_before_stopping() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_queued_task_launches_after_a_refusal_without_a_reason() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    let other = Account::create_codex(&mut team.owner, "codex-two").await;
+    other.catalogue(&["gpt-6.2-sol"]);
+    let second = start_codex(&mut team.owner, &team.project, &other, "second").await;
+    let second_start = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&other, &second_start);
+    prove_codex(&core, &second["terminal"], &second_start, false).await;
+    wait("the second Codex rollout is resumable", || {
+        (adapter(&core, &second["terminal"])?["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+    let (second_idle, second_resume) = team.resume(&second, &launches).await;
+
+    let updated = team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"kind":"api_key","overage":"unknown"}),
+        )
+        .await;
+    ok(&updated);
+    let first_task = team
+        .assignment(&idle, "A dispatch that needs approval")
+        .await;
+    let task = first_task["task_id"].clone();
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let first_dispatch = dispatch(&mut lead, first_task).await;
+    assert!(ok(&first_dispatch)["queued_dispatch"].is_object());
+    // ApprovalRequired carries the approval ID and reasons, but no singular reason.
+    let approval_id = tokio::time::timeout(BOUND, async {
+        loop {
+            let response = team
+                .owner
+                .req("control.approval.list", json!({"project_id":team.project}))
+                .await;
+            if let Some(approval) = ok(&response)["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch")
+            {
+                return approval["id"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first dispatch did not ask for approval");
+    let denied = team
+        .owner
+        .req(
+            "control.approval.decide",
+            json!({"approval_id":approval_id,"decision":"deny"}),
+        )
+        .await;
+    assert_eq!(ok(&denied)["approval"]["state"], "denied");
+
+    let next_task = team
+        .assignment(&second_idle, "A task for the other worker")
+        .await;
+    let next_dispatch = dispatch(&mut team.owner, next_task).await;
+    assert!(ok(&next_dispatch)["queued_dispatch"].is_object());
+    launched(
+        &launches,
+        &second_resume.session,
+        "the next queued task did not launch after the refusal",
+    );
+    let detail = task_detail(&mut team.owner, &task).await;
+    assert_eq!(detail["queued_dispatches"][0]["state"], "refused");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);

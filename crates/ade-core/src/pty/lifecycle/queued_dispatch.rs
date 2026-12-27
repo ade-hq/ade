@@ -25,6 +25,7 @@ use crate::{
         terminals::{State, Survivors},
     },
 };
+use serde_json::Value;
 use std::{
     sync::{Arc, Weak},
     time::{Duration, Instant},
@@ -130,9 +131,11 @@ impl Manager {
                 let times = asked.map_or(1, |asked| asked.times + 1);
                 let silent = codex_rights::unanswered(&error)
                     || super::managed_plan::is_payer_unanswered(&error)
-                    || error.details["reason"]
-                        == crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
-                            .reason();
+                    || error.details.get("reason").and_then(Value::as_str)
+                        == Some(
+                            crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                                .reason(),
+                        );
                 if silent && times < ASKED_AT_MOST {
                     let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
                     let pause = Duration::from_millis(pause.unsigned_abs());
@@ -483,10 +486,11 @@ fn settle(
     entry: &QueuedDispatch,
     error: tasks::TaskFault,
 ) -> Result<()> {
+    let reason = error.details.get("reason").and_then(Value::as_str);
     if matches!(
         error.code,
         ErrorCode::ShuttingDown | ErrorCode::StoreUnavailable | ErrorCode::NotReady
-    ) || (error.code == ErrorCode::NotResumable && error.details["reason"] == "lease_held")
+    ) || (error.code == ErrorCode::NotResumable && reason == Some("lease_held"))
     {
         return Ok(());
     }
@@ -508,8 +512,7 @@ fn settle(
             return Ok(());
         }
         current.view.reason = Some(TaskDispatchQueueReason::ApprovalPending);
-    } else if error.code == ErrorCode::ApprovalInvalid && error.details["reason"] == "terms_changed"
-    {
+    } else if error.code == ErrorCode::ApprovalInvalid && reason == Some("terms_changed") {
         // New terms require a fresh approval identity.
         current.approval_revision = Uuid::now_v7().to_string();
         let mutation = crate::store::tasks::TaskMutation {
