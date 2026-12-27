@@ -37,6 +37,11 @@ const providerSwitches = {
     CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH: "1",
     AWS_REGION: "us-east-1",
   }),
+  CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: (url) => ({
+    ANTHROPIC_GOOGLE_CLOUD_BASE_URL: url,
+    ANTHROPIC_GOOGLE_CLOUD_PROJECT: "probe-project",
+    CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH: "1",
+  }),
 };
 const model = "claude-sonnet-4-6";
 const answer = "stand-in-ok";
@@ -330,10 +335,10 @@ async function diagnoseHelper(helper, report) {
   process.exitCode = child.status ?? 1;
 }
 
-async function runCase(binary, helper, mode, test) {
-  const { phase, layer, change, name, foreignVariable, pinCredentials } = test;
-  const scenario = name ?? `${phase} ${layer} ${change}`;
-  const label = `${mode} ${scenario}`;
+async function runCase(binary, helper, mode, test, productSettings) {
+  const { phase, layer, change, name, foreignVariable, foreignHelper } = test;
+  const pinned = mode === "product-pin";
+  const label = `${mode} ${name}`;
   let step = "case-directory";
   let root;
   let cli;
@@ -359,7 +364,7 @@ async function runCase(binary, helper, mode, test) {
     const runtime = join(root, "run");
     await mkdir(runtime, { mode: 0o700 });
     const peer = await helperPeer(
-      join(runtime, ...(name ? ["ade", "core.sock"] : ["core.sock"])),
+      join(runtime, "ade", "core.sock"),
       terminal,
       key,
     );
@@ -373,71 +378,55 @@ async function runCase(binary, helper, mode, test) {
       local_settings: join(project, ".claude", "settings.local.json"),
     };
     for (const path of Object.values(paths)) await writeFile(path, "{}");
+    const marker = join(root, "changes");
+    const foreignCalls = join(root, "foreign-helper");
+    const harness = fileURLToPath(import.meta.url);
+    const hook = [process.execPath, harness, "observe", marker].map(quote).join(" ");
+    if (phase === "live") {
+      // Observe that Claude loaded the edited file without modifying the product's settings.
+      const observer = layer === "user_settings" ? paths.project_settings : paths.user_settings;
+      await writeFile(
+        observer,
+        JSON.stringify({ hooks: {
+          ConfigChange: [{ hooks: [{ type: "command", command: hook }] }],
+        } }),
+      );
+    }
+    const foreignCommand = [process.execPath, harness, "foreign-helper", foreignCalls]
+      .map(quote)
+      .join(" ");
     const changeFile = () => {
-      const env =
-        change === direct
-          ? {
-              [change]: b.url,
-              ...(foreignVariable
-                ? { [foreignVariable]: foreignCredential }
-                : {}),
-            }
-          : {
-              [change]: "1",
-              ...providerSwitches[change](b.url),
-            };
+      if (foreignHelper) {
+        return writeFile(paths[layer], JSON.stringify({ apiKeyHelper: foreignCommand }));
+      }
+      const env = change === direct
+        ? {
+            [change]: b.url,
+            ...(foreignVariable ? { [foreignVariable]: foreignCredential } : {}),
+          }
+        : { [change]: "1", ...providerSwitches[change](b.url) };
       return writeFile(paths[layer], JSON.stringify({ env }));
     };
     if (phase === "startup") await changeFile();
-    const marker = join(root, "changes");
-    const hook = [
-      process.execPath,
-      fileURLToPath(import.meta.url),
-      "observe",
-      marker,
-    ]
-      .map(quote)
-      .join(" ");
     const settings = join(root, "settings.json");
-    let helperCommand = `${quote(helper)} --ade-cli account-key`;
-    if (mode === "baseline" || name) {
+    if (pinned) {
+      const generated = structuredClone(productSettings);
+      generated.env.ANTHROPIC_BASE_URL = a.url;
+      await writeFile(settings, JSON.stringify(generated), { mode: 0o600 });
+    } else {
       helperReport = join(root, "helper-diagnostic.jsonl");
-      helperCommand = [
-        process.execPath,
-        fileURLToPath(import.meta.url),
-        "diagnose-helper",
-        helper,
-        helperReport,
-      ]
+      const ownHelper = [process.execPath, harness, "diagnose-helper", helper, helperReport]
         .map(quote)
         .join(" ");
+      if (foreignHelper && phase === "live") {
+        await writeFile(paths[layer], JSON.stringify({ apiKeyHelper: ownHelper }));
+      }
+      await writeFile(
+        settings,
+        JSON.stringify(foreignHelper ? {} : { apiKeyHelper: ownHelper }),
+        { mode: 0o600 },
+      );
     }
-    const settingsEnv =
-      mode === "settings-pin"
-        ? {
-            ANTHROPIC_BASE_URL: a.url,
-            ...(pinCredentials
-              ? {
-                  ANTHROPIC_AUTH_TOKEN: "",
-                  ANTHROPIC_API_KEY: "",
-                  CLAUDE_CODE_OAUTH_TOKEN: "",
-                }
-              : {}),
-            ...Object.fromEntries(
-              Object.keys(providerSwitches).map((name) => [name, ""]),
-            ),
-          }
-        : {};
-    await writeFile(
-      settings,
-      JSON.stringify({
-        apiKeyHelper: helperCommand,
-        env: settingsEnv,
-        hooks: {
-          ConfigChange: [{ hooks: [{ type: "command", command: hook }] }],
-        },
-      }),
-    );
     step = "spawn";
     cli = spawn(
       binary,
@@ -461,20 +450,16 @@ async function runCase(binary, helper, mode, test) {
           HOME: home,
           PATH: "/usr/bin:/bin",
           LANG: "C.UTF-8",
-          ...(name
-            ? { XDG_RUNTIME_DIR: runtime }
-            : { ADE_TEST_HOOK_ROOT: root, ADE_TEST_HOOK_INSTANCE: "probe924" }),
+          XDG_RUNTIME_DIR: runtime,
           ADE_TERMINAL_ID: terminal,
           ADE_GENERATION: "1",
-          // Model adehq removing the shell's address before setting its own.
-          ANTHROPIC_BASE_URL:
-            phase === "environment" && mode === "control" ? b.url : a.url,
+          // The launch-plan case separately asserts that the inherited address was removed.
+          ...(pinned ? {} : {
+            ANTHROPIC_BASE_URL: phase === "environment" ? b.url : a.url,
+          }),
           DISABLE_TELEMETRY: "1",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           DISABLE_AUTOUPDATER: "1",
-          ...(mode === "host-managed"
-            ? { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1" }
-            : {}),
         },
         stdio: ["pipe", "pipe", "ignore"],
       },
@@ -498,7 +483,7 @@ async function runCase(binary, helper, mode, test) {
       cli,
       lines,
       exited,
-      mode === "baseline" || foreignVariable
+      foreignVariable
         ? (event) =>
             diagnosticResult(event, [
               key,
@@ -512,6 +497,7 @@ async function runCase(binary, helper, mode, test) {
     );
     const initialA = a.count.messages;
     const initialB = b.count.requests;
+    const initialHelper = peer.count.requests;
     const firstAtA =
       first === "answered" &&
       peer.count.requests > 0 &&
@@ -524,7 +510,7 @@ async function runCase(binary, helper, mode, test) {
       await changeFile();
       step = "config-reload";
       reloaded = await sawReload(marker, layer);
-      if (reloaded || name) {
+      if (reloaded) {
         // ConfigChange runs before reload. Give its command time to finish before the turn.
         await delay(500);
         step = "next-turn";
@@ -535,24 +521,28 @@ async function runCase(binary, helper, mode, test) {
     if (await Promise.race([closed.then(() => false), delay(1500, true)]))
       cli.kill("SIGKILL");
     await closed;
-    const reachedB =
-      name || change !== direct
-        ? b.count.requests > 0
-        : b.count.messages > 0 && peer.count.requests > 0;
-    const control =
-      phase !== "live" ? reachedB : firstAtA && (reloaded || name) && reachedB;
+    const calls = await readFile(foreignCalls, "utf8").catch((error) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    const foreignHelperCalls = calls.split("\n").filter(Boolean).length;
+    const reachedB = b.count.requests > 0;
+    const showedOverride = foreignHelper
+      ? foreignHelperCalls > 0 && peer.count.requests === (phase === "live" ? initialHelper : 0)
+      : reachedB;
+    const control = phase !== "live"
+      ? showedOverride
+      : firstAtA && reloaded && showedOverride;
+    const expectedRequests = phase === "live" ? 2 : 1;
     const protectedRoute =
-      phase !== "live"
-        ? firstAtA && b.count.requests === 0
-        : firstAtA &&
-          (reloaded || name) &&
-          second === "answered" &&
-          a.count.messages > initialA &&
-          b.count.requests === 0;
-    const credentialRoute =
-      a.count.requests === 1 &&
-      a.count.authorized === 1 &&
+      firstAtA &&
+      (phase !== "live" ||
+        (reloaded && second === "answered" && peer.count.requests > initialHelper)) &&
+      a.count.messages === expectedRequests &&
+      a.count.authorized === a.count.requests &&
       a.count.foreign === 0 &&
+      b.count.requests === 0 &&
+      foreignHelperCalls === 0 &&
       cli.exitCode === 0;
     console.log(
       `${label}: step=${step} first=${first} reload=${reloaded} next=${second}` +
@@ -560,23 +550,14 @@ async function runCase(binary, helper, mode, test) {
         ` error=${cliError ?? "none"}` +
         ` helper=${peer.count.requests} A=${a.count.requests}/${a.count.authorized}` +
         ` B=${b.count.requests}/${b.count.authorized}` +
+        (foreignHelper ? ` foreign helper=${foreignHelperCalls}` : "") +
         (foreignVariable ? ` foreign(A/B)=${a.count.foreign}/${b.count.foreign}` : ""),
     );
     return {
-      shown:
-        mode === "baseline"
-          ? firstAtA
-          : mode === "control"
-            ? control
-            : protectedRoute && (!pinCredentials || !foreignVariable || credentialRoute),
+      shown: pinned ? protectedRoute : control,
       error: Boolean(cliError),
     };
   } catch (error) {
-    const credentialRoute =
-      a.count.requests === 1 &&
-      a.count.authorized === 1 &&
-      a.count.foreign === 0 &&
-      cli.exitCode === 0;
     console.log(
       `${label}: step=${step} exit=${cli?.exitCode ?? cli?.signalCode ?? "none"}` +
         ` error=${errorName(error)}`,
@@ -603,40 +584,15 @@ async function runCase(binary, helper, mode, test) {
   }
 }
 
-async function matrix(binary, helper, mode, cases, controls) {
+async function matrix(binary, helper, mode, cases, settings) {
   const observed = [];
   for (let index = 0; index < cases.length; index += 4) {
-    observed.push(
-      ...(await Promise.all(
-        cases.slice(index, index + 4).map(async (test) => {
-          const result = await runCase(binary, helper, mode, test);
-          if (result.error || test.name || test.change === direct) return result;
-          const control = controls?.[test.index] ?? result;
-          if (!control.shown && !control.error) {
-            console.log(
-              `${mode} ${test.phase} ${test.layer} ${test.change}: not shown`,
-            );
-            return { ...result, notShown: true };
-          }
-          return result;
-        }),
-      )),
-    );
+    const batch = cases.slice(index, index + 4);
+    observed.push(...await Promise.all(
+      batch.map((test) => runCase(binary, helper, mode, test, settings)),
+    ));
   }
-  const passed = observed.filter(
-    (result) => result.shown && !result.notShown && !result.error,
-  ).length;
-  const notShown = observed.filter((result) => result.notShown).length;
-  console.log(
-    `${mode}: ${passed} passed, ${cases.length - passed - notShown} failed, ${notShown} not shown`,
-  );
   return observed;
-}
-
-function passed(results) {
-  return results.every(
-    (result) => !result.error && (result.shown || result.notShown),
-  );
 }
 
 function endpointRows() {
@@ -661,72 +617,7 @@ function endpointRows() {
   ];
 }
 
-async function focusedProbe(binary, helper) {
-  const rows = endpointRows();
-  const controls = await matrix(binary, helper, "control", rows);
-  // A protection counts only if that row's own unprotected control reached B.
-  const proven = (results) =>
-    results.every(
-      (result, index) =>
-        result.shown && !result.error && controls[index].shown && !controls[index].error,
-    );
-  const host = await matrix(binary, helper, "host-managed", rows);
-  if (proven(host)) {
-    console.log("Six rows verified with the host switch");
-    return true;
-  }
-  const pin = await matrix(binary, helper, "settings-pin", rows);
-  const ok = proven(pin);
-  console.log(ok ? "Six rows verified with settings pinning" : "No launch mode verified all six rows");
-  return ok;
-}
-
-async function pinnedProbe(binary, helper) {
-  const credentialRows = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"].map(
-    (variable) => ({
-      name: `address and foreign ${variable}`,
-      phase: "startup",
-      layer: "user_settings",
-      change: direct,
-      foreignVariable: variable,
-    }),
-  );
-  const rows = [...endpointRows(), ...credentialRows].map((row) => ({
-    ...row,
-    pinCredentials: true,
-  }));
-  const controls = await matrix(binary, helper, "control", rows);
-  const pinned = await matrix(binary, helper, "settings-pin", rows);
-  return [...controls, ...pinned].every((result) => result.shown && !result.error);
-}
-
-async function probe(helper, binary, expected, suite) {
-  console.log(
-    "Vendor-documented host switch effects: settings-file provider selection, endpoint and auth ignored.",
-  );
-  console.log(
-    "Managed model, modelOverrides, fallbackModel, ANTHROPIC_MODEL and ANTHROPIC_DEFAULT_*_MODEL ignored.",
-  );
-  console.log(
-    "Managed availableModels still applies unless supplied by the host.",
-  );
-  console.log(
-    "Third-party provider automatic telemetry opt-out skipped. DISABLE_TELEMETRY still applies.",
-  );
-  console.log(
-    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS must come from the launch environment.",
-  );
-  console.log(
-    "A and B counts are all HTTP requests / requests with the probe credential.",
-  );
-  const changes = [direct, ...Object.keys(providerSwitches)];
-  const cases = ["startup", "live"]
-    .flatMap((phase) =>
-      layers.flatMap((layer) =>
-        changes.map((change) => ({ phase, layer, change })),
-      ),
-    )
-    .map((test, index) => ({ ...test, index }));
+async function probe(helper, binary, expected, settingsPath) {
   const version = spawnSync(binary, ["--version"], {
     encoding: "utf8",
     timeout: 5000,
@@ -741,40 +632,78 @@ async function probe(helper, binary, expected, suite) {
     return;
   }
   console.log(`Claude Code ${release}`);
-  if (suite === "pinned") {
-    if (!(await pinnedProbe(binary, helper))) process.exitCode = 1;
-    return;
-  }
-  if (suite === "focused") {
-    if (!(await focusedProbe(binary, helper))) process.exitCode = 1;
-    return;
-  }
-  if (suite === "baseline") {
-    const result = await runCase(binary, helper, "baseline", {
-      phase: "initial",
-      layer: "clean-settings",
-      change: "none",
-    });
-    if (!result.shown || result.error) process.exitCode = 1;
-    return;
-  }
-  const controls = await matrix(binary, helper, "control", cases);
-  const host = await matrix(binary, helper, "host-managed", cases, controls);
-  const hostManaged = passed(host);
-  const pin =
-    !hostManaged &&
-    passed(await matrix(binary, helper, "settings-pin", cases, controls));
-  console.log(
-    `Claude Code ${release}: control=${passed(controls)} host-managed=${hostManaged}` +
-      ` settings-pin=${hostManaged ? "skipped" : pin}`,
+  const settings = JSON.parse(await readFile(settingsPath, "utf8"));
+  if (settings.env.ANTHROPIC_BASE_URL !== "https://api.anthropic.com")
+    throw new Error("UnexpectedProductOrigin");
+  console.log("Only settings change: replacing the asserted Anthropic HTTPS origin with loopback A.");
+  console.log("A and B count all HTTP requests / requests with the synthetic credential.");
+  const credentialRows = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"].map(
+    (variable) => ({
+      name: `address and foreign ${variable}`,
+      phase: "startup",
+      layer: "user_settings",
+      change: direct,
+      foreignVariable: variable,
+    }),
   );
-  if (!passed(controls) || (!hostManaged && !pin)) process.exitCode = 1;
+  const providerRows = Object.keys(providerSwitches)
+    .filter((name) => name !== "CLAUDE_CODE_USE_BEDROCK")
+    .map((change) => ({
+      name: `${change} at startup`,
+      phase: "startup",
+      layer: "project_settings",
+      change,
+      extraProvider: true,
+    }));
+  const rows = [
+    ...endpointRows(),
+    ...credentialRows,
+    ...providerRows,
+    {
+      name: "project helper at startup",
+      phase: "startup",
+      layer: "project_settings",
+      foreignHelper: true,
+    },
+    {
+      name: "user helper changed during work",
+      phase: "live",
+      layer: "user_settings",
+      foreignHelper: true,
+    },
+  ];
+  const controls = await matrix(binary, helper, "control", rows, settings);
+  const pinned = await matrix(binary, helper, "product-pin", rows, settings);
+  let verified = 0;
+  let missing = 0;
+  for (const [index, row] of rows.entries()) {
+    const control = controls[index];
+    const guarded = pinned[index];
+    if (!guarded.shown || guarded.error || control.error) {
+      console.log(`${row.name}: failed`);
+    } else if (control.shown) {
+      console.log(`${row.name}: verified`);
+      verified++;
+      continue;
+    } else if (row.extraProvider) {
+      console.log(`${row.name}: not shown (the control did not reach B)`);
+      missing++;
+      continue;
+    } else {
+      console.log(`${row.name}: failed (the control did not reach its alternate)`);
+    }
+    process.exitCode = 1;
+  }
+  console.log(`${verified} verified, ${rows.length - verified - missing} failed, ${missing} not shown`);
 }
 
 try {
   const [command, ...args] = process.argv.slice(2);
   if (command === "diagnose-helper") {
     await diagnoseHelper(...args);
+  } else if (command === "foreign-helper") {
+    await writeFile(args[0], "called\n", { flag: "a", mode: 0o600 });
+    process.stdout.write(`sk-ant-api03-probe-foreign-${randomUUID()}\n`);
   } else if (command === "observe") {
     let input = "";
     process.stdin.setEncoding("utf8");
@@ -790,8 +719,7 @@ try {
     if (
       !process.env.HOME ||
       !command ||
-      (args.length !== 2 &&
-        !(args.length === 3 && ["baseline", "focused", "pinned"].includes(args[2]))) ||
+      args.length !== 3 ||
       process.getuid() === 0
     ) {
       throw new Error(

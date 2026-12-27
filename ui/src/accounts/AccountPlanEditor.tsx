@@ -57,6 +57,7 @@ import {
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { ExtraChargesDialog } from "./ExtraCharges";
+import { lastNoWithoutCurrentAnswer } from "./extra-charges";
 import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
@@ -683,19 +684,26 @@ export function AccountPlanEditor(props: {
     if (!choice().autoMove) return words.moveOff;
     if (paused()) return null;
     if (!projectId()) {
-      const open = accountsOf(choice(), accounts()).filter(
+      const listed = accountsOf(choice(), accounts());
+      const open = listed.filter(
         (account) => pickable(account) && !heldUntil(account.id),
       );
-      return open.length > 1 ? words.moveHint : words.nowhere;
+      if (open.length > 1) return words.moveHint;
+      return listed.some(lastNoWithoutCurrentAnswer)
+        ? words.nowhereWithDatedAnswer
+        : words.nowhere;
     }
     const rows = automaticAccounts();
     if (!rows) return null;
     const open = automaticCount(rows);
     if (open === null) return null;
     if (open > 1) return words.moveHint;
-    return rows.some(({ reason }) => reason === "limits_unknown")
-      ? null
-      : words.nowhere;
+    if (rows.some(({ reason }) => reason === "limits_unknown")) return null;
+    const hasDatedNo = rows.some(({ account_id }) => {
+      const account = accountById(account_id);
+      return account && lastNoWithoutCurrentAnswer(account);
+    });
+    return hasDatedNo ? words.nowhereWithDatedAnswer : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>

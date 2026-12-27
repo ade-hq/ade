@@ -68,6 +68,7 @@ pub(super) struct RoleLaunch {
     pub(super) plan: LaunchPlan,
     trust_project: Option<CanonicalPath>,
     pub(super) account: Option<AccountBinding>,
+    owned_key: Option<crate::pty::account_key::Route>,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
@@ -1744,7 +1745,6 @@ impl Manager {
             let cwd = location.cwd.as_path();
             let mut excluded = std::collections::BTreeSet::new();
             let mut unanswered = None;
-            let mut token = false;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
@@ -1776,14 +1776,7 @@ impl Manager {
                         if crate::accounts::moves::no_answer(&cause) {
                             unanswered = Some(super::managed_plan::payer_unanswered(&id));
                         }
-                        // Once: the next choice knows of the token and keeps to its rule.
-                        if !token
-                            && super::managed_plan::token_named(service, store, &pick, &asker)?
-                        {
-                            token = true;
-                        } else {
-                            excluded.insert(id);
-                        }
+                        excluded.insert(id);
                     }
                 }
             };
@@ -3097,6 +3090,7 @@ impl Manager {
             mut plan,
             trust_project,
             account,
+            owned_key,
             task,
             task_cause,
             task_start,
@@ -3153,6 +3147,15 @@ impl Manager {
             service
                 .refresh_account_key(store, &account.account_id)
                 .map_err(store_failure)?;
+        }
+        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
+        // What went wrong with it is told in its turn, after the checks.
+        let staged = (past.as_ref())
+            .filter(|selection| selection.carries_file())
+            .map(|selection| selection.stage_history(&plan.generation.home));
+        #[cfg(test)]
+        if let Some(selection) = &past {
+            selection.pass_copied(service);
         }
         {
             let mut store = store.lock().expect("store poisoned");
@@ -3280,8 +3283,8 @@ impl Manager {
                     .map_err(store_failure)?
                     .map(|(episode, row)| (episode, vec![row])),
             };
-            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
-                selection.copy_history(&plan.generation.home)?;
+            if let Some(staged) = staged {
+                past::place(staged?)?;
             }
             let checked = if let Some(approval) = &approval {
                 if admitted {
@@ -3644,6 +3647,7 @@ impl Manager {
                 generation,
                 spec,
                 role: Some(plan),
+                owned_key,
                 sandbox: mode,
                 trust_project,
                 sign_in_account: None,
@@ -4317,6 +4321,7 @@ fn plan_launch(
             prompt,
         )?;
     }
+    let mut owned_key = None;
     if matches!(
         role.client,
         AccountClient::ClaudeCode | AccountClient::Codex
@@ -4336,14 +4341,14 @@ fn plan_launch(
                 plan.install_codex_account_key_helper(&forwarder)
             }
             .map_err(|cause| not_launched(role.client, &cause))?;
-            crate::accounts::billing_route::require_owned_key_route(
+            owned_key = Some(crate::pty::account_key::Route::checked(
                 service,
                 role.client,
                 &account.account_id,
                 &home,
                 cwd,
                 &plan.spec.env,
-            )?;
+            )?);
         }
     }
     if let Some(data) = codex_hook_data {
@@ -4425,6 +4430,7 @@ fn plan_launch(
         trust_project: (scenario.is_none() && location.checkout_root)
             .then(|| project.canonical_path.clone()),
         account,
+        owned_key,
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,

@@ -243,38 +243,41 @@ impl Manager {
         };
         let path = queue_path(service.platform.paths.as_ref(), terminal, session);
         let queue = Queue::load(&path).map_err(|_| internal())?;
-        let shared = service.store_handle().ok_or_else(internal)?;
-        let store = shared.lock().expect("store poisoned");
-        for (id, mail, from) in queue.sent_by_others() {
-            let id = id.to_string();
-            let from = if mail {
-                store
-                    .mail(&id)
-                    .map_err(super::store_failure)?
-                    .map(|message| message.from)
-            } else {
-                from.cloned()
-            };
-            let role = match &from {
-                // A role removed since then keeps its name on what it sent.
-                Some(TaskActor::Role { role_id, .. }) => store
-                    .role_record(role_id, true)
-                    .map_err(super::store_failure)?,
-                _ => None,
-            };
-            senders.insert(
-                id,
-                match (from, role) {
-                    (_, Some(role)) => DialogueSender::Role {
-                        title: role.shown_title().into(),
+        // The answer has the number from before its first read, not the one from before this.
+        service.read_rows(&mut None, |store| {
+            for (id, mail, from) in queue.sent_by_others() {
+                let id = id.to_string();
+                let from = if mail {
+                    store
+                        .mail(&id)
+                        .map_err(super::store_failure)?
+                        .map(|message| message.from)
+                } else {
+                    from.cloned()
+                };
+                let role = match &from {
+                    // A role removed since then keeps its name on what it sent.
+                    Some(TaskActor::Role { role_id, .. }) => store
+                        .role_record(role_id, true)
+                        .map_err(super::store_failure)?,
+                    _ => None,
+                };
+                senders.insert(
+                    id,
+                    match (from, role) {
+                        (_, Some(role)) => DialogueSender::Role {
+                            title: role.shown_title().into(),
+                        },
+                        (Some(TaskActor::Cli { session }), _) => {
+                            DialogueSender::Session { session }
+                        }
+                        // The notice itself is adehq's, also when the person wrote the letter.
+                        _ => DialogueSender::Core,
                     },
-                    (Some(TaskActor::Cli { session }), _) => DialogueSender::Session { session },
-                    // The notice itself is adehq's, also when the person wrote the letter.
-                    _ => DialogueSender::Core,
-                },
-            );
-        }
-        Ok(senders)
+                );
+            }
+            Ok(senders)
+        })
     }
 
     /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
@@ -736,6 +739,7 @@ mod tests {
             codex_role: false,
             codex_native: Default::default(),
             sign_in_account: None,
+            owned_key: None,
             generation: 1,
             tag: spec.tag.clone(),
             control: child.control,

@@ -223,6 +223,71 @@ const signedOutAccounts = (id: string) =>
   );
 
 test(
+  "the running role tab shows why its API key was withheld",
+  { tag: "@nightly-webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tab = {
+      ...terminals[0]!,
+      id: id(94),
+      title: "Разработчик",
+      title_user: "Разработчик",
+      agent: { ...terminals[0]!.agent!, role_id: id(95) },
+    } satisfies Common_Terminal;
+    await open(page, [tab]);
+    await opener(page, tab).click();
+    const header = page.locator(".role-tab-header:visible");
+    const line = header.locator("[data-key-route-refusal]");
+    const waiting = header.locator(
+      '.role-tab-state[data-state="waiting_key"]:visible',
+    );
+    await expect(line).toHaveCount(0);
+
+    const path = "/home/user/.claude/settings.json";
+    const refusal = { path, vendor: "Anthropic" } as const;
+    await publishTerminal(page, {
+      ...tab,
+      key_route_refusal: { ...refusal, host: "gateway.example" },
+    });
+    await expect(line).toHaveText(
+      `В ${path} указан другой адрес сервиса: gateway.example. Ключ не передан. Уберите этот адрес или выберите другой аккаунт.`,
+    );
+    await expect(line).toHaveAttribute("role", "status");
+    await expect(waiting.first()).toHaveText("Ждёт");
+    await shot(page, {
+      path: info.outputPath("24-key-route-refusal.ru.390.png"),
+    });
+
+    await publishTerminal(page, { ...tab, key_route_refusal: refusal });
+    await expect(line).toHaveText(
+      `Из-за настроек в ${path} ключ может уйти не в Anthropic. Ключ не передан. Проверьте настройки или выберите другой аккаунт.`,
+    );
+    await publishTerminal(page, tab);
+    await expect(line).toHaveCount(0);
+    await expect(waiting).toHaveCount(0);
+
+    await publishTerminal(page, {
+      ...tab,
+      key_route_refusal: refusal,
+      state: "exited",
+      process: null,
+      exit: {
+        status: { kind: "unix_code", code: 1 },
+        reason: "exited",
+        forced: false,
+        at: ago(0),
+      },
+      agent: { ...tab.agent, state: "ended" },
+    });
+    await expect(waiting).toHaveCount(0);
+    await expect(
+      header.locator('.role-tab-state[data-state="ended"]:visible').first(),
+    ).toHaveText("Остановлен");
+    await expect(line).toBeVisible();
+  },
+);
+
+test(
   "a stopped agent starts from its roster row and the page stays on Agents",
   {
     tag: ["@chromium", "@nightly-webkit"],

@@ -39,6 +39,18 @@ const CONFIG_LIMIT: u64 = 1024 * 1024;
 const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
 const CLAUDE_ADDRESS: &str = "ANTHROPIC_BASE_URL";
+const CLAUDE_ORIGIN: &str = "https://api.anthropic.com";
+const CLAUDE_PIN_EMPTY: &[&str] = &[
+    "ANTHROPIC_AUTH_TOKEN",
+    CLAUDE_KEY,
+    CLAUDE_TOKEN,
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+];
 /// Whole names: others with the same beginnings have nothing to do with who pays.
 const CLAUDE_ROUTE: &[&str] = &[
     CLAUDE_ADDRESS,
@@ -72,7 +84,8 @@ type Shown = Result<(), NoPlan>;
 #[derive(Clone, Copy)]
 enum ClaudeSettingsUse {
     Existing { token: bool },
-    OwnedKey,
+    OwnedKeyPersonal,
+    OwnedKeyManaged,
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +274,16 @@ pub(super) fn resume_codex_provider(
         .ok_or(NoPlan::Unproven)
 }
 
+/// Set in the per-launch Claude settings so a user or project file cannot replace them.
+pub(crate) fn claude_owned_key_pin() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once((CLAUDE_ADDRESS, CLAUDE_ORIGIN))
+        .chain(CLAUDE_PIN_EMPTY.iter().map(|&name| (name, "")))
+}
+
+fn claude_pin_covers(name: &str) -> bool {
+    claude_owned_key_pin().any(|(pinned, _)| pinned == name)
+}
+
 /// The subscription launch strips these shell overrides before applying the settings
 /// checks. No credentials or setting values are retained in the result.
 pub(crate) fn subscription_environment(client: AccountClient, env: &mut Environment) {
@@ -357,7 +380,8 @@ fn owned_key_settings(
 ) -> Shown {
     match client {
         AccountClient::ClaudeCode => {
-            let mut found = claude_settings(fs, home, cwd, env, ClaudeSettingsUse::OwnedKey);
+            let mut found =
+                claude_settings(fs, home, cwd, env, ClaudeSettingsUse::OwnedKeyPersonal);
             if ade_platform::host_os() == ade_platform::HostOs::Windows
                 && let Some(main) = claude::linked_main_checkout(cwd, env)
             {
@@ -365,14 +389,17 @@ fn owned_key_settings(
                     fs,
                     &main,
                     claude::LOCAL_SETTINGS,
-                    ClaudeSettingsUse::OwnedKey,
+                    ClaudeSettingsUse::OwnedKeyPersonal,
                 ));
             }
             first_of(
-                claude_environment(env)
-                    .into_iter()
-                    .chain(found)
-                    .chain(system.iter().map(|path| opaque_policy_layer(fs, path))),
+                claude_environment_named(
+                    env,
+                    claude_names().filter(|name| !claude_pin_covers(name)),
+                )
+                .into_iter()
+                .chain(found)
+                .chain(system.iter().map(|path| opaque_policy_layer(fs, path))),
             )
         }
         AccountClient::Codex => {
@@ -526,9 +553,13 @@ fn claude_settings(
     usage: ClaudeSettingsUse,
 ) -> Vec<Shown> {
     let check = |root: &Path, file: &str| claude_config(fs, root, file, usage);
+    let managed = match usage {
+        ClaudeSettingsUse::OwnedKeyPersonal => ClaudeSettingsUse::OwnedKeyManaged,
+        _ => usage,
+    };
     let mut found = vec![
         check(home, "settings.json"),
-        check(home, "remote-settings.json"),
+        claude_config(fs, home, "remote-settings.json", managed),
     ];
     for root in project_ancestors(cwd) {
         found.push(check(root, ".claude/settings.json"));
@@ -537,13 +568,20 @@ fn claude_settings(
     if let Some(root) = claude::local_settings_root(cwd, env) {
         found.push(check(&root, claude::LOCAL_SETTINGS));
     }
-    found.extend(claude_managed(fs, env, usage));
+    found.extend(claude_managed(fs, env, managed));
     found
 }
 
 /// What the environment of a launch names in place of the sign-in.
 fn claude_environment(env: &Environment) -> Vec<Shown> {
-    claude_names()
+    claude_environment_named(env, claude_names())
+}
+
+fn claude_environment_named(
+    env: &Environment,
+    names: impl Iterator<Item = &'static str>,
+) -> Vec<Shown> {
+    names
         .filter(|name| env.get(OsStr::new(name)).is_some())
         .map(|name| {
             Err(in_environment_with_host(
@@ -906,6 +944,7 @@ fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {
 /// Whether the settings keep the session on its intended payer.
 fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, usage: ClaudeSettingsUse) -> Shown {
     let token = matches!(usage, ClaudeSettingsUse::Existing { token: true });
+    let personal_pin = matches!(usage, ClaudeSettingsUse::OwnedKeyPersonal);
     json_config(fs, root, Path::new(file), |settings| {
         let env = match settings.get("env") {
             None => None,
@@ -913,7 +952,11 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, usage: ClaudeSettings
         };
         let named = |name: &&str| {
             !(token && *name == CLAUDE_TOKEN)
-                && env.is_some_and(|env| env.keys().any(|key| key.eq_ignore_ascii_case(name)))
+                && env.is_some_and(|env| {
+                    env.keys().any(|key| {
+                        key.eq_ignore_ascii_case(name) && !(personal_pin && claude_pin_covers(key))
+                    })
+                })
         };
         let kinds: Vec<_> = claude_names().filter(named).map(claude_kind).collect();
         // While another address or provider stands there, a key beside it does not say who pays.
@@ -923,18 +966,22 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, usage: ClaudeSettings
         {
             let address = env
                 .and_then(|env| {
-                    env.iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case(CLAUDE_ADDRESS))
+                    env.iter().find(|(key, _)| {
+                        key.eq_ignore_ascii_case(CLAUDE_ADDRESS)
+                            && !(personal_pin && claude_pin_covers(key))
+                    })
                 })
                 .and_then(|(_, value)| value.as_str());
             return Err((kind, route_host(address)));
         }
-        if matches!(usage, ClaudeSettingsUse::OwnedKey) && settings.get("policyHelper").is_some() {
+        if matches!(usage, ClaudeSettingsUse::OwnedKeyManaged)
+            && settings.get("policyHelper").is_some()
+        {
             return Err((Kind::Way, None));
         }
         match settings.get("apiKeyHelper") {
-            Some(_) => Err((Kind::KeyCommand, None)),
-            None => Ok(()),
+            Some(_) if !personal_pin => Err((Kind::KeyCommand, None)),
+            _ => Ok(()),
         }
     })
 }
@@ -994,7 +1041,13 @@ fn claude_managed(fs: &dyn HomeFs, env: &Environment, usage: ClaudeSettingsUse) 
         "macos" => Path::new("/Library/Application Support/ClaudeCode").to_owned(),
         "windows" => {
             let Some(program_files) = env.get(OsStr::new("ProgramFiles")) else {
-                return vec![Err(NoPlan::Unproven)];
+                return vec![Err(
+                    if matches!(usage, ClaudeSettingsUse::OwnedKeyManaged) {
+                        in_environment(Kind::Unreadable, "ProgramFiles")
+                    } else {
+                        NoPlan::Unproven
+                    },
+                )];
             };
             Path::new(program_files).join("ClaudeCode")
         }

@@ -59,7 +59,9 @@ an expected id only. The adapter still verifies the launched generation by
 Both paths are owner/phone only. Omit the target to stay in the source home
 even when the plan recommends another. No history moves in that case.
 An explicit change uses [accounts section 5.5](accounts.md#55-history-per-client-what-a-move-carries-and-the-sharing-research).
-Claude Code copies one file and verifies the copy after the start gates pass and before launch. Codex and
+Claude Code copies one file beside its place and verifies the copy before the
+start takes the store. After the start gates pass, the copy is put in its place, unless either
+file has changed since: that start is refused, and the next one copies anew. Codex and
 Qwen require shared history on both ends. The form offers no move from a
 plain Codex or Qwen home and explains that the session can continue only
 on the account that holds its history. A failed start never deletes history.
@@ -74,6 +76,7 @@ picker, use the error code and `details.reason` unless the table names
 | --- | --- | --- |
 | `permission_denied` | `owner_only` | Only the owner and paired phone can list or start past sessions. |
 | `not_resumable` | `missing` | The selected copy, checkout or session is no longer available or uniquely identifiable. Refresh the list. |
+| `not_resumable` | `changed` | The file of the conversation changed, in the source or on the target, while a start on another account was copying it. Nothing is started or replaced. Start again. |
 | `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. `details.terminal` names a plain terminal that has it open ([adapters I4](adapters.md#12-invariants-no-dead-tabs)). |
 | `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
 | `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |

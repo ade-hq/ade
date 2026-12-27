@@ -188,29 +188,100 @@ fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnc
     assert_eq!(vendor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-#[test]
-fn a_claude_key_refuses_the_address_in_its_account_settings() {
-    owned_key_refuses_file(AccountClient::ClaudeCode, "home/settings.json", |url| {
-        json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string()
-    });
+fn claude_key_accepts_a_pinned_address(file: &str) {
+    let files = Files::new();
+    let root = files.root.path();
+    let home = files.path("home");
+    let cwd = files.path("worktree");
+    let checkout = files.path("main");
+    let admin = checkout.join(".git/worktrees/worktree");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(cwd.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+
+    let settings = files.path(file);
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let config = with(CLAUDE_ADDRESS);
+    fs::write(&settings, &config).unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
+    assert_eq!(
+        owned_key_settings(&files.fs, AccountClient::ClaudeCode, &home, &cwd, &env, &[]),
+        Ok(()),
+    );
+    assert!(fs::read(settings).unwrap() == config.as_bytes());
 }
 
 #[test]
-fn a_claude_key_refuses_the_address_in_its_project_settings() {
-    owned_key_refuses_file(
-        AccountClient::ClaudeCode,
-        "worktree/.claude/settings.json",
-        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
-    );
+fn a_claude_key_uses_the_pin_over_its_account_settings() {
+    claude_key_accepts_a_pinned_address("home/settings.json");
 }
 
 #[test]
-fn a_claude_key_refuses_the_address_in_the_main_checkouts_local_settings() {
-    owned_key_refuses_file(
-        AccountClient::ClaudeCode,
-        "main/.claude/settings.local.json",
-        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
-    );
+fn a_claude_key_uses_the_pin_over_its_project_settings() {
+    claude_key_accepts_a_pinned_address("worktree/.claude/settings.json");
+}
+
+#[test]
+fn a_claude_key_uses_the_pin_over_the_main_checkouts_local_settings() {
+    claude_key_accepts_a_pinned_address("main/.claude/settings.local.json");
+}
+
+#[test]
+fn an_owned_claude_key_ignores_only_the_personal_overrides_the_pin_covers() {
+    let files = Files::new();
+    let root = files.root.path();
+    let config = files.path("settings.json");
+    // Independently name the settings the CLI must receive in the pinned fixture.
+    for (name, expected) in [
+        (CLAUDE_ADDRESS, "https://api.anthropic.com"),
+        ("ANTHROPIC_AUTH_TOKEN", ""),
+        ("ANTHROPIC_API_KEY", ""),
+        ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+        ("CLAUDE_CODE_USE_BEDROCK", ""),
+        ("CLAUDE_CODE_USE_VERTEX", ""),
+        ("CLAUDE_CODE_USE_FOUNDRY", ""),
+        ("CLAUDE_CODE_USE_MANTLE", ""),
+        ("CLAUDE_CODE_USE_ANTHROPIC_AWS", ""),
+        ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", ""),
+    ] {
+        assert!(claude_owned_key_pin().any(|pair| pair == (name, expected)));
+        fs::write(&config, with(name)).unwrap();
+        assert_eq!(
+            claude_config(
+                &files.fs,
+                root,
+                "settings.json",
+                ClaudeSettingsUse::OwnedKeyPersonal
+            ),
+            Ok(()),
+            "{name}",
+        );
+    }
+    for name in [
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+        "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+        "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_CONFIG_DIR",
+    ] {
+        fs::write(&config, with(name)).unwrap();
+        files.names(
+            claude_config(
+                &files.fs,
+                root,
+                "settings.json",
+                ClaudeSettingsUse::OwnedKeyPersonal,
+            ),
+            "settings.json",
+            Kind::Way,
+        );
+    }
 }
 
 #[test]
@@ -341,7 +412,7 @@ fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &[&str])
 fn an_owned_claude_key_names_settings_with_a_policy_helper() {
     let files = Files::new();
     let root = files.root.path();
-    let config = root.join("settings.json");
+    let config = root.join("remote-settings.json");
     fs::write(
         &config,
         json!({"policyHelper": {"path": VALUE}}).to_string(),
@@ -848,4 +919,85 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
     ] {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
     }
+}
+
+#[cfg(feature = "test-loopback")]
+#[test]
+#[ignore = "writes the launch settings for the hosted Claude Code probe"]
+fn write_owned_claude_settings_for_provider_probe() {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let dir = PathBuf::from(std::env::var_os("ADE_924_PROBE_SETTINGS_DIR").unwrap());
+    let forwarder = PathBuf::from(std::env::var_os("ADE_924_PROBE_HELPER").unwrap());
+    let home = dir.join("home");
+    let cwd = dir.join("project");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    let (platform, _) = platform(FakeConfig::new(&dir)).unwrap();
+    let account = LaunchAccount {
+        account_id: "fixture".into(),
+        resolved_by: ResolvedBy::Explicit,
+        kind: AccountKind::ApiKey,
+        program: dir.join("claude"),
+        home: Some(home.clone()),
+        client_version: Some("2.1.358".into()),
+    };
+    let request = LaunchRequest {
+        terminal_id: "terminal",
+        role_id: "role",
+        generation: 1,
+        cwd: &cwd,
+        owner_home: &home,
+        account: &account,
+        resume: None,
+        model: None,
+        effort: None,
+        prompt: None,
+        title: "Agent",
+        forwarder: &forwarder,
+        generation_dir: &dir,
+    };
+    let mut env = Environment::new();
+    env.set("ANTHROPIC_BASE_URL", "https://alternate.example");
+    let mut plan = LaunchPlan::build(request, env, 1_797_000_000_000).unwrap();
+    plan.install_account_key_helper(&forwarder).unwrap();
+    assert!(
+        plan.spec
+            .env
+            .get(OsStr::new("ANTHROPIC_BASE_URL"))
+            .is_none()
+    );
+    plan.write_settings(&platform, &dir).unwrap();
+    let path = plan
+        .spec
+        .args
+        .windows(2)
+        .find(|args| args[0] == "--settings")
+        .map(|args| Path::new(&args[1]))
+        .unwrap();
+    assert_eq!(path, dir.join("claude-settings.json"));
+    let settings: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(settings["env"]["ANTHROPIC_BASE_URL"] == "https://api.anthropic.com");
+    for name in [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_MANTLE",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    ] {
+        assert!(settings["env"][name] == "", "{name} must be cleared");
+    }
+    assert!(settings["env"]["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"].is_null());
+    let expected = format!(
+        "{} --ade-cli account-key",
+        ade_platform::quote_hook_argument(forwarder.to_str().unwrap())
+    );
+    assert!(settings["apiKeyHelper"] == expected);
 }

@@ -27,6 +27,7 @@ use crate::{
         TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
         TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
         TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskTarget, TaskWords,
+        TaskWorkerEnded,
     },
 };
 
@@ -397,6 +398,25 @@ impl Store {
             [task_id, assignment],
             event,
         )
+    }
+
+    /// Whether the notice after a failed press (tasks.md 2.4) has told of this very stop, by its
+    /// time. Other notices do not count: a stop can stand here that none has told of.
+    pub(crate) fn told_after_a_press(
+        &self,
+        task_id: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
+                 AND json_extract(data, '$.assignment_id') = ?2
+                 AND json_extract(data, '$.cause') = 'move'
+                 AND json_extract(data, '$.worker_ended.reason') = ?3
+                 AND json_extract(data, '$.worker_ended.at') = ?4)",
+            params![task_id, assignment, enum_text(stop.reason)?, stop.at],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn latest_task_event(&self, task_id: &str) -> Result<Option<TaskEvent>, StoreError> {

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts::PaidElsewhere,
+    accounts::{MoveSkipReason, PaidElsewhere},
     common::{Exit, ProcessIdentity, Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
 };
@@ -137,6 +137,29 @@ pub struct Shell {
     pub args: Vec<String>,
 }
 
+/// Why the last automatic return check left the agent on its spare account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountReturnDelay {
+    pub account_id: Uuid7,
+    pub show_at: Timestamp,
+    pub reason: AccountReturnReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountReturnReason {
+    NoReading,
+    Working,
+    UnfinishedTask,
+    Unsent,
+    Retry,
+    Blocked {
+        reason: MoveSkipReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<Timestamp>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terminal {
     pub id: Uuid7,
@@ -175,8 +198,13 @@ pub struct Terminal {
     /// Until the reset of the limit that the agent left (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_move: Option<super::accounts::AccountLimitMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_return_delay: Option<AccountReturnDelay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// The settings source that prevented this generation from getting its linked key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_route_refusal: Option<KeyRouteRefusal>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -204,6 +232,14 @@ pub struct Terminal {
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyRouteRefusal {
+    pub path: String,
+    pub vendor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl Terminal {

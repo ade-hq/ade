@@ -135,6 +135,7 @@ struct Spawn {
     assignment_id: Option<String>,
     unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
+    owned_key: Option<super::account_key::Route>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
@@ -430,6 +431,12 @@ impl Manager {
         }
         let progress = progress("spawning");
         let generation = spawning(service, &row, Some(&receipt));
+        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
+        let staged = if let Accounts::Past(selection) = &start.accounts {
+            selection.stage_for_shell(service, store)
+        } else {
+            None
+        };
         {
             let mut store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -479,7 +486,7 @@ impl Manager {
             }
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             if let Accounts::Past(selection) = &start.accounts {
-                selection.check_shell(service, &store, &row, &mut spec.env)?;
+                selection.check_shell(service, &store, &row, &mut spec.env, staged)?;
             } else if let Some(session) = saved_session(&row.shell) {
                 // A tab that starts again keeps its arguments, and another tab or an agent can have
                 // its session by now.
@@ -539,6 +546,7 @@ impl Manager {
                 assignment_id: None,
                 unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
+                owned_key: None,
                 handover: None,
                 recovery: None,
                 account_pick: None,
@@ -568,6 +576,7 @@ impl Manager {
             assignment_id,
             unread_dispatch_after_reset,
             sign_in_account,
+            owned_key,
             mut handover,
             recovery,
             account_pick,
@@ -1135,6 +1144,7 @@ impl Manager {
             gate_pending: false.into(),
             returns: Mutex::default(),
             sign_in_account,
+            owned_key,
         });
         row.state = State::Running;
         row.updated_at = spawned_at;

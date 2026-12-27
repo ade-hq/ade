@@ -2282,7 +2282,47 @@
           },
           "additionalProperties": false
         },
+        "account_return_delay": {
+          "description": "The last automatic return check's reason for staying on a spare account. The tab shows it at show_at, 30 minutes after the saved reset.",
+          "type": "object",
+          "required": ["account_id", "show_at", "reason"],
+          "properties": {
+            "account_id": { "$ref": "#/$defs/Uuid7" },
+            "show_at": { "$ref": "#/$defs/Timestamp" },
+            "reason": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": { "kind": { "enum": ["no_reading", "working", "unfinished_task", "unsent", "retry"] } },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "reason"],
+                  "properties": {
+                    "kind": { "const": "blocked" },
+                    "reason": { "$ref": "#/$defs/AccountMoveSkipReason" },
+                    "until": { "$ref": "#/$defs/Timestamp" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "waits": { "$ref": "#/$defs/Waits" },
+        "key_route_refusal": {
+          "description": "Settings that caused this generation's linked key to be withheld. Kept with an ordinary exit in the current core. Omitted after a successful hand-out or when a successor generation replaces it.",
+          "type": "object",
+          "required": ["path", "vendor"],
+          "properties": {
+            "path": { "$ref": "#/$defs/DisplayPath" },
+            "vendor": { "enum": ["Anthropic", "OpenAI"] },
+            "host": { "type": "string", "minLength": 1 }
+          }
+        },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",
@@ -4471,13 +4511,16 @@
         "updated_at": { "$ref": "#/$defs/Timestamp" }
       }
     },
+    "AccountMoveSkipReason": {
+      "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"]
+    },
     "AccountMoveSkip": {
       "description": "A target the admission rule turned down (accounts.md 5.3).",
       "type": "object",
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
+        "reason": { "$ref": "#/$defs/AccountMoveSkipReason" },
         "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. With `unread_since`: when it looks again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
         "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
         "unread_since": { "description": "reading_unknown: when the core first found the account without a reading after its kept reserve (accounts.md 5.3). With `until` it looks again then. Without it the core looks no more, and a person has to start the agent.", "$ref": "#/$defs/Timestamp" },
@@ -6140,7 +6183,7 @@
       "n": { "type": "integer", "minimum": 1 }, "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
       "kind": { "enum": ["created", "updated", "dispatched", "dispatch_queued", "dispatch_settled", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "worker_warned", "raised", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
       "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" },
-      "data": { "description": "The rows and changes the event names.", "type": "object", "properties": { "queued_dispatch": { "$ref": "#/$defs/TaskQueuedDispatch" }, "board": { "$ref": "#/$defs/TaskBoard" }, "comment": { "$ref": "#/$defs/TaskCommentBody" }, "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" }, "worker_ended": { "description": "worker_ended: a copy of the record as it was written.", "$ref": "#/$defs/TaskWorkerEnded" },
+      "data": { "description": "The rows and changes the event names.", "type": "object", "properties": { "queued_dispatch": { "$ref": "#/$defs/TaskQueuedDispatch" }, "board": { "$ref": "#/$defs/TaskBoard" }, "comment": { "$ref": "#/$defs/TaskCommentBody" }, "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three. worker_ended: move, after a start on another account that somebody asked for has failed.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" }, "worker_ended": { "description": "worker_ended: a copy of the record as it was written.", "$ref": "#/$defs/TaskWorkerEnded" },
         "worker_warning": { "description": "worker_warned: the same.", "$ref": "#/$defs/TaskWorkerWarning" },
         "message_id": { "description": "raised: the question or the unread notice. to is then the PM that was asked.", "$ref": "#/$defs/Uuid7" }, "raised_to": { "description": "raised.", "enum": ["pm", "owner"] } } } } },
     "TaskMailTo": { "oneOf": [

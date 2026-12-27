@@ -679,6 +679,9 @@ impl LaunchPlan {
             .ok_or_else(|| io::Error::other("no Claude settings"))?;
         let executable = ade_platform::quote_hook_argument(utf8(forwarder)?);
         settings["apiKeyHelper"] = json!(format!("{executable} --ade-cli account-key"));
+        for (name, value) in billing_route::claude_owned_key_pin() {
+            settings["env"][name] = json!(value);
+        }
         let deny = &mut settings["permissions"]["deny"];
         if deny.is_null() {
             *deny = json!([]);

@@ -1,5 +1,6 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod account_key;
 mod brought_back;
 mod file;
 pub(crate) use file::find_file;
@@ -128,6 +129,8 @@ struct Session {
     #[cfg(test)]
     before_adapter_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Arc<Running>>>,
+    /// The refusal belongs to the tab's generation, including its ordinary exit.
+    key_route_refusals: Mutex<account_key::Refusals>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
@@ -162,6 +165,7 @@ struct Running {
     codex_role: bool,
     codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
     sign_in_account: Option<String>,
+    owned_key: Option<account_key::Route>,
     generation: u64,
     tag: String,
     control: Box<dyn PtyControl>,
@@ -364,7 +368,7 @@ impl Session {
 impl Manager {
     pub(crate) fn account_key_for_peer(
         &self,
-        service: &Service,
+        service: &Arc<Service>,
         terminal_id: &str,
         generation: u64,
         pid: u32,
@@ -375,6 +379,7 @@ impl Manager {
         let running = session
             .running()
             .filter(|running| running.generation == generation)?;
+        let route = running.owned_key.as_ref()?;
         let same_process =
             || ade_platform::process_facts(pid).is_some_and(|facts| facts.start == started);
         if !same_process() {
@@ -403,14 +408,30 @@ impl Manager {
                 .flatten()?;
             store.account(&binding.account_id).ok().flatten()?
         };
-        if !same_process() {
+        if !route.is_for(&row) || !same_process() {
             return None;
         }
-        let key = service.key_for_launch(&row).ok()?;
-        let store = store.lock().expect("store poisoned");
-        let current = store.account(&row.account.id).ok().flatten()?;
-        let same_key = current.account.key.as_ref()?.slot == row.account.key.as_ref()?.slot;
-        (same_key && service.require_start_key(&current).is_ok() && same_process()).then_some(key)
+        let key = match route.hand_out(service, || service.key_for_launch(&row).ok()) {
+            Ok(key) => key?,
+            Err(refusal) => {
+                if let Some(refusal) = account_key::named_refusal(&refusal) {
+                    session.publish_key_route_refusal(service, &store, generation, Some(refusal));
+                }
+                return None;
+            }
+        };
+        {
+            let store = store.lock().expect("store poisoned");
+            let current = store.account(&row.account.id).ok().flatten()?;
+            if current.account.key.as_ref()?.slot != row.account.key.as_ref()?.slot
+                || service.require_start_key(&current).is_err()
+                || !same_process()
+            {
+                return None;
+            }
+        }
+        session.publish_key_route_refusal(service, &store, generation, None);
+        Some(key)
     }
 
     pub(crate) fn adapter_report(
@@ -1056,6 +1077,17 @@ impl Manager {
             .clone())
     }
 
+    /// Whether a move has the tab now.
+    pub(crate) fn moves(&self, terminal: &str) -> bool {
+        let sessions = self.sessions.lock().expect("PTY manager poisoned");
+        (sessions.get(terminal)).is_some_and(|session| session.moving().is_some())
+    }
+
+    /// The same, or the core looks for an account for its stopped agent.
+    pub(crate) fn on_its_way(&self, terminal: &str) -> bool {
+        self.gate_moves(terminal) || self.moves(terminal)
+    }
+
     fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
         // The project's terminal history when the emulator starts (core-ipc 5.1, 24.1).
         let history = self.history(row.project_id.as_deref());
@@ -1069,6 +1101,7 @@ impl Manager {
             #[cfg(test)]
             before_adapter_store: Mutex::default(),
             running: Mutex::new(None),
+            key_route_refusals: Mutex::default(),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
@@ -1163,10 +1196,22 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            if matches!(terminal.state, State::Running | State::Exited) {
+                terminal.key_route_refusal = session.key_route_refusal(terminal.generation);
+            }
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)
             {
+                if terminal.state == State::Running {
+                    terminal.account_return_delay = running
+                        .returns
+                        .lock()
+                        .expect("returns poisoned")
+                        .delay
+                        .as_ref()
+                        .map(|(_, delay)| delay.clone());
+                }
                 if let Some(adapter) = &mut adapter {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);

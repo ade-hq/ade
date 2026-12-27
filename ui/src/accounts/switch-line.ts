@@ -53,9 +53,7 @@ export function switchLine(
   const [to, from] = [outcome.to_account_id, outcome.from_account_id].map(
     (id) => (id ? name(id) : text.unavailable),
   ) as [string, string];
-  return outcome.share_percent === null
-    ? text.switched(to, from)
-    : text.switchedShare(to, from, outcome.share_percent);
+  return text.switched(to, from);
 }
 
 /** The model that ADE went on with by itself, and why it left the old one, when the core knows. */
