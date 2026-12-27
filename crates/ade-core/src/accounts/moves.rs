@@ -691,6 +691,7 @@ impl Service {
                 // Another provider works there, so no plan of OpenAI pays.
                 Some(live) if live.state == SignInState::Unknown => return Err(refusal),
                 Some(_) => return Err(skipped(id, MoveSkipReason::SignedOut)),
+                None if codex_sign_in_first => return Err(metered(&row, request.confirm_spend)),
                 // A person's own press keeps its word.
                 None if request.by_hand => return Err(refusal),
                 None => {

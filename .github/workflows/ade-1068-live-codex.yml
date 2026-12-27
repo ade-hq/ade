@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  ADE_PRODUCT_HEAD: 6e1efbae2aa13c1affb954408e63a2e7000893b6
+  ADE_PRODUCT_HEAD: e4fbb15bbc2aa7aa5ac8061f9cd6586c3dee047e
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -41,7 +41,7 @@ jobs:
       - name: Check public content and the exact product head
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
             ':!.github/workflows/ade-1068-live-codex.yml' ':!.github/workflows/quick.yml'
       - if: runner.os == 'Linux'
