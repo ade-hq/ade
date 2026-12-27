@@ -631,7 +631,9 @@ for (const planned of [true, false]) {
       );
       await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
       await hint.click();
-      await expect(panel.locator(".handover-account")).toBeFocused();
+      const account = panel.locator(".handover-account").getByRole("combobox");
+      await expect(account).toBeVisible();
+      await expect(account, "the account picker receives focus").toBeFocused();
       expect(
         (await controlRequests(page)).filter(
           ({ op }) => op === "agent.relaunch",
