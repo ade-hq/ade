@@ -1,0 +1,322 @@
+name: probe ADE-967 why red
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-why-o"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  before:
+    name: the three on 424471fed
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/o_a424.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case three times
+        run: |
+          red=0
+          for case in ipc::control::tests::account_plan::standing::missing_package::a_recovery_on_another_account_fetches_the_claude_that_is_not_there ipc::control::tests::account_plan::standing::resumed::a_session_with_a_message_on_another_account_or_past_its_limit_stands_at_none ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset; do
+            green=0
+            for n in 1 2 3; do
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+              if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else echo "##### red $n $case"; grep -a -A6 panicked one.log | cut -c1-1500; fi
+              cat one.log >> cases.log
+            done
+            echo "GREEN $green of 3: $case"
+            [ "$green" = 3 ] || red=1
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why o before
+          path: "*.log"
+          retention-days: 7
+
+  suspect:
+    name: the three on 7bc8ee2f9
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/o_b7bc.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case three times
+        run: |
+          red=0
+          for case in ipc::control::tests::account_plan::standing::missing_package::a_recovery_on_another_account_fetches_the_claude_that_is_not_there ipc::control::tests::account_plan::standing::resumed::a_session_with_a_message_on_another_account_or_past_its_limit_stands_at_none ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset; do
+            green=0
+            for n in 1 2 3; do
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+              if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else echo "##### red $n $case"; grep -a -A6 panicked one.log | cut -c1-1500; fi
+              cat one.log >> cases.log
+            done
+            echo "GREEN $green of 3: $case"
+            [ "$green" = 3 ] || red=1
+          done
+          [ "$red" = 0 ]
+      - name: The case with the known race, twelve copies at once
+        if: ${{ always() }}
+        run: |
+          for n in $(seq 12); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset --nocapture > "crowd-$n.log" 2>&1 &
+          done
+          wait
+          echo "CROWD GREEN $(grep -alE '^test result: ok. 1 passed;' crowd-*.log | wc -l) of 12"
+          grep -ah -A3 panicked crowd-*.log | cut -c1-300 | sort | uniq -c || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why o suspect
+          path: "*.log"
+          retention-days: 7
+
+  mended:
+    name: the three and mine with the mends
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/o_cmend.patch
+      - run: git apply .github/o_race.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case three times
+        run: |
+          red=0
+          for case in ipc::control::tests::account_plan::standing::missing_package::a_recovery_on_another_account_fetches_the_claude_that_is_not_there ipc::control::tests::account_plan::standing::resumed::a_session_with_a_message_on_another_account_or_past_its_limit_stands_at_none ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset ipc::control::tests::account_plan::paid_sign_in::unpressed::remembered::the_plan_counts_a_remembered_key_before_a_press_and_at_it ipc::control::tests::account_plan::paid_sign_in::unpressed::remembered::no_agent_comes_back_by_numbers_from_before_the_restart ipc::control::tests::account_plan::paid_sign_in::unpressed::remembered::a_remembered_key_refuses_a_target_that_nobody_asks ipc::control::tests::account_plan::paid_sign_in::unpressed::remembered::the_account_shows_a_remembered_key_until_the_client_names_the_plan; do
+            green=0
+            for n in 1 2 3; do
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+              if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else echo "##### red $n $case"; grep -a -A6 panicked one.log | cut -c1-1500; fi
+              cat one.log >> cases.log
+            done
+            echo "GREEN $green of 3: $case"
+            [ "$green" = 3 ] || red=1
+          done
+          [ "$red" = 0 ]
+      - name: The case with the known race, twelve copies at once
+        if: ${{ always() }}
+        run: |
+          for n in $(seq 12); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset --nocapture > "crowd-$n.log" 2>&1 &
+          done
+          wait
+          echo "CROWD GREEN $(grep -alE '^test result: ok. 1 passed;' crowd-*.log | wc -l) of 12"
+          grep -ah -A3 panicked crowd-*.log | cut -c1-300 | sort | uniq -c || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why o mended
+          path: "*.log"
+          retention-days: 7
+
+  cli_base:
+    name: the old CLI case on the base
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: 244c95d0a320639b6ea11ccbd14ca017f5e9b357
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The old CLI case as it is
+        if: ${{ always() }}
+        run: |
+          git show "$GITHUB_SHA:.github/brief.py" > /tmp/brief.py
+          git checkout -q -- crates/ade-core/tests/fixtures/claude/cli-writes.mjs
+          python3 /tmp/brief.py as_is
+          rm -f /tmp/prompts.log; green=0
+          for n in $(seq 20); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli -- --exact task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project --nocapture > one.log 2>&1 || true
+            if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else grep -a -A3 'cli_tasks.rs' one.log | cut -c1-600; fi
+            cat one.log >> cli-as_is.log
+          done
+          echo "CLI as_is: GREEN $green of 20; prompts of the stand-in:"; sort /tmp/prompts.log | uniq -c
+      - name: The same, 150 ms between making the file and writing it
+        if: ${{ always() }}
+        run: |
+          git show "$GITHUB_SHA:.github/brief.py" > /tmp/brief.py
+          git checkout -q -- crates/ade-core/tests/fixtures/claude/cli-writes.mjs
+          python3 /tmp/brief.py gap
+          rm -f /tmp/prompts.log; green=0
+          for n in $(seq 3); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli -- --exact task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project --nocapture > one.log 2>&1 || true
+            if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else grep -a -A3 'cli_tasks.rs' one.log | cut -c1-600; fi
+            cat one.log >> cli-gap.log
+          done
+          echo "CLI gap: GREEN $green of 3; prompts of the stand-in:"; sort /tmp/prompts.log | uniq -c
+      - name: The same, the file appears whole
+        if: ${{ always() }}
+        run: |
+          git show "$GITHUB_SHA:.github/brief.py" > /tmp/brief.py
+          git checkout -q -- crates/ade-core/tests/fixtures/claude/cli-writes.mjs
+          python3 /tmp/brief.py whole
+          rm -f /tmp/prompts.log; green=0
+          for n in $(seq 20); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli -- --exact task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project --nocapture > one.log 2>&1 || true
+            if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else grep -a -A3 'cli_tasks.rs' one.log | cut -c1-600; fi
+            cat one.log >> cli-whole.log
+          done
+          echo "CLI whole: GREEN $green of 20; prompts of the stand-in:"; sort /tmp/prompts.log | uniq -c
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why o cli_base
+          path: "*.log"
+          retention-days: 7
+
+  cli_head:
+    name: the old CLI case on 7bc8ee2f9
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/o_b7bc.patch
+      - name: The old CLI case as it is
+        if: ${{ always() }}
+        run: |
+          git show "$GITHUB_SHA:.github/brief.py" > /tmp/brief.py
+          git checkout -q -- crates/ade-core/tests/fixtures/claude/cli-writes.mjs
+          python3 /tmp/brief.py as_is
+          rm -f /tmp/prompts.log; green=0
+          for n in $(seq 20); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli -- --exact task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project --nocapture > one.log 2>&1 || true
+            if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else grep -a -A3 'cli_tasks.rs' one.log | cut -c1-600; fi
+            cat one.log >> cli-as_is.log
+          done
+          echo "CLI as_is: GREEN $green of 20; prompts of the stand-in:"; sort /tmp/prompts.log | uniq -c
+      - name: The same, 150 ms between making the file and writing it
+        if: ${{ always() }}
+        run: |
+          git show "$GITHUB_SHA:.github/brief.py" > /tmp/brief.py
+          git checkout -q -- crates/ade-core/tests/fixtures/claude/cli-writes.mjs
+          python3 /tmp/brief.py gap
+          rm -f /tmp/prompts.log; green=0
+          for n in $(seq 3); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli -- --exact task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project --nocapture > one.log 2>&1 || true
+            if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else grep -a -A3 'cli_tasks.rs' one.log | cut -c1-600; fi
+            cat one.log >> cli-gap.log
+          done
+          echo "CLI gap: GREEN $green of 3; prompts of the stand-in:"; sort /tmp/prompts.log | uniq -c
+      - name: The same, the file appears whole
+        if: ${{ always() }}
+        run: |
+          git show "$GITHUB_SHA:.github/brief.py" > /tmp/brief.py
+          git checkout -q -- crates/ade-core/tests/fixtures/claude/cli-writes.mjs
+          python3 /tmp/brief.py whole
+          rm -f /tmp/prompts.log; green=0
+          for n in $(seq 20); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli -- --exact task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project --nocapture > one.log 2>&1 || true
+            if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else grep -a -A3 'cli_tasks.rs' one.log | cut -c1-600; fi
+            cat one.log >> cli-whole.log
+          done
+          echo "CLI whole: GREEN $green of 20; prompts of the stand-in:"; sort /tmp/prompts.log | uniq -c
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why o cli_head
+          path: "*.log"
+          retention-days: 7
+

@@ -1,0 +1,30 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops.rs
+index 61fe9d20c..fc5ac9447 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops.rs
+@@ -559,6 +559,17 @@ async fn reset_passes(core: &Core, pair: &Pair, reset: i64, first: u8) {
+     });
+ }
+ 
++/// The recovery opens an episode in a pass of its own, which a look at the limits does not wait for.
++/// One pass runs at a time, so the first of the next two is over once the second has begun.
++async fn a_whole_pass(core: &Core) {
++    let service = core.service();
++    let begun = service.recovery.passes_begun();
++    wait("a whole pass of the recovery", || {
++        (service.recovery.passes_begun() >= begun + 2).then_some(())
++    })
++    .await;
++}
++
+ /// Event: the same with the recovery after a reset on. The agent comes back after the reset like one
+ /// stopped at the share with nowhere to go (`None`, no move tried), and it is promised only that.
+ async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool) {
+@@ -589,6 +600,7 @@ async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool
+     })
+     .await;
+     two_looks(&core).await;
++    a_whole_pass(&core).await;
+     let (record, at) = recorded(&core, &worker.work);
+     let told = worker.work.told(&core);
+     let open = counted_rows(&core, "recovery_episodes WHERE closed_at IS NULL");
