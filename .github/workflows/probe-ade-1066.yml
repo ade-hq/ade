@@ -1,0 +1,88 @@
+name: ADE-1066 letters
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1066-state"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  page:
+    name: Probe page
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/probe-ade-1066-page.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1066-frames
+          path: frames/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser:
+    name: Browser ${{ matrix.engine }} ${{ matrix.shard }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { engine: chromium, shard: 1, of: 6 }
+          - { engine: chromium, shard: 2, of: 6 }
+          - { engine: chromium, shard: 3, of: 6 }
+          - { engine: chromium, shard: 4, of: 6 }
+          - { engine: chromium, shard: 5, of: 6 }
+          - { engine: chromium, shard: 6, of: 6 }
+          - { engine: webkit, shard: 1, of: 7 }
+          - { engine: webkit, shard: 2, of: 7 }
+          - { engine: webkit, shard: 3, of: 7 }
+          - { engine: webkit, shard: 4, of: 7 }
+          - { engine: webkit, shard: 5, of: 7 }
+          - { engine: webkit, shard: 6, of: 7 }
+          - { engine: webkit, shard: 7, of: 7 }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project=${{ matrix.engine }} --workers="$(nproc)" --shard=${{ matrix.shard }}/${{ matrix.of }}
+        env:
+          ADE_BROWSER_SHARD: ${{ matrix.shard }}
+          ADE_BROWSER_SHARD_TOTAL: ${{ matrix.of }}
+          ADE_BROWSER_NIGHT: "false"
