@@ -27,6 +27,9 @@ impl Store {
     pub(crate) fn reader(&self) -> Result<Self, StoreError> {
         Ok(Self {
             connection: connect(&self.path)?,
+            // Watches nothing. A read holds up no write, and on the store's own clock it would
+            // stand as the statement that had the lock.
+            slow: Default::default(),
             installation_id: self.installation_id,
             path: self.path.clone(),
             unconfirmed_backups: Vec::new(),
