@@ -567,6 +567,10 @@ fn refused(reason: &str) -> Failure {
 }
 
 impl Admission {
+    pub(super) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
     /// Whether the announced reset of its account is what lets this attempt go on.
     pub(in crate::pty::lifecycle) fn by_time(&self) -> bool {
         self.by_time
@@ -790,7 +794,6 @@ impl Admission {
             sent.op_id = Some(self.op_id.clone());
             rows.push(sent);
         }
-        service.recovery.took(&self.account_id);
         Ok((episode, rows))
     }
 }
@@ -1811,7 +1814,7 @@ impl Manager {
                 checked => checked?,
             };
             if duty.is_none() && service.recovery.taken(&account.account.id) {
-                return Ok(Some(Attempt::Later));
+                return Ok(Some(Attempt::busy(&account.account.id)));
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
@@ -2024,7 +2027,7 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (target, mut role, location, codex_source) = {
+        let (target, mut role, location) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
@@ -2038,6 +2041,21 @@ impl Manager {
                 current.worktree_id.as_deref(),
             )?;
             let location = role_location(service, &db, &exact.project.id, &role_cwd(&current))?;
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            if exact.binding.client == AccountClient::Codex {
+                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
+                    return Ok(Err(not_resumable("missing_account")));
+                };
+                if let Err(cause) = service
+                    .check_codex_move_home(&source)
+                    .and_then(|()| service.check_codex_move_home(&target))
+                {
+                    return Ok(Err(cause));
+                }
+            }
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
@@ -2046,27 +2064,8 @@ impl Manager {
                 Err(cause) if not_admitted(&cause) => return Ok(Err(cause)),
                 admitted => admitted?,
             };
-            let target = match pick.recheck(service, &db, None) {
-                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
-                checked => checked?,
-            };
-            let codex_source = if exact.binding.client == AccountClient::Codex {
-                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
-                    return Ok(Err(not_resumable("missing_account")));
-                };
-                Some(source)
-            } else {
-                None
-            };
-            (target, role, location, codex_source)
+            (target, role, location)
         };
-        if let Some(source) = codex_source
-            && let Err(cause) = service
-                .check_codex_move_home(&source)
-                .and_then(|()| service.check_codex_move_home(&target))
-        {
-            return Ok(Err(cause));
-        }
         pick.apply(&mut role);
         let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         if line.is_some()

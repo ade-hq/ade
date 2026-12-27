@@ -3636,6 +3636,9 @@ impl Manager {
                 .map(|approval| &approval.principal)
                 .or(receipt.as_ref().map(|receipt| &receipt.request.principal)),
         );
+        let recovered_on = recovery
+            .as_ref()
+            .map(|admission| admission.account_id().to_owned());
         let result = self.spawn(
             service,
             store,
@@ -3669,6 +3672,9 @@ impl Manager {
             },
         );
         if result.is_ok() {
+            if let Some(account) = recovered_on {
+                service.recovery.took(&account);
+            }
             let mut store = store.lock().expect("store poisoned");
             crate::tasks::ended::started_again(service, &mut store, &session.id, by_person);
         }

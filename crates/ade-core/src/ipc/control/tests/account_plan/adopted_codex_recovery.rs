@@ -10,6 +10,7 @@ enum Rollout {
     Unreadable,
     LinkedFile,
     LinkedDirectory,
+    FreshSuccessor,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -57,11 +58,20 @@ async fn an_adopted_codex_reboot_refuses_a_sessions_directory_linked_outside_its
     reboot(Rollout::LinkedDirectory).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_adopted_resume_hands_over_once_and_keeps_the_old_conversation() {
+    reboot(Rollout::FreshSuccessor).await;
+}
+
 async fn reboot(rollout: Rollout) {
     let mut core = Core::start_with_config(
         FakeContainment::Cgroup,
         "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
     );
+    let fallback = matches!(rollout, Rollout::FreshSuccessor);
+    if fallback {
+        pack_git(&core, true);
+    }
     let processes = Arc::new(RebootCodexProcesses {
         machine: core.machine.clone(),
         program: core.root.path().canonicalize().unwrap().join("bin/codex"),
@@ -108,6 +118,24 @@ async fn reboot(rollout: Rollout) {
     let record = crate::dialogue::codex::find(&sessions, &before.session)
         .unwrap()
         .unwrap();
+    if fallback {
+        let mut meta = crate::dialogue::codex::session_meta(&record).unwrap();
+        meta["cwd"] = json!(core.root.path().join("team").canonicalize().unwrap());
+        let mut transcript = format!("{}\n", json!({"type":"session_meta", "payload":meta}));
+        for (role, kind, text) in [
+            (
+                "user",
+                "input_text",
+                "Keep the work from this conversation.",
+            ),
+            ("assistant", "output_text", "I will keep the existing work."),
+        ] {
+            let message = json!({"timestamp":"2026-12-18T00:00:01Z","type":"response_item",
+                "payload":{"type":"message","role":role,"content":[{"type":kind,"text":text}]}});
+            transcript.push_str(&format!("{message}\n"));
+        }
+        fs::write(&record, transcript).unwrap();
+    }
     let original = fs::read(&record).unwrap();
 
     let terminal = &started["terminal"];
@@ -134,12 +162,15 @@ async fn reboot(rollout: Rollout) {
 
     match rollout {
         Rollout::OpenAi | Rollout::LinkedHome => {}
-        Rollout::Unindexed | Rollout::OtherIndexedProvider => {
+        Rollout::Unindexed | Rollout::OtherIndexedProvider | Rollout::FreshSuccessor => {
             let database = rusqlite::Connection::open(account.home.join("state_5.sqlite")).unwrap();
             database
                 .execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
                 .unwrap();
-            if matches!(rollout, Rollout::OtherIndexedProvider) {
+            if matches!(
+                rollout,
+                Rollout::OtherIndexedProvider | Rollout::FreshSuccessor
+            ) {
                 database
                     .execute(
                         "INSERT INTO threads VALUES (?1, 'other')",
@@ -174,6 +205,21 @@ async fn reboot(rollout: Rollout) {
             ade_platform::fixture_fs::link_directory(&target, &sessions).unwrap();
         }
     }
+    let other = if fallback {
+        let other = Account::create_codex(&mut owner, "alternate").await;
+        other.catalogue(&["gpt-6.2-sol"]);
+        other.reading(&core, 20, now() + FIVE_HOURS);
+        plan(
+            &core,
+            &project,
+            &[(&account, None), (&other, None)],
+            &[],
+            true,
+        );
+        Some(other)
+    } else {
+        None
+    };
     reboot_policy(&mut owner, started).await;
     tokio::time::timeout(BOUND, async {
         owner.stream.shutdown().await?;
@@ -186,7 +232,69 @@ async fn reboot(rollout: Rollout) {
     core.restart_with_codex_processes(Some(processes.clone()));
     let mut owner = core.owner().await;
 
-    if matches!(
+    if let Some(other) = other {
+        let started_on_other = launches.recv_timeout(BOUND).unwrap_or_else(|_| {
+            let episode = core
+                .service()
+                .store_handle()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .open_episode(started["role"]["id"].as_str().unwrap())
+                .unwrap();
+            let state = episode
+                .as_ref()
+                .map(|episode| (episode.state, episode.attempts, &episode.wait_reason));
+            panic!("the refused resume must settle with a fresh attempt: {state:?}");
+        });
+        assert_eq!(started_on_other.env.get(home), Some(other.home.as_os_str()));
+        assert_ne!(started_on_other.session, before.session);
+        assert!(!started_on_other.args.iter().any(|arg| arg == "resume"));
+        let next = json!({"id":terminal["id"],"generation":generation + 1});
+        wait("the replacement Codex generation", || {
+            terminal_generation(&core, &next, generation + 1)
+        })
+        .await;
+        write_codex_rollout(&other, &started_on_other);
+        report_codex(
+            &core,
+            &next,
+            &started_on_other,
+            processes.live_stamp(started_on_other.pid).unwrap(),
+            false,
+        )
+        .await;
+        wait_recovery(&mut owner, &project, started, "recovered").await;
+        assert_eq!(
+            finished_handover(&core, started),
+            Some(("fresh_session".into(), 1))
+        );
+        assert!(launches.try_recv().is_err(), "only one replacement started");
+        assert_eq!(fs::read(&record).unwrap(), original);
+        let listed = owner
+            .req(
+                "terminal.list",
+                json!({
+                    "project_id":project,"past_sessions":{"client":"codex"}
+                }),
+            )
+            .await;
+        let old = ok(&listed)["past_sessions"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|past| past["session_id"] == before.session)
+            .expect("the previous conversation is still in Past Sessions");
+        assert_eq!(old["account_id"], account.id);
+        let answer = owner.mutation("terminal.create", json!({
+            "cwd":{"kind":"project","project_id":project},
+            "resume_past":{"client":"codex","session_id":before.session,"account_id":account.id},
+        }), Uuid::now_v7()).await;
+        ok(&answer);
+        let opened = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(opened.session, before.session);
+        assert_eq!(opened.env.get(home), Some(account.home.as_os_str()));
+    } else if matches!(
         rollout,
         Rollout::OpenAi | Rollout::LinkedHome | Rollout::Unindexed
     ) {
