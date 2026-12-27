@@ -5538,6 +5538,21 @@ test.describe("ADE-947 first phone screen with quota windows", () => {
   });
 });
 
+async function verifyCoreForLimitsCapture(page: Page, locale: "ru" | "en") {
+  const menu = page.locator(".topbar-menu");
+  const drawer = await menu.isVisible();
+  if (drawer) await menu.click();
+  await expect(page.locator(".system-state:visible")).toHaveText(
+    locale === "ru" ? "Ядро: работает" : "Core online",
+  );
+  if (drawer) {
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".drawer")).not.toBeVisible();
+    await menu.blur();
+    await expect(menu).not.toBeFocused();
+  }
+}
+
 test("ADE-947 measures the two phone layouts", async ({ context }, info) => {
   for (const locale of ["ru", "en"] as const) {
     for (const windowCount of [2, 3] as const) {
@@ -5549,48 +5564,45 @@ test("ADE-947 measures the two phone layouts", async ({ context }, info) => {
       await openPhoneLimitsWithWindows(page, windowCount);
       const rows = page.locator(".usage-account-summary");
       await expect(rows).toHaveCount(5);
-      await page.locator(".topbar-menu").click();
-      await expect(page.locator(".system-state:visible")).toHaveText(
-        locale === "ru" ? "Ядро: работает" : "Core online",
-      );
-      await page.keyboard.press("Escape");
-      await expect(page.locator(".drawer")).not.toBeVisible();
+      await verifyCoreForLimitsCapture(page, locale);
       await page.evaluate(() => document.fonts.ready);
       const longest = rows.first();
       const name = longest.locator(".usage-name");
       const chip = await longest.locator("[data-slowed]").textContent();
-      const visible = await name.evaluate((element) => {
-        const text = element.firstChild;
-        if (!text) return 0;
-        const label = text.textContent ?? "";
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        const available = element.getBoundingClientRect().width;
-        if (range.getBoundingClientRect().width <= available)
-          return label.length;
-
-        const style = getComputedStyle(element);
-        const canvas = document.createElement("canvas").getContext("2d");
-        if (!canvas) throw new Error("Cannot measure ellipsis");
-        canvas.font = [style.fontWeight, style.fontSize, style.fontFamily].join(
-          " ",
-        );
-        const ellipsisWidth = canvas.measureText("…").width;
-        let count = 0;
-        for (const letter of label) {
-          range.setEnd(text, count + letter.length);
-          if (range.getBoundingClientRect().width + ellipsisWidth > available)
-            break;
-          count += letter.length;
-        }
-        return count;
+      const prefix = await name.evaluate((element) => {
+        const label = element.textContent ?? "";
+        const width = element.getBoundingClientRect().width;
+        const measure = element.cloneNode(false) as HTMLElement;
+        Object.assign(measure.style, {
+          position: "absolute",
+          visibility: "hidden",
+          inlineSize: "max-content",
+          maxInlineSize: "none",
+          whiteSpace: "pre",
+          textOverflow: "clip",
+          overflow: "visible",
+        });
+        element.after(measure);
+        const fits = (text: string) => {
+          measure.textContent = text;
+          return measure.getBoundingClientRect().width <= width;
+        };
+        let shown = "";
+        if (fits(label)) shown = label;
+        else
+          for (const letter of label) {
+            if (!fits(shown + letter + "…")) break;
+            shown += letter;
+          }
+        measure.remove();
+        return shown.trimEnd();
       });
 
       const metrics = await page.evaluate(() => {
         const rect = (element: Element) => {
-          const { top, bottom, height, width } =
+          const { top, bottom, left, height, width } =
             element.getBoundingClientRect();
-          return { top, bottom, height, width };
+          return { top, bottom, left, height, width };
         };
         const boxes = (selector: string) =>
           [...document.querySelectorAll(selector)].map(rect);
@@ -5601,6 +5613,9 @@ test("ADE-947 measures the two phone layouts", async ({ context }, info) => {
           period: boxes(".usage-spend-periods"),
           provider: boxes(".usage-list > .usage-group-line")[0],
           pageWidth: document.documentElement.scrollWidth,
+          nameStarts: boxes(".usage-account-summary .usage-name").map(
+            ({ left }) => left,
+          ),
           rows: [...document.querySelectorAll(".usage-account-summary")]
             .slice(0, 3)
             .map((row) => ({
@@ -5625,19 +5640,25 @@ test("ADE-947 measures the two phone layouts", async ({ context }, info) => {
         info.project.name,
         locale,
         windowCount,
-        JSON.stringify({ chip, visible, ...metrics }),
+        JSON.stringify({
+          chip,
+          prefix,
+          visible: [...prefix].length,
+          ...metrics,
+        }),
       );
-      if (locale === "ru")
+      if (info.project.name === "webkit")
         await shot(page, {
           path: info.outputPath(
-            "ade-947-phone-" + windowCount + "-windows.png",
+            `ade-947-phone-${locale}-${windowCount}-windows.png`,
           ),
           animations: "disabled",
         });
       expect(
-        visible,
+        [...prefix].length,
         "the longest name leaves at least 14 visible characters",
       ).toBeGreaterThanOrEqual(14);
+      expect(new Set(metrics.nameStarts).size).toBe(1);
       expect(metrics.pageWidth).toBeLessThanOrEqual(390);
       await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
       await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
@@ -5666,4 +5687,141 @@ test("ADE-947 measures the two phone layouts", async ({ context }, info) => {
       await page.close();
     }
   }
+});
+
+test("ADE-947 captures both Limits tables at 800 and 1200", async ({
+  context,
+}, info) => {
+  for (const locale of ["ru", "en"] as const) {
+    for (const width of [800, 1200]) {
+      const page = await context.newPage();
+      await page.setViewportSize({ width, height: 3800 });
+      await page.clock.setFixedTime(new Date(parityShotTime));
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      const fixture = limitsPageFixture();
+      const { accounts } = fixture.limits;
+      const recorded = accounts.filter(
+        ({ account_id }) => account_id !== paceKey,
+      );
+      await openCore(page, "section=limits&period=2026-11", {
+        ...fixture,
+        spend: {
+          ...limitsLedger(recorded, 1_234_000),
+          from: "2026-11-01T00:00:00.000Z",
+          to: "2026-12-01T00:00:00.000Z",
+          as_of: parityShotTime,
+          month_coverage: {
+            retained_from: "2026-11-01T00:00:00.000Z",
+            first_recorded_hour: "2026-11-03T06:00:00.000Z",
+            last_recorded_hour: "2026-11-27T21:00:00.000Z",
+          },
+        },
+      });
+      const layout = page.locator(
+        width === 1200 ? ".usage-limits-table" : ".usage-list",
+      );
+      await expect(layout).toBeVisible();
+      await expect(layout.locator("[data-account]")).toHaveCount(8);
+      await expect(layout.locator("[data-slowed]")).toHaveCount(5);
+      await expect(
+        layout.locator(`[data-account="${paceLong}"]`),
+      ).toContainText(/99\s%/);
+      await expect(
+        page.locator(".usage-matrix tbody tr").first(),
+      ).toBeVisible();
+      await verifyCoreForLimitsCapture(page, locale);
+      await page.evaluate(() => document.fonts.ready);
+      const height = await page
+        .locator('[data-usage="limits"]')
+        .evaluate(
+          (element) => Math.ceil(element.getBoundingClientRect().bottom) + 24,
+        );
+      await page.setViewportSize({ width, height });
+      await expect(page.locator(".usage-matrix tfoot")).toBeInViewport();
+      await expect(page.locator(".usage-spend-details")).toBeInViewport();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      console.log(
+        "ADE-947 TABLES",
+        info.project.name,
+        locale,
+        width,
+        height,
+        width === 1200 ? "table" : "list",
+      );
+      if (info.project.name === "webkit")
+        await shot(page, {
+          path: info.outputPath(`ade-947-tables-${locale}-${width}.png`),
+          animations: "disabled",
+        });
+      await page.close();
+    }
+  }
+});
+
+test("ADE-947 measures all four desktop groups", async ({ context }, info) => {
+  for (const locale of ["ru", "en"] as const) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1440, height: 2195 });
+    await page.addInitScript((language) => {
+      localStorage.setItem("ade.ui.language.v1", language);
+    }, locale);
+    await open(page, "section=limits");
+    const table = page.locator(".usage-limits-table");
+    const rows = table.locator("[data-account]");
+    await expect(rows).toHaveCount(readings.length);
+    await expect(table.locator(".usage-group-line")).toHaveCount(4);
+    await page.evaluate(() => document.fonts.ready);
+    const bottom = await rows
+      .last()
+      .evaluate((element) => element.getBoundingClientRect().bottom);
+    console.log("ADE-947 GALLERY", info.project.name, locale, bottom);
+    if (info.project.name === "webkit")
+      await shot(page, {
+        path: info.outputPath(`ade-947-gallery-${locale}-1440.png`),
+        animations: "disabled",
+      });
+    expect(bottom).toBeLessThanOrEqual(2195);
+    await expect(table).toBeInViewport({ ratio: 1 });
+    await page.close();
+  }
+});
+
+test("ADE-947 traces the menu focus ring", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "section=limits");
+  const menu = page.locator(".topbar-menu");
+  const ring = () =>
+    menu.evaluate((element) => {
+      const { outlineColor, outlineStyle, outlineWidth, outlineOffset } =
+        getComputedStyle(element);
+      return {
+        focused: element.matches(":focus"),
+        visible: element.matches(":focus-visible"),
+        outlineColor,
+        outlineStyle,
+        outlineWidth,
+        outlineOffset,
+      };
+    });
+  const before = await ring();
+  await menu.click();
+  await expect(page.locator(".drawer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".drawer")).not.toBeVisible();
+  await expect(menu).toBeFocused();
+  const afterEscape = await ring();
+  await menu.blur();
+  const afterBlur = await ring();
+  console.log(
+    "ADE-947 MENU",
+    info.project.name,
+    JSON.stringify({ before, afterEscape, afterBlur }),
+  );
+  expect(before.visible).toBe(false);
+  expect(afterEscape.visible).toBe(true);
+  expect(afterBlur.visible).toBe(false);
 });

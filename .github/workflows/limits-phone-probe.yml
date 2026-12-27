@@ -1,4 +1,4 @@
-name: Limits phone first screen
+name: Limits layout and menu focus
 
 on:
   push:
@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 16
+          fetch-depth: 32
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -35,40 +35,25 @@ jobs:
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build the candidate
         run: |
-          git diff --exit-code 822fc3ac82c52d40aa930bd1f7a619a0ae28781e -- ui/src crates ui/e2e-phone
+          git diff --exit-code 1cab8e4ada9a432ad71188e3c780c4dd69a99481 -- ui/src crates ui/e2e-phone
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Measure phone layouts and capture frames
+      - name: Measure and capture the candidate
         run: |
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list \
-            ui/e2e/usage.spec.ts --grep 'ADE-947 measures the two phone layouts'
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'ADE-947 (measures the two phone layouts|captures both Limits tables|measures all four desktop groups|traces the menu focus ring|first phone screen)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.engine == 'webkit' }}
         with:
-          name: limits-phone-${{ matrix.engine }}
-          path: artifacts/browser/**/ade-947-phone-*-windows.png
+          name: limits-pm-frames
+          path: artifacts/browser/**/ade-947-*.png
           if-no-files-found: error
           retention-days: 7
-      - name: Run the repaired cases
+      - name: Compare menu focus with main
         if: ${{ !cancelled() }}
         run: |
-          pattern="Local models in |limits(-scope)? needs no scroll|four client groups and all their accounts|another period, dimension or project|limit forecasts and calendar usage at 390px.*captures the demo forecast|Limits provider observations at 390px|the pace near a limit at 390px|the limits of an OpenCode account at 390px|an automatic refresh keeps the read button label|ADE-947 first phone screen"
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list \
-            ui/e2e/usage.spec.ts ui/e2e/local-models.spec.ts --grep "$pattern"
-      - name: Prove the three-window fallback fails without the phone spacing fix
-        if: ${{ !cancelled() && matrix.engine == 'webkit' }}
-        run: |
-          git restore --source=1d28532074b271beb59e007d544f28565039e8cf --worktree -- ui/src/usage/usage.css
+          git restore --source=3bd91ed75a2824b7a77546f67aa5887feab68560 --worktree -- ui/src
           bun run build
-          log=artifacts/phone-control.log
-          if bun run e2e:browser --project=webkit --workers=1 --retries=0 --reporter=list \
-              ui/e2e/usage.spec.ts --grep 'ADE-947 first phone screen' > "$log" 2>&1
-          then
-            cat "$log"
-            exit 1
-          fi
-          cat "$log"
-          grep -F "Error: the next account's first window fits" "$log"
-          grep -F "toBeInViewport" "$log"
-          grep -E '1 failed' "$log"
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'ADE-947 traces the menu focus ring'
