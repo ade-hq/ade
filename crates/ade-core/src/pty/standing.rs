@@ -1141,6 +1141,15 @@ impl Manager {
         self.park(&format!("{terminal}/tries"))
     }
 
+    /// Holds the next request whose agent changed while its client was asked, before it chooses again.
+    pub(crate) fn park_choice(&self) -> Arc<Gate> {
+        self.park("a choice")
+    }
+
+    pub(super) fn pass_choice(&self) {
+        self.pass_gate("a choice");
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");

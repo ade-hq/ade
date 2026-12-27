@@ -318,14 +318,30 @@ export function ManagedLaunchNotice(props: {
           const current = launch();
           return current.state === "preparing" ? undefined : current;
         };
+        const instead = () => {
+          const current = launch();
+          return current.state === "preparing" ? current.instead : undefined;
+        };
         return (
           <Show
             when={refusal()}
             fallback={
               <Show when={!props.controls.checkingCharges()}>
                 <p class="core-progress" role="status">
-                  {composer.preparing}
+                  {instead() ? composer.downloading : composer.preparing}
+                  <Show when={!instead() && props.controls.startLate()}>
+                    {(late) => <span class="core-progress-late">{late()}</span>}
+                  </Show>
                 </p>
+                <Show when={instead()}>
+                  {(start) => (
+                    <div class="managed-notice-actions">
+                      <button type="button" onClick={() => start()()}>
+                        {composer.runInTerminal}
+                      </button>
+                    </div>
+                  )}
+                </Show>
               </Show>
             }
           >
@@ -1796,11 +1812,14 @@ export function RoleTabHeader(props: {
       ),
     );
   };
-  const managedFallback = () =>
-    props.controls.managedLaunchFor(
+  /** After the Dialogue has refused, «Запустить» starts the agent in its terminal. */
+  const managedFallback = () => {
+    const launch = props.controls.managedLaunchFor(
       props.terminal,
       props.rosterStart ? true : undefined,
-    )?.run;
+    );
+    return launch?.state === "preparing" ? undefined : launch?.run;
+  };
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
   const startAccount = () =>
@@ -2282,8 +2301,8 @@ export function RoleTabHeader(props: {
               kind: "unavailable",
               reason: strings.actions.reasons.running,
             };
-          // While the managed copy is fetched, «Запустить» starts the role
-          // in its terminal (ADE-266 B11), as the button does.
+          // After the Dialogue has refused, it starts the role in its
+          // terminal (ADE-266), as the button does.
           if (managedFallback()) return answer(undefined);
           return answer(startReason());
         case "role.stop":

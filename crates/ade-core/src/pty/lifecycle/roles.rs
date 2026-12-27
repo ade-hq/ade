@@ -7,6 +7,7 @@ mod introduction_tests;
 mod launchers_in_use_tests;
 #[cfg(test)]
 mod lease_tests;
+mod order;
 mod promotion;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
@@ -18,6 +19,8 @@ use crate::agents::opencode::local;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
 pub(super) mod roles_approval;
+pub(in crate::pty) use order::First;
+pub(super) use order::{Basis, changed_while_asked};
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
@@ -700,6 +703,24 @@ fn start_kind(
     Ok(super::managed_plan::task_kind(task.summary.kind))
 }
 
+/// What a start reads with the project's order.
+struct StartFacts {
+    role: AdapterRole,
+    row: TerminalRecord,
+    location: Location,
+    registered_role: bool,
+    project: ProjectRecord,
+    stored_prompt: Option<String>,
+    adoption: Option<adoption::Source>,
+    basis: Basis,
+}
+
+enum StartRead {
+    /// The same request has been carried out already.
+    Done(JsonObject),
+    Goes(Box<StartFacts>),
+}
+
 impl Manager {
     pub(crate) fn set_role_sandbox(
         &self,
@@ -1072,18 +1093,33 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        let mut first = First::default();
         loop {
-            let result =
-                self.start_role_once(service, store, receipt, caller, args, approval_id, choice);
-            // The chosen account was put on hold before the start was admitted: choose again.
+            let result = self.start_role_once(
+                service,
+                store,
+                receipt,
+                caller,
+                args,
+                approval_id,
+                choice,
+                &mut first,
+            );
+            // The chosen account was put on hold before the start was admitted, or the agent changed
+            // while its client was asked: choose again.
             // Once admitted, the receipt has the outcome and a new start chooses.
             match result {
                 Err(cause)
-                    if super::managed_plan::held_since_choice(&cause)
+                    if (super::managed_plan::held_since_choice(&cause)
+                        || changed_while_asked(&cause))
                         && matches!(
                             receipt.check(&*store.lock().expect("store poisoned")),
                             Ok(None)
-                        ) => {}
+                        ) =>
+                {
+                    #[cfg(test)]
+                    self.pass_choice();
+                }
                 result => return result,
             }
         }
@@ -1099,6 +1135,7 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
         choice: Choice,
+        first: &mut First,
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
@@ -1355,28 +1392,41 @@ impl Manager {
                     return Ok(result);
                 }
                 let project = role_project_record(&store, &args.project_id)?;
-                if project.origin == ProjectOrigin::Sandbox {
+                let existing = store
+                    .roles(Some(&args.project_id), false)
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .find(|role| role.key == args.role.key && role.terminal_id.is_some());
+                let prepare = if project.origin == ProjectOrigin::Sandbox {
                     false
                 } else if args.managed == Some(true) {
                     true
                 } else {
-                    let existing = store
-                        .roles(Some(&args.project_id), false)
-                        .map_err(store_failure)?
-                        .into_iter()
-                        .find(|role| role.key == args.role.key && role.terminal_id.is_some());
                     existing
-                        .map(|role| inherited_managed(&store, &role))
+                        .as_ref()
+                        .map(|role| inherited_managed(&store, role))
                         .transpose()?
                         .unwrap_or(false)
+                };
+                // An agent whose tab is closed gets another one.
+                if prepare
+                    && let Some(role) = &existing
+                    && let Ok(row) = role_terminal(&store, role)
+                {
+                    first.sees(self, role, &row)?;
                 }
+                prepare
             };
             if prepare {
                 managed_package::prepare(service)?;
             }
         }
+        // Another start of the same agent waits for this one. One of another agent does not: the
+        // project's order is given back while a client is asked.
         let operations = self.project_role_operations(&args.project_id);
-        let _order = operations.lock().expect("role operations poisoned");
+        let own_turn = self.role_turn(&args.project_id, &args.role.key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
+        let order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
         let past = args
             .resume_past
@@ -1391,22 +1441,23 @@ impl Manager {
                 )
             })
             .transpose()?;
-        let scan = args.resume_from_session.as_ref().map(|request| {
-            adoption::Scan::read(
-                self,
-                service,
-                &request.terminal_id,
-                request.expect_generation,
-            )
-        });
-        let (mut role, row, location, registered_role, project, stored_prompt, adoption) = {
+        let past_cwd = past.as_ref().map(|selection| selection.cwd.clone());
+        let mut read = || -> Result<StartRead> {
+            let scan = args.resume_from_session.as_ref().map(|request| {
+                adoption::Scan::read(
+                    self,
+                    service,
+                    &request.terminal_id,
+                    request.expect_generation,
+                )
+            });
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
-                return Ok(result);
+                return Ok(StartRead::Done(result));
             }
             let project = role_project_record(&store, &args.project_id)?;
             // The stored mode decides (core-ipc 15.4): a team project takes any role key.
-            let mode = if past.is_some() {
+            let mode = if past_cwd.is_some() {
                 past::project_mode(&store, &args.project_id)?
             } else {
                 store
@@ -1547,7 +1598,7 @@ impl Manager {
                     .map_or_else(|| project_cwd(&args.project_id), role_cwd),
             };
             let cwd = adoption.as_ref().map_or(&cwd, |source| &source.cwd);
-            let cwd = past.as_ref().map_or(cwd, |selection| &selection.cwd);
+            let cwd = past_cwd.as_ref().unwrap_or(cwd);
             let location = role_location(service, &store, &args.project_id, cwd)?;
             let at = now();
             let registered_role = existing.is_some();
@@ -1558,7 +1609,7 @@ impl Manager {
                 Some(role)
                     if role.first_prompt_set == Some(true)
                         && role.state == AdapterRoleState::NeverStarted
-                        && past.is_none()
+                        && past_cwd.is_none()
                         && args.prompt.is_none() =>
                 {
                     store
@@ -1632,7 +1683,9 @@ impl Manager {
                     at,
                 )?,
             };
-            (
+            let basis = Basis::read(self, &store, &role, &row, &location, registered_role)?;
+            first.holds(&basis)?;
+            Ok(StartRead::Goes(Box::new(StartFacts {
                 role,
                 row,
                 location,
@@ -1640,8 +1693,24 @@ impl Manager {
                 project,
                 stored_prompt,
                 adoption,
-            )
+                basis,
+            })))
         };
+        let StartFacts {
+            mut role,
+            row,
+            location,
+            registered_role,
+            project,
+            stored_prompt,
+            adoption,
+            basis,
+        } = match read()? {
+            StartRead::Done(result) => return Ok(result),
+            StartRead::Goes(facts) => *facts,
+        };
+        drop(turn);
+        drop(order);
         let was_local = role.local.is_some();
         role.local = args
             .local
@@ -2026,6 +2095,19 @@ impl Manager {
                 payer,
             ),
         );
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = repository_turn(service, store, &args.project_id)?;
+        let adoption = match read()? {
+            StartRead::Done(result) => return Ok(result),
+            StartRead::Goes(facts) => {
+                basis.stands(&facts.basis)?;
+                if facts.row.generation == 0 {
+                    // Another agent can have got a tab meanwhile.
+                    launch.row.position = facts.row.position;
+                }
+                facts.adoption
+            }
+        };
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let result = if let Some(source) = adoption {
@@ -2052,9 +2134,35 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
-        self.relaunch_role_with(service, store, receipt, args, approval_id, None)
+        let mut first = First::default();
+        loop {
+            let result = self.relaunch_role_with(
+                service,
+                store,
+                receipt,
+                args,
+                approval_id,
+                None,
+                &mut first,
+            );
+            // As on a first start (`start_role_choosing`).
+            match result {
+                Err(cause)
+                    if changed_while_asked(&cause)
+                        && matches!(
+                            receipt.check(&*store.lock().expect("store poisoned")),
+                            Ok(None)
+                        ) =>
+                {
+                    #[cfg(test)]
+                    self.pass_choice();
+                }
+                result => return result,
+            }
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn relaunch_role_with(
         &self,
         service: &Arc<Service>,
@@ -2063,6 +2171,7 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
+        first: &mut First,
     ) -> Result<JsonObject> {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
@@ -2092,7 +2201,7 @@ impl Manager {
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
         let gates = Gates::of(&receipt.request.principal);
-        let (project, prepare) = {
+        let (project, key, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -2136,17 +2245,39 @@ impl Manager {
                 )?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
+                first.sees(self, &role, &row)?;
+                (role.project_id, role.key, Some(row))
+            } else {
+                (role.project_id, role.key, None)
             }
-            (role.project_id, prepare)
         };
-        if prepare {
-            managed_package::prepare(service)?;
+        if let Some(row) = &prepare {
+            super::super::managed::prepare_restart(service, store, row)?;
         }
         if let Some(request) = &args.handover {
+            if prepare.is_some() {
+                let store = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*store)? {
+                    return Ok(result);
+                }
+                let role = live_role(&store, &args.role_id)?;
+                first.sees(self, &role, &role_terminal(&store, &role)?)?;
+            }
             return self.relaunch_handover(service, store, receipt, args, request);
         }
+        // As on a first start: only the agent's own turn is kept while a client is asked.
         let operations = self.project_role_operations(&project);
-        let _order = operations.lock().expect("role operations poisoned");
+        let own_turn = self.role_turn(&project, &key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
+        let mut order = operations.lock().expect("role operations poisoned");
+        let mut basis = |store: &Store, role: &AdapterRole, row: &TerminalRecord| {
+            let location = role_location(service, store, &project, &role_cwd(row))?;
+            let registered = role.removed_at.is_none();
+            let read = Basis::read(self, store, role, row, &location, registered)?;
+            first.holds(&read)?;
+            Ok::<_, Failure>(read)
+        };
+        let mut before = None;
         let store_handle = store;
         let press = {
             let store = store.lock().expect("store poisoned");
@@ -2155,8 +2286,9 @@ impl Manager {
             }
             if promotion.is_none() && route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
-                let (_, row, _, pristine) =
+                let (role, row, _, pristine) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
+                before = Some(basis(&store, &role, &row)?);
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
                 if pristine.is_some() {
@@ -2173,7 +2305,14 @@ impl Manager {
         let named = args.account_id.is_some();
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
-        let route = press.map(|press| press.route(service, store)).transpose()?;
+        let route = if let Some(press) = press {
+            drop(order);
+            let route = press.route(service, store);
+            order = operations.lock().expect("role operations poisoned");
+            Some(route?)
+        } else {
+            None
+        };
         let routed;
         let args = if let Some(route) = &route {
             route::shown(args.expect_account_id.as_deref(), Some(&route.account_id))?;
@@ -2202,6 +2341,11 @@ impl Manager {
             if promotion.is_some() {
                 promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
             }
+            let read = basis(&store, &role, &row)?;
+            if let Some(before) = before.take() {
+                before.stands(&read)?;
+            }
+            before = Some(read);
             let resume = if role.local.is_some() {
                 binding
             } else if let Some(binding) = &binding {
@@ -2239,7 +2383,7 @@ impl Manager {
                                 choice,
                                 saves: route.is_none(),
                             },
-                            _order,
+                            order,
                         );
                     }
                     let (target, _) = crate::accounts::select(
@@ -2285,6 +2429,7 @@ impl Manager {
             let project_record = role_project_record(&store, &project)?;
             (role, row, location, resume, project_record, pristine)
         };
+        drop(order);
         let client = args
             .client
             .or_else(|| resume.as_ref().map(|binding| binding.client))
@@ -2321,7 +2466,7 @@ impl Manager {
                 mode = None;
             }
             if role.client == AccountClient::ClaudeCode
-                && !prepare
+                && prepare.is_none()
                 && mode != Some(false)
                 && (mode == Some(true)
                     || inherited_managed(&store.lock().expect("store poisoned"), &role)?)
@@ -2568,6 +2713,21 @@ impl Manager {
                 check_waiting_resume(service, store, Some((launch, expected)))
             }
         };
+        let _order = operations.lock().expect("role operations poisoned");
+        {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let role = live_role(&store, &args.role_id)?;
+            let row = role_terminal(&store, &role)?;
+            expect_generation(row.generation, Some(args.expect_generation))?;
+            super::handovers::refuse(&store, &role.id)?;
+            if let Some(before) = before {
+                before.stands(&basis(&store, &role, &row)?)?;
+            }
+        }
+        super::moves::refuse_moving(&session)?;
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -2852,6 +3012,8 @@ impl Manager {
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
+            // A start that asks its client now does not go on after this.
+            session.stops.fetch_add(1, Ordering::AcqRel);
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);
             }

@@ -1881,6 +1881,8 @@ export const en = {
   terminal: {
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
+    startLate:
+      "The start is still being prepared and goes on by itself. No need to press again.",
     role: {
       title: "Agent",
       resume: "Resume",
@@ -2400,6 +2402,8 @@ export const en = {
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
+        downloading:
+          "Downloading Claude Code for the dialogue. You can start in the terminal instead of waiting.",
         fetchFailed:
           "adehq could not download or verify its copy of Claude Code.",
         runInTerminal: "Run in terminal",

@@ -93,6 +93,8 @@ const TerminalTranscript = lazy(async () => ({
   default: (await import("../terminal/Transcript")).TerminalTranscript,
 }));
 const text = strings.terminal;
+/** From when a start is said to go on by itself. */
+const START_LATE_MS = 2_000;
 
 function stoppedRoleLabel(terminal: Common_Terminal) {
   const exit = terminal.exit;
@@ -400,15 +402,16 @@ export function createProjectTerminals(
       return;
     }
     const refusal = managedRefusal();
+    // One start at a time: until this one has its answer «Запустить» is off, as for any other start.
     if (action.running()) {
-      if (launch.op === "agent.start") return { state: "preparing" } as const;
-      // Review B11 (lead 12:1x, 13:4x): while the copy is being fetched, the
-      // role's «Запустить» starts it in the terminal at once. A new role has
-      // no «Запустить», and a second start could make a second role.
-      const relaunch = launch;
+      const relaunch = launch.op === "agent.relaunch" ? launch : undefined;
       return {
         state: "preparing",
-        run: () => startInTerminalNow(relaunch, roster),
+        /** While the core downloads the copy: starts the agent in its terminal and does not wait. */
+        instead:
+          relaunch && tab?.dialogue_downloading
+            ? () => startInTerminalNow(relaunch, roster)
+            : undefined,
       } as const;
     }
     if (!refusal) return;
@@ -454,11 +457,11 @@ export function createProjectTerminals(
     } as const;
   }
 
-  // Review B11 (lead 13:4x): the terminal launch goes out at once, beside the
-  // managed launch still fetching its copy. The core lets one of them take
-  // the generation (roles.rs, agent.relaunch checks it under the role lock).
-  // The managed run is abandoned, so whatever it answers shows nothing and its
-  // fetch finishes in the background for next time. If it took the generation
+  // The terminal launch goes out at once, beside the managed launch that
+  // downloads its copy. The core lets one of them take the generation
+  // (roles.rs, agent.relaunch checks it under the role lock). The managed run
+  // is abandoned, so whatever it answers shows nothing, and its download
+  // finishes in the background for next time. If it took the generation
   // first, the role runs with the Dialogue and this launch's refusal is
   // dropped too. Called while the managed run is busy, so it does not go
   // through mutateRole's guard.
@@ -517,6 +520,18 @@ export function createProjectTerminals(
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
+  // ADE-1008: a client that is asked who pays can stay silent for a while, and the start then goes on
+  // by itself. Said only when it takes long: most start at once.
+  const [startLate, setStartLate] = createSignal(false);
+  createEffect(
+    () => (action.running() ? attemptedLaunch() : undefined),
+    (launch) => {
+      setStartLate(false);
+      if (!launch) return;
+      const timer = setTimeout(() => setStartLate(true), START_LATE_MS);
+      return () => clearTimeout(timer);
+    },
+  );
   /** The same error object: any later operation's end takes its place. */
   const goOnRefusal = (roleId?: string) => {
     const refused = goOnRefused();
@@ -953,6 +968,9 @@ export function createProjectTerminals(
         : undefined;
     },
     activity,
+    /** What the page adds once a start takes long. */
+    startLate: () =>
+      startLate() && action.running() ? strings.terminal.startLate : undefined,
     attemptedAgent,
     attemptedLaunch,
     launchResolutionRetry,
@@ -1563,7 +1581,11 @@ export function ProjectTerminals(props: {
           !props.controls.checkingCharges()
         }
       >
-        <Progress action={action} what={text[props.controls.activity()]} />
+        <Progress
+          action={action}
+          what={text[props.controls.activity()]}
+          late={props.controls.startLate()}
+        />
       </Show>
       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
     </>

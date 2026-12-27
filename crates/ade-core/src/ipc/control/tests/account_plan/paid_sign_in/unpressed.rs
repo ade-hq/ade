@@ -5,6 +5,8 @@ use super::{all_accounts::works_on_all, failed_answers::agy, *};
 use payer_files::Names;
 
 mod by_task;
+mod downloads;
+mod one_after_another;
 mod remembered;
 mod unasked;
 mod unnamed_token;
