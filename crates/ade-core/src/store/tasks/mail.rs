@@ -205,6 +205,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
                 .get::<_, Option<String>>("failed")?
                 .map(|_| from_text(row, "failed"))
                 .transpose()?,
+            kept: None,
         },
     })
 }

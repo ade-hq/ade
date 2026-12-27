@@ -6,7 +6,10 @@
 use std::{
     collections::HashMap,
     path::Path,
-    sync::{Mutex, atomic::Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde_json::json;
@@ -23,10 +26,13 @@ use crate::{
     ipc::{error, internal},
     store::{AccountRecord, Store, StoreError, TerminalRecord},
     supervisor::{Service, now, timestamp},
+    tasks::mail,
     wire::{
         accounts::{AccountClient, AccountKind, PaidElsewhere, PaidElsewhereKind},
         agents::{AdapterState, GoOnArgs, GoOnResult},
         common::{CoreState, ErrorCode, Principal},
+        events::SubscriptionData,
+        tasks::{TaskMailUpdatedData, TaskUnreadDispatchKept},
         terminals::{LettersHeld, Terminal},
     },
 };
@@ -40,6 +46,8 @@ pub(super) struct Payer {
     /// What was known to pay in place of the plan as this generation began. It is the person's word.
     at_start: Option<PaidElsewhere>,
     read: Mutex<Read>,
+    /// What keeps the letters has changed, and those that wait have yet to say so.
+    letters_differ: AtomicBool,
 }
 
 /// Who pays for the next turn there, as last read.
@@ -99,6 +107,7 @@ impl Payer {
         Self {
             at_start: account.and_then(|row| paid_elsewhere(service, &row, None, cwd)),
             read: Mutex::default(),
+            letters_differ: AtomicBool::new(false),
         }
     }
 
@@ -244,8 +253,7 @@ fn look<'a>(
     read.rests = rests;
     read.again_at = at.saturating_add(LOOK_AGAIN_MS);
     if before != read.keeps.then(|| read.elsewhere.clone()) {
-        // The row says why.
-        process.adapter_dirty.store(true, Ordering::Release);
+        process.says_who_pays();
     }
     read
 }
@@ -383,6 +391,12 @@ fn held(
 }
 
 impl Running {
+    /// The row, the tab and the letters that wait say why.
+    fn says_who_pays(&self) {
+        self.adapter_dirty.store(true, Ordering::Release);
+        self.payer.letters_differ.store(true, Ordering::Release);
+    }
+
     /// Notes whether an open wait of the agent has to hold what it would bring.
     fn holds_event(&self, held: bool) {
         let mut read = self.payer.read.lock().expect("payer poisoned");
@@ -440,6 +454,36 @@ pub(super) fn waits_for_an_answer(
     let row = seat(store, terminal, adapter).ok().flatten();
     held(service, row.as_ref().map(|(row, _)| row), process, true)
         .is_some_and(|held| held.paid_elsewhere.is_none())
+}
+
+/// Whether a letter that would begin a turn there waits until the client has said who pays. Nobody is
+/// asked for this look.
+pub(super) fn asks_first(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+) -> bool {
+    adapter.binding.client == AccountClient::ClaudeCode
+        && !may_begin(service, store, terminal, process, adapter, false)
+}
+
+/// What the sender of a letter for this session hears about why it waits.
+pub(super) fn kept(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+) -> Option<TaskUnreadDispatchKept> {
+    use PaidElsewhereKind::{Key, KeyCommand};
+    match keeps_letters(service, store, terminal, process, adapter) {
+        Some(payer) if matches!(payer.kind, Key | KeyCommand) => Some(TaskUnreadDispatchKept::Key),
+        Some(_) => Some(TaskUnreadDispatchKept::Unknown),
+        None => waits_for_an_answer(service, store, terminal, process, adapter)
+            .then_some(TaskUnreadDispatchKept::Unknown),
+    }
 }
 
 /// What the clients were asked for letters that wait, by account.
@@ -568,7 +612,7 @@ impl Manager {
         read.keeps = false;
         read.again_at = 0;
         drop(read);
-        process.adapter_dirty.store(true, Ordering::Release);
+        process.says_who_pays();
         // An open wait hands over at once what it held.
         service.mail.waits.changed.notify_waiters();
         Ok(GoOnResult {})
@@ -669,6 +713,32 @@ impl Manager {
                 self.payers_changed();
             }
         }
+        self.letters_say_why(service, &store);
+    }
+
+    /// The letters that wait where another payer has come, or gone, say so to whoever reads them.
+    fn letters_say_why(&self, service: &Service, store: &SharedStore) {
+        for session in self.all() {
+            let Some(process) = session.running() else {
+                continue;
+            };
+            if !process.payer.letters_differ.swap(false, Ordering::AcqRel) {
+                continue;
+            }
+            let store = store.lock().expect("store poisoned");
+            let adapter = store.claude_generation(&session.id, process.generation);
+            let Ok(Some(adapter)) = adapter else {
+                continue;
+            };
+            let Ok(letters) = store.role_queued_mail(&adapter.binding.role_id) else {
+                service.trace("changed_payer.letters_failed");
+                continue;
+            };
+            for message in letters {
+                let data = Box::new(TaskMailUpdatedData { message });
+                mail::publish(service, &store, SubscriptionData::MailUpdated(data));
+            }
+        }
     }
 
     /// The sign-in that the client was asked about, unless it said nothing, and the same one where it
@@ -707,7 +777,7 @@ impl Manager {
     fn payers_changed(&self) {
         let running = self.all().into_iter();
         for process in running.filter_map(|session| session.running()) {
-            process.adapter_dirty.store(true, Ordering::Release);
+            process.says_who_pays();
         }
     }
 

@@ -50,6 +50,11 @@ const en = {
   dispatchRestart: (restart: string) =>
     `In the agent’s tab, press ‘${restart}’ to start the task.`,
   dispatchInspect: "Check the agent’s tab before restarting.",
+  dispatchKept: {
+    key: "Its work may be billed to an API key, not to the subscription. Decide in the agent’s tab whether it goes on.",
+    unknown:
+      "It is not known who pays for its work. Decide in the agent’s tab whether it goes on.",
+  },
   openAgentTab: "Open agent’s tab",
   dispatchExisting: (restart: string) =>
     `The agent already has a task it has not read. Press ‘${restart}’ in its tab to start that task.`,
@@ -124,6 +129,11 @@ const ru: typeof en = {
   dispatchRestart: (restart) =>
     `Во вкладке агента нажмите «${restart}», чтобы он начал задачу.`,
   dispatchInspect: "Проверьте вкладку агента перед перезапуском.",
+  dispatchKept: {
+    key: "Его работа может оплачиваться по ключу API, а не подпиской. Решите во вкладке агента, продолжать ли ему.",
+    unknown:
+      "Неизвестно, кто оплачивает его работу. Решите во вкладке агента, продолжать ли ему.",
+  },
   openAgentTab: "Открыть вкладку агента",
   dispatchExisting: (restart) =>
     `У агента уже есть непрочитанная задача. Нажмите «${restart}» в его вкладке, чтобы он начал её выполнять.`,
@@ -195,10 +205,12 @@ export function dispatchError(error: Common_Error): string {
 
 export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
   const words = taskActionCopy();
-  const next = unread.resume
-    ? words.dispatchRestart(strings.terminal.role.restartSession)
-    : unread.resume_by_owner
-      ? words.dispatchOwner
-      : words.dispatchInspect;
+  const next = unread.kept
+    ? words.dispatchKept[unread.kept]
+    : unread.resume
+      ? words.dispatchRestart(strings.terminal.role.restartSession)
+      : unread.resume_by_owner
+        ? words.dispatchOwner
+        : words.dispatchInspect;
   return `${words.dispatchUnread(unread.title)} ${next}`;
 }

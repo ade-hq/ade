@@ -3775,6 +3775,11 @@ export const ru: typeof en = {
           stopped: "агент остановлен, прочтёт после запуска",
           owner: "для вас",
         } satisfies Record<Delivery["reach"], string>,
+        kept: {
+          key: "ждёт: работа агента может оплачиваться по ключу API",
+          unknown: "ждёт: неизвестно, кто оплачивает работу агента",
+          asking: "ждёт: adehq выясняет, кто оплачивает работу агента",
+        },
         delivered: "доставлено",
         acked: "прочитано",
         failed: "не дошло",

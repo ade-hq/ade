@@ -864,6 +864,17 @@ wire_enum!(TaskMailDeliveryNudgeResult {
     Pending
 });
 
+// What keeps a letter from its agent until the plan pays again or a person lets the agent go on
+// (accounts.md 1.7), or until the client has said who pays. The sender learns no more than that: no
+// file, variable or account.
+wire_enum!(TaskMailKept {
+    Key,
+    Unknown,
+    Asking
+});
+
+wire_enum!(TaskUnreadDispatchKept { Key, Unknown });
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMailDeliveryNudge {
     pub at: Timestamp,
@@ -888,6 +899,8 @@ pub struct TaskMailDelivery {
     pub nudge: Option<TaskMailDeliveryNudge>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub failed: Option<TaskMailDeliveryFailed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<TaskMailKept>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1588,6 +1601,8 @@ pub struct TaskUnreadDispatch {
     pub title: String,
     pub resume: bool,
     pub resume_by_owner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<TaskUnreadDispatchKept>,
 }
 
 wire_enum!(TaskDispatchQueueState {
