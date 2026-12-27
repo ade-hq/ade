@@ -15,6 +15,7 @@ use crate::{
         gate::{self, Gates},
         moves::TargetRequest,
     },
+    pty::standing::by_core,
     store::Change,
     wire::{
         accounts::{AccountBinding, Payer, ResolvedBy, parse_limit_timestamp},
@@ -106,6 +107,8 @@ pub(in crate::pty::lifecycle) struct Press {
     stays: bool,
     /// A person made this press.
     by_person: bool,
+    /// Absent for a preview, which asks nobody.
+    asks: Option<Principal>,
     /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
     full: Option<String>,
     /// Absent for a preview, which writes nothing.
@@ -285,6 +288,51 @@ pub(in crate::pty::lifecycle) fn check_choice(
     })
 }
 
+/// Whether somebody other than the person and adehq itself asked for this start.
+fn asked_by_an_agent(principal: &Principal) -> bool {
+    !is_person(principal) && !by_core(principal)
+}
+
+/// The one question before every start on the account the person chose that an agent asks for
+/// (accounts.md 5.3): who is signed in there now. A key can have been signed in outside adehq since the
+/// last answer. The approval then asks the person, and a client that says nothing starts nobody.
+/// Called last and with no store lock held.
+pub(in crate::pty::lifecycle) fn check_choice_payer(
+    service: &Service,
+    db: &SharedStore,
+    asks: &Principal,
+    (role, account): (&str, &str),
+    cwd: &Path,
+) -> Result<()> {
+    if !asked_by_an_agent(asks) {
+        return Ok(());
+    }
+    let row = {
+        let store = db.lock().expect("store poisoned");
+        store.account(account).map_err(store_failure)?
+    };
+    let row = row.ok_or_else(changed)?;
+    let env = moves::billing_environment(service, row.account.client)?;
+    service
+        .ask_choice_payer(&row, cwd, &env)
+        .map_err(|cause| choice_refusal(cause, role, account))
+}
+
+/// Why nobody starts on the person's choice. A silent client can answer the next time.
+fn choice_refusal(
+    cause: super::super::Failure,
+    role: &str,
+    account: &str,
+) -> super::super::Failure {
+    if accounts::moves::no_answer(&cause) {
+        payer_unanswered(account)
+    } else if stands_in_the_way(&cause) {
+        refused_choice(cause, role, account)
+    } else {
+        cause
+    }
+}
+
 impl Press {
     /// `None`: the account is the request's own, or the project has no plan, and the launch goes
     /// as it does there. The caller has checked the request's authority.
@@ -320,6 +368,7 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
+        press.asks = Some(request.principal.clone());
         press.gates = gates;
         press.asker = match gates {
             // A press that passes as a move takes no account without a number.
@@ -392,6 +441,7 @@ impl Press {
             managed: false,
             stays: false,
             by_person: false,
+            asks: None,
             asked: None,
             gates: Gates::Pressed,
             asker: Asker::Person,
@@ -449,15 +499,27 @@ impl Press {
         if let Some(chosen) = self.chosen(service, db, false)?
             && chosen.applies
         {
-            return match chosen.refusal {
-                Some(cause) => Err(refused_choice(cause, &self.role.id, &chosen.account_id)),
-                None => Ok(Route {
-                    account_id: chosen.account_id,
-                    client: chosen.client,
-                    pick: None,
-                    non_metered: false,
-                }),
-            };
+            if let Some(cause) = chosen.refusal {
+                let (role, account) = (&self.role.id, &chosen.account_id);
+                return Err(match &self.asks {
+                    Some(asks) if asked_by_an_agent(asks) => choice_refusal(cause, role, account),
+                    _ => refused_choice(cause, role, account),
+                });
+            }
+            // A session that goes to another account has just been admitted there by the same question.
+            let moves =
+                (self.source.as_ref()).is_some_and(|source| source.account_id != chosen.account_id);
+            if let Some(asks) = self.asks.as_ref().filter(|_| !moves) {
+                let on = (self.role.id.as_str(), chosen.account_id.as_str());
+                // Last, so that nothing waits between the answer and the start.
+                check_choice_payer(service, db, asks, on, &self.cwd)?;
+            }
+            return Ok(Route {
+                account_id: chosen.account_id,
+                client: chosen.client,
+                pick: None,
+                non_metered: false,
+            });
         }
         self.by_plan(service, db, false)
     }

@@ -797,6 +797,176 @@ async fn a_press_of_an_agent_on_a_chosen_account_that_costs_money_is_asked_of_th
     }
 }
 
+/// How a start on the account that the person chose for the agent is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Road {
+    /// The session goes on where it is.
+    Resumed,
+    /// A new session on the account where the agent works.
+    NewThere,
+    /// A new session on another account.
+    NewElsewhere,
+    /// The agent has been stopped and is started once more.
+    StartedAgain,
+    /// The session goes to another account, which is a move.
+    TakenElsewhere,
+}
+
+impl Road {
+    fn account(self, case: &Case) -> &Account {
+        match self {
+            Self::Resumed | Self::NewThere | Self::StartedAgain => &case.own,
+            Self::NewElsewhere | Self::TakenElsewhere => &case.other,
+        }
+    }
+}
+
+/// An agent on the account that the person chose, and what holds there since adehq last heard of it.
+async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Client, Working) {
+    let (mut case, lead, role) = Case::with_an_agent(client).await;
+    let both = [(&case.own, None), (&case.other, None)];
+    plan(&case.core, &case.project, &both, &[], false);
+    let account = road.account(&case);
+    super::super::choice::choose(&case.core, &role.started["role"]["id"], account);
+    if road == Road::StartedAgain {
+        let stopped = case
+            .owner
+            .mutation("agent.stop", stop(&role.started), Uuid::now_v7());
+        ok(&stopped.await);
+    }
+    case.since_the_reading(road.account(&case), now_stands);
+    (case, lead, role)
+}
+
+/// This start, asked for by `by`.
+async fn asks_for(case: &Case, by: &mut Client, role: &Working, road: Road) -> Value {
+    let session = match road {
+        Road::StartedAgain => {
+            let args = json!({"project_id": case.project, "client": case.own.client,
+                "role": {"key": "worker", "title": "worker"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"}});
+            return by.mutation("agent.start", args, Uuid::now_v7()).await;
+        }
+        Road::Resumed | Road::TakenElsewhere => "resume",
+        Road::NewThere | Road::NewElsewhere => "new",
+    };
+    role.relaunch(by, 1, json!({"session": session})).await
+}
+
+fn asked_who(account: &Account) -> usize {
+    fs::read(account.home.join(ASKED_WHO)).map_or(0, |asked| asked.len())
+}
+
+/// Each start that an agent asks for on the person's choice, by what the client names there now.
+async fn an_agent_asks_on_the_persons_choice(client: AccountClient, roads: &[Road]) {
+    for &road in roads {
+        for now_stands in [Now::Key, Now::Silent, Now::Plan] {
+            let (case, mut lead, role) = chosen(client, road, now_stands).await;
+            let account = road.account(&case);
+            let before = asked_who(account);
+            let answer = asks_for(&case, &mut lead, &role, road).await;
+            let asked = asked_who(account) - before;
+            println!("{client:?}, {road:?}, {now_stands:?}: asked {asked} times, {answer}");
+            if client == AccountClient::ClaudeCode {
+                assert_eq!(
+                    asked, 1,
+                    "{road:?}, {now_stands:?}: one question for one start"
+                );
+            }
+            let (by_plan, keys) = methods(client);
+            let named = match now_stands {
+                Now::Plan => {
+                    assert_account(ok(&answer), account);
+                    let same = case.launched().session == role.launch.session;
+                    assert_eq!(same, road == Road::Resumed, "{road:?}");
+                    by_plan
+                }
+                Now::Key => {
+                    assert_eq!(reasons(&answer), json!(["api_account"]), "{answer}");
+                    case.nobody_launched();
+                    keys[0]
+                }
+                _ => {
+                    let reason = &answer["error"]["details"]["reason"];
+                    assert_eq!(reason, "sign_in_unanswered", "{answer}");
+                    case.nobody_launched();
+                    by_plan
+                }
+            };
+            // The account's page and the next start go by what the client has just said.
+            assert_said(&case.core, account, ("subscription", "none", Some(named)));
+        }
+    }
+}
+
+/// Event: a person has chosen the account for the agent, and since adehq last heard of it the account
+/// was signed in with a key outside adehq, or its client says nothing. Another agent asks for the
+/// start. With a key the person is asked, and a silent client starts nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
+    let roads = [
+        Road::Resumed,
+        Road::NewThere,
+        Road::NewElsewhere,
+        Road::StartedAgain,
+    ];
+    an_agent_asks_on_the_persons_choice(AccountClient::ClaudeCode, &roads).await;
+}
+
+/// Event: the same with Codex, which is asked for its account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
+    let roads = [Road::Resumed, Road::NewThere, Road::NewElsewhere];
+    an_agent_asks_on_the_persons_choice(AccountClient::Codex, &roads).await;
+}
+
+/// Event: the same, and the session would go to the chosen account from another one. A key takes no
+/// session there, and the agent stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_session_of_an_agent_goes_to_the_persons_choice_where_a_key_pays_by_now() {
+    let road = Road::TakenElsewhere;
+    for now_stands in [Now::Key, Now::Silent] {
+        let (case, mut lead, role) = chosen(AccountClient::ClaudeCode, road, now_stands).await;
+        let answer = asks_for(&case, &mut lead, &role, road).await;
+        println!("{now_stands:?}: {answer}");
+        let reason = &answer["error"]["details"]["reason"];
+        let expected = match now_stands {
+            Now::Key => "billing_unverified",
+            _ => "sign_in_unanswered",
+        };
+        assert_eq!(reason, expected, "{answer}");
+        case.nobody_launched();
+        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+    }
+}
+
+/// Event: the same key, and the person presses. They chose the account, so nobody is asked anything
+/// and the agent starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
+    for road in [
+        Road::Resumed,
+        Road::NewThere,
+        Road::NewElsewhere,
+        Road::StartedAgain,
+    ] {
+        let (case, _lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Key).await;
+        let account = road.account(&case);
+        let before = asked_who(account);
+        let mut person = case.core.owner().await;
+        let answer = asks_for(&case, &mut person, &role, road).await;
+        println!("{road:?}: {answer}");
+        assert_account(ok(&answer), account);
+        case.launched();
+        assert_eq!(asked_who(account), before, "{road:?}");
+        assert_said(
+            &case.core,
+            account,
+            ("subscription", "none", Some("claude.ai")),
+        );
+    }
+}
+
 /// Event: the computer restarts, and the agent's own account has the token of the person's
 /// subscription. The agent comes back there by itself, as by the plan's own sign-in, where the client
 /// names the token now. Where it names a key, or gives no answer, the stored token starts nobody, and

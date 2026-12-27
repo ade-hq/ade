@@ -861,7 +861,89 @@ impl Service {
         whose: Whose,
     ) -> std::result::Result<(), RouteFailure> {
         self.route_stands(row, cwd, billing, whose)?;
-        let live = match row.account.client {
+        if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
+            match live.state {
+                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
+                // No answer from the client: ask again at the next check.
+                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
+                SignInState::SignedIn => {
+                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+                }
+                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Who is signed in on the account that the person chose, before a start there that an agent asked
+    /// for (accounts.md 5.3). The person's word on the account stands, so nothing is refused for what it
+    /// costs: the start goes on to the approval, which goes by what is known of the account. For that
+    /// the client's answer is stored as the account's own check stores it.
+    pub(crate) fn ask_choice_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<()> {
+        // The approval knows of these without the client.
+        if row.account.has_no_plan() {
+            return Ok(());
+        }
+        let shown = self.route_shown(row, cwd, &mut env.clone(), true, Whose::AgentsOwn);
+        if matches!(shown, Err(NoPlan::Named(_))) {
+            return Ok(());
+        }
+        let live = match self.live_sign_in(row, cwd, Start::Unpressed) {
+            Ok(Some((live, _))) => live,
+            // The launch says itself that there is no program, and a client that gives no numbers has
+            // named a plan.
+            Ok(None)
+            | Err(RouteFailure::GiveUp(
+                RecoveryEndReason::ClientNotInstalled | RecoveryEndReason::Forwarded(_),
+            )) => return Ok(()),
+            Err(cause) => return Err(left_out(row, cause)),
+        };
+        match live.state {
+            SignInState::SignedIn => self.store_live_sign_in(row, live),
+            SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
+            _ => {
+                let cause = RouteFailure::GiveUp(RecoveryEndReason::SignIn);
+                Err(left_out(row, cause))
+            }
+        }
+    }
+
+    /// Only over the sign-in that the client was asked about. Of Claude Code only news of who pays is
+    /// written. Codex would be asked once more by the launch without the time of this answer.
+    fn store_live_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+        let claude = row.account.client == AccountClient::ClaudeCode;
+        if claude && row.account.sign_in.method == live.method {
+            return Ok(());
+        }
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let mut current = get(&store, &row.account.id)?;
+        if current.file_id == row.file_id
+            && current.account.sign_in == row.account.sign_in
+            && store
+                .save_account_sign_in(&mut current, live, now())
+                .map_err(super::store_error)?
+        {
+            self.publish_account(current, false);
+        }
+        Ok(())
+    }
+
+    /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
+    /// of it.
+    fn live_sign_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        start: Start,
+    ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
+        Ok(match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
                 Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
@@ -896,20 +978,7 @@ impl Service {
                 "chatgpt",
             )),
             _ => None,
-        };
-        if let Some((live, method)) = live {
-            match live.state {
-                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
-                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
-                // No answer from the client: ask again at the next check.
-                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
-                SignInState::SignedIn => {
-                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
-                }
-                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
-            }
-        }
-        Ok(())
+        })
     }
 
     /// The part of `own_recovery_route` that asks no client.

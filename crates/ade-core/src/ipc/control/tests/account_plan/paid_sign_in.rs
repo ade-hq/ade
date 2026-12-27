@@ -295,6 +295,9 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
 const OLD_NUMBERS: &str = "old numbers";
 
+/// In the account's folder: one byte for each time its Claude was asked who is signed in.
+const ASKED_WHO: &str = "claude-asked-who";
+
 /// In the account's folder: how this one is signed in, whatever the others answer.
 const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
 
@@ -318,6 +321,13 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    if let Some(home) = home {
+                        let asked = Path::new(home).join(ASKED_WHO);
+                        let mut all = fs::read(&asked).unwrap_or_default();
+                        all.push(b'.');
+                        fs::write(asked, all).unwrap();
+                    }
                     let Some(method) =
                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
                     else {

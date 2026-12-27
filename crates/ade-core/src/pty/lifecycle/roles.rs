@@ -1852,6 +1852,9 @@ impl Manager {
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
             route::check_choice(service, store, role, (*client, account), gates)?;
+            let asks = &receipt.request.principal;
+            let cwd = location.cwd.as_path();
+            route::check_choice_payer(service, store, asks, (role.1, account), cwd)?;
         }
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
