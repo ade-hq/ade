@@ -104,8 +104,9 @@ fn codex_reset_proof_allows_seconds_of_drift_but_requires_a_known_length() {
     let end = RESET + WEEK + 8_100;
     let mut sample = reading(at, window("codex.secondary", Some(end), 10_080));
     sample.source = LimitSource::CodexAppServer;
-    let proved =
-        |sample| reading_proves_reset(sample, Some(at), at, 60_000, RESET, "codex.secondary");
+    let proved = |sample: &AccountLimitReading| {
+        reading_proves_reset(sample, Some(at), at, 60_000, RESET, "codex.secondary")
+    };
     assert!(proved(&sample), "Codex's next weekly window started late");
     sample.windows[0].window_minutes = None;
     assert!(!proved(&sample), "Codex did not give the window length");
