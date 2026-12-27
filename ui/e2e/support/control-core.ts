@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_ConfirmFullLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -701,9 +702,22 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
+    | { chooseFullAccountAt: string; withoutPlan?: true }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** A saved full Claude window requires the same reading to be confirmed. */
+  fullLimit?: {
+    account: string;
+    readAt: string;
+    resetsAt?: string;
+    mayChargeExtra?: boolean;
+    staleUndated?: true;
+    fresh?: true;
+    chargeAfterFirstYes?: true;
+    legacy?: true;
+    reason?: "restore_limit";
+  };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1119,6 +1133,9 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.fullLimit && !setup.fullLimit.legacy
+      ? ["confirm_full_limit"]
+      : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1872,10 +1889,42 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
+        if (setup.fullLimit) {
+          const { account, readAt, resetsAt, chargeAfterFirstYes } =
+            setup.fullLimit;
+          const confirmation = args.confirm_full_limit as
+            Common_ConfirmFullLimit | undefined;
+          const mayChargeExtra =
+            setup.fullLimit.mayChargeExtra ||
+            (chargeAfterFirstYes && confirmation?.read_at === readAt);
+          if (
+            confirmation?.read_at !== readAt ||
+            (mayChargeExtra && !confirmation.confirm_extra_charge)
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              reason: setup.fullLimit.reason ?? "vendor_limit_reached",
+              resets_at: resetsAt,
+              confirm_full_limit: {
+                read_at: readAt,
+                ...(setup.fullLimit.fresh ? { fresh: true } : {}),
+                ...(setup.fullLimit.staleUndated
+                  ? { stale_undated: true }
+                  : {}),
+                ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
+            });
+        }
         const launch = setup.launches.shift();
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
           return refuse(id, "no_account", { client: args.client });
+        if (typeof launch === "object" && "chooseFullAccountAt" in launch)
+          return refuse(id, "no_account", {
+            reason: launch.withoutPlan ? "no_default" : "vendor_limit_reached",
+            retry_at: launch.chooseFullAccountAt,
+            choose_full_account: true,
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,

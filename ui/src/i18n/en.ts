@@ -95,6 +95,7 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
   wholeDay,
   ago,
   when,
@@ -1154,6 +1155,35 @@ export const en = {
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
       overageStart: "Use beyond the subscription may cost extra.",
+      noPlanLimits: (until?: string) =>
+        `No suitable account has enough limit left for a start right now.${startable(until)}`,
+      chooseFullAccount: "Choose an account and start",
+      chooseFullAccountHint: "To start anyway, choose an account yourself.",
+      fullLimit: {
+        full: (name?: string) =>
+          name
+            ? `The last reading showed the account “${name}” at its limit.`
+            : "The last reading showed this account at its limit.",
+        fresh: (name?: string) =>
+          name
+            ? `The account “${name}” is at its limit.`
+            : "This account is at its limit.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `At ${time} the limit was used up; there is no newer data.`
+            : `On ${longDate(date)} at ${time} the limit was used up; there is no newer data.`;
+        },
+        resetMoment: (time: string) => moment(time),
+        reset: (time: string) => `Expected reset: ${time}.`,
+        noReset: "The reset time is unknown.",
+        startQuestion: "Start anyway?",
+        resumeQuestion: "Resume anyway?",
+        start: "Start",
+        resume: "Resume",
+        cancel: "Cancel",
+      },
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `adehq picks the model: ${model}.`,
       newByPlan: (account: string) =>

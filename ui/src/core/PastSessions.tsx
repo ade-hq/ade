@@ -15,7 +15,7 @@ import type {
   Common_AccountClient,
   Terminals_PastSession,
 } from "../ipc/wire.generated";
-import { createPress, type Hold } from "../shell/press";
+import { createPress, requireFreshEnter, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
 import { plainHome } from "./moves";
@@ -486,6 +486,7 @@ export function TerminalSessionDialog(props: {
     >
       <form
         class="core-form"
+        ref={requireFreshEnter}
         onPointerDown={press.begin}
         onSubmit={(event) => {
           event.preventDefault();

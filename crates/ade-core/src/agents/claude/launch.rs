@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::gate::Gates,
+    accounts::gate::{Gates, StartLimitCheck},
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -78,11 +78,11 @@ impl LaunchAccount {
         env: &Environment,
         gates: Gates,
         managed: bool,
-        asked_account: Option<&str>,
+        prior_read: Option<StartLimitCheck<'_>>,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_after_read(args, gates, managed, asked_account)
+            .resolve_account_after_read(args, gates, managed, prior_read)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)
@@ -537,6 +537,9 @@ impl LaunchPlan {
                     profile: None,
                 },
                 generation,
+                vendor_gate_stopped_at: None,
+                vendor_quota_confirmed_at: None,
+                vendor_quota_turn: None,
                 failback_plan: None,
                 removed_from_plan: false,
                 stopped_by_person: false,

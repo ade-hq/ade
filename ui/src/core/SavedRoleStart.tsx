@@ -21,7 +21,7 @@ import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { requireFreshEnter, type Hold } from "../shell/press";
 import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
@@ -32,6 +32,7 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
+import { canAskAboutFullLimit } from "./FullLimitConfirmation";
 import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
 import {
   describeResolution,
@@ -78,7 +79,7 @@ export function SavedRoleStart(props: {
   const [attempt, recheck] = createSignal(0);
   const [slowCheck, setSlowCheck] = createSignal(false);
   const [result, setResult] = createSignal<
-    | { id: string; label: string; shown?: ShownResolution }
+    | { id: string; label: string; shown?: ShownResolution; atFull?: true }
     | { error: unknown }
     | null
   >(null);
@@ -128,6 +129,7 @@ export function SavedRoleStart(props: {
     card?.focus({ preventScroll: true });
   };
   const actionRef = (element: HTMLButtonElement) => {
+    requireFreshEnter(element);
     button = element;
     restoreFocus();
     onCleanup(() => {
@@ -217,8 +219,21 @@ export function SavedRoleStart(props: {
           });
         return;
       }
+      const refused = (error: unknown) => {
+        const details = error instanceof CoreError ? error.payload.details : {};
+        const id = details.account_id;
+        if (
+          canAskAboutFullLimit(input.connected, error) &&
+          typeof id === "string" &&
+          (request.account_id === id || error === input.plannedRefusal)
+        ) {
+          setResult({ id, label: accountName(accounts, id), atFull: true });
+        } else {
+          setResult({ error });
+        }
+      };
       if (input.plannedRefusal) {
-        setResult({ error: input.plannedRefusal });
+        refused(input.plannedRefusal);
         return;
       }
       if (input.plannedAccount) {
@@ -260,7 +275,7 @@ export function SavedRoleStart(props: {
           if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
-          if (answered()) setResult({ error });
+          if (answered()) refused(error);
         },
       );
       return () => {
@@ -278,7 +293,10 @@ export function SavedRoleStart(props: {
     const checked = result();
     return checked &&
       "label" in checked &&
-      (accountChoice() || !launch.planned() || launch.account())
+      (checked.atFull ||
+        accountChoice() ||
+        !launch.planned() ||
+        launch.account())
       ? checked
       : null;
   };
@@ -339,7 +357,8 @@ export function SavedRoleStart(props: {
   };
   /** Nothing to set up here: the start waits for the reset. */
   const full = props.hold(() => {
-    const preview = accountChoice() ? undefined : launch.full();
+    const preview =
+      accountChoice() || ready()?.atFull ? undefined : launch.full();
     return (
       preview && {
         line: isSlowed(preview)
@@ -692,9 +711,10 @@ export function SavedRoleStart(props: {
               }
               onClick={() => {
                 if (controls.busy()) return;
+                const resolved = ready();
                 chargeProgress.begin(checksCharges());
                 launch.start(
-                  accountChoice(),
+                  resolved?.atFull ? resolved.id : accountChoice(),
                   needsModel() ? model().trim() : undefined,
                   legacy(),
                 );

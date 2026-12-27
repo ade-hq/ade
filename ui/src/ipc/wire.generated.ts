@@ -2335,6 +2335,7 @@ export type Common_adapter_start_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
   prompt?: Common_AdapterPrompt;
@@ -2359,6 +2360,7 @@ export type Common_adapter_relaunch_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
   model?: Common_AdapterModel | null;
   effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
@@ -4815,6 +4817,11 @@ export type Common_AdapterCwd =
   | {
       kind: "project";
     };
+
+export type Common_ConfirmFullLimit = {
+  read_at: Common_Timestamp;
+  confirm_extra_charge?: boolean;
+};
 
 export type Common_AdapterModel = string;
 

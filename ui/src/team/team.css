@@ -1749,6 +1749,14 @@
   overflow-wrap: anywhere;
 }
 
+.full-limit-dialog h4 {
+  margin: 0;
+}
+
+.full-limit-dialog .team-dialog-actions {
+  margin-block-start: var(--space-2);
+}
+
 .team-dialog-note {
   color: var(--text-muted);
   font-size: var(--text-xs);

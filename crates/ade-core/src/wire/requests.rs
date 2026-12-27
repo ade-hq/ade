@@ -143,7 +143,7 @@ requests! {
     AccountProjectionApply(Call<accounts::AccountIdArgs>) => "account.projection.apply", "accounts", "projection_apply_request";
     AccountProjectionRollback(Call<accounts::ProjectionRollbackArgs>) => "account.projection.rollback", "accounts", "projection_rollback_request";
     AccountProjectionResolve(Call<accounts::ProjectionResolveArgs>) => "account.projection.resolve", "accounts", "projection_resolve_request";
-    AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
+    AgentStart(Box<IdempotentCall<agents::StartArgs>>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
