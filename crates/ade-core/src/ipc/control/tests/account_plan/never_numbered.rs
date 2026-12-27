@@ -18,10 +18,6 @@ enum Says {
     Undated(u64),
 }
 
-/// In the account's folder: the used percentage that Claude Code names there, whatever it says of
-/// the others.
-const USED_HERE: &str = "used-here";
-
 struct Case {
     core: Core,
     owner: Client,
@@ -94,11 +90,6 @@ impl Case {
         assert_eq!(changed.unwrap(), 1);
     }
 
-    /// The client gives this number of the account from here on.
-    fn used(&self, account: &Account, percent: u8) {
-        fs::write(account.home.join(USED_HERE), percent.to_string()).unwrap();
-    }
-
     /// An agent on the account that may start others.
     async fn pm(&mut self, account: &Account) -> Client {
         let (_, process) = (self.core)
@@ -136,10 +127,6 @@ fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let home = PathBuf::from(home.unwrap());
                     let method = fs::read_to_string(home.join("auth-method"));
-                    if method.as_deref().is_ok_and(|method| method == "silent") {
-                        ctx.exit(2);
-                        return;
-                    }
                     let status = match method.as_deref().unwrap_or("claude.ai") {
                         "untold" => json!({"configDirectory": home}),
                         method => json!({"authMethod": method, "configDirectory": home}),
@@ -152,10 +139,7 @@ fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
                         five_hour: (used, now() + HOUR),
                         seven_day: None,
                     };
-                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    let here = fs::read_to_string(Path::new(home.unwrap()).join(USED_HERE));
-                    let here = here.ok().map(|used| Says::Used(used.parse().unwrap()));
-                    let says = here.unwrap_or(*says.lock().unwrap());
+                    let says = *says.lock().unwrap();
                     match says {
                         Says::NoNumbers => claude_answers::without_numbers(&ctx),
                         Says::Used(used) => claude_answers::answer_with(&ctx, limits(used)),
@@ -464,42 +448,6 @@ async fn an_agent_without_a_name_starts_only_on_its_own_account_without_a_number
     case.started_on(&started, &other);
 }
 
-/// Event: the same agent starts others while its client says nothing of who is signed in, and then
-/// names a key. Nobody starts there until the client names the plan again, which it does without a
-/// number as before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_starts_on_its_account_without_a_number_only_while_the_client_names_the_plan() {
-    let Some(mut case) = Case::new().await else {
-        return;
-    };
-    let own = case.account("own").await;
-    works_on_all(&case.core, &case.project);
-    let mut pm = case.pm(&own).await;
-    let names_now = |method: &str| fs::write(own.home.join("auth-method"), method).unwrap();
-
-    for (method, code, after) in [
-        ("silent", "conflict", "after-silence"),
-        ("api_key", "no_account", "after-a-key"),
-    ] {
-        names_now(method);
-        let refused = unnamed(&mut pm, &case.project, "worker").await;
-        println!("{method}: {refused}");
-        let error = &refused["error"];
-        assert_eq!(error["code"], code, "{method}: {refused}");
-        if method == "silent" {
-            let reason = &error["details"]["reason"];
-            assert_eq!(reason, "sign_in_unanswered", "{refused}");
-        }
-        assert_no_launch(&case.core);
-
-        names_now("claude.ai");
-        let started = unnamed(&mut pm, &case.project, after).await;
-        println!("the plan after {method}: {started}");
-        case.started_on(&started, &own);
-        assert!(!case.numbered(&own));
-    }
-}
-
 /// Event: the account of a working agent is used up, and the only other one has given no number.
 /// Nobody pressed anything, so the agent stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -509,44 +457,20 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     };
     let (own, _other) = (case.account("own").await, case.account("other").await);
     works_on_all(&case.core, &case.project);
-    case.used(&own, 20);
     let role = {
         let named = Some(&own);
         Working::start(&case.core, &mut case.owner, &case.project, named, &own).await
     };
-    case.used(&own, 100);
     own.reading(&case.core, 100, now() + HOUR);
     check_gates(&case.core, &case.project);
-    let (mut launched, mut before) = (Vec::new(), String::new());
-    wait("the refused move, or one that was made", || {
-        let row = |sql: &str, id: &str| {
-            let row = (case.core.db()).query_row(sql, [id], |row| row.get::<_, String>(0));
-            row.unwrap_or_else(|cause| cause.to_string())
-        };
-        let id = role.terminal()["id"].as_str().unwrap();
-        let blocks = row(
-            "SELECT CAST(count(*) AS TEXT) FROM account_move_blocks WHERE terminal_id = ?1",
-            id,
-        );
-        let terminal = "SELECT generation || ' ' || state FROM terminals WHERE id = ?1";
-        let reading = "SELECT reading FROM account_readings WHERE account_id = ?1";
-        while let Ok(launch) = case.core.launches.try_recv() {
-            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
-            launched.push(home.map(OsStr::to_owned));
-        }
-        let seen = format!(
-            "blocks {blocks}, terminal {}, launched {launched:?}, own has read {}",
-            row(terminal, id),
-            row(reading, &own.id)
-        );
-        if seen != before {
-            println!("{seen}");
-            before = seen;
-        }
-        (blocks.parse::<i64>().unwrap() > 0 || !launched.is_empty()).then_some(())
+    wait("the refused move", || {
+        let blocks = "SELECT count(*) FROM account_move_blocks WHERE terminal_id = ?1";
+        let blocks: i64 = (case.core.db())
+            .query_row(blocks, [role.terminal()["id"].as_str()], |row| row.get(0))
+            .unwrap();
+        (blocks > 0).then_some(())
     })
     .await;
-    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
-    assert!(launched.is_empty(), "{launched:?}");
     assert_no_launch(&case.core);
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
 }

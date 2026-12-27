@@ -1,4 +1,4 @@
-name: ADE-946 token
+name: ADE-969 told numbers
 
 # On the probe branch only, never merged.
 on:
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 14
+          fetch-depth: 120
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -79,9 +79,11 @@ jobs:
       matrix:
         include:
           - {part: cases, runner: ubuntu-24.04}
-          - {part: rest, runner: ubuntu-24.04}
-          - {part: plan, runner: ubuntu-24.04}
-          - {part: red, runner: ubuntu-24.04}
+          - {part: resets, runner: ubuntu-24.04}
+          - {part: wizard, runner: ubuntu-24.04}
+          - {part: before, runner: ubuntu-24.04}
+          - {part: asked, runner: ubuntu-24.04}
+          - {part: first, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
@@ -92,7 +94,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 14
+          fetch-depth: 120
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -126,8 +128,15 @@ jobs:
       - name: Keep Linux test files in memory
         if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Run the probe
         timeout-minutes: 55
         env:
           PART: ${{ matrix.part }}
+          CARGO_INCREMENTAL: "1"
+          PYTHONUTF8: "1"
         run: bash scripts/ci/probe-ade-946-token.sh

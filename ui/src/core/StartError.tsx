@@ -11,12 +11,7 @@ import {
 import type { AccountActions } from "../data/projects-source";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
-import {
-  byHandText,
-  overloadedText,
-  planRefusalText,
-  slowedText,
-} from "./holds";
+import { overloadedText, planRefusalText, slowedText } from "./holds";
 import {
   accountName,
   askedClient,
@@ -344,9 +339,6 @@ export function StartError(props: {
           place={props.place}
           settled={settled()}
         >
-          <Show when={byHandText(details(props.error), listed())}>
-            {(line) => <p>{line()}</p>}
-          </Show>
           {remedy()}
         </ErrorMessage>
       }

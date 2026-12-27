@@ -20,7 +20,7 @@ import type {
 import { chargedAccounts, type PassedOver } from "../accounts/extra-charges";
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
-import { byHandText, planRefusal } from "../core/holds";
+import { planRefusal } from "../core/holds";
 import { choiceReason } from "../core/launch-account";
 import { modelName } from "../clients/model-name";
 import { introductions } from "../i18n/introductions/en";
@@ -420,17 +420,13 @@ export function problemText(
     return strings.accounts.extraCharges.charged(
       charged.map((account) => account.label),
     );
-  if (refusal) {
-    const line =
-      refusal.cause === "limits"
-        ? text.problem.listFull(role.title)
-        : text.problem.listNone(
-            role.title,
-            strings.accounts.clients[role.client],
-          );
-    const byHand = byHandText(details, accounts);
-    return byHand ? `${line} ${byHand}` : line;
-  }
+  if (refusal)
+    return refusal.cause === "limits"
+      ? text.problem.listFull(role.title)
+      : text.problem.listNone(
+          role.title,
+          strings.accounts.clients[role.client],
+        );
   if (details.what === "local_role")
     return reasonText(code, details) ?? strings.terminal.single.local.server;
   if (code === "invalid_argument" && problem.pointer === "/key")

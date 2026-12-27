@@ -2697,30 +2697,3 @@ fn the_wizards_first_agent_starts_by_a_template_of_all_accounts() {
         Some(account.as_str())
     );
 }
-
-/// Event: the only subscription is signed in with a token, which adehq takes only when the person
-/// names the account. The plan of the first project says which one that is.
-#[test]
-fn the_wizard_names_the_account_that_only_the_person_starts() {
-    let Some(mut core) = Core::start() else {
-        return;
-    };
-    let account = core.account("Main");
-    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
-    writer
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    let token = "UPDATE accounts SET overage = 'none', sign_in = json_patch(sign_in,
-                 json_object('state', 'signed_in', 'method', 'oauth_token')) WHERE id = ?1";
-    assert_eq!(writer.execute(token, [&account]).unwrap(), 1);
-    drop(writer);
-
-    let (plan, _) = core.plan(&team("token", None));
-    let problems = plan["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 1, "{plan}");
-    assert_eq!(problems[0]["code"], "no_account", "{plan}");
-    assert_eq!(problems[0]["details"]["by_hand"], json!(account), "{plan}");
-
-    let (named, _) = core.plan(&team("token", Some(&account)));
-    assert_eq!(named["problems"], json!([]), "{named}");
-}

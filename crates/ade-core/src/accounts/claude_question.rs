@@ -711,8 +711,6 @@ impl Service {
         // stands.
         let denied = self.accounts.proofs.denied(row);
         let asks_who = matches!(start, Start::Again | Start::Unpressed);
-        // Also where the client named a key before, which makes the start `Automatic` below.
-        let unpressed = start == Start::Unpressed;
         let start = match start {
             Start::Again | Start::Unpressed if denied.is_some() => Start::Automatic,
             start => start,
@@ -784,9 +782,6 @@ impl Service {
             // does not speak for a client that says nothing: that start waits.
             Asked::Said(None, turn) if asks_who => turn,
             Asked::Unable(why, turn) if ran(why) => Some(turn),
-            // Whether there is room is judged elsewhere, also for an account that has given no
-            // number yet (accounts.md 4.4), so only the word on who pays is still open.
-            Asked::Said(Some(Said::Named), turn) if unpressed => turn,
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
