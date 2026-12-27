@@ -100,6 +100,7 @@ function bridge(setup: Setup) {
   let runReads = 0;
   let holding = false;
   let holdEventRead = false;
+  let refuseStatusCi = setup.press === "status";
   let strictness: "usual" | "draft" = "usual";
   let readerReads = 0;
   let revision = 0;
@@ -164,6 +165,8 @@ function bridge(setup: Setup) {
     },
     async publishReader(count = 12) {
       if (setup.press) holdEventRead = true;
+      // The Status Retry alert has appeared. Hold the read from this event.
+      refuseStatusCi = false;
       for (let update = 0; update < count; update++) {
         revision++;
         ev++;
@@ -354,8 +357,8 @@ function bridge(setup: Setup) {
           readerReads++;
           if (setup.press) {
             if (
-              readerReads === 1 &&
-              (setup.press === "page-retry" || setup.press === "status")
+              refuseStatusCi ||
+              (setup.press === "page-retry" && readerReads === 1)
             ) {
               pending.delete(data.id);
               send({
@@ -949,9 +952,15 @@ test.describe("foreground refresh", { tag: "@chromium" }, () => {
     page,
   }) => {
     await open(page, "status");
-    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    const status = page.getByRole("tabpanel", { name: "Agents" });
+    const retry = status
+      .getByRole("alert")
+      .getByRole("button", { name: "Retry" });
+    // The overview also reads project.ci. Both readers get a refusal until
+    // the Status batch shows its own Retry.
     await expect(retry).toBeVisible();
 
+    // The Status event reread stays unanswered while Retry reads again.
     const pending = await holdEventRead(page, "project.ci");
     await retry.click();
     await expect(
