@@ -2977,6 +2977,14 @@ pub(crate) fn preview(
         None
     };
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
+    let move_preview = active_id.is_some() && criteria.plan.plan.auto_move;
+    let needs_person = if move_preview {
+        needing_person(service, db, &criteria.plan)?
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let store = db.lock().expect("store poisoned");
     let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
     let inputs = criteria.inputs_now(&store)?;
@@ -2985,7 +2993,6 @@ pub(crate) fn preview(
     let automatic_accounts = automatic
         .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
         .transpose()?;
-    let move_preview = active_id.is_some() && criteria.plan.plan.auto_move;
     let start_preview = active.is_none() && unchecked.is_none() && role.is_none();
     let source = active_id
         .filter(|_| move_preview)
@@ -2998,6 +3005,7 @@ pub(crate) fn preview(
             candidate,
             row,
             source.as_ref().zip(adapter.as_ref()),
+            &needs_person,
         )
     };
     let charge_check = if !automatic && (move_preview || start_preview) {

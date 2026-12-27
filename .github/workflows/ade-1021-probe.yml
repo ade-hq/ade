@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 env:
-  ADE_PRODUCT_HEAD: 9474854c38d32a308bb337862edf7ce7fe571637
+  ADE_PRODUCT_HEAD: 0103fc5e9953c6de8a24866402ba2847d02465c2
   ADE_REVIEW_BASE: 91372734771cf41482f890b69a8a76a124a0b4f2
+  ADE_BEFORE_CARRY_FIX: 9474854c38d32a308bb337862edf7ce7fe571637
   ADE_PLAYWRIGHT_CONTAINER: "1"
   ADE_CONTAINER_ENGINE: docker
   LIBGL_ALWAYS_SOFTWARE: "1"
@@ -44,6 +45,7 @@ jobs:
       - run: bun run types
       - run: bun run build
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - run: bun run test:ui ui/src/accounts/extra-charges.test.ts
 
   core:
     name: Real core charge and move cases (${{ matrix.os }})
@@ -94,36 +96,61 @@ jobs:
             standing::stopped_work::no_account::charge_notice::a_read_reporting_credits_updates_the_stopped_tab_after_charge_evidence_expires
             standing::stopped_work::no_account::charge_notice::a_failed_charge_check_updates_the_stopped_tab_after_charge_evidence_expires
           )
+          failed=0
           for case in "${cases[@]}"; do
             name="ipc::control::tests::account_plan::$case"
             log="$RUNNER_TEMP/${case##*::}.log"
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" \
-              -- --exact --nocapture > "$log" 2>&1 || {
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" \
+              -- --exact --nocapture > "$log" 2>&1 &&
+              grep -Fq "test $name ... ok" "$log" &&
+              grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"; then
+                tail -n 14 "$log"
+            else
                 tail -n 70 "$log"
-                exit 1
-              }
-            tail -n 10 "$log"
-            grep -Fq "test $name ..." "$log"
-            grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"
+                failed=1
+            fi
           done
-      - name: Prove the four core regressions fail on the review base
-        if: runner.os == 'Linux'
+          exit "$failed"
+      - name: Prove the carry regression in both systems and the other three on Linux
+        env:
+          PROBE_OS: ${{ runner.os }}
         run: |
-          git restore --source="$ADE_REVIEW_BASE" -- \
+          failed=0
+          prove_red() {
+            local case=$1 assertion=$2
+            local name="ipc::control::tests::account_plan::standing::limit_move::charge_preview::$case"
+            local log="$RUNNER_TEMP/$case-old.log"
+            local status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" \
+              -- --exact --nocapture > "$log" 2>&1 || status=$?
+            tail -n 40 "$log"
+            if [[ "$status" != 101 ]] ||
+              ! grep -Fq "test $name ... FAILED" "$log" ||
+              ! grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log" ||
+              ! grep -Fq "$assertion" "$log"; then
+                failed=1
+            fi
+          }
+
+          git restore --source="$ADE_BEFORE_CARRY_FIX" -- \
             crates/ade-core/src/pty/lifecycle/managed_plan.rs \
-            crates/ade-core/src/pty/lifecycle/managed_plan/charge_check.rs \
-            crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
-          log="$RUNNER_TEMP/old-charge-previews.log"
-          status=0
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-            ipc::control::tests::account_plan::standing::limit_move::charge_preview::ade_1021_ \
-            -- --nocapture > "$log" 2>&1 || status=$?
-          tail -n 100 "$log"
-          test "$status" = 101
-          grep -Fq 'test result: FAILED. 0 passed; 4 failed' "$log"
-          test "$(grep -c 'charge offer has another blocker' "$log")" = 2
-          grep -Fq 'the measured spare beyond the old reading' "$log"
-          grep -Fq 'fresh zero credits need the top-up answer' "$log"
+            crates/ade-core/src/pty/lifecycle/managed_plan/charge_check.rs
+          prove_red ade_1021_a_conflicting_transcript_blocks_the_charge_only_move_notice \
+            'charge offer has another blocker'
+
+          if [[ "$PROBE_OS" == Linux ]]; then
+            git restore --source="$ADE_REVIEW_BASE" -- \
+              crates/ade-core/src/pty/lifecycle/managed_plan.rs \
+              crates/ade-core/src/pty/lifecycle/managed_plan/charge_check.rs \
+              crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+            prove_red ade_1021_live_payer_proof_excludes_the_spare_from_charge_notices \
+              'charge offer has another blocker'
+            prove_red ade_1021_the_preview_passes_an_unmeasured_spare_to_find_a_measured_one \
+              'the measured spare beyond the old reading'
+            prove_red ade_1021_a_fresh_zero_credit_read_offers_the_pending_top_up_check \
+              'fresh zero credits need the top-up answer'
+          fi
+          exit "$failed"
 
   browser:
     name: Start account (${{ matrix.engine }})
@@ -161,7 +188,8 @@ jobs:
           bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
             --reporter=json ui/e2e/start-account.spec.ts ui/e2e/roster-start.spec.ts \
             > artifacts/ade-1021-review/results.json || status=$?
-          find artifacts/browser -type f -name 'ade-1021-*-390-move-*.png' \
+          find artifacts/browser -type f \( -name 'ade-1021-*-390-move-*.png' \
+            -o -name 'ade-1021-roster-ru-390-start-check.png' \) \
             -exec cp '{}' artifacts/ade-1021-review/ \;
           if (( status != 0 )); then
             jq -r '.. | objects | .message? // empty' artifacts/ade-1021-review/results.json | tail -n 60
@@ -169,6 +197,7 @@ jobs:
           fi
           jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' artifacts/ade-1021-review/results.json
           jq -e '[.. | objects | select(.title? | strings | test("^ADE-1021 (Check reads the named account|an expired program warning|the move notice uses)")) | .tests[] | select(.status == "expected")] | length == 3' artifacts/ade-1021-review/results.json
+          jq -e '[.. | objects | select(.title? | strings | startswith("ADE-1021 roster Start and Check")) | .tests[] | select(.status == "expected")] | length == 2' artifacts/ade-1021-review/results.json
       - name: Build the two old page functions
         if: matrix.engine == 'chromium'
         run: |
@@ -193,6 +222,24 @@ jobs:
             select(contains("Once the plan") and contains("role-launch-cost"))] | length > 0' "$log"
           jq -e '[.. | objects | .message? | strings |
             select(contains("90% is left") and contains("check extra charges before moving"))] | length > 0' "$log"
+      - name: Prove the roster overlap with the old grid
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          git restore --source="$ADE_PRODUCT_HEAD" -- \
+            ui/src/core/launch-account.ts ui/src/accounts/extra-charges.ts
+          git restore --source="$ADE_BEFORE_CARRY_FIX" -- ui/src/team/team.css
+          bun run build
+          status=0
+          log=artifacts/ade-1021-review/old-roster-results.json
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
+            --reporter=json ui/e2e/roster-start.spec.ts \
+            --grep 'ADE-1021 roster Start and Check' > "$log" || status=$?
+          jq -r '.. | objects | .message? // empty' "$log" | tail -n 50
+          test "$status" = 1
+          jq -e '.stats | .expected == 0 and .unexpected == 2 and .flaky == 0' "$log"
+          jq -e '[.. | objects | .message? | strings |
+            select(test("(both button centres are clickable|the warning is below Start|Check has its own row) at 1200px"))] | length >= 2' "$log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:

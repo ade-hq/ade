@@ -51,6 +51,20 @@ test("shows the account named by the core alone and clears it when the answer is
     moveChargeCheck(proof, [other, { ...amber, overage: "none" }]),
   ).toBeUndefined();
   expect(
+    moveChargeCheck(proof, [
+      account(amber.id, "possible", {
+        extra_charges: {
+          source: "person",
+          last_known: {
+            overage: "possible",
+            source: "claude_usage",
+            checked_at: "2026-12-27T08:00:00.000Z",
+          },
+        },
+      }),
+    ]),
+  ).toBeUndefined();
+  expect(
     moveChargeCheck(proof, [other, { ...amber, kind: "api_key" }]),
   ).toBeUndefined();
   expect(moveChargeCheck(proof, [other])).toBeUndefined();
