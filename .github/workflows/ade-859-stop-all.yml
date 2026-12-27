@@ -1,4 +1,4 @@
-name: ADE-859 shutdown baseline
+name: ADE-859 shutdown candidate
 
 on:
   push:
@@ -11,53 +11,93 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  baseline:
-    name: Linux Clippy and old shutdown
+  linux:
+    name: Linux Clippy and three shutdown cases
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: node scripts/check-public.mjs
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bun install --frozen-lockfile
-      - run: bun run build
+      - &install
+        run: bun install --frozen-lockfile
+      - &bundle
+        run: bun run build
       - name: Clippy before running any case
         run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
-      - name: Reproduce the two regressions and verify the existing limit behavior
+      - &cases
+        name: Three shutdown cases
         run: |
           mkdir -p artifacts/ade-859
-          cargo test --locked -p ade-core --lib --no-run
-          prove_red() {
-            local name=$1 message=$2 log="artifacts/ade-859/$1.log"
-            if cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"; then
-              echo "Expected $name to fail before the product change"
-              return 1
-            fi
-            grep -Fx 'running 1 test' "$log" &&
-              grep -F "$name ... FAILED" "$log" &&
-              grep -F "$message" "$log"
-          }
-          failed=0
-          prove_red ade_859_ten_agents_get_their_hangup_while_the_store_is_parked 'each agent gets its hangup with the store parked' || failed=1
-          prove_red ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once 'a refused drain cannot commit CoreStop' || failed=1
-          limit=ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset
-          cargo test --locked -p ade-core --lib "$limit" -- --test-threads=1 2>&1 | tee "artifacts/ade-859/$limit.log"
-          grep -Fx 'running 1 test' "artifacts/ade-859/$limit.log"
-          grep -F "$limit ... ok" "artifacts/ade-859/$limit.log"
-          exit "$failed"
+          log=artifacts/ade-859/shutdown.log
+          cargo test --locked -p ade-core --lib '::drain::ade_859_' -- --test-threads=1 --nocapture 2>&1 | tee "$log"
+          grep -Fx 'running 3 tests' "$log"
+          for name in \
+            ade_859_ten_agents_get_their_hangup_while_the_store_is_parked \
+            ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once \
+            ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset; do
+            grep -F "$name ... ok" "$log"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ade-859-before
+          name: ade-859-linux
+          path: artifacts/ade-859/
+
+  native:
+    name: ${{ matrix.label }} shutdown cases
+    needs: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            label: macOS
+          - os: windows-2025
+            label: Windows
+    steps:
+      - run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *install
+      - *bundle
+      - name: Use the short fixture directory on Windows
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - *cases
+      - name: Named stop, synthetic session end and ADE-971 joined publications
+        if: runner.os == 'Windows'
+        run: |
+          for name in lifetime_stop_request windows_session_end_stops_the_core ade_971_windows_instance_publications; do
+            log="artifacts/ade-859/$name.log"
+            cargo test --locked -p ade-platform --test windows_ipc_lifetime "$name" -- --test-threads=1 2>&1 | tee "$log"
+            grep -E "test .*::$name.* \.\.\. ok|test $name.* \.\.\. ok" "$log"
+          done
+          grep -F 'ade_971_windows_instance_publications_with_ade_reader ... ok' artifacts/ade-859/ade_971_windows_instance_publications.log
+          grep -F 'ade_971_windows_instance_publications_with_delete_denied ... ok' artifacts/ade-859/ade_971_windows_instance_publications.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-859-${{ matrix.label }}
           path: artifacts/ade-859/
