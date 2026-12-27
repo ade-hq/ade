@@ -19,6 +19,7 @@ use crate::{
     accounts::{
         gate::{self, Gates},
         moves::{metered_refusal, no_answer},
+        recovery_payer,
         sign_in_mark::Mark,
     },
     agents::{
@@ -83,7 +84,7 @@ impl SignedIn {
     /// Whether the account still has it. Only the files are looked at, so this may run under a lock.
     fn still_stands(&self, service: &Service, row: Option<&AccountRecord>) -> bool {
         row.is_some_and(|row| {
-            row.file_id == self.folder && self.mark.is_still(&service.sign_in_mark(row))
+            row.file_id == self.folder && self.mark.allows_start(&service.sign_in_mark(row))
         })
     }
 }
@@ -473,7 +474,7 @@ impl Manager {
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", &role.account))?;
         let before = service.sign_in_mark(&record);
-        // One answer serves every dialogue of the account.
+        // A reusable answer with a readable mark can serve another dialogue.
         let refused = if service.plan_just_named(&record) {
             None
         } else {
@@ -487,7 +488,11 @@ impl Manager {
             Some(_) => Pays::Another,
             // Where the settings name a token the client names no plan, so its answer has no mark.
             None => Pays::Plan(SignedIn {
-                mark: (service.accounts.proofs.plan_mark(&record)).unwrap_or(before),
+                mark: if recovery_payer::scoped() {
+                    before
+                } else {
+                    service.accounts.proofs.plan_mark(&record).unwrap_or(before)
+                },
                 folder: record.file_id,
             }),
         };

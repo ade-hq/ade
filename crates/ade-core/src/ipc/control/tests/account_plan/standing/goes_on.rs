@@ -5,6 +5,7 @@ use super::*;
 use claude_answers::Limits;
 
 mod in_settings;
+mod scoped_payer;
 mod signed_in_since;
 
 /// How old the numbers of an answer are.
@@ -32,6 +33,7 @@ struct Stays {
     /// It has taken a question and does not answer yet.
     silent: AtomicBool,
     asked: AtomicUsize,
+    received: AtomicUsize,
     /// How often it was asked for the status of its sign-in.
     status: AtomicUsize,
     /// Who it says is signed in, or "silent".
@@ -47,6 +49,7 @@ impl Stays {
             goes: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
+            received: AtomicUsize::new(0),
             status: AtomicUsize::new(0),
             method: Mutex::new("claude.ai"),
             held_answer: Mutex::new(None),
@@ -132,6 +135,7 @@ impl Stays {
         let Some(request) = claude_answers::request(ctx) else {
             return;
         };
+        self.received.fetch_add(1, Ordering::SeqCst);
         while self.silent.load(Ordering::SeqCst) {
             if ctx.sleep(Duration::from_millis(20)).is_err() {
                 return;

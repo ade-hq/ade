@@ -163,10 +163,6 @@ async fn numbers_that_nobody_has_read_do_not_keep_the_question_back() {
 /// again, outside adehq. Nobody knows of that sign-in who pays, so nothing starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_after_the_answer_stops_the_start_that_it_was_given_for() {
-    if ade_platform::host_os() == ade_platform::HostOs::Macos {
-        // The sign-in is in the keychain there, where adehq does not look.
-        return;
-    }
     let (mut case, mut lead) = a_lead_on_a_stored_token(Now::Plan).await;
     let file = case.own.home.join(".credentials.json");
     after_choice::set(&case.project, move |_| {

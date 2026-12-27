@@ -18,13 +18,14 @@ use super::{
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
     get,
     model_catalog::claude_list,
+    recovery_payer::{self, Waiting},
     sign_in_mark::Mark,
     store_error,
     whole_run::{self, HELD, Input, Look, Run, Turn},
 };
 use crate::{
     ipc::internal,
-    store::AccountRecord,
+    store::{AccountRecord, Episode},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
@@ -374,6 +375,7 @@ struct Named {
     mark: Mark,
     /// Its numbers when their time is unknown.
     undated: Option<Vec<AccountLimitWindow>>,
+    recovery: Option<recovery_payer::Answer>,
 }
 
 /// The last such answer of each account. It serves only roles that go on under their own account
@@ -382,16 +384,33 @@ struct Named {
 pub(crate) struct Answers(Mutex<HashMap<String, Named>>);
 
 impl Answers {
-    fn note(&self, row: &AccountRecord, undated: Option<Vec<AccountLimitWindow>>, mark: Mark) {
-        let named = Named {
-            folder: row.file_id.clone(),
-            sign_in: row.account.sign_in.clone(),
-            at: now(),
-            mark,
-            undated,
-        };
+    fn note(
+        &self,
+        row: &AccountRecord,
+        undated: Option<Vec<AccountLimitWindow>>,
+        mark: Mark,
+        recovery: Option<recovery_payer::Answer>,
+    ) {
         let mut answers = self.0.lock().expect("answers poisoned");
-        answers.insert(row.account.id.clone(), named);
+        let recovery = recovery.or_else(|| {
+            let old = answers.get_mut(&row.account.id)?;
+            if old.folder == row.file_id && old.sign_in == row.account.sign_in {
+                old.recovery.take()
+            } else {
+                None
+            }
+        });
+        answers.insert(
+            row.account.id.clone(),
+            Named {
+                folder: row.file_id.clone(),
+                sign_in: row.account.sign_in.clone(),
+                at: now(),
+                mark,
+                undated,
+                recovery,
+            },
+        );
     }
 
     /// What `read` takes from the answer while it counts: as long as numbers prove a sign-in, for
@@ -407,6 +426,66 @@ impl Answers {
 }
 
 impl Service {
+    pub(crate) fn keep_recovery_payer(
+        &self,
+        row: &AccountRecord,
+        waiting: Waiting,
+        cwd: Option<&Path>,
+        asked_at: i64,
+        mark: Mark,
+    ) {
+        if waiting.account != row.account.id || !mark.allows_start(&self.sign_in_mark(row)) {
+            return;
+        }
+        let mut answers = self.accounts.answers.0.lock().expect("answers poisoned");
+        let named = answers
+            .entry(row.account.id.clone())
+            .or_insert_with(|| Named {
+                folder: row.file_id.clone(),
+                sign_in: row.account.sign_in.clone(),
+                at: asked_at,
+                mark: mark.clone(),
+                undated: None,
+                recovery: None,
+            });
+        if named.folder == row.file_id && named.sign_in == row.account.sign_in {
+            named.recovery = Some(recovery_payer::Answer {
+                waiting,
+                cwd: cwd.map(Path::to_owned),
+                asked_at,
+                mark,
+            });
+        }
+    }
+
+    pub(crate) fn take_recovery_payer(
+        &self,
+        row: &AccountRecord,
+        episode: &Episode,
+        cwd: &Path,
+    ) -> Option<(i64, Mark)> {
+        if self.accounts.proofs.denied(row).is_some() {
+            return None;
+        }
+        let current = self.sign_in_mark(row);
+        let mut answers = self.accounts.answers.0.lock().expect("answers poisoned");
+        let named = answers.get_mut(&row.account.id)?;
+        let answer = named.recovery.as_mut()?;
+        if named.folder != row.file_id
+            || named.sign_in != row.account.sign_in
+            || !(0..=PROOF_MS).contains(&(now() - answer.asked_at))
+            || !answer.mark.allows_start(&current)
+        {
+            named.recovery = None;
+            return None;
+        }
+        if answer.cwd.as_deref().is_some_and(|asked| asked != cwd) || !answer.waiting.take(episode)
+        {
+            return None;
+        }
+        Some((answer.asked_at, answer.mark.clone()))
+    }
+
     /// What the numbers of an unknown time say of a session that goes on under its own account: the
     /// verdict by the start bound, and when a full window resets.
     pub(crate) fn undated_verdict(
@@ -480,7 +559,8 @@ impl Service {
     /// the same sign-in is still in the folder. The settings are looked at elsewhere.
     pub(crate) fn plan_just_named(&self, row: &AccountRecord) -> bool {
         let proofs = &self.accounts.proofs;
-        proofs.named_the_plan_lately(row)
+        !recovery_payer::scoped()
+            && proofs.named_the_plan_lately(row)
             && (row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
             && proofs
                 .plan_mark(row)
@@ -514,8 +594,13 @@ impl Service {
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
-    pub(super) fn read_claude_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
-        Ok(self.claude_reading(id, beside, false)?.0)
+    pub(super) fn read_claude_limits(
+        &self,
+        id: &str,
+        beside: bool,
+        waiting: Option<Waiting>,
+    ) -> Result<ReadLimitsResult> {
+        Ok(self.claude_reading(id, beside, false, waiting)?.0)
     }
 
     /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
@@ -525,6 +610,7 @@ impl Service {
         id: &str,
         beside: bool,
         for_models: bool,
+        waiting: Option<Waiting>,
     ) -> Result<(ReadLimitsResult, bool)> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let before = get(&handle.lock().expect("store poisoned"), id)?;
@@ -610,8 +696,10 @@ impl Service {
                 } else {
                     Models::NotAsked
                 };
-                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask, models)? {
-                    self.store_claude_answer(&row, Answer::none(why), None, ask, None)?;
+                if let Asked::Unable(why, _turn) =
+                    self.ask_claude(&row, turn, ask, models, waiting)?
+                {
+                    self.store_claude_answer(&row, Answer::none(why), None, ask, None, None)?;
                 } else {
                     asked = true;
                 }
@@ -629,6 +717,7 @@ impl Service {
         turn: Turn,
         ask: Ask,
         models: Models,
+        waiting: Option<Waiting>,
     ) -> Result<Asked> {
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
@@ -639,7 +728,7 @@ impl Service {
             Ok(question) => question,
             // It can go well the next time, so nothing else may run in its place.
             Err(why @ UsageNoneWhy::ClaudeProbeFailed) => {
-                self.store_claude_answer(row, Answer::none(why), None, ask, None)?;
+                self.store_claude_answer(row, Answer::none(why), None, ask, None, None)?;
                 return Ok(Asked::NoAnswer);
             }
             Err(why) => return Ok(Asked::Unable(why, turn)),
@@ -705,7 +794,7 @@ impl Service {
                 }
                 service.trace("account.claude_usage_late");
                 if service
-                    .store_claude_answer(&row, answer, Some(&version), ask, Some(mark))
+                    .store_claude_answer(&row, answer, Some(&version), ask, Some(mark), None)
                     .is_err()
                 {
                     service.trace("account.claude_usage_late_lost");
@@ -751,7 +840,14 @@ impl Service {
             self.forget_claude_models(&row.account.id);
         }
         if ask != Ask::Check || !gone {
-            self.store_claude_answer(row, answer, Some(&question.version), ask, Some(mark))?;
+            self.store_claude_answer(
+                row,
+                answer,
+                Some(&question.version),
+                ask,
+                Some(mark),
+                waiting.map(|waiting| (waiting, asked)),
+            )?;
         }
         Ok(Asked::Said(said, turn))
     }
@@ -809,6 +905,7 @@ impl Service {
         version: Option<&str>,
         ask: Ask,
         mark: Option<Mark>,
+        waiting: Option<(Waiting, i64)>,
     ) -> Result<()> {
         if answer.undated.is_some() {
             // The client has renamed the field or changed its shape: adehq has to follow.
@@ -886,7 +983,18 @@ impl Service {
             self.accounts.proofs.note(&current, given, mark.clone());
         }
         if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
-            self.accounts.answers.note(&current, answer.undated, mark);
+            let recovery =
+                waiting
+                    .filter(|(waiting, _)| waiting.account == *id)
+                    .map(|(waiting, asked_at)| recovery_payer::Answer {
+                        waiting,
+                        cwd: None,
+                        asked_at,
+                        mark: mark.clone(),
+                    });
+            self.accounts
+                .answers
+                .note(&current, answer.undated, mark, recovery);
         }
         let previous = current.account.overage;
         let positive = answer
@@ -1015,7 +1123,8 @@ impl Service {
         // One answer serves every role that goes on: its client can still be held in the folder, and
         // the next one would say the same.
         let told = |row: &AccountRecord| {
-            start == Start::Again
+            !recovery_payer::scoped()
+                && start == Start::Again
                 && (self.proves_who_pays(row) || self.accounts.answers.read(row, |_| ()).is_some())
                 && !self.signed_in_since(row)
         };
@@ -1065,7 +1174,7 @@ impl Service {
         let asked = if current.file_id == row.file_id && fresh {
             Asked::Said(Some(Said::Fresh), Some(turn))
         } else {
-            self.ask_claude(row, turn, Ask::Beside, Models::NotAsked)?
+            self.ask_claude(row, turn, Ask::Beside, Models::NotAsked, None)?
         };
         // The service has just taken the sign-in, so nothing is left to renew.
         let proved = matches!(asked, Asked::Said(Some(Said::Fresh), _));
@@ -1150,7 +1259,7 @@ impl Service {
             } else {
                 Models::NotAsked
             };
-            match self.ask_claude(row, turn, Ask::Check, models)? {
+            match self.ask_claude(row, turn, Ask::Check, models, None)? {
                 // A person has asked, and a folder that is never asked has no other answer.
                 Asked::Unable(_, turn) => (turn, true),
                 Asked::Said(Some(Said::Fresh | Said::Nobody), Some(turn)) => (turn, false),

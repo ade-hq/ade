@@ -274,23 +274,36 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Never)
+        self.read_limits(id, Beside::Never, None)
     }
 
     /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Standing)
+        self.read_limits(id, Beside::Standing, None)
     }
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
     pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Start)
+        self.read_limits(id, Beside::Start, None)
     }
 
-    fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    pub(crate) fn read_limits_for_recovery(
+        &self,
+        id: &str,
+        waiting: Option<super::recovery_payer::Waiting>,
+    ) -> Result<ReadLimitsResult> {
+        self.read_limits(id, Beside::Start, waiting)
+    }
+
+    fn read_limits(
+        &self,
+        id: &str,
+        beside: Beside,
+        waiting: Option<super::recovery_payer::Waiting>,
+    ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
@@ -304,9 +317,9 @@ impl Service {
                 }
                 drop(store);
                 return match beside {
-                    Beside::Standing => self.ask_beside_session(id, beside),
-                    Beside::Start if live => self.ask_beside_session(id, beside),
-                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
+                    Beside::Standing => self.ask_beside_session(id, beside, waiting),
+                    Beside::Start if live => self.ask_beside_session(id, beside, waiting),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, waiting),
                 };
             }
         }
@@ -416,7 +429,12 @@ impl Service {
     /// Starts that come together wait here for one question, and one that failed is not repeated
     /// within the interval. A role that stands at its limit has its own times
     /// (`agents/standing.rs`) and is never held back.
-    fn ask_beside_session(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    fn ask_beside_session(
+        &self,
+        id: &str,
+        beside: Beside,
+        waiting: Option<super::recovery_payer::Waiting>,
+    ) -> Result<ReadLimitsResult> {
         let limits = &self.accounts.limits;
         let interval = limits.min_interval_ms;
         let lock = limits.probe_lock(id);
@@ -439,7 +457,7 @@ impl Service {
         if counts {
             limits.note_beside(id, at);
         }
-        self.read_claude_limits(id, true)
+        self.read_claude_limits(id, true, waiting)
     }
 
     pub(super) fn limit_result(
