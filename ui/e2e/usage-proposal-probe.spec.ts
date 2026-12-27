@@ -124,6 +124,7 @@ test("compose Limits proposal frames from demo views", async ({
         .proposal-accounts tbody th { font-weight: 600; }
         .proposal-accounts .usage-window-value { max-inline-size: 13rem; }
         .proposal-accounts .usage-forecast { margin-block-start: 0.125rem; }
+        .proposal-accounts .proposal-window > strong { display: block; }
         .proposal-accounts .proposal-window + .proposal-window { margin-block-start: 0.375rem; }
         @media (max-width: 50rem) {
           .proposal-accounts, .proposal-accounts tbody { display: block; }
@@ -182,13 +183,14 @@ test("compose Limits proposal frames from demo views", async ({
           const spend = row.insertCell();
           spend.className = "proposal-spend";
           if (account.amount) {
+            const price = account.amount.price
+              .split(", без цены ", 1)[0]!
+              .replace(/^не меньше /, "от ");
             spend.append(
               text("span", `${account.amount.tokens} токенов`),
               text(
                 "span",
-                account.amount.price === "нет цены"
-                  ? account.amount.price
-                  : `${account.amount.price} по ценам API`,
+                price === "нет цены" ? price : `${price} по ценам API`,
                 "muted",
               ),
             );
@@ -214,7 +216,13 @@ test("compose Limits proposal frames from demo views", async ({
             ? "Показано последнее чтение. Данные устарели."
             : (account.status ?? "");
         }
-        accountSection.append(text("h3", "Аккаунты"), table);
+        accountSection.append(text("h3", "Аккаунты"));
+        if (coverageHtml) {
+          accountSection.append(
+            text("p", "Окна и прогноз по последним показаниям.", "muted"),
+          );
+        }
+        accountSection.append(table);
         const projects = text("section", "", "proposal-section");
         projects.append(text("h3", "Проекты по аккаунтам"), parse(matrixHtml));
         root.replaceChildren(
