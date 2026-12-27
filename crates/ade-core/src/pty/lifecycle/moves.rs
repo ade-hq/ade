@@ -410,6 +410,10 @@ fn skip_for(
     error: &Failure,
     billing: &mut MoveBilling,
 ) -> AccountMoveSkip {
+    eprintln!(
+        "MOVE TRACE skip_for account={account_id} code={:?} details={:?}",
+        error.code, error.details
+    );
     let reason = match error.code {
         ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
@@ -864,6 +868,18 @@ impl Manager {
                 Err(cause) if at_limit && self.check_stopping().is_err() => return Err(cause),
                 Err(cause) => {
                     let mut skipped = Vec::new();
+                    if let Some(candidates) = cause
+                        .details
+                        .get("candidates")
+                        .and_then(serde_json::Value::as_array)
+                    {
+                        for (position, candidate) in candidates.iter().enumerate() {
+                            eprintln!(
+                                "MOVE TRACE candidate {position} account={} client={} blockers={}",
+                                candidate["account_id"], candidate["client"], candidate["reasons"]
+                            );
+                        }
+                    }
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
                     managed_plan::name_causes(
                         &store.lock().expect("store poisoned"),
@@ -966,6 +982,9 @@ impl Manager {
                     // Without a hold, an overloaded model or a kept reserve the stopped agent has
                     // no wait that could tell it.
                     if let Some(skipped) = &final_skips {
+                        eprintln!(
+                            "MOVE TRACE no_account skips={skipped:?} billing={billing_reasons:?}"
+                        );
                         let letter = MoveLetter {
                             coverage: Some(move_coverage(spares.as_deref(), skipped)),
                             billing: billing_reasons,
@@ -984,6 +1003,7 @@ impl Manager {
                 }
             };
             let candidate = &pick.selected.account_id;
+            eprintln!("MOVE TRACE selected account={candidate}");
             if let ManagedBoundary::Failback { checked_return, .. } = &boundary
                 && candidate != &checked_return.account
             {

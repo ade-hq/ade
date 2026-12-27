@@ -1,0 +1,44 @@
+name: ADE-1023 move refusal trace
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1023-move-trace]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  core:
+    name: Trace the move refusal (Linux)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Prepare the core fixture
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          bash scripts/ci/tests-in-memory.sh
+      - name: Trace the failing letter case
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            -- ipc::control::tests::account_plan::failed_answers::launch_roads::a_limit_move_leaves_out_antigravity_with_credits_on --exact --nocapture
