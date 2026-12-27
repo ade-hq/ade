@@ -1464,6 +1464,67 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
     assert_no_launch(&core);
 }
 
+/// recovery.md, account eligibility: adehq is restarted while an agent runs on an account that has
+/// never given a number. Nothing is started on it again: the recovery waits for a reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_starts_nobody_on_an_account_that_never_gave_a_number() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 10\nrecovery_tick_ms = 50\n",
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    // The numbers that the registration gave are gone, from adehq and from the client's own file.
+    let gone = "DELETE FROM account_readings WHERE account_id = ?1";
+    core.db().execute(gone, params![pair.first.id]).unwrap();
+    let file = pair.first.home.join(".claude.json");
+    let kept = fs::read(&file).map_or_else(
+        |_| json!({}),
+        |text| serde_json::from_slice::<Value>(&text).unwrap(),
+    );
+    let mut kept = kept;
+    kept["cachedUsageUtilization"] = json!({});
+    fs::write(&file, kept.to_string()).unwrap();
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    let waits = loop {
+        let listed = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let roles = ok(&listed)["roles"].as_array().unwrap();
+        let role = (roles.iter())
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        if let Some(waits) = role["recovery"]["waiting"].as_str() {
+            break waits.to_owned();
+        }
+        assert_no_launch(&core);
+        assert!(Instant::now() < until, "waiting for the recovery: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(waits, "reading");
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+}
+
 /// The first message a launch carries.
 fn first_message(launch: &Launch) -> Option<&str> {
     let at = launch.args.iter().position(|arg| arg == "--")?;
