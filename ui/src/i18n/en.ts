@@ -1915,6 +1915,23 @@ export const en = {
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
+      onSpare: (reason: string) => `Still on the spare account: ${reason}.`,
+      returnDelay: {
+        working: "the agent is still working",
+        unfinished_task: "the agent has an unfinished task",
+        unsent: "there is unsent text in the input",
+        noReading: (account: string) =>
+          `no fresh reading of free limit on “${account}” yet`,
+        noRoom: (account: string, until?: string) =>
+          `no room on “${account}” again${until ? `, resets ${moment(until)}` : ""}`,
+        held: (account: string, until?: string) =>
+          `account “${account}” is on hold${until ? ` until ${moment(until)}` : ""}`,
+        billing: (account: string) =>
+          `starting on “${account}” has not been verified to be free of extra charges`,
+        signIn: (account: string) => `sign-in is needed on “${account}”`,
+        retry: (account: string) =>
+          `adehq will check again whether it can return to “${account}”`,
+      },
       /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
