@@ -331,6 +331,10 @@ async fn limit_tab_answers(window: &mut Client, worker: &Worker) -> Vec<Value> {
 }
 
 async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
+    limit_answers(&limit_updates_for(window, terminal).await)
+}
+
+async fn limit_updates_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
     // The outbox sends queued events before the reply to this request. This also
     // lets us check that a write published no new answer.
     window.id += 1;
@@ -338,16 +342,16 @@ async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> 
     window
         .send(&json!({"t":"req", "id":id, "op":"core.status", "args":{}}))
         .await;
-    let mut answers = Vec::new();
+    let mut updates = Vec::new();
     loop {
-        let frame = window.read().await;
+        let mut frame = window.read().await;
         if frame["id"] == id {
             ok(&frame);
-            return answers;
+            return updates;
         }
-        let tab = &frame["data"]["terminal"];
-        if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
-            answers.push(tab["limit_goes_on"].clone());
+        if frame["name"] == "terminal.updated" && frame["data"]["terminal"]["id"] == terminal["id"]
+        {
+            updates.push(frame["data"]["terminal"].take());
         }
     }
 }
@@ -873,25 +877,92 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         skip.client_version = Some(crate::wire::accounts::ClientVersion::TooOld);
         store.update_move_block_skips(&block).unwrap();
     }
-    let accounts = [(&pair.first, None), (&pair.second, None)];
-    plan(&core, &pair.project, &accounts, &[], false);
+    let mut editor = directory_test_picker(&core).await;
+    let mut events = window_with_limit_answer(&core).await;
+    let subscribed = events
+        .req(
+            "events.subscribe",
+            json!({"topics": ["terminals"], "snapshot": true}),
+        )
+        .await;
+    assert!(ok(&subscribed)["snapshot"]["terminals"].is_array());
+
+    set_moves_through_plan(&mut editor, &pair.project, false).await;
+    assert_eq!(
+        limit_answers(&wait_for_limit_tab_updates(&mut events, &worker).await),
+        vec![json!(false)],
+        "switching off moves sends the stopped tab before moves go on again"
+    );
     let mut window = window_with_limit_answer(&core).await;
     assert_eq!(
         tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
         false
     );
-    let mut events = limit_tab_events(&core).await;
 
-    plan(&core, &pair.project, &accounts, &[], true);
-    let service = core.service();
-    service
-        .pty
-        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    set_moves_through_plan(&mut editor, &pair.project, true).await;
+    let mut updates = wait_for_limit_tab_updates(&mut events, &worker).await;
+    // Keep listening through another look, so a late duplicate still fails the count.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    updates.extend(limit_updates_for(&mut events, &worker.started["terminal"]).await);
     assert_eq!(
-        limit_tab_answers(&mut events, &worker).await,
+        limit_answers(&updates),
         vec![json!(true)],
         "switching on moves sends the stopped tab with its known successor"
     );
+    let skips = &updates[0]["account_move_blocked"]["skipped"];
+    let skip = skips
+        .as_array()
+        .and_then(|skips| {
+            skips
+                .iter()
+                .find(|skip| skip["account_id"] == pair.second.id)
+        })
+        .unwrap_or_else(|| panic!("the true event names the successor: {skips}"));
+    assert!(
+        skip["until"].is_null(),
+        "the successor has no retry date: {skip}"
+    );
+    assert_eq!(
+        skip["client_version"], "too_old",
+        "the successor needs a new client: {skip}"
+    );
+}
+
+async fn set_moves_through_plan(editor: &mut Client, project: &str, auto_move: bool) {
+    let shown = editor
+        .req("account.plan.get", json!({"project_id": project}))
+        .await;
+    let shown = ok(&shown);
+    let mut plan = shown["plan"].clone();
+    plan["auto_move"] = json!(auto_move);
+    let saved = editor
+        .req(
+            "account.plan.set",
+            json!({"project_id": project, "revision": shown["revision"], "plan": plan}),
+        )
+        .await;
+    assert_eq!(ok(&saved)["plan"]["auto_move"], auto_move);
+}
+
+fn limit_answers(updates: &[Value]) -> Vec<Value> {
+    updates
+        .iter()
+        .map(|tab| tab["limit_goes_on"].clone())
+        .collect()
+}
+
+async fn wait_for_limit_tab_updates(events: &mut Client, worker: &Worker) -> Vec<Value> {
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let updates = limit_updates_for(events, &worker.started["terminal"]).await;
+            if !updates.is_empty() {
+                return updates;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stopped tab sends its answer to the saved plan")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
