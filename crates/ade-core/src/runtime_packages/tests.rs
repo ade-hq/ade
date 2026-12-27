@@ -64,6 +64,7 @@ enum Body {
     Full,
     Truncated,
     Stall,
+    Unavailable,
 }
 
 async fn fixture(bytes: Vec<u8>, body: Body) -> (url::Url, JoinHandle<()>) {
@@ -81,6 +82,14 @@ async fn fixture(bytes: Vec<u8>, body: Body) -> (url::Url, JoinHandle<()>) {
                 if line == "\r\n" {
                     break;
                 }
+            }
+            if matches!(body, Body::Unavailable) {
+                socket
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                return;
             }
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -140,6 +149,93 @@ async fn complete(job: &InstallJob) -> InstallProgress {
         .then_some(progress)
     })
     .await
+}
+
+async fn failed_download_log(
+    version: &str,
+    served: Vec<u8>,
+    body: Body,
+    expected_bytes: usize,
+    query: Option<&str>,
+) -> Vec<String> {
+    use std::sync::{Mutex, Once};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    // Install runs on a blocking worker. Filter the shared capture by each fixture's version.
+    static START: Once = Once::new();
+    static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    START.call_once(|| {
+        let subscriber = crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, || {
+            LOG.make_writer()
+        });
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    });
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(&native_platform(root.path()));
+    let (mut url, worker) = fixture(served, body).await;
+    url.set_query(query);
+    let pin = PackagePin {
+        os: host_os(),
+        ..pin(version, url, &vec![0; expected_bytes])
+    };
+    let job = store.install(&Handle::current(), pin).unwrap();
+    assert_eq!(complete(&job).await.failure, Some(Failure::Download));
+    worker.await.unwrap();
+
+    let log = LOG.lock().unwrap();
+    let archive = format!("archive=\"{RUNTIME} {version}\"");
+    String::from_utf8_lossy(&log)
+        .lines()
+        .filter(|line| line.contains(&archive))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_log_reports_http_status() {
+    let lines = failed_download_log("http-status", vec![], Body::Unavailable, 32, None).await;
+    assert!(
+        matches!(lines.as_slice(), [line] if line.ends_with("host=\"127.0.0.1\" cause=HTTP 503")),
+        "expected one HTTP 503 download log, got {lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_log_reports_interrupted_body() {
+    let lines =
+        failed_download_log("interrupted-body", vec![0; 32], Body::Truncated, 32, None).await;
+    assert!(
+        matches!(lines.as_slice(), [line] if line.ends_with("cause=transfer broke off after 16 of 32 bytes")),
+        "expected one interrupted body download log, got {lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_log_reports_wrong_announced_size() {
+    let lines = failed_download_log("announced-size", vec![0; 16], Body::Full, 32, None).await;
+    assert!(
+        matches!(lines.as_slice(), [line] if line.ends_with("cause=announced size 16 instead of 32 bytes")),
+        "expected one announced size download log, got {lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_log_omits_url_query() {
+    let lines = failed_download_log(
+        "query-omitted",
+        vec![],
+        Body::Unavailable,
+        32,
+        Some("signature=fixture-query-value"),
+    )
+    .await;
+    assert!(
+        matches!(lines.as_slice(), [line] if line.contains("managed package download failed")
+            && !line.contains("signature") && !line.contains("fixture-query-value")
+            && !line.contains("/bundle")),
+        "expected one download log without URL path or query, got {lines:?}"
+    );
 }
 
 async fn install_fixture(store: &Store, version: &str) {

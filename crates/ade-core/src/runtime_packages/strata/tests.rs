@@ -175,6 +175,7 @@ async fn serve_bad_archive() -> (url::Url, tokio::task::JoinHandle<()>) {
 #[tokio::test]
 #[ignore = "downloads pinned upstream archives on GitHub-hosted runners"]
 async fn hosted_strata_packages_stage_select_rollback_and_relocate() {
+    crate::log::init();
     assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
     assert_eq!(
         std::env::var("GITHUB_REPOSITORY").as_deref(),

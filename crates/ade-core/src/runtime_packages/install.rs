@@ -127,6 +127,7 @@ impl InstallJob {
     ) -> Result<(), Failure> {
         let transport = download_transport(&source.url).ok_or(Failure::InvalidPin)?;
         let source = DownloadSource {
+            archive: source.name.clone(),
             url: source.url.clone(),
             integrity: Integrity::Sha256(source.sha256),
             download_limit: source.bytes,
@@ -257,6 +258,15 @@ pub(super) fn stage_package(
 ) -> Result<InstallJob, Failure> {
     let mut required = 0u64;
     let mut sources = Vec::with_capacity(archives.len());
+    let version = if package
+        .version
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
+    {
+        package.version.as_str()
+    } else {
+        "unknown version"
+    };
     for archive in archives {
         let transport = download_transport(&archive.url).ok_or(Failure::InvalidPin)?;
         if archive.download_bytes == 0 || archive.unpacked_limit == 0 {
@@ -270,6 +280,11 @@ pub(super) fn stage_package(
             directory: archive.directory,
             unpacked_limit: archive.unpacked_limit,
             download: DownloadSource {
+                archive: if archive.directory.is_empty() {
+                    format!("{runtime} {version}")
+                } else {
+                    format!("{runtime} {version} ({})", archive.directory)
+                },
                 url: archive.url,
                 integrity: Integrity::Sha256(archive.sha256),
                 download_limit: archive.download_bytes,
@@ -317,6 +332,7 @@ pub(super) fn download_transport(url: &url::Url) -> Option<Transport> {
 }
 
 pub(super) struct Artifact {
+    pub name: String,
     pub version: String,
     pub url: url::Url,
     pub integrity: Integrity,
@@ -347,6 +363,7 @@ pub(super) fn install_npm(
             directory: "",
             unpacked_limit: artifact.unpacked_limit,
             download: DownloadSource {
+                archive: artifact.name,
                 url: artifact.url,
                 integrity: artifact.integrity,
                 download_limit: artifact.download_limit,
@@ -500,6 +517,7 @@ struct Source {
 }
 
 struct DownloadSource {
+    archive: String,
     url: url::Url,
     integrity: Integrity,
     download_limit: u64,
@@ -605,6 +623,7 @@ async fn download(
     #[expect(deprecated, reason = "use ADE's existing ring TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let npm = matches!(source.integrity, Integrity::NpmSha512(_));
+    let archive = &source.archive;
     let client = reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
@@ -624,27 +643,50 @@ async fn download(
         .read_timeout(Duration::from_secs(30))
         .timeout(source.timeout)
         .build()
-        .map_err(|_| Failure::Download)?;
+        .map_err(|_| download_failed(archive, &source.url, "HTTP client setup failed"))?;
     let mut response = client
         .get(source.url.clone())
         .send()
         .await
-        .map_err(|_| Failure::Download)?;
-    if response.status() != reqwest::StatusCode::OK
-        || response.content_length().is_some_and(|bytes| {
-            bytes > source.download_limit || (!npm && bytes != source.download_limit)
-        })
-    {
-        return Err(Failure::Download);
+        .map_err(|error| download_failed(archive, &source.url, request_failure(&error)))?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(download_status(archive, &response));
     }
+    let announced = response.content_length();
+    let limit = source.download_limit;
+    if let Some(bytes) = announced {
+        if !npm && bytes != limit {
+            return Err(download_failed(
+                archive,
+                response.url(),
+                format_args!("announced size {bytes} instead of {limit} bytes"),
+            ));
+        }
+        if bytes > limit {
+            return Err(download_failed(
+                archive,
+                response.url(),
+                format_args!("announced size {bytes} exceeds limit of {limit} bytes"),
+            ));
+        }
+    }
+    let expected = if npm { announced } else { Some(limit) };
     let mut digest = Sha256::new();
     let mut integrity = npm.then(Sha512::new);
     let mut received = 0u64;
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Download)? {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        download_interrupted(archive, response.url(), received, expected, &error)
+    })? {
         received = received
             .checked_add(chunk.len() as u64)
-            .filter(|total| *total <= source.download_limit)
-            .ok_or(Failure::Download)?;
+            .filter(|total| *total <= limit)
+            .ok_or_else(|| {
+                download_failed(
+                    archive,
+                    response.url(),
+                    format_args!("body exceeds limit of {limit} bytes"),
+                )
+            })?;
         file.write_all(&chunk)?;
         digest.update(&chunk);
         if let Some(integrity) = &mut integrity {
@@ -655,14 +697,84 @@ async fn download(
             .expect("runtime install progress")
             .downloaded_bytes = offset + received;
     }
-    if received == 0 || (!npm && received != source.download_limit) {
-        return Err(Failure::Download);
+    if !npm && received != limit {
+        return Err(download_failed(
+            archive,
+            response.url(),
+            format_args!("transfer ended after {received} of {limit} bytes"),
+        ));
+    }
+    if received == 0 {
+        return Err(download_failed(
+            archive,
+            response.url(),
+            "empty response body",
+        ));
     }
     Ok((
         received,
         digest.finalize().into(),
         integrity.map(|hash| hash.finalize().into()),
     ))
+}
+
+// Log only the host and a cause built from predicates, status codes or byte counts.
+pub(super) fn download_failed(
+    archive: &str,
+    url: &url::Url,
+    cause: impl std::fmt::Display,
+) -> Failure {
+    let host = url.host_str().unwrap_or("unknown");
+    tracing::warn!(archive, host, cause = %cause, "managed package download failed");
+    Failure::Download
+}
+
+pub(super) fn request_failure(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "request timed out"
+    } else if error.is_connect() {
+        "connection failed"
+    } else if error.is_redirect() {
+        "redirect refused"
+    } else {
+        "request failed"
+    }
+}
+
+pub(super) fn download_status(archive: &str, response: &reqwest::Response) -> Failure {
+    let status = response.status().as_u16();
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        download_failed(
+            archive,
+            response.url(),
+            format_args!("HTTP {status} (redirect refused)"),
+        )
+    } else {
+        download_failed(archive, response.url(), format_args!("HTTP {status}"))
+    }
+}
+
+pub(super) fn download_interrupted(
+    archive: &str,
+    url: &url::Url,
+    received: u64,
+    expected: Option<u64>,
+    error: &reqwest::Error,
+) -> Failure {
+    let cause = if error.is_timeout() {
+        "transfer timed out"
+    } else {
+        "transfer broke off"
+    };
+    if let Some(expected) = expected {
+        download_failed(
+            archive,
+            url,
+            format_args!("{cause} after {received} of {expected} bytes"),
+        )
+    } else {
+        download_failed(archive, url, format_args!("{cause} after {received} bytes"))
+    }
 }
 
 pub(super) fn executable(folder: &Path, path: &Path) -> Result<std::path::PathBuf, Failure> {

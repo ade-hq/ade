@@ -13,7 +13,10 @@ use url::Url;
 
 use super::{
     Failure, INVENTORY, Store,
-    install::{self, Artifact, Integrity, Transport},
+    install::{
+        self, Artifact, Integrity, Transport, download_failed, download_interrupted,
+        download_status, request_failure,
+    },
 };
 
 const REGISTRY: &str = "https://registry.npmjs.org/";
@@ -126,7 +129,7 @@ async fn artifact(
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|_| Failure::Download)?;
+        .map_err(|_| download_failed(pin.name, registry, "HTTP client setup failed"))?;
     let launcher = metadata(&http, registry, pin.name, pin.version).await?;
     if launcher
         .optional_dependencies
@@ -155,6 +158,7 @@ async fn artifact(
         .try_into()
         .map_err(|_| Failure::InvalidPin)?;
     Ok(Artifact {
+        name: pin.native.into(),
         version: pin.version.into(),
         url,
         integrity: Integrity::NpmSha512(digest),
@@ -174,12 +178,19 @@ async fn metadata(
     let url = registry
         .join(&format!("{name_path}/{version}"))
         .map_err(|_| Failure::InvalidPin)?;
-    let mut response = http.get(url).send().await.map_err(|_| Failure::Download)?;
+    let mut response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| download_failed(name, registry, request_failure(&error)))?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(Failure::Download);
+        return Err(download_status(name, &response));
     }
+    let expected = response.content_length();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Download)? {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        download_interrupted(name, response.url(), bytes.len() as u64, expected, &error)
+    })? {
         if bytes.len() + chunk.len() > METADATA_LIMIT {
             return Err(Failure::InvalidPin);
         }
