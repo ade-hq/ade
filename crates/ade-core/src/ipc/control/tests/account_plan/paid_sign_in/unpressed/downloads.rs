@@ -5,17 +5,17 @@ use super::*;
 use crate::runtime_packages::tests::serve_npm_fixture_after;
 use tokio::sync::oneshot;
 
-/// The agent `worker` in the dialogue, stopped in its second generation, on a computer that can take
-/// a package. The registry has one, and answers once the case says so.
-struct Stopped {
+/// The agent `worker` in the dialogue in its second generation, on a computer that can take a package.
+/// The registry has one, and answers once the case says so.
+struct Waiting {
     case: Case,
     lead: Client,
     role: Working,
     comes: oneshot::Sender<()>,
 }
 
-impl Stopped {
-    async fn new() -> Option<Self> {
+impl Waiting {
+    async fn new(works: bool) -> Option<Self> {
         let mut case = Case::new(AccountClient::ClaudeCode).await;
         case.core.roomy_disk = true;
         case.core.restart();
@@ -39,10 +39,13 @@ impl Stopped {
         plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
         let dialogue = json!({"managed": true});
         let second = role.relaunch(&mut case.owner, 1, dialogue).await;
-        let stopped = case
-            .owner
-            .mutation("agent.stop", stop(ok(&second)), Uuid::now_v7());
-        ok(&stopped.await);
+        let stops = stop(ok(&second));
+        if !works {
+            ok(&case
+                .owner
+                .mutation("agent.stop", stops, Uuid::now_v7())
+                .await);
+        }
 
         fs::remove_file(program).unwrap();
         let (comes, waits) = oneshot::channel();
@@ -82,15 +85,15 @@ async fn waits_until_it_says_so(case: &Case, person: &mut Client, role: &Working
 /// Event: a lead starts such an agent again, and the client of its account is silent afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tab_says_that_it_downloads_and_no_longer_once_its_client_is_asked() {
-    let Some(stopped) = Stopped::new().await else {
+    let Some(waiting) = Waiting::new(false).await else {
         return;
     };
-    let Stopped {
+    let Waiting {
         case,
         mut lead,
         role,
         comes,
-    } = stopped;
+    } = waiting;
     let mut person = case.core.owner().await;
     *case.answer.lock().unwrap() = Some(HELD);
     let before = asked_who(&case.own);
@@ -123,15 +126,15 @@ async fn a_tab_says_that_it_downloads_and_no_longer_once_its_client_is_asked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_in_the_terminal_beside_the_download_is_the_only_one() {
     for (package, refusal) in [(true, "generation_mismatch"), (false, "unavailable")] {
-        let Some(stopped) = Stopped::new().await else {
+        let Some(waiting) = Waiting::new(false).await else {
             return;
         };
-        let Stopped {
+        let Waiting {
             mut case,
             role,
             comes,
             ..
-        } = stopped;
+        } = waiting;
         let mut person = case.core.owner().await;
         let args = role.args(2, json!({"managed": true}));
         let first = tokio::spawn(async move {
@@ -160,5 +163,42 @@ async fn a_start_in_the_terminal_beside_the_download_is_the_only_one() {
         );
         case.nobody_launched();
         assert!(terminal_generation(&case.core, role.terminal(), 3).is_some());
+    }
+}
+
+/// Event: a person starts an agent again, one that works or one that stands, and stops it while its
+/// package is downloaded. Then the package comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_the_download_wins_over_the_restart() {
+    for works in [true, false] {
+        let Some(waiting) = Waiting::new(works).await else {
+            return;
+        };
+        let Waiting {
+            case, role, comes, ..
+        } = waiting;
+        let mut person = case.core.owner().await;
+        let args = role.args(2, json!({"managed": true}));
+        let restart = tokio::spawn(async move {
+            person
+                .mutation("agent.relaunch", args, Uuid::now_v7())
+                .await
+        });
+        let mut person = case.core.owner().await;
+        waits_until_it_says_so(&case, &mut person, &role).await;
+        let args = json!({"role_id": role.started["role"]["id"], "expect_generation": 2,
+            "grace_ms": 0});
+        let stopped = person.mutation("agent.stop", args, Uuid::now_v7()).await;
+        assert_ne!(ok(&stopped)["outcome"], "pending", "{stopped}");
+
+        comes.send(()).unwrap();
+        let answer = tokio::time::timeout(BOUND, restart).await.unwrap().unwrap();
+        assert_eq!(
+            answer["error"]["code"], "interrupted",
+            "the restart goes on after the stop, works: {works}, {answer}"
+        );
+        case.nobody_launched();
+        let next = terminal_generation(&case.core, role.terminal(), 3);
+        assert!(next.is_none(), "works: {works}");
     }
 }

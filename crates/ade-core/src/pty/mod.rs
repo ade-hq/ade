@@ -115,8 +115,8 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
-    /// Queued tasks whose agent changed while its client was asked, as each was read first.
-    changed_dispatches: Mutex<HashMap<String, lifecycle::First>>,
+    /// The agents of the queued tasks, as the first pass read each.
+    seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
     kept_off: Mutex<lifecycle::KeptOff>,
 }
 
@@ -858,7 +858,7 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
-            changed_dispatches: Mutex::default(),
+            seen_dispatches: Mutex::default(),
             kept_off: Mutex::default(),
         }
     }

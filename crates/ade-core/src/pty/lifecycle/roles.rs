@@ -1354,21 +1354,30 @@ impl Manager {
                     return Ok(result);
                 }
                 let project = role_project_record(&store, &args.project_id)?;
-                if project.origin == ProjectOrigin::Sandbox {
+                let existing = store
+                    .roles(Some(&args.project_id), false)
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .find(|role| role.key == args.role.key && role.terminal_id.is_some());
+                let prepare = if project.origin == ProjectOrigin::Sandbox {
                     false
                 } else if args.managed == Some(true) {
                     true
                 } else {
-                    let existing = store
-                        .roles(Some(&args.project_id), false)
-                        .map_err(store_failure)?
-                        .into_iter()
-                        .find(|role| role.key == args.role.key && role.terminal_id.is_some());
                     existing
-                        .map(|role| inherited_managed(&store, &role))
+                        .as_ref()
+                        .map(|role| inherited_managed(&store, role))
                         .transpose()?
                         .unwrap_or(false)
+                };
+                // An agent whose tab is closed gets another one.
+                if prepare
+                    && let Some(role) = &existing
+                    && let Ok(row) = role_terminal(&store, role)
+                {
+                    first.sees(self, role, &row)?;
                 }
+                prepare
             };
             if prepare {
                 managed_package::prepare(service)?;
@@ -2200,6 +2209,7 @@ impl Manager {
                 )?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
+                first.sees(self, &role, &row)?;
                 (role.project_id, role.key, Some(row))
             } else {
                 (role.project_id, role.key, None)
@@ -2209,6 +2219,14 @@ impl Manager {
             super::super::managed::prepare_restart(service, store, row)?;
         }
         if let Some(request) = &args.handover {
+            if prepare.is_some() {
+                let store = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*store)? {
+                    return Ok(result);
+                }
+                let role = live_role(&store, &args.role_id)?;
+                first.sees(self, &role, &role_terminal(&store, &role)?)?;
+            }
             return self.relaunch_handover(service, store, receipt, args, request);
         }
         // As on a first start: only the agent's own turn is kept while a client is asked.

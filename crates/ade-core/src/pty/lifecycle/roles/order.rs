@@ -47,11 +47,7 @@ impl Basis {
             } else {
                 None
             },
-            stops: if known {
-                manager.session(row)?.stops()
-            } else {
-                0
-            },
+            stops: stops(manager, row)?,
             registered,
             session,
             role,
@@ -81,6 +77,13 @@ impl Basis {
     }
 }
 
+fn stops(manager: &Manager, row: &TerminalRecord) -> Result<u64> {
+    if row.generation == 0 {
+        return Ok(0);
+    }
+    Ok(manager.session(row)?.stops())
+}
+
 /// The agent as a request read it first. The request can choose again several times, and a stop or a
 /// removal that came since then wins over every later attempt too.
 #[derive(Clone, Default)]
@@ -98,21 +101,32 @@ impl First {
     /// Asked at every reading of the agent.
     pub(in crate::pty::lifecycle) fn holds(&mut self, now: &Basis) -> Result<()> {
         let role = now.registered.then_some(&now.role.id);
+        self.compare(role, &now.tab.0, now.stops)
+    }
+
+    /// The same for a saved agent before its package is downloaded. That takes minutes, and a stop
+    /// or a removal wins over the start then too.
+    pub(in crate::pty::lifecycle) fn sees(
+        &mut self,
+        manager: &Manager,
+        role: &AdapterRole,
+        row: &TerminalRecord,
+    ) -> Result<()> {
+        self.compare(Some(&role.id), &row.id, stops(manager, row)?)
+    }
+
+    fn compare(&mut self, role: Option<&String>, tab: &str, stops: u64) -> Result<()> {
         let first = self.0.get_or_insert_with(|| Found {
             role: role.cloned(),
-            tab: now.tab.0.clone(),
-            stops: now.stops,
+            tab: tab.to_owned(),
+            stops,
         });
         if let Some(removed) = first.role.as_ref().filter(|first| Some(*first) != role) {
             return Err(not_found("role", removed));
         }
         // A tab that has come since then counts its stops from nothing.
-        let before = if first.tab == now.tab.0 {
-            first.stops
-        } else {
-            0
-        };
-        if before != now.stops {
+        let before = if first.tab == tab { first.stops } else { 0 };
+        if before != stops {
             return Err(error(
                 ErrorCode::Interrupted,
                 "The agent was stopped before it started",

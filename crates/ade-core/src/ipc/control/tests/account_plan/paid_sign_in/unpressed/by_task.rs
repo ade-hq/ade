@@ -114,6 +114,40 @@ async fn a_task_waits_for_a_silent_client_and_is_given_back_with_the_reason() {
     assert_eq!(asked_who(&case.own) - before, 10);
 }
 
+/// Event: the same, and between two tries the person stops the worker. Then its client answers again,
+/// which starts it for the task unless it was stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_in_the_pause_after_a_silent_client_wins_over_the_task() {
+    for stops in [false, true] {
+        let config = "recovery_retry_ms = 10\n";
+        let (case, mut lead, role) = at_rest(AccountClient::ClaudeCode, config, Now::Silent).await;
+        let mut person = case.core.owner().await;
+        let gate = case.core.service().pty.park_choice();
+        gives(&case, &mut lead, &role.started).await;
+        assert!(gate.parks_within(BOUND), "no pause after the silent client");
+        still_at_rest(&case, &role);
+        if stops {
+            let stopped = person.mutation("agent.stop", stop(&role.started), Uuid::now_v7());
+            ok(&stopped.await);
+        }
+        *case.answer.lock().unwrap() = Some("claude.ai");
+        gate.open();
+
+        if !stops {
+            assert_eq!(case.launched().session, role.launch.session);
+            continue;
+        }
+        let (state, error) = wait("the end of the task's start", || {
+            let (state, _, error) = queue(&case);
+            (state != "queued").then_some((state, error))
+        })
+        .await;
+        assert_eq!(state, "refused", "the task starts the agent after the stop");
+        assert_eq!(error["details"]["reason"], "changed", "{error}");
+        case.nobody_launched();
+    }
+}
+
 /// Event: the person gives the task themselves, and a key pays there by now. Their own word starts the
 /// worker, and nobody is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
