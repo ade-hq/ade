@@ -3559,6 +3559,7 @@ impl Manager {
                 .map(|approval| &approval.principal)
                 .or(receipt.as_ref().map(|receipt| &receipt.request.principal)),
         );
+        let started = row.generation;
         let result = self.spawn(
             service,
             store,
@@ -3592,8 +3593,11 @@ impl Manager {
             },
         );
         if result.is_ok() {
-            let mut store = store.lock().expect("store poisoned");
-            crate::tasks::ended::started_again(service, &mut store, &session.id, by_person);
+            {
+                let mut store = store.lock().expect("store poisoned");
+                crate::tasks::ended::started_again(service, &mut store, &session.id, by_person);
+            }
+            service.tell_started(store, &session.id, started);
         }
         match &receipt {
             Some(receipt) if !is_handover => {

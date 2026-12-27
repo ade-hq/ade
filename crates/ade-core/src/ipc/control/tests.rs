@@ -694,7 +694,11 @@ impl Client {
     }
 
     async fn read(&mut self) -> Value {
-        tokio::time::timeout(BOUND, async {
+        self.read_within(BOUND).await
+    }
+
+    async fn read_within(&mut self, bound: Duration) -> Value {
+        tokio::time::timeout(bound, async {
             let len = self.stream.read_u32().await.unwrap();
             assert_eq!(self.stream.read_u8().await.unwrap(), 0);
             let mut body = vec![0; usize::try_from(len - 1).unwrap()];
@@ -736,13 +740,24 @@ impl Client {
     }
 
     async fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        self.call_within(op, args, op_id, BOUND).await
+    }
+
+    /// `call` with an answer that may come later than `BOUND`.
+    async fn call_within(
+        &mut self,
+        op: &str,
+        args: Value,
+        op_id: Option<Uuid>,
+        bound: Duration,
+    ) -> Value {
         self.id += 1;
         let mut request = json!({"t":"req","id":self.id,"op":op,"args":args});
         if let Some(op_id) = op_id {
             request["op_id"] = json!(op_id);
         }
         self.send(&request).await;
-        let response = self.read().await;
+        let response = self.read_within(bound).await;
         assert_eq!(response["id"], self.id);
         response
     }

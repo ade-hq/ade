@@ -357,6 +357,7 @@ export const en = {
         : "Not started: it is not known who pays",
     payerSilent: (client: string) =>
       `Not started: ${client} did not say who pays`,
+    continueAgent: "Continue",
     continueAnyway: "Continue anyway",
     startAnyway: "Start anyway",
     dismissSummary: "Dismiss summary",

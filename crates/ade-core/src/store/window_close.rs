@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::wire::{
     agents::{AccountClient, AdapterLimit, AdapterSession},
     common::Uuid7,
-    session::{CloseBehavior, RestoreEntry, RestoreOutcome},
+    session::{CloseBehavior, RestoreEntry, RestoreOutcome, UnavailableReason},
 };
 
 use super::{Store, StoreError, entities::sqlite_integer};
@@ -84,6 +84,18 @@ fn is_held(outcome: &RestoreOutcome) -> bool {
             | RestoreOutcome::PayerHidden { .. }
             | RestoreOutcome::Unavailable { reason: Some(_) }
     )
+}
+
+/// Whether adehq has given this agent up to the person, who starts it. One that adehq still waits with
+/// keeps its line until that is settled, also while adehq itself is starting it.
+fn is_left_to_the_person(outcome: &RestoreOutcome) -> bool {
+    match outcome {
+        RestoreOutcome::PayerHidden { .. } => true,
+        RestoreOutcome::Unavailable { reason } => {
+            reason.is_some_and(|reason| reason != UnavailableReason::SignedOut)
+        }
+        _ => false,
+    }
 }
 
 /// The order in which every place shows the lines: the agents that need the person, those that are
@@ -340,18 +352,30 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the agent is still the one that the line speaks of: nobody has started it since.
+    fn stands_as_told(&self, entry: &RestoreEntry) -> Result<bool, StoreError> {
+        let row = self.terminal(&entry.terminal_id)?;
+        Ok(row.is_some_and(|row| row.generation == entry.generation))
+    }
+
     /// The agents that adehq holds back and nobody has started since, dismissed or not.
     pub(crate) fn held_agents(&self) -> Result<Vec<RestoreEntry>, StoreError> {
         let mut held = Vec::new();
         for line in self.kept_lines()? {
-            let row = self.terminal(&line.entry.terminal_id)?;
-            if is_held(&line.entry.outcome)
-                && row.is_some_and(|row| row.generation == line.entry.generation)
-            {
+            if is_held(&line.entry.outcome) && self.stands_as_told(&line.entry)? {
                 held.push(line.entry);
             }
         }
         Ok(held)
+    }
+
+    /// Whether this start is the one that a line of the summary left to the person.
+    pub(crate) fn ends_a_line(&self, terminal: &str, generation: u64) -> Result<bool, StoreError> {
+        Ok(self.kept_lines()?.iter().any(|KeptLine { entry, .. }| {
+            entry.terminal_id == terminal
+                && entry.generation + 1 == generation
+                && is_left_to_the_person(&entry.outcome)
+        }))
     }
 
     fn keep_restore_limit(&self, entry: &RestoreEntry) -> Result<(), StoreError> {
@@ -367,9 +391,13 @@ impl Store {
     }
 
     pub(crate) fn restore_summary(&self) -> Result<Option<Vec<RestoreEntry>>, StoreError> {
-        let lines = self.kept_lines()?;
-        let shown = lines.into_iter().filter(|line| !line.dismissed);
-        let mut summary: Vec<_> = shown.map(|line| line.entry).collect();
+        let mut summary = Vec::new();
+        for KeptLine { entry, dismissed } in self.kept_lines()? {
+            let over = is_left_to_the_person(&entry.outcome) && !self.stands_as_told(&entry)?;
+            if !dismissed && !over {
+                summary.push(entry);
+            }
+        }
         sort_restored(&mut summary);
         Ok((!summary.is_empty()).then_some(summary))
     }

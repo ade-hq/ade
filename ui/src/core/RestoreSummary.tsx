@@ -171,17 +171,19 @@ export function CurrentRestoreSummary() {
 }
 
 export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
-  /** The file or the variable that hides who pays, where there is one to name. */
-  const named = () => {
+  /**
+   * Where a file or a variable hides who pays, the sentence that names it says both. That the agent
+   * has stopped stands beside its button.
+   */
+  const words = () => {
     const other = props.entry.paid_elsewhere;
-    return other?.path || other?.variable ? other : undefined;
+    return other?.path || other?.variable
+      ? strings.waiting.payer.unknown(other)
+      : outcome(props.entry);
   };
   return (
     <div class="restore-tab-note muted" role="status">
-      <p>{outcome(props.entry)}</p>
-      <Show when={named()}>
-        {(other) => <p>{strings.waiting.payer.notStarted(other())}</p>}
-      </Show>
+      <p>{words()}</p>
     </div>
   );
 }

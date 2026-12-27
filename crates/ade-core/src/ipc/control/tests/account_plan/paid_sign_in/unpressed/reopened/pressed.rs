@@ -239,10 +239,15 @@ async fn is_told_that_the_payer_is_hidden(client: AccountClient, read: &str) {
     }
     assert!(!row.to_string().contains(&value), "{row}");
     assert_eq!(questions(&case.own), asked, "the client cannot tell");
+    let mut window = case.core.owner().await;
+    let topics = json!({"topics": ["core"]});
+    ok(&window.req("events.subscribe", topics).await);
     let press = agent.is_pressed(&case, &case.own, Some(read)).await;
     case.come_back(&[&agent]).await;
     ok(&press.await.unwrap());
     agent.waits_no_more(&mut owner).await;
+    // An open window hears that the row is over without asking.
+    while window.read().await["name"] != "core.updated" {}
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -417,7 +422,10 @@ async fn a_press_waits_for_half_a_minute_in_all() {
     let mut ends = Vec::new();
     for _ in 0..2 {
         let since = Instant::now();
-        let press = agent.is_pressed(&case, &case.own, Some("checking")).await;
+        let (seen, ends_by) = (Some("checking"), Duration::from_secs(40));
+        let press = agent
+            .is_pressed_within(&case, &case.own, seen, ends_by)
+            .await;
         ends.push(tokio::spawn(async move {
             (press.await.unwrap(), since.elapsed())
         }));

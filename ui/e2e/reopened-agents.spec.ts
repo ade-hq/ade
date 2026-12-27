@@ -233,7 +233,7 @@ test(
       says,
       ["started"],
     );
-    await expect(words).toHaveText([says, ru.waiting.payer.notStarted(named)]);
+    await expect(words).toHaveText([ru.waiting.payer.unknown(named)]);
     await expect(anyway).toBeInViewport({ ratio: 1 });
     await shot(page, {
       path: info.outputPath("ade-1004-payer_hidden-tab-ru-390.png"),
@@ -243,6 +243,38 @@ test(
     await expect
       .poll(() => wordsRead(page))
       .toEqual([{ role: workerRole, read: "unknown" }]);
+  },
+);
+
+/** Event: nothing says how much of the account's limits is left. The press can still be refused for that. */
+test(
+  "the button of an agent with unknown limits promises no start",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const says = ru.windowClose.limitsUnknown("Personal");
+    const { words, anyway } = await opensTheTab(
+      page,
+      {
+        ...line("unavailable"),
+        account_label: "Personal",
+        reason: "limits_unknown",
+      },
+      says,
+      ["started"],
+    );
+    await expect(words).toHaveText([says]);
+    const goesOn = page
+      .locator(".project-panel-terminals")
+      .getByRole("button", {
+        name: ru.windowClose.continueAgent,
+        exact: true,
+      });
+    await expect(goesOn).toBeInViewport({ ratio: 1 });
+    await expect(anyway).toHaveCount(0);
+    await shot(page, {
+      path: info.outputPath("ade-1004-limits_unknown-tab-ru-390.png"),
+      animations: "disabled",
+    });
   },
 );
 

@@ -677,6 +677,21 @@ impl Service {
         }
     }
 
+    /// An agent has started. A line that left it to the person is over, and an open window hears of it.
+    pub(crate) fn tell_started(
+        &self,
+        store: &std::sync::Mutex<Store>,
+        terminal: &str,
+        generation: u64,
+    ) {
+        let over = (store.lock().expect("store poisoned")).ends_a_line(terminal, generation);
+        match over {
+            Ok(true) => self.publish_reopened(),
+            Ok(false) => {}
+            Err(_) => self.trace("window_close.rows_stay"),
+        }
+    }
+
     /// An open window reads the summary again.
     fn publish_reopened(&self) {
         self.hub

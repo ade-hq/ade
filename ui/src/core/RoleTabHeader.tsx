@@ -687,10 +687,13 @@ export function RoleTabHeader(props: {
     return entry?.reason === "key" ? ("key" as const) : undefined;
   });
   /** The tab has said why adehq did not start the agent, and the person can all the same. */
-  const startsAnyway = () =>
-    payerSeen()
-      ? payerSeen() !== "checking"
-      : !props.startOnly && restored()?.reason === "limits_unknown";
+  const startsAnyway = () => {
+    const seen = payerSeen();
+    return Boolean(seen) && seen !== "checking";
+  };
+  /** The client is asked once more at the press, and can still leave the limits unknown. */
+  const limitsUnknown = () =>
+    !props.startOnly && restored()?.reason === "limits_unknown";
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -1866,9 +1869,11 @@ export function RoleTabHeader(props: {
             ? sessionGoesOn()
               ? strings.windowClose.continueAnyway
               : strings.windowClose.startAnyway
-            : waitsForPayer() && sessionGoesOn()
-              ? strings.actions.labels.roleResume
-              : text.start
+            : limitsUnknown() && sessionGoesOn()
+              ? strings.windowClose.continueAgent
+              : waitsForPayer() && sessionGoesOn()
+                ? strings.actions.labels.roleResume
+                : text.start
       }
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}

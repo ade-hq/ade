@@ -119,6 +119,17 @@ impl Resting {
         account: &Account,
         seen: Option<&str>,
     ) -> tokio::task::JoinHandle<Value> {
+        self.is_pressed_within(case, account, seen, BOUND).await
+    }
+
+    /// `bound`: how long its answer may take.
+    async fn is_pressed_within(
+        &self,
+        case: &Case,
+        account: &Account,
+        seen: Option<&str>,
+        bound: Duration,
+    ) -> tokio::task::JoinHandle<Value> {
         let mut press = json!({"role_id": self.started["role"]["id"], "expect_generation": 1,
             "grace_ms": 0, "session": "resume", "account_id": account.id});
         if let Some(seen) = seen {
@@ -126,10 +137,21 @@ impl Resting {
         }
         let mut owner = case.core.owner().await;
         tokio::spawn(async move {
-            owner
-                .mutation("agent.relaunch", press, Uuid::now_v7())
-                .await
+            let id = Some(Uuid::now_v7());
+            owner.call_within("agent.relaunch", press, id, bound).await
         })
+    }
+
+    /// Nobody has started the agent, since nothing says how much of its limits is left. The person
+    /// does, and the same session goes on once.
+    async fn goes_on_by_hand(&self, case: &Case, owner: &mut Client) {
+        case.nobody_launched();
+        let pressed = self.is_pressed(case, &case.own, None).await;
+        case.come_back(&[self]).await;
+        ok(&pressed.await.unwrap());
+        self.waits_no_more(owner).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        case.nobody_launched();
     }
 }
 
@@ -403,9 +425,10 @@ async fn a_second_close_while_the_agents_wait_loses_none_of_them_codex() {
     are_closed_again_while_they_wait(AccountClient::Codex).await;
 }
 
-/// Event: adehq is opened again. The plan pays on both accounts, and nothing says how much of the first
-/// one's limits is left. The session of the agent on the other one is gone. Both stay down, each with
-/// its own reason, and the person can start the first one.
+/// Event: adehq is opened again. The plan pays on both accounts, and the client of the first one gives no
+/// numbers of its limits: nobody asks Claude Code for them in a folder with an organisation's settings,
+/// and this Codex ends before it says any. The session of the agent on the other account is gone. Both
+/// stay down, each with its own reason, and the person can start the first one.
 async fn stand_for_their_own_reasons(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let whole = Resting::new(&case, "whole", &case.own).await;
@@ -413,9 +436,16 @@ async fn stand_for_their_own_reasons(client: AccountClient) {
     let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Plan);
     case.since_the_reading(&case.other, Now::Plan);
-    let unread = "DELETE FROM account_readings WHERE account_id = ?1";
-    let deleted = case.core.db().execute(unread, [&case.own.id]).unwrap();
-    assert_eq!(deleted, 1);
+    let unread = |case: &Case| {
+        let unread = "DELETE FROM account_readings WHERE account_id = ?1";
+        case.core.db().execute(unread, [&case.own.id]).unwrap()
+    };
+    assert_eq!(unread(&case), 1);
+    let gives_none = case.own.home.join(match client {
+        AccountClient::Codex => TELLS_NO_LIMITS,
+        _ => "remote-settings.json",
+    });
+    fs::write(&gives_none, "{}").unwrap();
     let sessions = match client {
         AccountClient::Codex => "sessions",
         _ => "projects",
@@ -425,8 +455,9 @@ async fn stand_for_their_own_reasons(client: AccountClient) {
 
     let mut owner = case.core.owner().await;
     let mut reasons = Vec::new();
-    for agent in [&whole, &gone] {
-        assert_eq!(agent.line(&case.core).await, "unavailable", "{client:?}");
+    for (agent, name) in [(&whole, "whole"), (&gone, "gone")] {
+        let line = agent.line(&case.core).await;
+        assert_eq!(line, "unavailable", "{client:?}, {name}");
         let row = agent.row(&mut owner).await.expect("its row");
         reasons.push(row["reason"].clone());
     }
@@ -435,11 +466,14 @@ async fn stand_for_their_own_reasons(client: AccountClient) {
         [json!("limits_unknown"), Value::Null],
         "{client:?}"
     );
-    case.nobody_launched();
-
-    let pressed = whole.is_pressed(&case, &case.own, None).await;
-    case.come_back(&[&whole]).await;
-    ok(&pressed.await.unwrap());
+    if client == AccountClient::Codex {
+        // It can be asked, so the press asks it once more, and by then it tells them.
+        fs::remove_file(gives_none).unwrap();
+        unread(&case);
+    }
+    whole.goes_on_by_hand(&case, &mut owner).await;
+    let left = gone.shown(&mut owner).await;
+    assert_eq!(left.as_deref(), Some("unavailable"), "{client:?}, gone");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -777,7 +811,9 @@ async fn a_press_and_a_late_answer_start_one_agent() {
     assert!(terminal_generation(&case.core, &agent.started["terminal"], 2).is_some());
 }
 
-/// Event: adehq was closed for the night, so the numbers of the account are ten hours old.
+/// Event: adehq was closed for the night, so the numbers of the account are ten hours old. The client
+/// gives new ones and the agent goes on. On Windows nobody asks Claude Code for them, so there the
+/// agent waits for the person.
 async fn comes_back_after_a_night(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
@@ -787,6 +823,15 @@ async fn comes_back_after_a_night(client: AccountClient) {
     case.core.restart();
     let line = agent.line(&case.core).await;
     println!("{client:?}, after a night: {line}");
+    let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
+    if windows && client == AccountClient::ClaudeCode {
+        assert_eq!(line, "unavailable");
+        let mut owner = case.core.owner().await;
+        let row = agent.row(&mut owner).await.expect("its row");
+        assert_eq!(row["reason"], "limits_unknown", "{row}");
+        agent.goes_on_by_hand(&case, &mut owner).await;
+        return;
+    }
     assert_eq!(line, "continued", "{client:?}");
     case.come_back(&[&agent]).await;
 }

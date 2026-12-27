@@ -373,6 +373,7 @@ export const ru: typeof en = {
         : "Не запущен: неизвестно, кто платит",
     payerSilent: (client: string) =>
       `Не запущен: ${client} не ответил, кто платит`,
+    continueAgent: "Продолжить",
     continueAnyway: "Всё равно продолжить",
     startAnyway: "Всё равно запустить",
     dismissSummary: "Скрыть сводку",
