@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_core::supervisor::run_with_account_key_vendor;
+use ade_core::{supervisor::run_with_account_key_vendor, wire::accounts::AccountClient};
 use ade_platform::{
     BaseEnvironment, Environment, Interaction, IpcStream, Platform, PlatformError, SecretKey,
     SecretList, SecretStore, SecretStoreState, SecretValue, ShellInfo, Shells,
@@ -81,6 +81,8 @@ impl Vendor {
                         Err(error) => panic!("stand-in could not accept a request: {error}"),
                     }
                 };
+                // Windows can inherit the listener's nonblocking mode on accept.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
@@ -413,6 +415,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
         json!({"account_id": id, "key": replacement}),
     );
     assert_eq!(pending["error"]["code"], "op_in_progress");
+    assert_eq!(pending["error"]["admitted"], false);
     let receipt = core.request(
         &mut *stream,
         3,
@@ -487,7 +490,7 @@ fn startup_finishes_a_pending_key_retirement() {
         json!({"account_id": id, "key": replacement}),
     );
     assert_eq!(pending["error"]["code"], "op_in_progress");
-    assert_eq!(pending["error"]["admitted"], true);
+    assert_eq!(pending["error"]["admitted"], false);
     core.stop(&mut *stream);
     drop(core);
     assert!(
@@ -556,6 +559,24 @@ fn startup_removes_a_stage_written_before_the_replacement_commit() {
         )
         .unwrap();
 
+    machine.lock_secrets(true);
+    let (mut blocked, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = blocked.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(
+        receipt["result"]["operation"]["state"], "running",
+        "an interrupted key replacement must stay running while its staged slot cannot be removed"
+    );
+    assert_eq!(machine.prompts_shown(), 0);
+    blocked.stop(&mut *stream);
+    drop(blocked);
+    machine.lock_secrets(false);
+    assert!(
+        secrets
+            .get(&staged, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+
     let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
     let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
     assert_eq!(receipt["result"]["operation"]["state"], "failed");
@@ -576,6 +597,74 @@ fn startup_removes_a_stage_written_before_the_replacement_commit() {
         json!({"account_id": id}),
     );
     assert_eq!(checked["result"]["payer"], "key");
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn startup_removes_the_slot_and_home_of_an_interrupted_key_add() {
+    let root = tempfile::tempdir().unwrap();
+    let original = synthetic_key();
+    let vendor = Vendor::start(vec![(&original, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (first, existing) = add(&core, &mut *stream, &original);
+    let paths = core.client.paths.dirs();
+    let id = Uuid::now_v7().to_string();
+    let homes = paths
+        .data
+        .join("accounts")
+        .join(AccountClient::ClaudeCode.slug());
+    let home = homes.join(&id);
+    let database = paths.state.join("ade.sqlite3");
+    core.stop(&mut *stream);
+    drop(core);
+
+    // A crash left the admitted ADD, its home and its key before writing the account row.
+    let op = Uuid::now_v7();
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute(
+        "INSERT INTO operations (op_id, op, args_hash, target_kind, target_id, scope,
+            principal, state, trees, core_instance, created_at, updated_at)
+         SELECT ?1, op, args_hash, target_kind, ?2, scope,
+            principal, 'running', trees, core_instance, created_at, updated_at
+         FROM operations WHERE op_id = ?3",
+        [op.to_string(), id.clone(), first.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("settings.json"), "{}").unwrap();
+    let staged = SecretKey {
+        account: format!("account-key:{id}:{op}"),
+    };
+    let secrets = machine.another_instance().secrets;
+    secrets
+        .set(
+            &staged,
+            "Stand-in stage",
+            &SecretValue::new(synthetic_key().into_bytes()).unwrap(),
+            Interaction::NotAllowed,
+        )
+        .unwrap();
+
+    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["result"]["operation"]["state"], "failed");
+    assert_eq!(
+        receipt["result"]["operation"]["error"]["code"],
+        "interrupted"
+    );
+    assert!(
+        secrets
+            .get(&staged, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !home.exists(),
+        "the interrupted key add must remove its staged home"
+    );
+    assert!(homes.join(existing.as_str().unwrap()).is_dir());
     restarted.stop(&mut *stream);
     vendor.finish();
 }
@@ -895,6 +984,51 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();
     let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&core, &mut *stream, &stand_in);
+    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+    machine.lock_secrets(true);
+    for operation in ["account.key_remove", "account.remove"] {
+        let refused = write(
+            &core,
+            &mut *stream,
+            operation,
+            Uuid::now_v7(),
+            json!({"account_id": id}),
+        );
+        assert_eq!(refused["error"]["details"]["reason"], "store_locked");
+        let list = core.request(
+            &mut *stream,
+            3,
+            "account.list",
+            json!({"client": "claude_code"}),
+        );
+        assert_eq!(
+            list["result"]["accounts"][0]["id"], id,
+            "a cancelled deletion must keep the account"
+        );
+    }
+    machine.lock_secrets(false);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_partial_listing_refuses_deletion_and_keeps_the_selected_key() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
     let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
@@ -935,7 +1069,7 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
         );
         assert_eq!(
             list["result"]["accounts"][0]["id"], id,
-            "a cancelled deletion must keep the account"
+            "a partial listing must keep the account"
         );
         let state: String = db.query_row("SELECT json_extract(key_binding, '$.key.state') FROM accounts WHERE id = ?1 AND removed_at IS NULL", [id.as_str().unwrap()], |row| row.get(0)).unwrap();
         assert_eq!(state, "stored");
@@ -1513,7 +1647,7 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
 fn key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key() {
     let root = tempfile::tempdir().unwrap();
     let key = synthetic_key();
-    let vendor = Vendor::start(vec![(&key, 200), (&key, 429), (&key, 401)]);
+    let vendor = Vendor::start(vec![(&key, 200), (&key, 429), (&key, 200), (&key, 401)]);
     let (mut core, machine, mut stream) = start(root.path(), &vendor);
     let (_, id) = add(&core, &mut *stream, &key);
     core.stop(&mut *stream);
@@ -1545,21 +1679,34 @@ fn key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key() {
         assert_eq!(list["result"]["catalog"]["error"], "rate_limited");
         assert_eq!(list["result"]["refresh_throttled"], true);
     }
-    let check = core.request(
+    let accepted = core.request(
         &mut *stream,
         7,
         "account.key_check",
         json!({"account_id": id}),
     );
-    assert_eq!(check["error"]["details"]["reason"], "rejected");
-    let list = core.request(
+    assert_eq!(accepted["result"]["payer"], "key");
+    let list_args = json!({"client": "claude_code", "account_id": id});
+    let cached = core.request(&mut *stream, 8, "account.model_options", list_args.clone());
+    assert_eq!(cached["result"]["models"][0]["id"], "test-model");
+    assert_eq!(cached["result"]["models"].as_array().unwrap().len(), 1);
+    assert_eq!(cached["result"]["catalog"]["refreshable"], true);
+    assert_eq!(cached["result"]["refresh_throttled"], true);
+
+    let check = core.request(
         &mut *stream,
-        8,
-        "account.model_options",
-        json!({"client": "claude_code", "account_id": id}),
+        9,
+        "account.key_check",
+        json!({"account_id": id}),
     );
+    assert_eq!(check["error"]["details"]["reason"], "rejected");
+    let list = core.request(&mut *stream, 10, "account.model_options", list_args);
     assert_eq!(list["result"]["models"], json!([]));
     assert_eq!(list["result"]["catalog"]["refreshable"], false);
+    assert!(
+        list["result"].get("refresh_throttled").is_none(),
+        "revocation must remove the running core's cached model refresh state"
+    );
     core.stop(&mut *stream);
     vendor.finish();
 }

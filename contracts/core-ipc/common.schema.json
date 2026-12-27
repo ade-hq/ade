@@ -1823,6 +1823,7 @@
                   "approval_invalid",
                   "session_expired",
                   "op_id_conflict",
+                  "op_in_progress",
                   "op_id_expired",
                   "cursor_expired",
                   "input_busy",

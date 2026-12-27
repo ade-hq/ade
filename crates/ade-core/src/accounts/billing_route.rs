@@ -25,6 +25,7 @@ mod tests;
 
 use super::{
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
+    model_catalog::codex::system_layers,
     moves::Whose,
 };
 
@@ -49,6 +50,7 @@ const CLAUDE_ROUTE: &[&str] = &[
 const CLAUDE_FEDERATION: &[&str] = &["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_CONFIG_DIR"];
 /// What a launch takes out of the environment before Codex starts is not here.
 const CODEX_ROUTE: &[&str] = &["OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+const CODEX_OWNED_OVERRIDES: &[&str] = &["OPENAI_API_KEY", "CODEX_PROFILE", "CODEX_CONFIG"];
 const CODEX_OWNED_PROVIDER: &str = "adehq_key";
 
 /// Why the plan is not shown to pay for a session.
@@ -270,12 +272,8 @@ pub(crate) fn owned_key_environment(client: AccountClient, env: &mut Environment
             }
         }
         AccountClient::Codex => {
-            for name in CODEX_ROUTE.iter().copied().chain([
-                "OPENAI_API_KEY",
-                "CODEX_PROFILE",
-                "CODEX_CONFIG",
-            ]) {
-                env.remove(OsStr::new(name));
+            for name in CODEX_ROUTE.iter().chain(CODEX_OWNED_OVERRIDES) {
+                env.remove(OsStr::new(*name));
             }
         }
         _ => {}
@@ -291,7 +289,11 @@ pub(crate) fn require_owned_key_route(
     env: &Environment,
 ) -> super::Result<()> {
     let fs = StdFs::new(service.platform.paths.clone());
-    owned_key_settings(&fs, client, home, cwd, env)
+    let system = match client {
+        AccountClient::Codex => system_layers(env),
+        _ => Vec::new(),
+    };
+    owned_key_settings(&fs, client, home, cwd, env, &system)
         .map_err(|cause| owned_key_route_error(client, id, cause))
 }
 
@@ -331,6 +333,7 @@ fn owned_key_settings(
     home: &Path,
     cwd: &Path,
     env: &Environment,
+    system: &[PathBuf],
 ) -> Shown {
     match client {
         AccountClient::ClaudeCode => {
@@ -343,34 +346,54 @@ fn owned_key_settings(
             first_of(claude_environment(env).into_iter().chain(found))
         }
         AccountClient::Codex => first_of(
-            codex_environment(env).chain(
-                std::iter::once((home, "config.toml"))
-                    .chain(codex_outer_configs(fs, home, cwd))
-                    .map(|(root, file)| {
-                        let Some(config) = read_codex_config(fs, root, file)? else {
-                            return Ok(());
-                        };
-                        let overrides_provider = config
-                            .get("model_providers")
-                            .and_then(toml::Value::as_table)
-                            .is_some_and(|providers| providers.contains_key(CODEX_OWNED_PROVIDER));
-                        if overrides_provider
-                            || codex_config_shown(&config, root, file, &mut Vec::new(), true)
-                                .is_err()
-                        {
-                            Err(in_file_with_host(
-                                Kind::Way,
-                                &root.join(file),
-                                codex_route_host(&config),
-                            ))
-                        } else {
-                            Ok(())
-                        }
-                    }),
-            ),
+            codex_environment(env, CODEX_OWNED_OVERRIDES)
+                .chain(system.iter().map(|path| owned_key_system_layer(fs, path)))
+                .chain(
+                    std::iter::once((home, "config.toml"))
+                        .chain(codex_project_configs(fs, home, cwd))
+                        .map(|(root, file)| {
+                            let Some(config) = read_codex_config(fs, root, file)? else {
+                                return Ok(());
+                            };
+                            let overrides_provider = config
+                                .get("model_providers")
+                                .and_then(toml::Value::as_table)
+                                .is_some_and(|providers| {
+                                    providers.contains_key(CODEX_OWNED_PROVIDER)
+                                });
+                            if overrides_provider
+                                || codex_config_shown(&config, root, file, &mut Vec::new(), true)
+                                    .is_err()
+                            {
+                                Err(in_file_with_host(
+                                    Kind::Way,
+                                    &root.join(file),
+                                    codex_route_host(&config),
+                                ))
+                            } else {
+                                Ok(())
+                            }
+                        }),
+                ),
         ),
         _ => Err(NoPlan::Unproven),
     }
+}
+
+fn owned_key_system_layer(fs: &dyn HomeFs, path: &Path) -> Shown {
+    let (Some(root), Some(file)) = (path.parent(), path.file_name().and_then(OsStr::to_str)) else {
+        return Err(in_file(Kind::Unreadable, path));
+    };
+    let Some(config) = read_codex_config(fs, root, file)? else {
+        return Ok(());
+    };
+    // Machine settings can outrank launch arguments. Reading one address is not enough to
+    // prove how the client applies the entire layer.
+    Err(in_file_with_host(
+        Kind::Way,
+        path,
+        codex_route_host(&config),
+    ))
 }
 
 /// The provider and command for a Codex account backed by the system key store.
@@ -475,31 +498,54 @@ fn claude_settings(
 fn claude_environment(env: &Environment) -> Vec<Shown> {
     claude_names()
         .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| Err(in_environment(claude_kind(name), name, env, CLAUDE_ADDRESS)))
+        .map(|name| {
+            Err(in_environment_with_host(
+                claude_kind(name),
+                name,
+                env,
+                CLAUDE_ADDRESS,
+            ))
+        })
         .collect()
 }
 
-fn in_environment(kind: Kind, name: &str, env: &Environment, address: &str) -> NoPlan {
-    let host = if name == address {
-        route_host(env.get(OsStr::new(name)).and_then(OsStr::to_str))
-    } else {
-        None
-    };
+fn in_environment(kind: Kind, name: &str) -> NoPlan {
     NoPlan::Named(
         PaidElsewhere {
             kind,
             path: None,
             variable: Some(name.into()),
         },
-        host,
+        None,
     )
 }
 
-fn codex_environment(env: &Environment) -> impl Iterator<Item = Shown> + '_ {
+fn in_environment_with_host(kind: Kind, name: &str, env: &Environment, address: &str) -> NoPlan {
+    let mut failure = in_environment(kind, name);
+    if name == address
+        && let NoPlan::Named(_, host) = &mut failure
+    {
+        *host = route_host(env.get(OsStr::new(name)).and_then(OsStr::to_str));
+    }
+    failure
+}
+
+fn codex_environment<'a>(
+    env: &'a Environment,
+    overrides: &'a [&str],
+) -> impl Iterator<Item = Shown> + 'a {
     CODEX_ROUTE
         .iter()
-        .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| Err(in_environment(Kind::Way, name, env, "OPENAI_BASE_URL")))
+        .chain(overrides)
+        .filter(move |name| env.get(OsStr::new(name)).is_some())
+        .map(move |name| {
+            Err(in_environment_with_host(
+                Kind::Way,
+                name,
+                env,
+                "OPENAI_BASE_URL",
+            ))
+        })
 }
 
 fn claude_names() -> impl Iterator<Item = &'static str> {
@@ -525,7 +571,7 @@ fn prepare_codex(
     env: &mut Environment,
     codex: CodexBilling<'_>,
 ) -> Shown {
-    let mut found: Vec<Shown> = codex_environment(env).collect();
+    let mut found: Vec<Shown> = codex_environment(env, &[]).collect();
     let mut names = Vec::new();
     let check = |root: &Path, file, names: &mut Vec<String>, allow_sqlite| {
         if allow_sqlite {
@@ -559,6 +605,18 @@ fn codex_outer_configs<'a>(
     home: &Path,
     cwd: &'a Path,
 ) -> Vec<(&'a Path, &'static str)> {
+    let mut files = codex_project_configs(fs, home, cwd);
+    if std::env::consts::OS == "linux" {
+        files.push((Path::new("/etc/codex"), "config.toml"));
+    }
+    files
+}
+
+fn codex_project_configs<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &'a Path,
+) -> Vec<(&'a Path, &'static str)> {
     let canonical_home = fs.canonicalize(home).ok();
     let mut files = Vec::new();
     for root in project_ancestors(cwd) {
@@ -572,9 +630,6 @@ fn codex_outer_configs<'a>(
         if !of_account {
             files.push((root, ".codex/config.toml"));
         }
-    }
-    if std::env::consts::OS == "linux" {
-        files.push((Path::new("/etc/codex"), "config.toml"));
     }
     files
 }

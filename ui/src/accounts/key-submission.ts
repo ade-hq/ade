@@ -1,5 +1,5 @@
 import { cutShort, neverSent } from "../data/start-reason";
-import { CoreError, type CoreClient, newOpId } from "../ipc/client";
+import { CoreBye, CoreError, type CoreClient, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 
 type KeyTarget =
@@ -30,7 +30,7 @@ export function createKeySubmission() {
         id = undefined;
         return { state: "saved", answer } as const;
       } catch (cause) {
-        if (cutShort(cause)) {
+        if (cause instanceof CoreBye || cutShort(cause)) {
           awaitingReceipt = true;
           return { state: "pending", reason: "interrupted" } as const;
         }

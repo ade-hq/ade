@@ -2,7 +2,11 @@
 
 use std::{fs, path::PathBuf, sync::Arc};
 
-use ade_platform::fake::{FakeConfig, platform};
+use ade_platform::{
+    HostOs,
+    fake::{FakeConfig, platform},
+    host_os,
+};
 use serde_json::json;
 
 use super::*;
@@ -57,16 +61,20 @@ fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
 
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    for (client, mut names) in [
+    for (client, names) in [
         (
             AccountClient::ClaudeCode,
             claude_names().collect::<Vec<_>>(),
         ),
-        (AccountClient::Codex, CODEX_ROUTE.to_vec()),
+        (
+            AccountClient::Codex,
+            CODEX_ROUTE
+                .iter()
+                .chain(CODEX_OWNED_OVERRIDES)
+                .copied()
+                .collect(),
+        ),
     ] {
-        if client == AccountClient::Codex {
-            names.push("OPENAI_API_KEY");
-        }
         let account = LaunchAccount {
             account_id: "fixture".into(),
             resolved_by: ResolvedBy::Explicit,
@@ -160,7 +168,7 @@ fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnc
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, &config).unwrap();
 
-    let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new());
+    let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new(), &[]);
     let Err(NoPlan::Named(named, host)) = shown else {
         panic!("owned key launch should refuse the settings file");
     };
@@ -296,6 +304,7 @@ fn a_codex_owned_key_route_refuses_overrides_to_its_own_vendor_without_naming_th
             files.root.path(),
             &cwd,
             &Environment::new(),
+            &[],
         );
         let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
         assert_eq!(refusal.code, ErrorCode::AccountUnusable);
@@ -316,6 +325,7 @@ fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
         files.root.path(),
         &cwd,
         &Environment::new(),
+        &[],
     );
     let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
     assert_eq!(
@@ -333,7 +343,7 @@ fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
 fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
     let mut env = Environment::new();
     env.set("OPENAI_BASE_URL", "https://elsewhere.invalid");
-    let shown = first_of(codex_environment(&env));
+    let shown = first_of(codex_environment(&env, CODEX_OWNED_OVERRIDES));
     let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
     assert_eq!(
         json!(refusal.details),
@@ -345,6 +355,127 @@ fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
             "vendor": "OpenAI"
         })
     );
+}
+
+#[test]
+fn a_codex_owned_key_route_refuses_shell_overrides_left_after_sanitizing() {
+    let files = Files::new();
+    let root = files.root.path();
+    for name in ["OPENAI_API_KEY", "CODEX_PROFILE", "CODEX_CONFIG"] {
+        let mut env = Environment::new();
+        env.set(name, VALUE);
+        assert_eq!(
+            owned_key_settings(&files.fs, AccountClient::Codex, root, root, &env, &[]),
+            Err(in_environment(Kind::Way, name)),
+        );
+        owned_key_environment(AccountClient::Codex, &mut env);
+        assert_eq!(
+            owned_key_settings(&files.fs, AccountClient::Codex, root, root, &env, &[]),
+            Ok(())
+        );
+    }
+}
+
+fn codex_system_layer(file: &str, expected: bool, content: Option<&str>, host: Option<&str>) {
+    let files = Files::new();
+    let system_root = files.path("system");
+    let cwd = files.path("checkout");
+    let home = files.path("account");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(&home).unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramData", system_root.as_os_str());
+    let system = system_layers(&env)
+        .into_iter()
+        .map(|path| match path.strip_prefix("/") {
+            Ok(relative) => system_root.join(relative),
+            Err(_) => path,
+        })
+        .collect::<Vec<_>>();
+    let path = system_root.join(file);
+    assert_eq!(system.contains(&path), expected, "{path:?} in {system:?}");
+    if !expected {
+        return;
+    }
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    let check = || owned_key_settings(&files.fs, AccountClient::Codex, &home, &cwd, &env, &system);
+    assert_eq!(check(), Ok(()));
+    let expected = match content {
+        Some(content) => {
+            fs::write(&path, content).unwrap();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "toml")
+            {
+                in_file_with_host(Kind::Way, &path, host.map(str::to_owned))
+            } else {
+                in_file(Kind::Unreadable, &path)
+            }
+        }
+        None => {
+            fs::create_dir(&path).unwrap();
+            in_file(Kind::Unreadable, &path)
+        }
+    };
+    assert_eq!(check(), Err(expected));
+}
+
+const CODEX_SYSTEM_OTHER_HOST: &str = "openai_base_url = 'https://elsewhere.invalid/test'\n";
+
+fn codex_system_config_file() -> &'static str {
+    match host_os() {
+        HostOs::Windows => r"OpenAI\Codex\config.toml",
+        HostOs::Linux | HostOs::Macos => "etc/codex/config.toml",
+    }
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_config() {
+    codex_system_layer(
+        codex_system_config_file(),
+        true,
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_managed_config() {
+    codex_system_layer(
+        "etc/codex/managed_config.toml",
+        host_os() != HostOs::Windows,
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_requirements() {
+    codex_system_layer(
+        match host_os() {
+            HostOs::Windows => r"OpenAI\Codex\requirements.toml",
+            HostOs::Linux | HostOs::Macos => "etc/codex/requirements.toml",
+        },
+        true,
+        Some("allowed_approval_policies = ['never']\n"),
+        None,
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_managed_preferences() {
+    codex_system_layer(
+        "Library/Managed Preferences/com.openai.codex.plist",
+        host_os() == HostOs::Macos,
+        Some("<?xml version=\"1.0\"?><plist><dict/></plist>"),
+        None,
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_unreadable_system_config() {
+    codex_system_layer(codex_system_config_file(), true, None, None);
 }
 
 #[test]
@@ -463,7 +594,7 @@ fn a_variable_of_the_environment_is_named_without_its_value() {
     ] {
         env.set(name, VALUE);
         let shown = first_of(claude_environment(&env));
-        assert_eq!(shown, Err(in_environment(kind, name, &env, CLAUDE_ADDRESS)));
+        assert_eq!(shown, Err(in_environment(kind, name)));
         assert!(!format!("{shown:?}").contains(VALUE), "{shown:?}");
     }
 }

@@ -72,6 +72,10 @@ async fn a_linked_key_without_a_limit_does_not_block_the_reviewer() {
     let work = planner
         .returned_worker(&core, &mut owner, "work-on-claude")
         .await;
+    let careful = json!({"step":"careful","by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
+    core.db()
+        .execute("UPDATE projects SET strictness = ?1", [careful.to_string()])
+        .unwrap();
     let candidate = owner.mutation("account.create", json!({"client":"codex","kind":"subscription","label":"Stand-in account","overage":"none"}), Uuid::now_v7()).await;
     let id = ok(&candidate)["account"]["id"].as_str().unwrap();
     {

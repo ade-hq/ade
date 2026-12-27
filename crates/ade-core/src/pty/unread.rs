@@ -3,8 +3,8 @@
 //! running process knows of it, and when its notice is due.
 
 use super::{
-    Manager, Result, Running, Session, brought_back::keeps_letters, mail_wake, open_wait::managed,
-    rest, store_failure,
+    Failure, Manager, Result, Running, Session, brought_back::keeps_letters, mail_wake,
+    open_wait::managed, rest, store_failure,
 };
 use crate::{
     agents::{
@@ -136,14 +136,16 @@ pub(crate) struct DispatchIdle {
 pub(crate) enum DispatchReadiness {
     Mail,
     Unread(TaskUnreadDispatch),
+    KeyRefused(TaskUnreadDispatch, Failure),
     Resume(DispatchIdle),
 }
 
 impl DispatchReadiness {
-    pub(crate) fn idle(self) -> Option<DispatchIdle> {
+    pub(crate) fn idle(self) -> Result<Option<DispatchIdle>> {
         match self {
-            Self::Resume(idle) => Some(idle),
-            _ => None,
+            Self::Resume(idle) => Ok(Some(idle)),
+            Self::KeyRefused(_, refusal) => Err(refusal),
+            _ => Ok(None),
         }
     }
 }
@@ -329,16 +331,14 @@ impl Manager {
         {
             return Ok(DispatchReadiness::Mail);
         }
-        let unread = |resume, resume_by_owner| {
-            DispatchReadiness::Unread(TaskUnreadDispatch {
-                role: role.key.clone(),
-                title: role.shown_title().into(),
-                resume,
-                resume_by_owner,
-            })
+        let unread = |resume, resume_by_owner| TaskUnreadDispatch {
+            role: role.key.clone(),
+            title: role.shown_title().into(),
+            resume,
+            resume_by_owner,
         };
         if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
-            return Ok(unread(false, false));
+            return Ok(DispatchReadiness::Unread(unread(false, false)));
         }
         if idle_since(&process, &adapter).is_none() {
             return Ok(DispatchReadiness::Mail);
@@ -355,12 +355,15 @@ impl Manager {
                 .map_err(store_failure)?
             || process.work_since(service, &adapter, &row.id).is_some()
         {
-            return Ok(unread(false, false));
+            return Ok(DispatchReadiness::Unread(unread(false, false)));
         }
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
+        if let Some(refusal) = Self::dispatch_key_refusal(service, store, row, binding)? {
+            return Ok(DispatchReadiness::KeyRefused(unread(false, false), refusal));
+        }
         if !self.idle_dispatch_account_allowed(service, store, principal, (row, role), binding)? {
-            return Ok(unread(false, false));
+            return Ok(DispatchReadiness::Unread(unread(false, false)));
         }
         if binding.client == AccountClient::ClaudeCode
             && binding.verification == AdapterVerification::Verified
@@ -407,7 +410,10 @@ impl Manager {
             && binding.client != AccountClient::OpenCode2;
         let can_resume = resumable
             && grants::check_role_mutation(store, principal, "agent.relaunch", &role.id).is_ok();
-        Ok(unread(can_resume, resumable && !can_resume))
+        Ok(DispatchReadiness::Unread(unread(
+            can_resume,
+            resumable && !can_resume,
+        )))
     }
 
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the

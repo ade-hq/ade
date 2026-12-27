@@ -421,6 +421,7 @@ impl Service {
                         self.remember_key_access(id, slot, AccountKeyState::Stored);
                     }
                     self.record_key_models(&row, Err(failure));
+                    self.publish_account(row, false);
                     drop(pass);
                     let _ = self.retire_previous_keys(&handle, id);
                     return Err(error);
@@ -518,6 +519,11 @@ impl Service {
                     if let Some(pending) = pending.filter(is_key_retirement) {
                         drop(store);
                         self.verify_key_replay(&handle, &receipt, id, secret)?;
+                        self.remember_key_access(
+                            id,
+                            receipt.request.op_id,
+                            AccountKeyState::Stored,
+                        );
                         return self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
                     }
                     return Err(failure);
@@ -987,7 +993,7 @@ fn is_key_retirement(operation: &OperationRecord) -> bool {
 }
 
 fn key_retirement_pending(locked: bool) -> Error<ErrorCode> {
-    let mut failure = error(
+    error(
         ErrorCode::OpInProgress,
         "The previous key still needs to be removed",
         true,
@@ -996,9 +1002,7 @@ fn key_retirement_pending(locked: bool) -> Error<ErrorCode> {
         } else {
             json!({})
         },
-    );
-    failure.admitted = true;
-    failure
+    )
 }
 
 fn get_key_account(store: &crate::store::Store, id: &str) -> Result<AccountRecord> {

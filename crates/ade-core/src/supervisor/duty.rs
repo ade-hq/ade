@@ -876,6 +876,13 @@ pub(crate) enum By<'a> {
     Duty { role: &'a str, receipt: &'a Receipt },
 }
 
+fn deadline_reason(episode: &Episode) -> RecoveryEndReason {
+    match episode.wait_reason.as_deref() {
+        Some(KEY_LOCKED) => RecoveryEndReason::KeyLocked,
+        _ => RecoveryEndReason::Deadline,
+    }
+}
+
 /// A due waiting episode of the writer's tick. An integrated duty's episode
 /// waits for the duty's request: the writer enforces only its deadline and
 /// leaves the due time, the duty's not-before time, as the last wait set it.
@@ -887,7 +894,7 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
         .map(|policy| policy.authority);
     if authority == Some(RecoveryAuthority::Duty) {
         if now() >= episode.deadline_at {
-            return fail(service, store, &episode.id, &RecoveryEndReason::Deadline);
+            return fail(service, store, &episode.id, &deadline_reason(&episode));
         }
         return Ok(());
     }
@@ -903,7 +910,7 @@ fn advance(
 ) -> Result<Attempt> {
     let began = now();
     let exhausted = if began >= episode.deadline_at {
-        Some(RecoveryEndReason::Deadline)
+        Some(deadline_reason(&episode))
     } else if episode.attempts >= MAX_ATTEMPTS {
         Some(RecoveryEndReason::Attempts)
     } else {

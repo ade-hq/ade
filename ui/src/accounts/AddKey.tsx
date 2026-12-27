@@ -115,7 +115,7 @@ export function AddKey(props: {
   const [answer, setAnswer] = createSignal<Answer>();
   const [pending, setPending] = createSignal(false);
   const [recovering, setRecovering] = createSignal(false);
-  const [settled, setSettled] = createSignal(false);
+  const [settled, setSettled] = createSignal<"saved" | "changed">();
   const submission = createKeySubmission();
   const previousCheck = props.checkedAt;
   let input: HTMLInputElement | undefined;
@@ -223,14 +223,15 @@ export function AddKey(props: {
           (!account?.key || account.key.checked_at !== previousCheck)
         ) {
           // The account changed while we were away. Send nothing from this form.
-          setFailure("interrupted");
+          setPending(false);
+          setSettled("changed");
           return;
         }
         setPending(false);
         setFailure("interrupted");
       } else if (operation.state === "succeeded") {
         setPending(false);
-        setSettled(true);
+        setSettled("saved");
         props.onChanged();
       } else if (operation.state === "failed") {
         const reason = operation.error?.details.reason;
@@ -298,13 +299,15 @@ export function AddKey(props: {
       <Match when={pending() || settled()}>
         <div class="accounts-note" onKeyDown={dropRepeatedEnter}>
           <p role="status">
-            {settled()
-              ? text.saved
-              : recovering()
-                ? text.recovering
-                : props.accountId
-                  ? text.pendingReplacement
-                  : text.pendingAdd}
+            {settled() === "changed"
+              ? text.interrupted
+              : settled() === "saved"
+                ? text.saved
+                : recovering()
+                  ? text.recovering
+                  : props.accountId
+                    ? text.pendingReplacement
+                    : text.pendingAdd}
           </p>
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>

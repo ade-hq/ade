@@ -243,6 +243,17 @@ async fn recovery_waits_for_its_locked_key_even_with_another_account_available()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    {
+        let shared = core.service().store_handle().unwrap();
+        let _held = shared.lock().unwrap();
+        let sql = "UPDATE recovery_episodes SET deadline_at = ?1, due_at = ?1
+                   WHERE closed_at IS NULL AND role_id = ?2";
+        let role = started["role"]["id"].as_str().unwrap();
+        assert_eq!(core.db().execute(sql, params![now() - 1, role]).unwrap(), 1);
+    }
+    let result = wait_recovery(&mut owner, &pair.project, &started, "failed").await;
+    assert_eq!(result["reason"], "key_locked");
+    assert_no_launch(&core);
     assert_eq!(core.machine.prompts_shown(), 0);
 }
 
