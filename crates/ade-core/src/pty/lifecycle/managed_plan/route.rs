@@ -922,6 +922,20 @@ impl Press {
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
         let mut pressed = super::PressedCharges::default();
+        if !preview {
+            let bound = self
+                .source
+                .as_ref()
+                .map(|source| source.client)
+                .or(self.client);
+            let cold = super::PressedCharges::cold_antigravity(
+                service,
+                &db.lock().expect("store poisoned"),
+                &self.plan.plan,
+                bound,
+            )?;
+            pressed.refresh_antigravity(service, &cold);
+        }
         let unchecked = loop {
             let unchecked = self.unchecked(service, db)?;
             if preview || self.asker != Asker::Person {

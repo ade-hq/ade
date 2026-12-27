@@ -244,6 +244,93 @@ async fn a_proved_antigravity_subscription_starts_from_the_plan() {
     assert_eq!(quota_reads.load(Ordering::Acquire), before + 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_antigravity_plan_reads_models_before_choosing_how_to_start() {
+    for (by_agent, credits_on) in [(false, false), (true, false), (true, true)] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let (account, _, _) = agy(&core, &mut owner).await;
+        let seat = all_accounts::unchecked(&core, &mut owner, "seat").await;
+        all_accounts::can_charge(&mut owner, &seat).await;
+        all_accounts::works_on_all(&core, &project);
+        fs::write(
+            account.home.join("settings.json"),
+            json!({"useG1Credits": credits_on}).to_string(),
+        )
+        .unwrap();
+        let (send, launches) = mpsc::channel();
+        let model_reads = Arc::new(AtomicUsize::new(0));
+        let reads = model_reads.clone();
+        core.machine.register_program(
+            core.root.path().join("bin/agy"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(b"1.5.32\n").unwrap();
+                } else if args == ["usage", "--json"] {
+                    ctx.write_out(&agy_usage()).unwrap();
+                } else if args == ["--output-format", "json", "models"] {
+                    reads.fetch_add(1, Ordering::AcqRel);
+                    let list = json!({"status":"SUCCESS", "num_turns":0,
+                    "usage":{"total_tokens":0}, "command":{"name":"models","data":{"models":[
+                        {"id":"gemini-4-neon-high","label":"Gemini 4 Neon High"}
+                    ]}}});
+                    ctx.write_out(list.to_string().as_bytes()).unwrap();
+                } else {
+                    let settings = args
+                        .windows(2)
+                        .find(|pair| pair[0] == "--settings")
+                        .map(|pair| fs::read(&pair[1]).unwrap());
+                    let settings: Value = settings
+                        .as_deref()
+                        .map(|bytes| serde_json::from_slice(bytes).unwrap())
+                        .unwrap_or(Value::Null);
+                    send.send(settings).unwrap();
+                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                        ctx.next_event(true, BOUND)
+                    {}
+                }
+            }),
+        );
+
+        core.restart();
+        let mut owner = core.owner().await;
+        let mut asker = if by_agent {
+            let (_, process) = core
+                .launch(&mut owner, &project, &seat.id, "pm", "pm")
+                .await;
+            core.capability(&process).await.0
+        } else {
+            owner
+        };
+        assert_eq!(model_reads.load(Ordering::Acquire), 0);
+        let started = asker
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":project, "role":{"key":"worker", "title":"Worker"},
+                    "client":"antigravity", "model":"gemini-4-neon-high", "cwd":{"kind":"project"},
+                    "control":{"set":"worker"}, "prompt":"Count the rows"
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        assert_eq!(
+            model_reads.load(Ordering::Acquire),
+            1,
+            "cold start: {started}"
+        );
+        if credits_on {
+            assert_eq!(started["ok"], false, "{started}");
+            assert!(launches.try_recv().is_err());
+        } else {
+            assert_account(ok(&started), &account);
+            let settings = launches.recv_timeout(BOUND).unwrap();
+            assert_eq!(settings["useG1Credits"], false, "{settings}");
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum AgyRefused {
     Key,

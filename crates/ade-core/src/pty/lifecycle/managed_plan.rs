@@ -246,6 +246,40 @@ impl PressedCharges {
         !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
     }
 
+    fn deadline(&mut self) -> Instant {
+        *self
+            .until
+            .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT)
+    }
+
+    pub(super) fn cold_antigravity(
+        service: &Service,
+        store: &Store,
+        plan: &AccountPlan,
+        client: Option<AccountClient>,
+    ) -> Result<Vec<AccountRecord>> {
+        if client.is_some_and(|client| client != AccountClient::Antigravity) {
+            return Ok(Vec::new());
+        }
+        let mut candidates = Vec::new();
+        for (id, _) in gate::managed::entries(plan) {
+            if let Some(row) = store.account(id).map_err(store_failure)?
+                && row.account.client == AccountClient::Antigravity
+                && row.account.kind == AccountKind::Subscription
+                && !service.has_antigravity_models(&row)
+            {
+                candidates.push(row);
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub(super) fn refresh_antigravity(&mut self, service: &Service, candidates: &[AccountRecord]) {
+        for row in candidates {
+            service.refresh_antigravity_for_start(row, self.deadline());
+        }
+    }
+
     pub(super) fn ask(
         &mut self,
         service: &Service,
@@ -264,9 +298,7 @@ impl PressedCharges {
             codex_openai_thread: client == AccountClient::Codex,
         };
         if service.move_billing_verified(&row, cwd, billing) {
-            let until = *self
-                .until
-                .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+            let until = self.deadline();
             self.read.insert(id.clone());
             let proof = service.wait_for_pressed_charge_reading(id, until);
             if client == AccountClient::Antigravity {
@@ -277,9 +309,7 @@ impl PressedCharges {
     }
 
     fn antigravity_reading(&mut self, account: &str) -> AntigravityReading {
-        let until = *self
-            .until
-            .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+        let until = self.deadline();
         if self.seen.contains(account) {
             self.agy
                 .take()

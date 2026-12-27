@@ -1227,6 +1227,20 @@ impl Manager {
                         )
                     };
                     let mut store = store;
+                    let cold = super::managed_plan::PressedCharges::cold_antigravity(
+                        service, &store, &all.plan, bound,
+                    )?;
+                    if !cold.is_empty() {
+                        drop(store);
+                        pressed_charges.refresh_antigravity(service, &cold);
+                        store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                    }
                     loop {
                         unchecked = unchecked_account(&store)?;
                         if asker != super::managed_plan::Asker::Person {

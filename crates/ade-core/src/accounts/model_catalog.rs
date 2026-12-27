@@ -979,6 +979,20 @@ impl Service {
         list.status(now()) == Status::Ready
     }
 
+    /// Settle a cold model list before an actual start chooses between the plan and the
+    /// ordinary approval path. The caller supplies the same deadline as the rest of the start.
+    pub(crate) fn refresh_antigravity_for_start(&self, row: &AccountRecord, until: Instant) {
+        if Instant::now() >= until || self.catalogue_access(row).is_err() {
+            return;
+        }
+        let lists = &self.accounts.model_catalogs.agy;
+        if let Some(attempt) = lists.begin(row, false) {
+            lists.finish(row, attempt, antigravity::read_until(self, row, until));
+        } else {
+            lists.wait(row, until);
+        }
+    }
+
     fn antigravity_list(&self, row: &AccountRecord, probe: bool) -> Catalogue {
         if let Err(reason) = self.catalogue_access(row) {
             return Catalogue::local(Err(reason), false);

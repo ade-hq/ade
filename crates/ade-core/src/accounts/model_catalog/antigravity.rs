@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -23,7 +23,10 @@ use crate::{
 const OUTPUT_BYTES: u64 = 256 * 1024;
 
 #[derive(Default)]
-pub(super) struct Lists(Mutex<HashMap<String, Entry>>);
+pub(super) struct Lists {
+    entries: Mutex<HashMap<String, Entry>>,
+    settled: Condvar,
+}
 
 struct Entry {
     account: AccountBinding,
@@ -35,24 +38,32 @@ struct Entry {
 
 impl Lists {
     pub(super) fn remove(&self, id: &str) {
-        self.0
+        self.entries
             .lock()
             .expect("Antigravity model lists poisoned")
             .remove(id);
+        self.settled.notify_all();
     }
 
     pub(super) fn remove_binding(&self, row: &AccountRecord) {
-        let mut lists = self.0.lock().expect("Antigravity model lists poisoned");
+        let mut lists = self
+            .entries
+            .lock()
+            .expect("Antigravity model lists poisoned");
         let id = &row.account.id;
         if lists.get(id).is_some_and(|entry| {
             entry.account.path == row.canonical && entry.account.home == row.file_id
         }) {
             lists.remove(id);
+            self.settled.notify_all();
         }
     }
 
     pub(super) fn cached(&self, row: &AccountRecord) -> Catalogue {
-        let lists = self.0.lock().expect("Antigravity model lists poisoned");
+        let lists = self
+            .entries
+            .lock()
+            .expect("Antigravity model lists poisoned");
         let entry = lists
             .get(&row.account.id)
             .filter(|entry| entry.account == AccountBinding::from(row));
@@ -65,7 +76,10 @@ impl Lists {
     }
 
     pub(super) fn begin(&self, row: &AccountRecord, force: bool) -> Option<Instant> {
-        let mut lists = self.0.lock().expect("Antigravity model lists poisoned");
+        let mut lists = self
+            .entries
+            .lock()
+            .expect("Antigravity model lists poisoned");
         let id = &row.account.id;
         let account = AccountBinding::from(row);
         let attempt = Instant::now();
@@ -99,13 +113,37 @@ impl Lists {
         Some(attempt)
     }
 
+    pub(super) fn wait(&self, row: &AccountRecord, until: Instant) {
+        let binding = AccountBinding::from(row);
+        let entries = self
+            .entries
+            .lock()
+            .expect("Antigravity model lists poisoned");
+        drop(
+            self.settled
+                .wait_timeout_while(
+                    entries,
+                    until.saturating_duration_since(Instant::now()),
+                    |entries| {
+                        entries
+                            .get(&row.account.id)
+                            .is_some_and(|entry| entry.account == binding && entry.reading)
+                    },
+                )
+                .expect("Antigravity model lists poisoned"),
+        );
+    }
+
     pub(super) fn finish(
         &self,
         row: &AccountRecord,
         attempt: Instant,
         result: Result<Snapshot, Why>,
     ) {
-        let mut lists = self.0.lock().expect("Antigravity model lists poisoned");
+        let mut lists = self
+            .entries
+            .lock()
+            .expect("Antigravity model lists poisoned");
         let Some(entry) = lists
             .get_mut(&row.account.id)
             .filter(|entry| entry.attempt == attempt && entry.account == AccountBinding::from(row))
@@ -113,6 +151,7 @@ impl Lists {
             return;
         };
         entry.reading = false;
+        self.settled.notify_all();
         match result {
             Ok(snapshot) => {
                 entry.snapshot = Some(snapshot);
@@ -129,16 +168,26 @@ impl Lists {
 }
 
 pub(super) fn read(service: &Service, row: &AccountRecord) -> Result<Snapshot, Why> {
+    read_until(
+        service,
+        row,
+        Instant::now() + service.accounts.vendor_timeout,
+    )
+}
+
+pub(super) fn read_until(
+    service: &Service,
+    row: &AccountRecord,
+    until: Instant,
+) -> Result<Snapshot, Why> {
     let platform = &service.platform;
     let (env, program) = agy_usage::command_environment(platform, row).ok_or(Why::Unsupported)?;
-    let timeout = service.accounts.vendor_timeout;
-    let until = Instant::now() + timeout;
     let version = versions::verified_program(
         service,
         AccountClient::Antigravity,
         program.clone(),
         &env,
-        timeout,
+        remaining(until)?,
     )
     .ok_or(Why::SourceFailed)?;
     if !agents::antigravity::supported(Some(version.trim_start_matches('v'))) {
