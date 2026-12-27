@@ -1074,7 +1074,7 @@ index 857bd178a..50c597efe 100644
  
      fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 07fcd4171..f0c01544f 100644
+index 07fcd4171..eda174ead 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
 @@ -2,7 +2,10 @@
@@ -1248,21 +1248,26 @@ index 07fcd4171..f0c01544f 100644
      }
  
      pub(super) fn limit_result(
-@@ -548,6 +592,8 @@ impl Service {
+@@ -548,6 +592,12 @@ impl Service {
              return Ok(None);
          }
          let (windows, complete) = claude_windows(rate_limits);
 +        let verdict = |row: &AccountRecord| Some(row.account.limits.as_ref()?.verdict);
 +        let before = verdict(&row);
++        let asked = match &row.account.limits {
++            Some(reading) => store.limit_evidence_at(&row.account.id, reading)?,
++            None => None,
++        };
          let reading =
              self.accounts
                  .limits
-@@ -556,7 +602,12 @@ impl Service {
+@@ -556,7 +606,13 @@ impl Service {
              return Ok(None);
          }
          let id = row.account.id.clone();
 -        self.publish_account(row, false);
-+        if verdict(&row) == before {
++        // The same room says more to an agent that has stopped since the last question.
++        if verdict(&row) == before && !store.stopped_at_limit_between(&id, asked, at)? {
 +            self.publish_account(row, false);
 +        } else {
 +            // Agents that stopped at this account's limit can now know that it is over.
@@ -5725,10 +5730,10 @@ index 92c31a289..b72d6a742 100644
      assert!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/after_reset.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/after_reset.rs
 new file mode 100644
-index 000000000..5145fca9c
+index 000000000..6965fff5a
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/after_reset.rs
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,155 @@
 +//! What the tab of an agent that only the person can start is told of the end of its limit
 +//! (docs/contracts/core-ipc.md, `limit_room`): room counts only from the stop on.
 +use super::*;
@@ -5736,12 +5741,16 @@ index 000000000..5145fca9c
 +/// The agent has stopped at the limit of its only account, and nothing brings it back.
 +async fn stays_stopped() -> (Core, Client, Pair, Worker) {
 +    let (core, mut owner, pair, worker) = team().await;
-+    recovers(&core, &mut owner, &worker, false).await;
-+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
-+    pair.first.reading(&core, 100, now() + 3 * HOUR);
-+    check_gates(&core, &pair.project);
-+    stopped(&core, &worker.started["terminal"]).await;
++    stops_for_good(&core, &mut owner, &pair, &worker).await;
 +    (core, owner, pair, worker)
++}
++
++async fn stops_for_good(core: &Core, owner: &mut Client, pair: &Pair, worker: &Worker) {
++    recovers(core, owner, worker, false).await;
++    plan(core, &pair.project, &[(&pair.first, None)], &[], false);
++    pair.first.reading(core, 100, now() + 3 * HOUR);
++    check_gates(core, &pair.project);
++    stopped(core, &worker.started["terminal"]).await;
 +}
 +
 +fn ended_at(core: &Core, worker: &Worker) -> i64 {
@@ -5801,6 +5810,42 @@ index 000000000..5145fca9c
 +            rooms(&mut events, terminal).await,
 +            heard,
 +            "after a status line with {used} percent"
++        );
++    }
++}
++
++/// Event: the agent has stopped, and the room that is stored for its account was read just before
++/// that. A session of the account in another project says the same room after the stop: only now the
++/// tab knows that the limit is over. The next status line with room says nothing new.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_limit_tab_hears_of_the_first_room_that_was_read_after_the_stop() {
++    let (core, mut owner, pair, worker) = team().await;
++    let project = core.project("another");
++    let (another, _launch) = core
++        .launch(&mut owner, &project, &pair.first.id, "another", "worker")
++        .await;
++    stops_for_good(&core, &mut owner, &pair, &worker).await;
++    let ended = ended_at(&core, &worker);
++    under_lock(&core, || {
++        pair.first.reading_at(&core, 20, now() + HOUR, ended - 1)
++    });
++    let mut events = limit_tab_events(&core).await;
++    let tab = tab_after_limit(&mut events, &pair, &worker).await;
++    assert_eq!(tab["limit_goes_on"], false, "{tab}");
++    assert!(
++        tab.get("limit_room").is_none(),
++        "older than the stop: {tab}"
++    );
++
++    let mut last = ended;
++    for (used, heard) in [(20, vec![json!(true)]), (21, vec![])] {
++        wait("a later moment", || (now() > last).then_some(())).await;
++        last = now();
++        status_line(&core, &pair.first, &another["terminal"], used, last);
++        assert_eq!(
++            rooms(&mut events, &worker.started["terminal"]).await,
++            heard,
++            "room of {used} percent from another session, after room from before the stop"
 +        );
 +    }
 +}
@@ -14081,6 +14126,37 @@ index 0e714c2af..0226adaa3 100644
      /// A status line or quota error is an observation by the session. A reply to a question
      /// can only prove what was true when asked, and a cached sample can be older still.
      pub(crate) fn limit_evidence_at(
+diff --git a/crates/ade-core/src/store/entities.rs b/crates/ade-core/src/store/entities.rs
+index 746ca2cdc..26ac4007d 100644
+--- a/crates/ade-core/src/store/entities.rs
++++ b/crates/ade-core/src/store/entities.rs
+@@ -267,6 +267,26 @@ impl Store {
+         )
+     }
+ 
++    /// Whether an agent on the account has stopped at the limit of its subscription from `from` on
++    /// and before `to`, with its tab still open. One statement; without `from` any stop counts.
++    pub(crate) fn stopped_at_limit_between(
++        &self,
++        account: &str,
++        from: Option<Millis>,
++        to: Millis,
++    ) -> Result<bool, StoreError> {
++        Ok(self.connection.query_row(
++            "SELECT EXISTS (SELECT 1 FROM terminals t JOIN generations g
++             ON g.terminal_id = t.id AND g.n = t.generation
++             WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
++               AND (?2 IS NULL OR g.ended_at >= ?2) AND g.ended_at < ?3
++               AND json_extract(g.launch, '$.account_id') = ?1
++               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit')",
++            params![account, from, to],
++            |row| row.get(0),
++        )?)
++    }
++
+     /// Read one generation (§4.5.10).
+     pub fn generation(
+         &self,
 diff --git a/crates/ade-core/src/store/mod.rs b/crates/ade-core/src/store/mod.rs
 index 0cb3870d2..e2e4adadf 100644
 --- a/crates/ade-core/src/store/mod.rs
