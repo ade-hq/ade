@@ -5529,3 +5529,133 @@ test.describe("ADE-947 first phone screen with quota windows", () => {
     }
   });
 });
+
+test("ADE-947 measures the two phone layouts", async ({ context }, info) => {
+  for (const locale of ["ru", "en"] as const) {
+    for (const windowCount of [2, 3] as const) {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      await openPhoneLimitsWithWindows(page, windowCount);
+      const rows = page.locator(".usage-account-summary");
+      await expect(rows).toHaveCount(5);
+      await page.locator(".topbar-menu").click();
+      await expect(page.locator(".system-state:visible")).toHaveText(
+        locale === "ru" ? "Ядро: работает" : "Core online",
+      );
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".drawer")).not.toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const longest = rows.first();
+      const name = longest.locator(".usage-name");
+      const chip = await longest.locator("[data-slowed]").textContent();
+      const visible = await name.evaluate((element) => {
+        const text = element.firstChild;
+        if (!text) return 0;
+        const label = text.textContent ?? "";
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const available = element.getBoundingClientRect().width;
+        if (range.getBoundingClientRect().width <= available)
+          return label.length;
+
+        const style = getComputedStyle(element);
+        const canvas = document.createElement("canvas").getContext("2d");
+        if (!canvas) throw new Error("Cannot measure ellipsis");
+        canvas.font = [style.fontWeight, style.fontSize, style.fontFamily].join(
+          " ",
+        );
+        const ellipsisWidth = canvas.measureText("…").width;
+        let count = 0;
+        for (const letter of label) {
+          range.setEnd(text, count + letter.length);
+          if (range.getBoundingClientRect().width + ellipsisWidth > available)
+            break;
+          count += letter.length;
+        }
+        return count;
+      });
+
+      const metrics = await page.evaluate(() => {
+        const rect = (element: Element) => {
+          const { top, bottom, height, width } =
+            element.getBoundingClientRect();
+          return { top, bottom, height, width };
+        };
+        const boxes = (selector: string) =>
+          [...document.querySelectorAll(selector)].map(rect);
+        return {
+          header: boxes(".app-header"),
+          section: boxes('[data-section="limits"].section-page'),
+          heading: boxes(".usage-head"),
+          period: boxes(".usage-spend-periods"),
+          provider: boxes(".usage-list > .usage-group-line")[0],
+          pageWidth: document.documentElement.scrollWidth,
+          rows: [...document.querySelectorAll(".usage-account-summary")]
+            .slice(0, 3)
+            .map((row) => ({
+              ...rect(row),
+              scrollWidth: row.scrollWidth,
+              identity: [
+                ...row.querySelectorAll(
+                  ".usage-account-identity, .usage-name, [data-slowed]",
+                ),
+              ].map(rect),
+              spend: [...row.querySelectorAll(".usage-account-spend")].map(
+                rect,
+              ),
+              windows: [...row.querySelectorAll(".usage-window-cell")].map(
+                rect,
+              ),
+            })),
+        };
+      });
+      console.log(
+        "ADE-947 PHONE",
+        info.project.name,
+        locale,
+        windowCount,
+        JSON.stringify({ chip, visible, ...metrics }),
+      );
+      if (locale === "ru")
+        await shot(page, {
+          path: info.outputPath(
+            "ade-947-phone-" + windowCount + "-windows.png",
+          ),
+          animations: "disabled",
+        });
+      expect(
+        visible,
+        "the longest name leaves at least 14 visible characters",
+      ).toBeGreaterThanOrEqual(14);
+      expect(metrics.pageWidth).toBeLessThanOrEqual(390);
+      await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
+      await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
+      await expect(rows.nth(2).locator(".usage-name")).toBeInViewport({
+        ratio: 1,
+      });
+      for (const index of [0, 1, 2])
+        await expect(rows.nth(index).locator(".usage-window-cell")).toHaveCount(
+          windowCount,
+        );
+      await expect(
+        rows.nth(2).locator(".usage-window-cell").first(),
+      ).toBeInViewport({ ratio: 1 });
+      if (windowCount === 2)
+        await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
+      const label = await name.textContent();
+      await opener(longest).click();
+      const detail = longest.locator(".usage-detail-name");
+      await expect(detail).toHaveText(label!);
+      await expect(detail).toBeInViewport({ ratio: 1 });
+      expect(
+        await detail.evaluate((element) => element.scrollWidth),
+      ).toBeLessThanOrEqual(
+        await detail.evaluate((element) => element.clientWidth),
+      );
+      await page.close();
+    }
+  }
+});
