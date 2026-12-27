@@ -1,0 +1,128 @@
+name: ADE-1079 red cases
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1079-red]
+
+permissions:
+  contents: read
+
+env:
+  ADE_CASE_HEAD: 05312465173ebcfdca45364b4b1fe0e047045bac
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      clippy: ${{ steps.clippy.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact cases-only cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_CASE_HEAD"
+          git diff --exit-code "$ADE_CASE_HEAD" HEAD -- . ':!.github/workflows/ade-1079-red-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run format:check
+      - run: bun run types
+      - run: bun run build
+      - name: Clippy of the exact core cases
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Prove each missing reason in core
+        run: |
+          mkdir -p artifacts/ade-1079
+          out=artifacts/ade-1079/core.txt
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib recheck_reason:: \
+            -- --test-threads=1 --nocapture > "$out" 2>&1 || status=$?
+          rg -n 'panicked at|assertion .* failed|left:|right:|test .*recheck_reason|test result:|^error' "$out" || true
+          test "$status" = 101
+          test "$(rg -c 'only a retired answer must say why the charge question returned' "$out")" = 3
+          for test_name in another_sign_in_explains_why_codex_asks_again_after_restart another_plan_explains_why_codex_asks_again another_sign_in_takes_precedence_when_the_plan_changes_too; do
+            rg -q "test .*::${test_name} .*FAILED|::${test_name}$" "$out"
+          done
+          rg -q 'a_first_charge_question_has_no_recheck_reason_when_codex_changes_sign_in .*ok' "$out"
+          rg -q '1 passed; 3 failed;' "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1079-red-core
+          path: artifacts/ade-1079/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser:
+    name: Red and unchanged page cases (${{ matrix.engine }})
+    if: ${{ always() && needs.core.outputs.clippy == 'success' }}
+    needs: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Prove each intended failure and unchanged case
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          mkdir -p artifacts/ade-1079
+          out=artifacts/ade-1079/page.json
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 --reporter=json \
+            ui/e2e/start-account.spec.ts ui/e2e/account-choice.spec.ts --grep ADE-1079 > "$out" || status=$?
+          jq -r '.stats, ([.. | objects | select(.title? | strings | startswith("ADE-1079")) | {title, outcomes: [.tests[]?.status]}][]), (.. | objects | .message? // empty)' "$out"
+          test "$status" = 1
+          jq -e '.stats | .expected == 8 and .unexpected == 12 and .flaky == 0' "$out"
+          jq -e '
+            [.. | objects | select(.title? | strings | startswith("ADE-1079")) |
+              {title, status: [.tests[]?.status], messages: [.tests[]?.results[]?.errors[]?.message]}] |
+            length == 20 and all(.[]; (
+              if .title | contains("the charge question names its account") then
+                "The charge question must name Willow in its title"
+              elif .title | contains("Check belongs under Billing") then
+                "Check must sit with the Billing row"
+              elif .title | contains("explains") then
+                "The charge question must explain why the earlier answer no longer applies"
+              elif .title | contains("(one account,") then
+                "The plan status must name only a single blocked account"
+              else null end
+            ) as $assertion |
+            if $assertion then
+              .status == ["unexpected"] and any(.messages[]; contains($assertion))
+            else .status == ["expected"] end)' "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1079-red-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1079/
+            artifacts/browser/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 7
