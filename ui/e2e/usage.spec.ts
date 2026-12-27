@@ -4212,6 +4212,44 @@ test.describe("ADE-938 limits card", () => {
     );
 
     test(
+      "pressing Show all moves Expense while the reopened limits reply is held",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        await openCard(page, quotaRows);
+        const models = page.locator('[data-block="models"] > .ov-card');
+        const spend = page.locator('[data-block="spend"] > .ov-card');
+        const expenseBeside = async () => {
+          const [expense, model] = await Promise.all([
+            spend.boundingBox(),
+            models.boundingBox(),
+          ]);
+          return expense && model
+            ? Math.abs(expense.width - model.width) < 1
+            : null;
+        };
+
+        await expect(rows(page)).toHaveCount(3);
+        await expect.poll(expenseBeside).toBe(false);
+        await page.getByRole("tab", { name: "CI", exact: true }).click();
+        await setHeld(page, true);
+        const before = (await asked(page, "usage.limits")).length;
+        await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+        await expect
+          .poll(async () => (await asked(page, "usage.limits")).length)
+          .toBeGreaterThan(before);
+        await expect(rows(page)).toHaveCount(3);
+        await section(page)
+          .getByRole("button", { name: "Показать все (8)" })
+          .click();
+        await expect(rows(page)).toHaveCount(8);
+        await expect.poll(expenseBeside).toBe(true);
+
+        await setHeld(page, false);
+        await expect.poll(expenseBeside).toBe(true);
+      },
+    );
+
+    test(
       "the first quota reading in three status rows ends the Models stretch",
       layoutTags,
       async ({ page }) => {

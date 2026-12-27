@@ -326,7 +326,13 @@ export function LimitsCard(props: {
   // A full status-only preview stays short. A preview with two working quota
   // rows and an idle group has extra headings and controls, even when folded.
   const previewLayout = createMemo<
-    | { projectId: string; short: boolean; spendRoom?: "narrow" | "wide" }
+    | {
+        projectId: string;
+        short: boolean;
+        foldedCount: number;
+        active: number;
+        windows: number[];
+      }
     | undefined
   >((previous) => {
     const projectId = props.projectId;
@@ -344,28 +350,42 @@ export function LimitsCard(props: {
     const active = activeCount();
     const total = accounts().length;
     const twoWorking = active === 2 && total > count;
-    const shown = expanded() ? total : count;
-    const windows = quotaWindows().slice(0, shown);
-    const quotaRows = windows.filter((length) => length > 0).length;
-    // A long quota list can take another compact card. A working preview with
-    // a hidden idle group can also take it at widths where resets sit below
-    // the rings. Use the settled inventory so changes to notes leave it put.
-    const wide =
-      quotaRows > idlePreview + 1 ||
-      (quotaRows > idlePreview && active >= idlePreview && shown > active);
-    const narrow =
-      shown === idlePreview &&
-      active === idlePreview &&
-      total > shown &&
-      windows.every((length) => length >= 2);
     return {
       projectId,
-      spendRoom: wide ? "wide" : narrow ? "narrow" : undefined,
       short:
         (count < idlePreview && !(twoWorking && hasWindows())) ||
         (count === idlePreview && !hasWindows()),
+      foldedCount: count,
+      active,
+      windows: quotaWindows(),
     };
   });
+  // Keep the inventory through a cached reply. The person's press still
+  // changes which of those rows take space, even before another reply comes.
+  const spendRoom = () => {
+    const layout = previewLayout();
+    if (!layout) return undefined;
+    const { active, foldedCount, windows } = layout;
+    const shown = all() ? windows.length : foldedCount;
+    const visible = windows.slice(0, shown);
+    const quotaRows = visible.filter((length) => length > 0).length;
+    // A long quota list can take another compact card. A working preview with
+    // a hidden idle group can also take it at widths where resets sit below
+    // the rings. Use the settled inventory so changes to notes leave it put.
+    if (
+      quotaRows > idlePreview + 1 ||
+      (quotaRows > idlePreview && active >= idlePreview && shown > active)
+    )
+      return "wide";
+    if (
+      shown === idlePreview &&
+      active === idlePreview &&
+      windows.length > shown &&
+      visible.every((length) => length >= 2)
+    )
+      return "narrow";
+    return undefined;
+  };
   if (props.onModelsPlacement) {
     watchModelsPlacement(
       () => props.projectId,
@@ -404,7 +424,7 @@ export function LimitsCard(props: {
       area="limits"
       title={props.title ?? text.title}
       shortPreview={!expanded() && previewLayout()?.short}
-      spendRoom={previewLayout()?.spendRoom}
+      spendRoom={spendRoom()}
       head={
         <a
           class="icon-button"
