@@ -50,6 +50,17 @@ pub(super) async fn changed_row(core: &Core, role: &Role) -> Value {
     tab.unwrap()["waits"].clone()
 }
 
+/// The agent reads its mail, as it does in the turn that the notice of a letter begins. This one does
+/// nothing by itself.
+pub(super) async fn reads(core: &Core, role: &Role) {
+    let (mut agent, _) = core.capability(&role.launch).await;
+    ok(&agent.req("mail.inbox", json!({})).await);
+    wait("the letters to be taken", || {
+        (queued(core, role) == 0).then_some(())
+    })
+    .await;
+}
+
 /// The core looks at the dialogue several times a second, and asks as often.
 pub(super) async fn some_looks() {
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -167,10 +178,7 @@ async fn a_change_during_the_work_tells_the_person_once() {
     fs::remove_file(file).unwrap();
     later(&core, 2 * MINUTE);
     is_told(&dialogue, 2).await;
-    wait("the letters to be taken", || {
-        (queued(&core, &role) == 0).then_some(())
-    })
-    .await;
+    reads(&core, &role).await;
     assert_eq!(
         changed_row(&core, &role).await,
         Value::Null,

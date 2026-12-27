@@ -1,7 +1,7 @@
 //! The person lets an agent go on whose payer changed during its work (docs/contracts/accounts.md
 //! 1.7): what the tab offers, what comes then, and when that word is over.
 use super::{
-    changed_payer::{By, asked_who, changed_row, later, some_looks, starts},
+    changed_payer::{By, asked_who, changed_row, later, reads, some_looks, starts},
     changed_wait::{at_rest, client_names, queued, still_open, waits},
     *,
 };
@@ -78,10 +78,7 @@ async fn the_letters_come_once_after_the_person_lets_the_agent_go_on() {
         ok(&press(&core, &role, &why).await);
         is_told(&dialogue, 3).await;
         assert_eq!(held(&core, &role).await, Value::Null, "after the press");
-        wait("the letters to be taken", || {
-            (queued(&core, &role) == 0).then_some(())
-        })
-        .await;
+        reads(&core, &role).await;
         let entry = changed_row(&core, &role).await;
         assert_eq!(entry, Value::Null, "the entry after the press");
         ok(&press(&core, &role, &why).await);
@@ -454,18 +451,16 @@ async fn the_sender_reads_that_its_letter_waits_and_why() {
         let shown = held(&core, &role).await;
         ok(&press(&core, &role, &shown).await);
         is_told(&dialogue, 3).await;
-        wait("the letters to be taken", || {
-            (queued(&core, &role) == 0).then_some(())
-        })
-        .await;
+        reads(&core, &role).await;
         let taken = listed(&mut lead, &pair, &message["id"]).await;
         assert_ne!(taken["state"], "queued", "{taken}");
         assert_eq!(taken["kept"], Value::Null, "after the press: {taken}");
     }
 }
 
-/// The agent's turn is over, and its letter is taken.
+/// The agent has read its letter, and its turn is over.
 async fn rests(core: &Core, role: &Role) {
+    reads(core, role).await;
     let service = core.service();
     let terminal = role.terminal["id"].as_str().unwrap();
     let generation = role.terminal["generation"].as_u64().unwrap();
@@ -474,7 +469,7 @@ async fn rests(core: &Core, role: &Role) {
         let store = store.lock().unwrap();
         let runs = service.pty.turn_runs(&store, (terminal, generation));
         drop(store);
-        (!runs && queued(core, role) == 0).then_some(())
+        (!runs).then_some(())
     })
     .await;
 }
@@ -565,6 +560,10 @@ async fn a_quick_answer_shows_nobody_that_adehq_was_asking() {
         let sent = (owner.mutation("mail.send", letter, Uuid::now_v7())).await;
         let message = &ok(&sent)["message"];
         assert_eq!(message["delivery"]["kept"], why, "what became of it");
+        if why.is_null() {
+            is_told(&dialogue, 2).await;
+            reads(&core, &role).await;
+        }
         let mut said = Vec::new();
         hears(&mut watcher, &mut said, |delivery| {
             delivery["state"] != "queued" || !why.is_null() && delivery["kept"] == why
@@ -613,6 +612,10 @@ async fn after_three_seconds_the_letter_says_once_that_adehq_is_asking() {
 
         some_looks().await;
         answers.send(Some(method)).unwrap();
+        if why.is_null() {
+            is_told(&dialogue, 2).await;
+            reads(&core, &role).await;
+        }
         hears(&mut watcher, &mut said, |delivery| {
             delivery["state"] != "queued" || !why.is_null() && delivery["kept"] == why
         })
