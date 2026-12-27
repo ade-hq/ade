@@ -1,4 +1,4 @@
-name: ADE-1027 stopped row charge transition
+name: ADE-1027 stopped row and charge dialog
 on:
   push:
     branches: ["DXVSI/probe-ade-1027-row-charge"]
@@ -72,3 +72,12 @@ jobs:
             roster-start.spec.ts \
             --grep 'a stopped roster row shows launch progress when its charge check confirms no extra charges' 2>&1 | tee "$log"
           grep -Eq '^[[:space:]]*1 passed' "$log"
+      - name: Capture the charge dialog with the approved wording
+        if: matrix.answer == 'confirmed'
+        run: bun run e2e:browser --project="$PROBE_BROWSER" --workers=1 --reporter=list ade-1027-dialog-frames.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.answer == 'confirmed'
+        with:
+          name: charge-dialog-${{ matrix.engine }}
+          path: artifacts/browser/
+          if-no-files-found: error
