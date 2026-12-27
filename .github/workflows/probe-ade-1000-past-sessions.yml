@@ -1,0 +1,53 @@
+name: ADE-1000 past sessions proof
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-past-sessions"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1000_HEAD: 60bdaf9d66d659369e9ca02a51833dc553f3dfaa
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  core:
+    name: All past-session cases on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 30
+      - name: Verify the delivery source
+        run: |
+          git merge-base --is-ancestor "$ADE_1000_HEAD" HEAD
+          git diff --exit-code "$ADE_1000_HEAD" HEAD -- crates ui
+          git rev-parse "$ADE_1000_HEAD"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run all past-session cases including nested modules
+        run: |
+          set -euo pipefail
+          filter=account_plan::past_sessions::
+          output="$RUNNER_TEMP/ade-1000-past-sessions"
+          args=(--locked -p ade-core --features "test-loopback,sandbox" --lib)
+          cargo test "${args[@]}" -- --list "$filter" > "$output.list"
+          cat "$output.list"
+          total="$(grep -c ': test$' "$output.list")"
+          test "$total" -gt 0
+          cargo test "${args[@]}" "$filter" -- --nocapture | tee "$output.log"
+          grep -F "test result: ok. $total passed; 0 failed;" "$output.log"
