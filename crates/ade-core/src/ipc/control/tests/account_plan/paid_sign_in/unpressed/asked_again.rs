@@ -49,6 +49,33 @@ async fn a_start_that_only_a_stored_token_refuses_asks_the_client_once() {
     }
 }
 
+/// Event: the same lead begins a new session of an agent that is there already. That asks the client
+/// once too, and only the plan starts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_session_that_only_a_stored_token_refuses_asks_the_client_once() {
+    for now_stands in [Now::Plan, Now::Token] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        let (mut case, mut lead) = leads(case).await;
+        case.since_the_reading(&case.own, now_stands);
+        stands(&case.core, &case.own, TOKEN);
+        let before = asked_who(&case.own);
+        let answer = role.relaunch(&mut lead, 1, json!({})).await;
+        println!("{now_stands:?}, a new session: {answer}");
+        let asked = asked_who(&case.own) - before;
+        if now_stands == Now::Plan {
+            assert_account(ok(&answer), &case.own);
+            assert_ne!(case.launched().session, role.launch.session);
+        } else {
+            assert!(answer["error"].is_object(), "{answer}");
+            case.nobody_launched();
+            assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+        }
+        assert_eq!(asked, 1, "{now_stands:?}: the questions of one session");
+        asks_no_person(&mut case).await;
+    }
+}
+
 /// Event: the client has named the plan for one start, and the person signs in outside adehq with a
 /// sign-in that is billed by use. The next start asks again: the answer was for the first alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
