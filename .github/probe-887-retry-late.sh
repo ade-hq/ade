@@ -36,7 +36,7 @@ fi
 if [[ "$mode" == frames ]]; then
   bun run build
   e2e webkit frames-candidate "$spec" --grep 'ADE-887 frames candidate'
-  grep -Eq '^[[:space:]]+4 passed' "$report/frames-candidate.log"
+  grep -Eq '^[[:space:]]+8 passed' "$report/frames-candidate.log"
   exit
 fi
 
