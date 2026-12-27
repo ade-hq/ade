@@ -701,7 +701,6 @@ export type ControlSetup = {
     | "no_account"
     | { held: string; account: string }
     | { chooseFullAccountAt: string; withoutPlan?: true }
-    | { restoreLimitAt: string; account: string }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
@@ -715,6 +714,7 @@ export type ControlSetup = {
     chargeAfterFirstYes?: true;
     legacy?: true;
     reason?: "restore_limit";
+    withoutOffer?: true;
   };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
@@ -1008,6 +1008,7 @@ function controlBridge(setup: BridgeSetup) {
     code: string,
     details: object = {},
     admitted = false,
+    message = `fixture: ${code}`,
   ) =>
     send({
       t: "res",
@@ -1016,7 +1017,7 @@ function controlBridge(setup: BridgeSetup) {
       ok: false,
       error: {
         code,
-        message: `fixture: ${code}`,
+        message,
         retryable: false,
         admitted,
         details,
@@ -1872,6 +1873,14 @@ function controlBridge(setup: BridgeSetup) {
         if (setup.fullLimit) {
           const { account, readAt, resetsAt, chargeAfterFirstYes } =
             setup.fullLimit;
+          if (setup.fullLimit.withoutOffer)
+            return refuse(
+              id,
+              "account_unusable",
+              { reason: "restore_limit", resets_at: resetsAt },
+              false,
+              "The restored role is waiting for its account limit to reset",
+            );
           const confirmation = args.confirm_full_limit as
             Common_ConfirmFullLimit | undefined;
           const mayChargeExtra =
@@ -1904,12 +1913,6 @@ function controlBridge(setup: BridgeSetup) {
             ...(launch.withoutPlan && args.client
               ? { client: args.client }
               : {}),
-          });
-        if (typeof launch === "object" && "restoreLimitAt" in launch)
-          return refuse(id, "account_unusable", {
-            account_id: launch.account,
-            reason: "restore_limit",
-            resets_at: launch.restoreLimitAt,
           });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {

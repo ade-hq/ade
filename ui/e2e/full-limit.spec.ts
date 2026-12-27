@@ -990,51 +990,76 @@ test(
   },
 );
 
-test(
-  "ADE-1010 a restore-limit refusal without an offer opens no confirmation",
-  { tag: "@webkit" },
-  async ({ page }) => {
-    const reset = "2027-01-01T08:30:00.000Z";
-    const tab = terminals[0]!;
-    const lost: Common_Terminal = {
-      ...tab,
-      state: "lost",
-      restore_limit: { resets_at: reset },
-      agent: {
-        ...tab.agent!,
-        session: {
-          ...tab.agent!.session,
-          verification: "verified",
-          resumable: true,
+for (const legacy of [false, true]) {
+  test(
+    legacy
+      ? "ADE-1010 an older core keeps restored Start disabled"
+      : "ADE-1010 a restore-limit refusal without an offer opens no confirmation",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2026-12-27T12:00:00.000Z"));
+      const reset = "2027-01-01T08:30:00.000Z";
+      const tab = terminals[0]!;
+      const lost: Common_Terminal = {
+        ...tab,
+        state: "lost",
+        restore_limit: { resets_at: reset },
+        agent: {
+          ...tab.agent!,
+          session: {
+            ...tab.agent!.session,
+            verification: "verified",
+            resumable: true,
+          },
         },
-      },
-    };
-    await page.addInitScript(() => {
-      localStorage.setItem("ade.ui.language.v1", "en");
-    });
-    await addControlCore(page, {
-      available: true,
-      approvals: [],
-      sessions: [],
-      consents: [],
-      accounts: [accounts[0]!],
-      roles: [roles[1]!],
-      terminals: [lost],
-      launches: [{ restoreLimitAt: reset, account: accounts[0]!.id }],
-    });
-    await page.goto(
-      `/?project=${tab.project_id}&tab=terminals&terminal=${tab.id}`,
-    );
-    const panel = page.locator(".project-terminals");
-    await panel
-      .getByRole("button", { name: en.terminal.role.start, exact: true })
-      .click();
-    await expect(panel.getByRole("alert")).toBeVisible();
-    await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
-    const attempts = (await controlRequests(page)).filter(
-      ({ op }) => op === "agent.relaunch",
-    );
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
-  },
-);
+      };
+      await page.addInitScript(() => {
+        localStorage.setItem("ade.ui.language.v1", "en");
+      });
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [accounts[0]!],
+        roles: [roles[1]!],
+        terminals: [lost],
+        launches: ["started"],
+        fullLimit: {
+          account: accounts[0]!.id,
+          readAt: "2026-12-27T11:00:00.000Z",
+          resetsAt: reset,
+          withoutOffer: true,
+          ...(legacy ? { legacy: true } : {}),
+        },
+      });
+      await page.goto(
+        `/?project=${tab.project_id}&tab=terminals&terminal=${tab.id}`,
+      );
+      const panel = page.locator(".project-terminals");
+      const press = panel.getByRole("button", {
+        name: en.terminal.role.start,
+        exact: true,
+      });
+      const relaunches = async () =>
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        );
+      if (legacy) {
+        await expect(press).toBeDisabled();
+        await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+        expect(await relaunches()).toHaveLength(0);
+        return;
+      }
+
+      await press.click();
+      await expect(panel.getByRole("alert")).toContainText(
+        "The restored role is waiting for its account limit to reset",
+      );
+      await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+      const attempts = await relaunches();
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
+    },
+  );
+}
