@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -31,13 +31,16 @@ jobs:
       - run: node scripts/check-public.mjs
       - name: Verify the base and unchanged case
         run: |
-          test "$(git rev-parse HEAD^)" = b940b8120e67ba497728bfdbc05dcadea9e14695
-          git diff --exit-code HEAD^ HEAD -- crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
-      - run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          test "$(git rev-parse HEAD^^)" = b940b8120e67ba497728bfdbc05dcadea9e14695
+          git diff --exit-code HEAD^^ HEAD -- crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
       - run: bash scripts/ci/tests-in-memory.sh
       - name: Compile the test harness
         run: |
-          mkdir -p ui/dist
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
             --message-format=json-render-diagnostics > cargo-artifacts.jsonl
           binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' cargo-artifacts.jsonl)
