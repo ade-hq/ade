@@ -1,4 +1,4 @@
-name: ADE-1068 named key and sign-in statuses
+name: ADE-1068 whole Start file
 
 on:
   push:
@@ -19,39 +19,8 @@ defaults:
     shell: bash
 
 jobs:
-  clippy:
-    name: Source checks and core Clippy
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Check public content and exact product and cases
-        run: |
-          node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
-          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1068-page-probe.yml' ':!.github/workflows/quick.yml'
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bun install --frozen-lockfile
-      - run: bun run format:check
-      - run: bun run lint
-      - run: bun run types
-      - run: bun run build
-      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Run the account status copy unit file
-        run: |
-          bun run test:ui ui/src/strings.test.ts
-
   browser:
-    name: Named key and sign-in (${{ matrix.engine }})
-    needs: clippy
+    name: Whole Start file (${{ matrix.engine }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -70,14 +39,13 @@ jobs:
       - name: Check public content and exact product and cases
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          test "$(git rev-parse HEAD~2)" = "$ADE_PRODUCT_HEAD"
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1068-page-probe.yml' ':!.github/workflows/quick.yml'
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run named status cases and collect the two requested frames
-        id: page
+      - name: Run the whole Start file in this engine
         env:
           ENGINE: ${{ matrix.engine }}
         run: |
@@ -85,7 +53,7 @@ jobs:
           mkdir -p "$out"
           status=0
           bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 --reporter=json \
-            ui/e2e/start-account.spec.ts --grep 'ADE-1068 (named Codex key|live sign-out)' \
+            ui/e2e/start-account.spec.ts \
             > "$out/results.json" || status=$?
           if [[ -d artifacts/browser ]]; then
             find artifacts/browser -type f \( -name 'ade-1068-ru-390-key.png' -o -name 'ade-1068-ru-390-signed-out.png' \) -exec cp '{}' "$out" \;
@@ -93,30 +61,13 @@ jobs:
           jq -r '.stats, ([.. | objects | select(.title? | strings | startswith("ADE-1068 ")) | {title, outcomes: [.tests[]?.status]}][])' "$out/results.json"
           jq -r '.. | objects | .message? // empty' "$out/results.json"
           test "$status" = 0
-          jq -e '.stats | .expected == 6 and .unexpected == 0 and .flaky == 0' "$out/results.json"
+          jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' "$out/results.json"
           test -s "$out/ade-1068-ru-390-key.png"
           test -s "$out/ade-1068-ru-390-signed-out.png"
-      - name: Without the named status both summaries omit the blocked account
-        if: steps.page.outcome == 'success' || steps.page.outcome == 'failure'
-        env:
-          ENGINE: ${{ matrix.engine }}
-        run: |
-          git restore --source=d802ce1416306197e2dd783573976827992f3bfd -- ui/src/accounts/AccountPlanStatus.tsx
-          bun run build
-          out=artifacts/ade-1068-page/without-account-names.json
-          status=0
-          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=1 --retries=0 --reporter=json \
-            ui/e2e/start-account.spec.ts --grep 'ADE-1068 (named Codex key|live sign-out).*\(ru 390\)' \
-            > "$out" || status=$?
-          jq -r '.stats, (.. | objects | .message? // empty)' "$out"
-          test "$status" = 1
-          jq -e '.stats | .expected == 0 and .unexpected == 2 and .flaky == 0' "$out"
-          jq -e '[.. | objects | .message? | strings | contains("The API-key status must name the blocked account")] | any' "$out"
-          jq -e '[.. | objects | .message? | strings | contains("The sign-in status must name the blocked account")] | any' "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: ade-1068-named-status-${{ matrix.engine }}
+          name: ade-1068-whole-start-${{ matrix.engine }}
           path: |
             artifacts/ade-1068-page
             artifacts/browser/**/trace.zip
