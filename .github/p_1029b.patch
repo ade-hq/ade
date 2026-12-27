@@ -2911,7 +2911,7 @@ index 555e18d88..330ee1bb5 100644
               confirmed_at = excluded.confirmed_at, reason = excluded.reason,
               mail_id = excluded.mail_id, notice_id = excluded.notice_id,
 diff --git a/crates/ade-core/src/supervisor/duty.rs b/crates/ade-core/src/supervisor/duty.rs
-index 22619f0e8..66cfbe82a 100644
+index 22619f0e8..42c5de4da 100644
 --- a/crates/ade-core/src/supervisor/duty.rs
 +++ b/crates/ade-core/src/supervisor/duty.rs
 @@ -5,7 +5,7 @@
@@ -3225,7 +3225,7 @@ index 22619f0e8..66cfbe82a 100644
 +        return Ok(());
 +    };
 +    // Without an earlier look there is no wait yet.
-+    let wait = (wait.started_at < wait.asked_at).then(|| RecoveryWait {
++    let wait = (wait.started_at < wait.asked_at).then_some(RecoveryWait {
 +        next_at: wait.asked_at,
 +        ..wait
 +    });

@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -61,7 +61,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -101,7 +101,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -142,7 +142,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -206,7 +206,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -252,7 +252,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -298,7 +298,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -365,7 +365,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -411,7 +411,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -457,7 +457,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_1029b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ca3c44415dc7d182c7e6a90efcd87d878d6d0748 ]
+          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
