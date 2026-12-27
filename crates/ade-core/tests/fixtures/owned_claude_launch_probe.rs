@@ -30,6 +30,45 @@ fn wait(mut ready: impl FnMut() -> bool, label: &str) {
     }
 }
 
+fn start_result(stage: &str, reply: &Value) {
+    fn identifier(value: Option<&str>) -> &str {
+        value
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_' || byte == b'.')
+            })
+            .unwrap_or("none")
+    }
+    let error = &reply["error"];
+    let details = &error["details"];
+    let fields = details
+        .as_object()
+        .map(|values| {
+            values
+                .keys()
+                .map(|key| identifier(Some(key)))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let host = match details["host"].as_str() {
+        Some(host @ ("127.0.0.1" | "localhost" | "api.anthropic.com")) => host,
+        Some(_) => "other-host",
+        None => "none",
+    };
+    println!(
+        "ADE924 start={stage} ok={} code={} reason={} field={} kind={} host={host} detail_names={fields}",
+        reply["ok"] == true,
+        identifier(error["code"].as_str()),
+        identifier(details["reason"].as_str()),
+        identifier(details["field"].as_str()),
+        identifier(details["kind"].as_str()),
+    );
+}
+
 #[test]
 #[ignore = "real client and isolated carrier admission fixture"]
 fn linked_key_turn_uses_the_real_ade_launch() {
@@ -112,6 +151,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
     });
     println!("ADE924 stage=unadmitted");
     let refused = core.fixture_reply("agent.start", args.clone());
+    start_result("unadmitted", &refused);
     let reason = refused["error"]["details"]["reason"]
         .as_str()
         .unwrap_or_default();
@@ -124,6 +164,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
     fs::write(&admission, id.as_bytes()).unwrap();
     println!("ADE924 stage=admitted");
     let started = core.fixture_reply("agent.start", args);
+    start_result("admitted", &started);
     assert!(
         started["ok"] == true,
         "admitted start refused ({})",

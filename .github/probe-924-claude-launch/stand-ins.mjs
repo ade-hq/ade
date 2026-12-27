@@ -141,14 +141,33 @@ async function caseRun(executable, binary, mode, row) {
     const child = spawn(executable, [
       "--ignored", "--exact", "--nocapture",
       "owned_claude_launch_probe::linked_key_turn_uses_the_real_ade_launch",
-    ], { env, stdio: ["ignore", "pipe", "ignore"] });
+    ], { env, stdio: ["ignore", "pipe", "pipe"] });
     const chunks = [];
+    const errors = [];
     child.stdout.on("data", (data) => chunks.push(data));
+    child.stderr.on("data", (data) => errors.push(data));
     const [exit] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
     const result = output.split("\n").find((line) => line.startsWith(`${row} fixed=`));
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
-    else console.log(output.split("\n").filter((line) => /^ADE924 stage=[a-z-]+$/u.test(line)).at(-1) ?? "stage unknown", `${row} ${mode} failed (missing case tally)`);
+    else {
+      for (const line of output.split("\n")) {
+        if (/^ADE924 (?:stage=[a-z-]+|start=[a-z-]+ ok=(?:true|false) code=[a-z_.]+ reason=[a-z_.]+ field=[a-z_.]+ kind=[a-z_.]+ host=[a-z0-9.-]+ detail_names=[a-z_.,]*)$/u.test(line))
+          console.log(line);
+      }
+      const stderr = Buffer.concat(errors).toString();
+      const panic = stderr.match(/panicked at (crates\/ade-core\/[a-zA-Z_0-9/.-]+:\d+:\d+):\n([^\n]*)/u);
+      if (panic) {
+        const reportable = [
+          "unadmitted account did not hit card 2 refusal",
+          "synthetic enrollment refused",
+          "unknown fixture row",
+        ];
+        const message = reportable.includes(panic[2]) ? ` ${panic[2]}` : "";
+        console.log(`panic at ${panic[1]}${message}`);
+      }
+      console.log(`${row} ${mode} failed (missing case tally, exit=${exit ?? "signal"})`);
+    }
     if (exit !== 0 || !output.includes("test result: ok. 1 passed; 0 failed") || !result)
       return false;
     return true;
@@ -163,14 +182,16 @@ async function caseRun(executable, binary, mode, row) {
 }
 
 try {
-  const [executable, binary, mode] = process.argv.slice(2);
+  const [executable, binary, mode, row] = process.argv.slice(2);
   if (!binary || !["pinned", "control"].includes(mode) || process.getuid() === 0)
     throw new Error("FixtureArgs");
   const rows = ["project", "inherited", "foreign-key", "foreign-token", "provider", "live"];
+  if (row && !rows.includes(row)) throw new Error("FixtureRow");
+  const selected = row ? [row] : rows;
   let passed = 0;
-  for (const row of rows) if (await caseRun(executable, binary, mode, row)) passed++;
-  console.log(`${mode}: ${passed} of ${rows.length} real-core rows verified`);
-  if (passed !== rows.length) process.exitCode = 1;
+  for (const row of selected) if (await caseRun(executable, binary, mode, row)) passed++;
+  console.log(`${mode}: ${passed} of ${selected.length} real-core rows verified`);
+  if (passed !== selected.length) process.exitCode = 1;
 } catch (error) {
   console.log(`fixture failed: ${error?.name === "Error" ? "Error" : "HarnessError"}`);
   process.exitCode = 1;
