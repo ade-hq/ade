@@ -5155,6 +5155,7 @@ export type Common_AccountPlanChoice = {
 export type Common_AccountPlanAutomaticAccount = {
   account_id: Common_Uuid7;
   reason: string | null;
+  catalogue_pending?: boolean;
   charge_note: "unchecked" | "possible" | "token" | "payer_unseen" | null;
 };
 

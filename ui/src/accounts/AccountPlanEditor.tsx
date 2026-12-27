@@ -28,6 +28,7 @@ import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { UsageSourceContext } from "../usage/usage-source";
 import {
   accountsOf,
+  automaticCount,
   changed,
   choiceOf,
   chosenIds,
@@ -35,7 +36,6 @@ import {
   leaving,
   moved,
   outsideBefore,
-  pickable,
   planOf,
   rowOrder,
   samePlan,
@@ -284,6 +284,7 @@ export function AccountPlanEditor(props: {
       accounts(),
       readings(),
       props.actions.shownConnection(),
+      props.actions.catalogueVersions?.(),
     ],
   });
   const automaticAccounts = () => automatic.result()?.automatic_accounts;
@@ -671,12 +672,14 @@ export function AccountPlanEditor(props: {
     const rows = automaticAccounts();
     return rows ? chargesLine(accounts(), rows, strings.accounts) : null;
   };
+  const checkCharges = () =>
+    automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
-    const open = accountsOf(choice(), accounts()).filter(
-      (account) => pickable(account) && !heldUntil(account.id),
-    );
-    return open.length > 1 ? words.moveHint : words.nowhere;
+    const rows = automaticAccounts();
+    const open = rows ? automaticCount(rows) : null;
+    if (open === null) return null;
+    return open > 1 ? words.moveHint : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>
@@ -893,26 +896,20 @@ export function AccountPlanEditor(props: {
                   }}
                 />
               </label>
-              <Show when={few()}>
-                {(line) => (
-                  <div class="account-choice-few">
-                    <p>{line()}</p>
-                    {/* An answer changes nothing for a token or where nothing shows who pays. */}
-                    <Show
-                      when={automaticAccounts()?.some(
-                        ({ charge_note }) => charge_note === "unchecked",
-                      )}
+              <Show when={few() || checkCharges()}>
+                <div class="account-choice-few">
+                  <Show when={few()}>{(line) => <p>{line()}</p>}</Show>
+                  {/* An answer changes nothing for a token or where nothing shows who pays. */}
+                  <Show when={checkCharges()}>
+                    <button
+                      type="button"
+                      class="ov-button"
+                      onClick={() => setAsking(true)}
                     >
-                      <button
-                        type="button"
-                        class="ov-button"
-                        onClick={() => setAsking(true)}
-                      >
-                        {strings.accounts.extraCharges.check}
-                      </button>
-                    </Show>
-                  </div>
-                )}
+                      {strings.accounts.extraCharges.check}
+                    </button>
+                  </Show>
+                </div>
               </Show>
             </Show>
             <Show when={projectId() || !choice().all}>

@@ -903,6 +903,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return live().request("account.model_options_refresh", args);
     },
     shownConnection: shown,
+    catalogueVersions: store.clientVersions,
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     planAllAvailable: () =>

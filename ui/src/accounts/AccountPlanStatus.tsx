@@ -68,6 +68,10 @@ export function roleTitle(title: string) {
 
 /** `client`: whose account it is, for a reason that names the client. */
 export function planReason(reason: string, client?: Common_AccountClient) {
+  return commonPlanReason(reason, client) ?? text.noCandidate;
+}
+
+function commonPlanReason(reason: string, client?: Common_AccountClient) {
   switch (reason) {
     case "primary_available":
       return text.primaryAvailable;
@@ -112,7 +116,7 @@ export function planReason(reason: string, client?: Common_AccountClient) {
     case "client_not_chosen":
       return client
         ? text.clientNotChosen(strings.accounts.clients[client])
-        : text.noCandidate;
+        : null;
     case "billing_unverified":
       return text.billing;
     case "account_held":
@@ -122,7 +126,33 @@ export function planReason(reason: string, client?: Common_AccountClient) {
     case "project_paused":
       return text.paused;
     default:
-      return text.noCandidate;
+      return null;
+  }
+}
+
+export function accountPlanReason(
+  reason: string,
+  client: Common_AccountClient,
+) {
+  switch (reason) {
+    case "limits_unknown":
+      return text.limitsUnknown;
+    case "no_room":
+      return text.noRoom;
+    case "reserve_reached":
+      return text.reserveReached;
+    case "new_worker_room":
+      return text.newWorkerRoom;
+    case "burst_cap":
+      return text.burstCap;
+    case "home_missing":
+      return text.homeMissing;
+    case "home_changed":
+      return text.homeChanged;
+    case "no_eligible_option":
+      return text.noEligibleOption;
+    default:
+      return commonPlanReason(reason, client);
   }
 }
 

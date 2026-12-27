@@ -4301,7 +4301,8 @@
       "type": "object",
       "properties": {
         "account_id": {"$ref": "#/$defs/Uuid7"},
-        "reason": {"description": "Null when the plan has an eligible launch on the subscription.", "type": ["string", "null"]},
+        "reason": {"description": "Null when the subscription is eligible or its catalogue is pending.", "type": ["string", "null"]},
+        "catalogue_pending": {"description": "The local Codex cache still needs a verified client version before eligibility can be decided.", "type": "boolean"},
         "charge_note": {"description": "The existing extra-charge explanation to show for a refused subscription, if any.", "enum": ["unchecked", "possible", "token", "payer_unseen", null]}
       },
       "required": ["account_id", "reason", "charge_note"],

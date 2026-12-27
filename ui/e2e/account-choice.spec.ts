@@ -100,6 +100,7 @@ type Setup = FixtureBuild & {
   unread: { code: string; retryable: boolean } | "silent" | null;
   features: string[];
   automaticRefusals?: Record<string, string>;
+  cataloguePending?: string;
 };
 
 function bridge(setup: Setup) {
@@ -138,6 +139,7 @@ function bridge(setup: Setup) {
   let accounts = setup.accounts;
   let usage = setup.usage;
   let reads = 0;
+  let cataloguePending = setup.cataloguePending;
   const saves: unknown[] = [];
   const previews: ((limits: Read["limits"]) => void)[] = [];
   const questions: (() => void)[] = [];
@@ -151,6 +153,14 @@ function bridge(setup: Setup) {
   document.addEventListener("save-fails", () => failSave());
   const tell = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  document.addEventListener("catalogue-observed", () => {
+    cataloguePending = undefined;
+    tell("account.client_version.updated", {
+      client: "codex",
+      program: "/usr/bin/codex",
+      version: "0.177.0",
+    });
+  });
   document.addEventListener("account-changes", () => {
     accounts = accounts.map((account, at) =>
       at === 0 ? { ...account, label: `${account.label}.` } : account,
@@ -343,6 +353,15 @@ function bridge(setup: Setup) {
                   : charge_note
                     ? "metered"
                     : null);
+              if (account.id === cataloguePending)
+                return [
+                  {
+                    account_id: account.id,
+                    reason: null,
+                    charge_note: null,
+                    catalogue_pending: true,
+                  },
+                ];
               return [{ account_id: account.id, reason, charge_note }];
             },
           );
@@ -550,6 +569,7 @@ interface Scene {
   afterReset?: { used: Record<string, number>; limits: Read["limits"] };
   unread?: Setup["unread"];
   automaticRefusals?: Setup["automaticRefusals"];
+  cataloguePending?: string;
   size?: { width: number; height: number };
 }
 
@@ -716,6 +736,9 @@ async function prepare(page: Page, scene: Scene) {
     unread: scene.unread ?? null,
     ...(scene.automaticRefusals
       ? { automaticRefusals: scene.automaticRefusals }
+      : {}),
+    ...(scene.cataloguePending
+      ? { cataloguePending: scene.cataloguePending }
       : {}),
     features: [
       "agents",
@@ -1050,6 +1073,106 @@ test("@chromium the account count and the refused row use the core decision", as
   await expect(block.locator(`li[data-account="${studio.id}"]`)).toContainText(
     ru.accounts.plan.billing,
   );
+});
+
+test("ADE-1022 r3 waits to count a cold Codex catalogue until the core observes its version", async ({
+  page,
+}, info) => {
+  const block = await open(page, {
+    size: { width: 1200, height: 900 },
+    plan: list([row(work), row(studio), row(home)]),
+    accounts: [work, studio, home],
+    cataloguePending: studio.id,
+    automaticRefusals: { [home.id]: "billing_unverified" },
+  });
+  const studioRow = block.locator(`li[data-account="${studio.id}"]`);
+  const summary = block.locator(".account-choice-few p");
+  await expect(
+    block.getByRole("button", { name: ru.accounts.extraCharges.check }),
+  ).toBeVisible();
+  await expect(
+    summary,
+    "the count must wait for the cold catalogue",
+  ).toHaveCount(0);
+  await expect(studioRow).not.toContainText(ru.accounts.plan.noModel);
+  await expect(block).not.toContainText(words.nowhere);
+  await expect(block).not.toContainText(words.moveHint);
+  if (info.project.name === "chromium")
+    await shot(block, {
+      path: info.outputPath("ade-1022-ru-cold-catalogue.png"),
+    });
+
+  await event(page, "catalogue-observed");
+  await expect(summary).toContainText(
+    "adehq сам выбирает только 2 из 3 аккаунтов.",
+  );
+  await expect(block).toContainText(words.moveHint);
+  await expect(studioRow).not.toContainText(ru.accounts.plan.noModel);
+});
+
+test("ADE-1022 r3 keeps the spare line and counts the spare for moves", async ({
+  page,
+}, info) => {
+  const block = await open(page, {
+    size: { width: 1200, height: 900 },
+    plan: list([row(work)], {
+      overflow: [
+        { account_id: studio.id, client: studio.client, maximum: null },
+      ],
+    }),
+    accounts: [work, studio],
+  });
+  const spare = block.locator(`li[data-account="${studio.id}"]`);
+  await expect(spare).toContainText(words.spareNote);
+  await expect(block).toContainText(words.moveHint);
+  await expect(block.locator(".account-choice-few p")).toHaveCount(0);
+  if (info.project.name === "chromium")
+    await shot(block, {
+      path: info.outputPath("ade-1022-ru-main-and-spare.png"),
+    });
+});
+
+test("ADE-1022 r3 shows a project pause alongside the charge note and check button", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    plan: list([row(home)]),
+    accounts: [home],
+    automaticRefusals: { [home.id]: "project_paused" },
+  });
+  const unchecked = block.locator(`li[data-account="${home.id}"]`);
+  await expect(unchecked, "the row must show the project pause").toContainText(
+    ru.accounts.plan.paused,
+  );
+  await expect(unchecked).toContainText(words.unchecked);
+  const check = block.getByRole("button", {
+    name: ru.accounts.extraCharges.check,
+  });
+  await expect(check).toBeEnabled();
+  await check.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("ADE-1022 r3 uses a known row reason and omits an unmapped one", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    plan: list([row(work), row(studio)]),
+    accounts: [work, studio],
+    automaticRefusals: {
+      [work.id]: "home_changed",
+      [studio.id]: "future_reason",
+    },
+  });
+  await expect(block.locator(`li[data-account="${work.id}"]`)).toContainText(
+    "Папка аккаунта заменена",
+  );
+  await expect(block.locator(".account-choice-few p")).toHaveText(
+    ru.accounts.plan.noCandidate,
+  );
+  await expect(
+    block.locator(`li[data-account="${studio.id}"]`),
+  ).not.toContainText(ru.accounts.plan.noCandidate);
 });
 
 const seen = (page: Page) =>

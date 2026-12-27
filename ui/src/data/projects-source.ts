@@ -719,6 +719,8 @@ export interface AccountActions {
   ): Promise<Result<"account.model_options_refresh">>;
   /** Changes when the window shows a new connection, even if the account list is the same. */
   shownConnection(): unknown;
+  /** Changes when the core observes a client version. */
+  catalogueVersions?(): unknown;
   planAvailable(): boolean;
   /** Whether the core knows a project on all connected subscriptions. */
   planAllAvailable(): boolean;

@@ -6590,6 +6590,15 @@ export const en = {
       held: "Account on hold",
       overloaded: "The provider's model is overloaded right now",
       paused: "The project is paused",
+      limitsUnknown: "Limits have not been checked",
+      noRoom: "Not enough limit left",
+      reserveReached: "Only this account's reserve is left",
+      newWorkerRoom: "The rest of the limit is kept for agents already at work",
+      burstCap:
+        "Many agents were started here within 20 minutes, a new one a little later",
+      homeMissing: "Account folder is missing",
+      homeChanged: "The account's folder was replaced",
+      noEligibleOption: "None of this account's models fits right now",
       noCandidate: "No eligible account",
       resume: (program: string | undefined) =>
         program
