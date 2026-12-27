@@ -186,17 +186,25 @@ enum SinceStop {
     Raised,
 }
 
-/// Whether room was asked for on the account of this stopped agent after its stop.
+/// Whether room was asked for on the account of this stopped agent after its stop, at `ended`.
+/// A reading from before that says nothing, so the plan is not read for it.
 pub(crate) fn room_since_stop(
     store: &Store,
     project: &str,
-    stopped: (&str, u64),
+    (stopped, ended): ((&str, u64), Option<i64>),
     stop: &AccountGateStop,
     account: &str,
 ) -> std::result::Result<bool, StoreError> {
     let Some(row) = store.account(account)? else {
         return Ok(false);
     };
+    let Some(reading) = &row.account.limits else {
+        return Ok(false);
+    };
+    let asked = store.limit_evidence_at(account, reading)?;
+    if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {
+        return Ok(false);
+    }
     Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
 }
 

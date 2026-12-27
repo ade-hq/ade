@@ -291,7 +291,11 @@ async fn tab_after_limit(client: &mut Client, pair: &Pair, worker: &Worker) -> V
     stopped_limit_tab(client, &pair.project, &worker.started["terminal"]).await
 }
 
-async fn stopped_limit_tab(client: &mut Client, project: &str, terminal: &Value) -> Value {
+pub(super) async fn stopped_limit_tab(
+    client: &mut Client,
+    project: &str,
+    terminal: &Value,
+) -> Value {
     let listed = client
         .req("terminal.list", json!({"project_id": project}))
         .await;
@@ -305,7 +309,7 @@ async fn stopped_limit_tab(client: &mut Client, project: &str, terminal: &Value)
     tab.clone()
 }
 
-async fn window_with_limit_answer(core: &Core) -> Client {
+pub(super) async fn window_with_limit_answer(core: &Core) -> Client {
     let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
     let (client, welcome) = core.hello(core.owner_pid, None, &features).await;
     assert!(

@@ -227,7 +227,8 @@ pub struct Terminal {
     /// Whether the agent stopped at its subscription limit has a way on without the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_goes_on: Option<bool>,
-    /// Room on the account was asked for after that stop, so its limit is known to be over.
+    /// Room on the account was asked for after that stop, so its limit is known to be over. Only
+    /// beside `limit_goes_on: false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limit_room: bool,
     /// The turn is over, and the agent waits for work of its own and not for the person.

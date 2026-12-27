@@ -597,6 +597,37 @@ async fn only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_acc
     }
 }
 
+/// Event: the same room, before the reset that the stop named. Both tries of the update have ended
+/// without a start and without a word, so the tab has to say the rest: nothing starts the agent any
+/// more, and its limit is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_last_silent_try_the_tab_leaves_the_start_to_the_person() {
+    use super::super::super::no_account::{stopped_limit_tab, window_with_limit_answer};
+    if !has_a_probe() {
+        return;
+    }
+    let (team, role) = stopped_beside_an_old_client().await;
+    let mut window = window_with_limit_answer(&team.core).await;
+    let project = &team.pair.project;
+    let waits = stopped_limit_tab(&mut window, project, &role.terminal).await;
+    assert_eq!(waits["limit_goes_on"], true, "before the update: {waits}");
+    assert!(waits.get("limit_room").is_none(), "{waits}");
+
+    under_lock(&team.core, || {
+        (team.pair.first).reading(&team.core, 20, now() + HOUR);
+    });
+    installs(&team, "2.1.341");
+    let why = "the agent left an account that has room again";
+    the_update_moves_nobody(&team, &role, why).await;
+    let tab = stopped_limit_tab(&mut window, project, &role.terminal).await;
+    let reset = &tab["agent"]["gate_stop"]["resets_at"];
+    let ahead = millis(reset) > now();
+    assert!(ahead, "the named reset has passed: {tab}");
+    assert!(tab["account_move_blocked"].is_null(), "{tab}");
+    assert_eq!(tab["limit_goes_on"], false, "nothing starts it: {tab}");
+    assert_eq!(tab["limit_room"], true, "its limit is over: {tab}");
+}
+
 /// Event: the installed Claude Code is known to be too old, so nobody can renew the numbers of the
 /// account. adehq takes an agent there by itself only by stored numbers with room, and where they do
 /// not say so it asks the client nothing.

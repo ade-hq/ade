@@ -2206,7 +2206,7 @@
           "type": "boolean"
         },
         "limit_room": {
-          "description": "For an agent stopped at its subscription limit: room on its account was asked for after the stop, so that limit is known to be over (accounts.md 5.3). Present only then, with the limit_goes_on feature.",
+          "description": "For an agent stopped at its subscription limit: room on its account was asked for after the stop, so that limit is known to be over (accounts.md 5.3). Present only then and only where limit_goes_on is false, with that feature.",
           "const": true
         },
         "background": { "$ref": "#/$defs/Background" },
