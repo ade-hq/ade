@@ -31,7 +31,7 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { supportsFullLimit } from "./FullLimitConfirmation";
+import { canAskAboutFullLimit } from "./FullLimitConfirmation";
 import { accountName, isSlowed } from "./launch-account";
 import {
   describeResolution,
@@ -172,12 +172,7 @@ export function SavedRoleStart(props: {
         const details = error instanceof CoreError ? error.payload.details : {};
         const id = details.account_id;
         if (
-          input.planned &&
-          props.role.client === "claude_code" &&
-          supportsFullLimit(input.connected) &&
-          error instanceof CoreError &&
-          error.code === "account_unusable" &&
-          details.reason === "vendor_limit_reached" &&
+          canAskAboutFullLimit(input.connected, error) &&
           typeof id === "string" &&
           (request.account_id === id || error === input.plannedRefusal)
         ) {

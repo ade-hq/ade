@@ -1079,3 +1079,49 @@ async fn a_claude_key_report_cannot_be_overridden_by_full_limit_consent() {
     );
     case.nobody_launched();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_codex_offer_does_not_authorize_a_key_that_signed_in_afterward() {
+    let mut case = Case::new(AccountClient::Codex).await;
+    let read = now();
+    case.own.reading_at(&case.core, 100, read + HOUR, read);
+    let mut press = json!({
+        "project_id":case.project,
+        "role":{"key":"worker","title":"Worker"},
+        "client":"codex",
+        "account_id":case.own.id,
+        "model":SOL,
+        "cwd":{"kind":"project"},
+        "control":{"set":"worker"}
+    });
+    let offered = case
+        .owner
+        .mutation("agent.start", press.clone(), Uuid::now_v7())
+        .await;
+    let offer = &offered["error"]["details"]["confirm_full_limit"];
+    assert_eq!(offer["read_at"], timestamp(read), "{offered}");
+    case.nobody_launched();
+
+    *case.answer.lock().unwrap() = Some("apiKey");
+    let observed = case
+        .owner
+        .req("account.check_sign_in", json!({"account_id":case.own.id}))
+        .await;
+    assert_eq!(ok(&observed)["account"]["sign_in"]["method"], "apiKey");
+    for confirm_extra_charge in [false, true] {
+        press["confirm_full_limit"] = json!({
+            "read_at":offer["read_at"], "confirm_extra_charge":confirm_extra_charge
+        });
+        let refused = case
+            .owner
+            .mutation("agent.start", press.clone(), Uuid::now_v7())
+            .await;
+        let details = &refused["error"]["details"];
+        assert_eq!(
+            details["reason"], "billing_unverified",
+            "a full-limit yes cannot authorize a key: {refused}"
+        );
+        assert!(details["confirm_full_limit"].is_null(), "{refused}");
+        case.nobody_launched();
+    }
+}

@@ -120,6 +120,7 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
+import { canCheckFullPlan, supportsFullLimit } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
 import {
   createAction,
@@ -1480,7 +1481,8 @@ export function StartForm(props: {
             !resume &&
             !account &&
             planMode() !== "none" &&
-            !expected
+            !expected &&
+            !canCheckFullPlan(props.controls.client(), selection()?.preview)
           ) {
             setAsked((times) => times + 1);
             selection()?.again();
@@ -1488,6 +1490,8 @@ export function StartForm(props: {
             return;
           }
           setResumed(Boolean(resume && props.onStarted));
+          const stayForConsent =
+            !local() && supportsFullLimit(props.controls.client());
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1522,10 +1526,10 @@ export function StartForm(props: {
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
-            resume ? props.onStarted : undefined,
+            resume || stayForConsent ? props.onStarted : undefined,
             resume ? past.refresh : undefined,
           );
-          if (!resume) props.onStarted?.();
+          if (!resume && !stayForConsent) props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
@@ -1820,6 +1824,9 @@ export function StartForm(props: {
                   controls={props.controls}
                   error={error()}
                   texts={adoptionText}
+                  openAccountPicker={() =>
+                    document.getElementById(ids.account)?.click()
+                  }
                 />
               }
             >

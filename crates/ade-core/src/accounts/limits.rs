@@ -205,7 +205,11 @@ enum Beside {
 }
 
 impl Service {
-    fn read_opencode_limits(&self, initial: &AccountRecord) -> Result<ReadLimitsResult> {
+    fn read_opencode_limits(
+        &self,
+        initial: &AccountRecord,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let id = &initial.account.id;
         let handle = self.store_handle().ok_or_else(internal)?;
         let endpoint = {
@@ -230,11 +234,18 @@ impl Service {
         if row.account.updated_at == initial.account.updated_at
             && row.file_id == initial.file_id
             && let Some(answer) = answer
-            && self
+        {
+            let read_at = match &answer {
+                quota::Answer::Windows(reading) => Some(reading.read_at.clone()),
+                _ => None,
+            };
+            if self
                 .save_opencode_answer(&mut store, &mut row, answer, asked_at, at)
                 .map_err(store_error)?
-        {
-            self.publish_account(row.clone(), false);
+            {
+                *fresh = read_at;
+                self.publish_account(row.clone(), false);
+            }
         }
         Ok(self.limit_result(id, row.account.limits, at))
     }
@@ -274,23 +285,30 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Never)
+        self.read_limits(id, Beside::Never, &mut None)
     }
 
     /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Standing)
+        self.read_limits(id, Beside::Standing, &mut None)
     }
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
-    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Start)
+    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<Option<String>> {
+        let mut fresh = None;
+        self.read_limits(id, Beside::Start, &mut fresh)?;
+        Ok(fresh)
     }
 
-    fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    fn read_limits(
+        &self,
+        id: &str,
+        beside: Beside,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
@@ -304,9 +322,9 @@ impl Service {
                 }
                 drop(store);
                 return match beside {
-                    Beside::Standing => self.ask_beside_session(id, beside),
-                    Beside::Start if live => self.ask_beside_session(id, beside),
-                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
+                    Beside::Standing => self.ask_beside_session(id, beside, fresh),
+                    Beside::Start if live => self.ask_beside_session(id, beside, fresh),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, fresh),
                 };
             }
         }
@@ -350,12 +368,12 @@ impl Service {
         };
 
         if source == LimitSource::OpenCode2Console {
-            return self.read_opencode_limits(&row);
+            return self.read_opencode_limits(&row, fresh);
         }
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in(row, None, After::Request)?;
+            let result = self.probe_sign_in_with_reading(row, None, After::Request, fresh)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;
@@ -391,10 +409,12 @@ impl Service {
                     .reading(source, windows.unwrap_or_default(), complete, at);
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
+            let read_at = complete.then(|| reading.read_at.clone());
             if store
                 .save_limit_answer(&mut current, reading, None, asked_at, at)
                 .map_err(store_error)?
             {
+                *fresh = read_at;
                 self.publish_account(current.clone(), false);
             }
         }
@@ -404,7 +424,12 @@ impl Service {
     /// Starts that come together wait here for one question, and one that failed is not repeated
     /// within the interval. A role that stands at its limit has its own times
     /// (`agents/standing.rs`) and is never held back.
-    fn ask_beside_session(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    fn ask_beside_session(
+        &self,
+        id: &str,
+        beside: Beside,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let limits = &self.accounts.limits;
         let interval = limits.min_interval_ms;
         let lock = limits.probe_lock(id);
@@ -427,7 +452,7 @@ impl Service {
         if counts {
             limits.note_beside(id, at);
         }
-        self.read_claude_limits(id, true)
+        self.read_claude_limits(id, true, fresh)
     }
 
     pub(super) fn limit_result(

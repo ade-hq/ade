@@ -700,6 +700,7 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
+    | { chooseFullAccountAt: string }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
@@ -709,6 +710,7 @@ export type ControlSetup = {
     readAt: string;
     resetsAt?: string;
     mayChargeExtra?: boolean;
+    fresh?: true;
     chargeAfterFirstYes?: true;
     legacy?: true;
   };
@@ -1883,6 +1885,7 @@ function controlBridge(setup: BridgeSetup) {
               resets_at: resetsAt,
               confirm_full_limit: {
                 read_at: readAt,
+                ...(setup.fullLimit.fresh ? { fresh: true } : {}),
                 ...(mayChargeExtra ? { may_charge_extra: true } : {}),
               },
             });
@@ -1891,6 +1894,12 @@ function controlBridge(setup: BridgeSetup) {
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
           return refuse(id, "no_account", { client: args.client });
+        if (typeof launch === "object" && "chooseFullAccountAt" in launch)
+          return refuse(id, "no_account", {
+            reason: "vendor_limit_reached",
+            retry_at: launch.chooseFullAccountAt,
+            choose_full_account: true,
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,

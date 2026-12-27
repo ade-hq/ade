@@ -342,7 +342,7 @@ impl Manager {
                 gated: true,
                 gates_judged: false,
                 gates: if entry.idle_input.is_some() {
-                    Gates::of(&entry.principal)
+                    Gates::of(&entry.principal).without_full_confirmation()
                 } else {
                     Gates::Strict
                 },

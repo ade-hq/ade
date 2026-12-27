@@ -5792,6 +5792,53 @@ test.describe("another client in a replacement", () => {
     expect(await view.changed()).toEqual(["agent.relaunch", "agent.relaunch"]);
   });
 
+  test(
+    "ADE-1010 a full account refuses a fresh handover and keeps its account picker",
+    { tag: ["@chromium", "@nightly-webkit"] },
+    async ({ page }) => {
+      const { view, form, account, submit } = await replace(
+        page,
+        { accounts: [own, planned, chosen], refusals: [refusedChoice] },
+        true,
+      );
+      await form.getByRole("radio", { name: view.handover.fresh }).click();
+      await account.click();
+      await page
+        .getByRole("option", { name: chosen.label, exact: true })
+        .click();
+      await submit.click();
+      await page
+        .getByRole("button", {
+          name: view.role.confirmYes(view.handover.submit),
+          exact: true,
+        })
+        .click();
+
+      const refusal = form.getByRole("alert");
+      await expect(refusal).toContainText(
+        view.words.refusedRunning(
+          chosen.label,
+          view.words.reasons.limitUntil(until),
+          true,
+        ),
+      );
+      await expect(refusal).toContainText(view.handover.result.outgoingRuns);
+      await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+      await account.click();
+      await expect(
+        page.getByRole("option", { name: planned.label, exact: true }),
+      ).toBeVisible();
+      expect(await view.changed()).toEqual(["agent.relaunch"]);
+      const request = (await view.relaunches())[0];
+      expect(request).toMatchObject({
+        session: "new",
+        account_id: chosen.id,
+        handover: {},
+      });
+      expect(request).not.toHaveProperty("confirm_full_limit");
+    },
+  );
+
   test("A refusal known before the press of a new session stands in the form", async ({
     page,
   }) => {
@@ -7508,6 +7555,62 @@ for (const gesture of ["double click", "held Enter"] as const) {
         { session: "new", expect_account_id: own.id },
         { session: "new", expect_account_id: legacyKey.id },
       ]);
+    },
+  );
+}
+
+for (const paid of [true, false]) {
+  test(
+    paid
+      ? "ADE-1010 a paid interruption initially focuses Cancel"
+      : "ADE-1010 a stop-only interruption still focuses its action",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const next: Common_Account = {
+        ...planned,
+        overage: "none",
+        ...(paid
+          ? {
+              kind: "api_key",
+              sign_in: { ...planned.sign_in, method: "apiKey" },
+            }
+          : {}),
+      };
+      const view = await open(page, "en", 800, {
+        accounts: [own, next],
+        previews: { ...byPlan, new: preview(next, "start") },
+      });
+
+      await view.openMenu();
+      const action = view.menu.getByRole("button", {
+        name: view.role.newSession,
+        exact: true,
+      });
+      if (paid)
+        await expect(action).toHaveAccessibleDescription(
+          new RegExp(view.words.paidStart),
+        );
+      await action.click();
+
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const cancel = question.getByRole("button", {
+        name: view.role.cancel,
+        exact: true,
+      });
+      const accept = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
+        exact: true,
+      });
+      await expect(paid ? cancel : accept).toBeFocused();
+      await expect(
+        question.getByText(view.words.paidStart, { exact: true }),
+      ).toHaveCount(paid ? 1 : 0);
+      if (paid) await page.keyboard.press("Enter");
+      else await cancel.click();
+      await expect(question).toHaveCount(0);
+      expect(await view.relaunches()).toEqual([]);
     },
   );
 }

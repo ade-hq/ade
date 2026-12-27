@@ -220,6 +220,7 @@ export function StartError(props: {
   attempted?: AttemptedLaunch;
   byPlan?: (plan: ByPlan) => void;
   chooseAccount?: (roleId: string) => void;
+  openAccountPicker?: () => void;
   /** Where the answer to a press stands: `place` of its createAnswerView. */
   place?: AnswerView["place"];
   /** Whether the refusal has a button that starts by the plan, for the form around it. */
@@ -250,16 +251,34 @@ export function StartError(props: {
       ? strings.accounts.unmeasured.lifted
       : undefined;
   };
+  const accountPicker = () => {
+    if (props.openAccountPicker) return props.openAccountPicker;
+    const launch = attempted();
+    if (launch?.op !== "agent.relaunch") return undefined;
+    const id = launch.args.role_id;
+    return () => (props.chooseAccount ?? props.controls.askAccount)(id);
+  };
   const remedy = () => (
-    <Show when={ceilingHeld()}>
-      {(id) => (
-        <Show when={props.controls.accounts()}>
-          {(accounts) => (
-            <RemoveCeiling accounts={accounts()} accountId={id()} />
+    <>
+      <Show when={details(props.error).choose_full_account === true}>
+        <Show when={accountPicker()} fallback={<p>{text.chooseFullAccount}</p>}>
+          {(open) => (
+            <button type="button" class="quiet" onClick={() => open()()}>
+              {text.chooseFullAccount}
+            </button>
           )}
         </Show>
-      )}
-    </Show>
+      </Show>
+      <Show when={ceilingHeld()}>
+        {(id) => (
+          <Show when={props.controls.accounts()}>
+            {(accounts) => (
+              <RemoveCeiling accounts={accounts()} accountId={id()} />
+            )}
+          </Show>
+        )}
+      </Show>
+    </>
   );
   /** A refusal stops nothing, so the role's earlier agent may still work. */
   const running = () => {
@@ -288,6 +307,12 @@ export function StartError(props: {
         retry.previous.resolution.account.label,
         retry.next.account.label,
       );
+    const refusal = details(props.error);
+    if (refusal.choose_full_account === true) {
+      const retryAt =
+        typeof refusal.retry_at === "string" ? refusal.retry_at : undefined;
+      return strings.core.planRefused.limits(running(), retryAt, replacing());
+    }
     const words = launchErrorText(
       props.error,
       (id) => accountName(props.controls.accounts(), id),

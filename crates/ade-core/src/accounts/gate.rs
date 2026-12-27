@@ -3,7 +3,7 @@
 //! Gates are computed from the stored reading and the usage ledger whenever
 //! they are needed. Nothing here is stored.
 
-use serde_json::{Number, json};
+use serde_json::{Number, Value, json};
 
 pub(crate) mod managed;
 
@@ -56,7 +56,7 @@ pub(crate) enum Gates {
     Pressed,
     /// A person pressed, but this route cannot offer a full-limit confirmation.
     PressedWithoutFull,
-    /// The person confirmed this unaskable account's saved vendor reading.
+    /// The person confirmed this account's vendor reading.
     PressedAtFull(FullLimitPress),
 }
 
@@ -94,11 +94,15 @@ impl Gates {
         }
     }
 
+    fn offers_full_confirmation(self) -> bool {
+        matches!(self, Self::Pressed | Self::PressedAtFull(_))
+    }
+
     fn confirms_full_reading(self, service: &Service, row: &AccountRecord) -> bool {
         let Self::PressedAtFull(confirmation) = self else {
             return false;
         };
-        (confirmation.confirm_extra_charge || !row.account.is_metered())
+        (confirmation.confirm_extra_charge || !full_limit_may_charge(row))
             && full_confirmation_reading(service, row)
                 .and_then(|reading| parse_limit_timestamp(&reading.read_at))
                 == Some(confirmation.read_at)
@@ -700,6 +704,26 @@ fn asked_checks(
         found.retain(|check| check.kind != GateKind::VendorLimit);
         return Ok(found);
     }
+    if gates.offers_full_confirmation()
+        && full_confirmation_reading(service, row).is_some()
+        && let Some(held) = used_up(row, at)
+    {
+        let mut found = if duty::cannot_be_asked(row) {
+            checks_by(store, &judged(limits, row, at), plan, times, false)?
+        } else {
+            checks_by(store, row, plan, times, unread)?
+        };
+        found.retain(|check| check.kind != GateKind::VendorLimit);
+        // The person's share and ceiling take precedence over a vendor offer.
+        if !gates.confirms_full_reading(service, row) {
+            found.push(Check {
+                kind: GateKind::VendorLimit,
+                limit: 100,
+                gate: held,
+            });
+        }
+        return Ok(found);
+    }
     if !duty::cannot_be_asked(row) {
         return checks_by(store, row, plan, times, unread);
     }
@@ -709,9 +733,6 @@ fn asked_checks(
     found.retain_mut(|check| {
         if check.kind != GateKind::VendorLimit {
             return true;
-        }
-        if gates.confirms_full_reading(service, row) {
-            return false;
         }
         if check.gate.state != LimitGateState::Unknown {
             return true;
@@ -776,9 +797,7 @@ pub(crate) fn confirmed_full_at(
     at: i64,
     gates: Gates,
 ) -> Option<i64> {
-    if !gates.confirms_full_reading(service, row)
-        || used_up(&judged(&service.accounts.limits, row, at), at).is_none()
-    {
+    if !gates.confirms_full_reading(service, row) || used_up(row, at).is_none() {
         return None;
     }
     full_confirmation_reading(service, row)
@@ -807,7 +826,8 @@ pub(crate) fn can_offer_full_confirmation(
         Gates::Pressed,
     )?
     .iter()
-    .any(|check| check.reason() == Some("vendor_limit_reached")))
+    .find_map(Check::reason)
+        == Some("vendor_limit_reached"))
 }
 
 /// `start_refusal` for a start that somebody asked for on an account that they or the plan named.
@@ -827,12 +847,93 @@ pub(crate) fn asked_refusal(
         asked_checks(service, store, row, (project, None), at, unread, gates)?
             .into_iter()
             .find_map(|check| check.refusal(&row.account.id))
-            .map(|refusal| says_unaskable(service, row, refusal, gates)),
+            .map(|refusal| says_unaskable(service, row, refusal, gates, None)),
     )
+}
+
+/// The last account checks for a person's start, with the same reading and terms that the
+/// terminal will use. The terminal menu can use this before it commits its own spawn.
+pub(crate) fn check_person_start(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    gates: Gates,
+    non_metered: bool,
+) -> Result<Option<i64>> {
+    service.require_account_home(row)?;
+    refuse_held(store, &row.account.id)?;
+    if let Some(reason) = super::unusable_reason(&row.account) {
+        return Err(super::unusable(&row.account.id, reason));
+    }
+    let at = now();
+    let confirmation = confirmed_full_at(service, row, at, gates);
+    let metered = if non_metered && confirmation.is_none() {
+        super::moves::metered_refusal(row)
+    } else {
+        None
+    };
+    if !matches!(gates, Gates::PressedAtFull(_))
+        && let Some(refusal) = &metered
+    {
+        return Err(refusal.clone());
+    }
+    if let Some(refusal) =
+        asked_refusal(service, store, row, project, at, gates).map_err(store_error)?
+    {
+        return Err(refusal);
+    }
+    if let Some(refusal) = metered {
+        return Err(refusal);
+    }
+    Ok(confirmation)
+}
+
+/// Keep the original no-account refusal and its candidates, and offer the named full account.
+pub(crate) fn copy_full_offer(
+    failure: &mut Error<ErrorCode>,
+    client: AccountClient,
+    offer: &Error<ErrorCode>,
+) {
+    failure.details.insert("client".into(), json!(client));
+    for key in ["account_id", "confirm_full_limit", "resets_at"] {
+        if let Some(value) = offer.details.get(key) {
+            failure.details.insert(key.into(), value.clone());
+        }
+    }
+}
+
+/// The refusal names the next known reset while leaving the account choice to the person.
+pub(crate) fn note_ambiguous_full(
+    refusal: &mut Error<ErrorCode>,
+    first: &Error<ErrorCode>,
+    second: &Error<ErrorCode>,
+) {
+    refusal
+        .details
+        .insert("choose_full_account".into(), json!(true));
+    if let Some(reset) = [first, second]
+        .into_iter()
+        .filter_map(|offer| offer.details.get("resets_at").and_then(Value::as_str))
+        .min()
+    {
+        refusal.details.insert("retry_at".into(), json!(reset));
+    }
 }
 
 pub(crate) fn full_limit_key(service: &Service, row: &AccountRecord) -> bool {
     row.account.has_no_plan() || service.accounts.proofs.names_a_key(row)
+}
+
+fn full_limit_may_charge(row: &AccountRecord) -> bool {
+    row.account.is_metered()
+        || row.account.client == AccountClient::Codex
+            && !row.account.limits.as_ref().is_some_and(|reading| {
+                reading.codex_credits.as_ref().is_some_and(|credits| {
+                    credits.unlimited == Some(false)
+                        && credits.balance.as_ref().and_then(Number::as_f64) == Some(0.0)
+                })
+            })
 }
 
 fn full_press_refusal(
@@ -858,7 +959,7 @@ fn full_press_refusal(
                 .as_ref(),
             None,
         )?
-        .is_none_or(|plan| managed::entry(&plan, &row.account.id).is_none())
+        .is_some_and(|plan| managed::entry(&plan, &row.account.id).is_none())
     {
         "outside_plan"
     } else if row.account.is_metered() && !press.confirm_extra_charge && used_up(row, at).is_none()
@@ -879,11 +980,9 @@ fn full_confirmation_reading<'a>(
     service: &Service,
     row: &'a AccountRecord,
 ) -> Option<&'a AccountLimitReading> {
-    (row.account.client == AccountClient::ClaudeCode
-        && !full_limit_key(service, row)
-        && duty::cannot_be_asked(row))
-    .then_some(row.account.limits.as_ref())
-    .flatten()
+    row.account.limits.as_ref().filter(|reading| {
+        !full_limit_key(service, row) && parse_limit_timestamp(&reading.read_at).is_some()
+    })
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
@@ -894,6 +993,7 @@ fn says_unaskable(
     row: &AccountRecord,
     mut refusal: Error<ErrorCode>,
     gates: Gates,
+    fresh_read_at: Option<&str>,
 ) -> Error<ErrorCode> {
     let reason = refusal
         .details
@@ -910,7 +1010,10 @@ fn says_unaskable(
         {
             if let Some(reading) = full_confirmation_reading(service, row) {
                 let mut confirmation = json!({"read_at": reading.read_at});
-                if row.account.is_metered() {
+                if fresh_read_at == Some(reading.read_at.as_str()) {
+                    confirmation["fresh"] = json!(true);
+                }
+                if full_limit_may_charge(row) {
                     confirmation["may_charge_extra"] = json!(true);
                 }
                 refusal
@@ -1043,6 +1146,7 @@ impl Service {
     ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let mut first = true;
+        let mut fresh_read_at = None;
         loop {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
@@ -1073,9 +1177,9 @@ impl Service {
                 {
                     None
                 } else if gates.asked() {
-                    check
-                        .refusal(id)
-                        .map(|refusal| says_unaskable(self, &row, refusal, gates))
+                    check.refusal(id).map(|refusal| {
+                        says_unaskable(self, &row, refusal, gates, fresh_read_at.as_deref())
+                    })
                 } else {
                     check.refusal(id)
                 }
@@ -1085,7 +1189,7 @@ impl Service {
             }
             first = false;
             // The read stores what it finds; its own errors leave the gate unknown.
-            let _ = self.read_limits_for_start(id);
+            fresh_read_at = self.read_limits_for_start(id).ok().flatten();
         }
     }
 
@@ -1123,7 +1227,7 @@ impl Service {
             .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
         refusal.map_or(Ok(()), |refusal| {
-            Err(says_unaskable(self, &row, refusal, Gates::Pressed))
+            Err(says_unaskable(self, &row, refusal, Gates::Pressed, None))
         })
     }
 

@@ -41,6 +41,7 @@ import { createPress, requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  accountCostHint,
   accountName,
   changedAccount,
   clientAtLimit,
@@ -99,6 +100,7 @@ export type HandoverSubmit = {
   refusal?: unknown;
   resolution?: ShownResolution;
   accountLine?: string;
+  accountCost?: string;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
@@ -884,12 +886,18 @@ export function HandoverPanel(props: {
             ...wait,
             ...expectation,
           };
+    const accountId = args.account_id ?? args.expect_account_id;
+    const accountCost = local()
+      ? undefined
+      : (legacyWords()?.cost ??
+        accountCostHint(accounts().find((entry) => entry.id === accountId)));
     props.onSubmit({
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
       resolution,
       accountLine: legacyWords()?.line,
+      accountCost,
       refusal:
         !local() && picked() === undefined
           ? refusedBeforePress(launch.preview(), agent().role_id)

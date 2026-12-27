@@ -176,6 +176,10 @@ async fn a_chosen_account_without_room_is_refused_until_the_person_goes_back_to_
 
     let refused = role.relaunch(&mut owner, 1, json!({})).await;
     assert_refused_choice(&refused, second, "vendor_limit_reached");
+    assert!(
+        refused["error"]["details"]["confirm_full_limit"]["read_at"].is_string(),
+        "{refused}"
+    );
     role.assert_untouched(&core, 1);
     assert_eq!(person_choice(&core, &role.started), Some(second.id.clone()));
 
@@ -214,8 +218,15 @@ async fn a_working_agent_runs_on_after_every_refusal_of_its_chosen_account() {
         json!({"session":"resume"}),
         json!({"session":"new", "wait_ms":0, "handover":{"note":"skip", "confirm":false}}),
     ] {
+        let offers_confirmation = press.get("handover").is_none();
         let refused = role.relaunch(&mut owner, 1, press).await;
         assert_refused_choice(&refused, second, "vendor_limit_reached");
+        if offers_confirmation {
+            assert!(
+                refused["error"]["details"]["confirm_full_limit"]["read_at"].is_string(),
+                "{refused}"
+            );
+        }
         assert_eq!(refused["error"]["admitted"], false, "{refused}");
         role.assert_untouched(&core, 1);
         assert!(working(), "the turn goes on");
@@ -513,6 +524,10 @@ async fn the_same_session_with_no_room_anywhere_is_told_why_and_until_when() {
     assert_eq!(said, [json!(["vendor_limit_reached"])], "{refused}");
     let details = &refused["error"]["details"];
     assert_eq!(details["retry_at"], timestamp(soon), "{refused}");
+    assert!(
+        details["confirm_full_limit"]["read_at"].is_string(),
+        "{refused}"
+    );
     role.assert_untouched(&core, 1);
 }
 
@@ -938,4 +953,204 @@ async fn only_the_person_changes_their_choice_in_a_project_with_a_plan() {
     };
     assert_eq!(write(other), Some(pair.second.id.clone()));
     assert_eq!(write(Change::ClearRoleAccounts(id)), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_full_account_is_offered_beside_a_held_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + HOUR;
+    let read = now();
+    pair.first.reading_at(&core, 100, reset, read);
+    pair.second.reading(&core, 100, reset);
+    ok(&owner
+        .mutation(
+            "pick.hold.set",
+            json!({"project_id":pair.project,"account_id":pair.second.id,
+                   "until":timestamp(reset),"why":"Kept for the release"}),
+            Uuid::now_v7(),
+        )
+        .await);
+    assert_a_full_account_is_offered(&core, &mut owner, &pair, read).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_full_account_is_offered_beside_a_signed_out_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + HOUR;
+    let read = now();
+    pair.first.reading_at(&core, 100, reset, read);
+    pair.second.reading(&core, 100, reset);
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out') WHERE id = ?1",
+                [&pair.second.id],
+            )
+            .unwrap(),
+        1
+    );
+    assert_a_full_account_is_offered(&core, &mut owner, &pair, read).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_full_account_is_offered_beside_a_project_share_refusal() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, Some(0))],
+        &[],
+        false,
+    );
+    let reset = now() + HOUR;
+    let read = now();
+    pair.first.reading_at(&core, 100, reset, read);
+    pair.second.reading(&core, 100, reset);
+    assert_a_full_account_is_offered(&core, &mut owner, &pair, read).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_full_accounts_without_a_choice_still_refuse_the_start() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + HOUR;
+    for account in [&pair.first, &pair.second] {
+        account.reading(&core, 100, reset);
+    }
+    let response = start(&mut owner, &pair.project, "worker").await;
+    assert_eq!(
+        no_account(&response, &[&pair.first, &pair.second]),
+        [
+            json!(["vendor_limit_reached"]),
+            json!(["vendor_limit_reached"])
+        ],
+        "{response}"
+    );
+    assert!(response["error"]["details"]["confirm_full_limit"].is_null());
+    assert_eq!(response["error"]["details"]["choose_full_account"], true);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_full_unchecked_accounts_require_a_persons_choice() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    super::all_accounts::works_on_all(&core, &pair.project);
+    let reset = now() + HOUR;
+    for account in [&pair.first, &pair.second] {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"unknown"}),
+            )
+            .await);
+        account.reading(&core, 100, reset);
+    }
+    let response = start(&mut owner, &pair.project, "worker").await;
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    let details = &response["error"]["details"];
+    assert_eq!(details["choose_full_account"], true, "{response}");
+    assert_eq!(details["retry_at"], timestamp(reset), "{response}");
+    assert!(details["confirm_full_limit"].is_null(), "{response}");
+    assert_no_launch(&core);
+}
+
+async fn assert_a_full_account_is_offered(core: &Core, owner: &mut Client, pair: &Pair, read: i64) {
+    let mut args = json!({
+        "project_id":pair.project, "role":{"key":"worker","title":"Worker"},
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}
+    });
+    let response = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let details = &response["error"]["details"];
+    assert_eq!(
+        details["confirm_full_limit"]["read_at"],
+        timestamp(read),
+        "the only eligible account should be offered: {response}"
+    );
+    assert_eq!(details["account_id"], pair.first.id, "{response}");
+    assert_no_launch(core);
+
+    args["account_id"] = json!(pair.first.id);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_account(ok(&started), &pair.first);
+    assert_home(&last_launch(core), &pair.first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_codex_subscription_without_a_plan_reports_possible_or_unknown_credits() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"none"}),
+        )
+        .await);
+
+    for (key, credits, may_charge_extra) in [
+        (
+            "credit-balance",
+            json!({"balance":10,"unlimited":false}),
+            true,
+        ),
+        ("credit-unlimited", json!({"unlimited":true}), true),
+        ("credit-unknown", Value::Null, true),
+        (
+            "credit-empty",
+            json!({"balance":0,"unlimited":false}),
+            false,
+        ),
+    ] {
+        let read = now() - HOUR / 10;
+        account.reading_at(&core, 100, read + HOUR, read);
+        if !credits.is_null() {
+            assert_eq!(
+                core.db()
+                    .execute(
+                        "UPDATE account_readings SET reading = json_set(reading, '$.codex_credits', json(?2)) WHERE account_id = ?1",
+                        params![account.id, credits.to_string()],
+                    )
+                    .unwrap(),
+                1,
+            );
+        }
+        let refused = owner
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":project, "role":{"key":key,"title":key},
+                    "client":"codex","account_id":account.id,"model":"gpt-6.2-sol",
+                    "cwd":{"kind":"project"}, "control":{"set":"worker"},
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let details = &refused["error"]["details"];
+        assert_eq!(
+            details["confirm_full_limit"]["read_at"],
+            timestamp(read),
+            "a named no-plan start must offer the retained Codex reading: {refused}"
+        );
+        assert_eq!(
+            details["confirm_full_limit"]["may_charge_extra"] == true,
+            may_charge_extra,
+            "{refused}"
+        );
+        assert!(launches.try_recv().is_err());
+    }
 }

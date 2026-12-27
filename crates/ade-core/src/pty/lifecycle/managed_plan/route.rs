@@ -897,12 +897,22 @@ impl Press {
                 self.own_account(service, db, source, preview)?;
             } else {
                 let to = (client, account_id.as_str());
+                if !preview && self.gates == Gates::Pressed {
+                    let store = db.lock().expect("store poisoned");
+                    super::refuse_ambiguous_full(
+                        service,
+                        &store,
+                        (&self.role.project_id, &self.plan.plan),
+                        to,
+                        self.gates,
+                    )?;
+                }
                 startable(
                     service,
                     db,
                     &self.role.project_id,
                     to,
-                    (preview, self.gates.without_full_confirmation()),
+                    (preview, self.gates),
                 )?;
             }
             return Ok(Route {
@@ -941,7 +951,7 @@ impl Press {
                     }
                     own = no_room_there(&source.account_id, &cause);
                     if !preview && cause.details.contains_key("confirm_full_limit") {
-                        own_confirmation = Some(cause);
+                        own_confirmation = Some((source.client, cause));
                     }
                 }
                 Err(cause) => return Err(cause),
@@ -984,6 +994,9 @@ impl Press {
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
+                        offer_full: self.source.is_none()
+                            && self.gates == Gates::Pressed
+                            && !preview,
                         new_agent: false,
                         new_project: false,
                     },
@@ -991,8 +1004,11 @@ impl Press {
                 ),
             ) {
                 Ok(pick) => pick,
-                Err(cause) if cause.code == ErrorCode::NoAccount => {
-                    return Err(forbidden.or(own_confirmation).unwrap_or(cause));
+                Err(mut cause) if cause.code == ErrorCode::NoAccount => {
+                    if let Some((client, offer)) = own_confirmation {
+                        gate::copy_full_offer(&mut cause, client, &offer);
+                    }
+                    return Err(forbidden.unwrap_or(cause));
                 }
                 Err(cause) => return Err(forbidden.unwrap_or(cause)),
             };
@@ -1156,6 +1172,7 @@ pub(in crate::pty::lifecycle) fn again(
         proven: None,
         // Only a person replaces an agent so.
         asker: if asked { Asker::Person } else { Asker::Core },
+        offer_full: false,
         new_agent: false,
         new_project: false,
     };

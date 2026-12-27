@@ -272,7 +272,7 @@ impl RoleLaunch {
                 &account,
                 self.row.project_id.as_deref(),
                 now(),
-                Gates::of(principal),
+                Gates::of(principal).without_full_confirmation(),
             )
             .map_err(store_failure)?
             {
@@ -1087,7 +1087,7 @@ impl Manager {
         if crate::ipc::control::grants::asks_lead_promotion(&receipt.request.principal, args) {
             return self.promote_role(service, store, receipt, caller, args, approval_id);
         }
-        let named = args.account_id.is_some();
+        let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         self.start_role_choosing(service, store, receipt, caller, args, approval_id, choice)
     }
@@ -1258,7 +1258,16 @@ impl Manager {
                         None,
                         &asker,
                     )?;
-                    if unchecked.is_some() {
+                    if let Some((client, account)) = &unchecked {
+                        if !args.by_plan {
+                            super::managed_plan::refuse_ambiguous_full(
+                                service,
+                                &store,
+                                (&project.id, &all.plan),
+                                (*client, account),
+                                gates,
+                            )?;
+                        }
                         plan = None;
                     }
                 }
@@ -1267,7 +1276,7 @@ impl Manager {
                 (None, None)
             }
         };
-        let gates = if managed_plan.is_some() || unchecked.is_some() {
+        let gates = if managed_plan.is_some() || unchecked.is_some() && args.by_plan {
             if args.confirm_full_limit.is_some() {
                 return Err(invalid("/args/confirm_full_limit"));
             }
@@ -1763,7 +1772,12 @@ impl Manager {
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
-                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let choice = (
+                    asker.clone(),
+                    excluded.clone(),
+                    asked.clone(),
+                    !args.by_plan,
+                );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,
@@ -2013,8 +2027,10 @@ impl Manager {
             let principal = &receipt.request.principal;
             launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
         }
-        launch.saves_account =
-            chosen.is_none() && unchecked.is_none() && launch.role.local.is_none();
+        launch.saves_account = chosen.is_none()
+            && unchecked.is_none()
+            && args.confirm_full_limit.is_none()
+            && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.unnamed = unchecked.is_some() || (account_id.is_none() && past.is_none());
         launch.past = past;
@@ -2198,7 +2214,7 @@ impl Manager {
                 None
             }
         };
-        let named = args.account_id.is_some();
+        let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = press.map(|press| press.route(service, store)).transpose()?;
@@ -2433,11 +2449,7 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
-        let gates = if route
-            .as_ref()
-            .is_some_and(|route| route.open || route.pick.is_some())
-            || (route.is_none() && relaunch_account.is_none() && resume.is_none())
-        {
+        let gates = if route.as_ref().is_some_and(|route| route.pick.is_some()) {
             gates.without_full_confirmation()
         } else {
             gates
@@ -2474,7 +2486,7 @@ impl Manager {
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
-        if pristine_account.is_some() {
+        if pristine_account.is_some() || args.confirm_full_limit.is_some() {
             launch.saves_account = false;
         }
         if let Some(route) = &route {
@@ -3194,49 +3206,50 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
-                service.require_account_home(&record)?;
-                // A move's rollback returns to work that was already running there.
-                if gated && !rollback {
-                    crate::accounts::gate::refuse_held(&store, &account.account_id)?;
-                }
-                let at = now();
-                let confirmation = gate::confirmed_full_at(service, &record, at, gates);
-                let metered =
-                    if gated && (non_metered || paused_since_stop) && confirmation.is_none() {
-                        crate::accounts::moves::metered_refusal(&record)
-                    } else {
-                        None
-                    };
-                if !matches!(gates, Gates::PressedAtFull(_))
-                    && let Some(refusal) = metered.as_ref()
-                {
-                    return Err(refusal.clone());
-                }
-                // The gates again right before the spawn: a limit or a reading
-                // can change while a relaunch waits (accounts.md 4.4).
-                if gated {
-                    let project = row.project_id.as_deref();
-                    let refusal = match &recovery {
-                        Some(admission) => {
-                            admission.start_refusal(service, &store, &record, project)?
+                let project = row.project_id.as_deref();
+                if gated && by_person && gates.asked() && !rollback && recovery.is_none() {
+                    plan.generation.vendor_quota_confirmed_at = gate::check_person_start(
+                        service,
+                        &store,
+                        &record,
+                        project,
+                        gates,
+                        non_metered,
+                    )?;
+                } else {
+                    service.require_account_home(&record)?;
+                    // A move's rollback returns to work that was already running there.
+                    if gated && !rollback {
+                        gate::refuse_held(&store, &account.account_id)?;
+                    }
+                    if gated {
+                        if (non_metered || paused_since_stop)
+                            && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
+                        {
+                            return Err(refusal);
                         }
-                        None => {
-                            let fresh_ms = service.accounts.limits.fresh_ms;
-                            if gates.asked() {
-                                gate::asked_refusal(service, &store, &record, project, at, gates)
-                            } else {
-                                gate::start_refusal(&store, &record, project, at, fresh_ms)
+                        // A limit or a reading can change while a relaunch waits.
+                        let refusal = match &recovery {
+                            Some(admission) => {
+                                admission.start_refusal(service, &store, &record, project)?
                             }
-                            .map_err(store_failure)?
+                            None => {
+                                let at = now();
+                                let fresh_ms = service.accounts.limits.fresh_ms;
+                                if gates.asked() {
+                                    gate::asked_refusal(
+                                        service, &store, &record, project, at, gates,
+                                    )
+                                } else {
+                                    gate::start_refusal(&store, &record, project, at, fresh_ms)
+                                }
+                                .map_err(store_failure)?
+                            }
+                        };
+                        if let Some(refusal) = refusal {
+                            return Err(refusal);
                         }
-                    };
-                    if let Some(refusal) = refusal {
-                        return Err(refusal);
                     }
-                    if let Some(refusal) = metered {
-                        return Err(refusal);
-                    }
-                    plan.generation.vendor_quota_confirmed_at = confirmation;
                 }
             }
             if let Some(selection) = &past {

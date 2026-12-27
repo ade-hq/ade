@@ -57,6 +57,56 @@ fn quota_read_routes() -> &'static [bool] {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut worker = Worker::idle(&core, &mut owner, &pair).await;
+    let reset = far_reset();
+    send_status(
+        &mut worker.peer,
+        &worker.terminal,
+        &worker.launch,
+        "full-before-press",
+        json!({"five_hour":{"used_percentage":100,"resets_at":reset / 1_000}}),
+    )
+    .await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    wait("the status line established the saved full window", || {
+        let row = store.lock().unwrap().account(&pair.first.id).unwrap()?;
+        let reading = row.account.limits.as_ref()?;
+        (reading.source == LimitSource::ClaudeStatusline
+            && crate::accounts::gate::used_up(&row, now()).is_some())
+        .then_some(())
+    })
+    .await;
+    vendor.says(100, reset);
+    let args = json!({
+        "project_id":pair.project,"role":{"key":"another","title":"Another"},
+        "client":"claude_code","account_id":pair.first.id,
+        "cwd":{"kind":"project"},"control":{"set":"worker"}
+    });
+    let fresh = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &fresh["error"]["details"]["confirm_full_limit"];
+    assert_eq!(
+        offer["fresh"], true,
+        "the answer asked by this press is fresh: {fresh}"
+    );
+    let saved = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let held = &saved["error"]["details"]["confirm_full_limit"];
+    assert_eq!(held["read_at"], offer["read_at"], "{saved}");
+    assert!(
+        held["fresh"].is_null(),
+        "a later press reuses the saved reading: {saved}"
+    );
+    refuse_launch(&core);
+}
+
 async fn keeps_vendor_window(full_week: bool, settings: bool) {
     let mut core = recovering();
     let vendor = with_readings(&mut core);
@@ -808,7 +858,7 @@ async fn a_carried_session_is_offered_its_own_account_when_the_plan_has_no_room(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_limit_without_a_plan_cannot_be_confirmed() {
+async fn a_restored_limit_without_a_plan_offers_confirmation() {
     let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
     let mut owner = core.owner().await;
     let read = now();
@@ -829,10 +879,14 @@ async fn a_restored_limit_without_a_plan_cannot_be_confirmed() {
     args["account_id"] = json!(pair.first.id);
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(
-        refused["error"]["details"]["reason"], "restore_limit",
+        refused["error"]["details"]["reason"], "vendor_limit_reached",
         "{refused}"
     );
-    assert!(refused["error"]["details"]["confirm_full_limit"].is_null());
+    assert_eq!(
+        refused["error"]["details"]["confirm_full_limit"]["read_at"],
+        timestamp(read),
+        "{refused}"
+    );
     refuse_launch(&core);
 }
 

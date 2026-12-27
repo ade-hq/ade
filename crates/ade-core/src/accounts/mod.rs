@@ -421,7 +421,20 @@ impl Service {
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
+            let (id, resolved_by) = select(&store, args).map_err(|mut refusal| {
+                if gates == gate::Gates::Pressed
+                    && refusal.code == ErrorCode::NoAccount
+                    && refusal
+                        .details
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("no_default")
+                    && let Err(error) = self.offer_full_without_default(&store, args, &mut refusal)
+                {
+                    return error;
+                }
+                refusal
+            })?;
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -461,6 +474,48 @@ impl Service {
             self.check_start_gates(&account.binding.account_id, project, gates)?;
         }
         Ok(account)
+    }
+
+    /// Where no account was selected, offer the only account whose own limit blocks this press.
+    /// The stored readings are enough to make the offer. The confirmed start does the live checks.
+    fn offer_full_without_default(
+        &self,
+        store: &Store,
+        args: &ResolveArgs,
+        refusal: &mut Error<ErrorCode>,
+    ) -> Result<()> {
+        let at = now();
+        let mut offer = None;
+        for row in store.registered_accounts().map_err(store_error)? {
+            if row.account.client != args.client
+                || row.profile_retired
+                || unusable_reason(&row.account).is_some()
+                || gate::refuse_held(store, &row.account.id).is_err()
+            {
+                continue;
+            }
+            let found = gate::asked_refusal(
+                self,
+                store,
+                &row,
+                args.project_id.as_deref(),
+                at,
+                gate::Gates::Pressed,
+            )
+            .map_err(store_error)?
+            .filter(|refused| refused.details.contains_key("confirm_full_limit"));
+            if let Some(found) = found {
+                if let Some(previous) = &offer {
+                    gate::note_ambiguous_full(refusal, previous, &found);
+                    return Ok(());
+                }
+                offer = Some(found);
+            }
+        }
+        if let Some(offer) = offer {
+            gate::copy_full_offer(refusal, args.client, &offer);
+        }
+        Ok(())
     }
 
     pub(crate) fn register_account(

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type {
+  Common_Account,
   Common_AdapterRole,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -17,6 +18,32 @@ import {
   terminals,
 } from "./support/control-core";
 import { openFullLimit } from "./support/full-limit";
+
+test(
+  "a full reading just received uses the fresh warning and the same buttons",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, text } = await openFullLimit(
+      page,
+      390,
+      "en",
+      true,
+      undefined,
+      "agents",
+      "fresh",
+    );
+    await expect(
+      dialog.getByRole("button", { name: text.resume, exact: true }),
+    ).toBeEnabled();
+    await dialog.getByRole("button", { name: text.cancel }).click();
+    await expect(dialog).toHaveCount(0);
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch",
+    );
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
+  },
+);
 
 test(
   "a full account asks once about resuming and extra charges",
@@ -556,6 +583,75 @@ test(
 );
 
 test(
+  "holding Enter on Resume leaves the spending question open",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, text, press } = await openFullLimit(page, 390, "en", true);
+    await page.keyboard.press("Escape");
+    await expect(press).toBeFocused();
+
+    await page.keyboard.down("Enter");
+    const cancel = dialog.getByRole("button", { name: text.cancel });
+    await expect(cancel).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+
+    await expect(
+      dialog,
+      "a held Enter must leave the question open",
+    ).toBeVisible();
+    await expect(cancel).toBeFocused();
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch",
+    );
+    expect(attempts.map(({ args }) => args.confirm_full_limit)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  },
+);
+
+test(
+  "ADE-1010 two full accounts offer the account picker instead of confirmation",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const tab = terminals[0]!;
+    const role = roles[1]!;
+    const reset = "2027-01-01T08:30:00.000Z";
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      roles: [role],
+      terminals: [{ ...tab, state: "exited" }],
+      accounts: accounts.slice(0, 2),
+      launches: [{ chooseFullAccountAt: reset }],
+    });
+    await page.goto(
+      `/?project=${role.project_id}&tab=terminals&terminal=${tab.id}`,
+    );
+    const panel = page.locator(".project-terminals");
+    await panel
+      .getByRole("button", { name: en.terminal.role.start, exact: true })
+      .click();
+    const hint = panel.getByRole("button", {
+      name: en.core.launchAccount.chooseFullAccount,
+    });
+    await expect(hint).toBeVisible();
+    await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+    await hint.click();
+    await expect(panel.locator(".handover-account")).toBeFocused();
+    expect(
+      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
+    ).toHaveLength(1);
+  },
+);
+
+test(
   "ADE-1010 switching terminal tabs cancels the full account question",
   { tag: "@webkit" },
   async ({ page }) => {
@@ -662,5 +758,110 @@ test(
     );
     expect(requests.map(({ op }) => op)).toEqual(["agent.relaunch"]);
     expect(requests[0]?.args.confirm_full_limit).toBeUndefined();
+  },
+);
+
+test(
+  "ADE-1010 a full chosen Codex account asks about credits before starting",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The full Codex preflight was reported in WebKit and must also allow the question in Chromium",
+    },
+  },
+  async ({ page }) => {
+    const subscription = accounts[2]!;
+    const account: Common_Account = {
+      ...subscription,
+      label: "Codex subscription",
+      kind: "subscription",
+      overage: "none",
+      sign_in: { ...subscription.sign_in, method: "chatgpt" },
+    };
+    const previous = terminals[0]!;
+    const role = { ...roles[1]!, client: account.client, model: "gpt-5.6" };
+    const stopped: Common_Terminal = {
+      ...previous,
+      state: "lost",
+      restore_limit: { resets_at: null },
+      accounts: [
+        { client: account.client, account_id: account.id, resolved_by: "role" },
+      ],
+      agent: {
+        ...previous.agent!,
+        client: account.client,
+        model: role.model,
+        session: {
+          ...previous.agent!.session,
+          client: account.client,
+          resumable: true,
+          verification: "verified",
+        },
+      },
+    };
+    const readAt = "2026-12-27T07:00:00.000Z";
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [account],
+      roles: [role],
+      terminals: [stopped],
+      launches: ["started"],
+      fullLimit: { account: account.id, readAt, mayChargeExtra: true },
+      planPreviews: {
+        [role.id]: {
+          active: null,
+          next: null,
+          outcome: null,
+          retry_at: null,
+          reason: "vendor_limit_reached",
+          limits: [],
+          auto_move: false,
+          skipped: [],
+          choice: {
+            account_id: account.id,
+            client: account.client,
+            applies: true,
+            reason: "vendor_limit_reached",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    await page.goto(
+      `/?project=${role.project_id}&tab=terminals&terminal=${previous.id}`,
+    );
+    await page
+      .locator(".project-terminals")
+      .getByRole("button", {
+        name: en.terminal.role.start,
+        exact: true,
+      })
+      .click();
+    const text = en.core.launchAccount.fullLimit;
+    const dialog = page.getByRole("dialog", { name: text.full(account.label) });
+    await expect(
+      dialog,
+      "a full Codex subscription must offer confirmation",
+    ).toBeVisible();
+    await expect(
+      dialog.getByText(en.core.launchAccount.overageStart, { exact: true }),
+    ).toBeVisible();
+    const cancel = dialog.getByRole("button", { name: text.cancel });
+    await expect(cancel).toBeFocused();
+    await cancel.click();
+    await expect(dialog).toHaveCount(0);
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch" || op === "agent.stop",
+    );
+    expect(attempts.map(({ op }) => op)).toEqual(["agent.relaunch"]);
+    expect(attempts[0]?.args.confirm_full_limit).toBeUndefined();
   },
 );

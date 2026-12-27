@@ -698,8 +698,12 @@ export function createProjectTerminals(
           if (accepted === false && here()) dismissed();
           return undefined;
         }
+        const accountClient = account?.client ?? refusal.client ?? sent.client;
         sent = {
           ...sent,
+          ...(!resume && accountClient
+            ? { account_id: refusal.accountId, client: accountClient }
+            : {}),
           expect_account_id: refusal.accountId,
           confirm_full_limit: {
             read_at: refusal.readAt,

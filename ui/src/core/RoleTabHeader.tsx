@@ -15,7 +15,11 @@ import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { useControlActions } from "./ApprovalRows";
-import { supportsFullLimit } from "./FullLimitConfirmation";
+import { useConsentRoute } from "../actions/consent-route";
+import {
+  canAskAboutFullLimit,
+  supportsFullLimit,
+} from "./FullLimitConfirmation";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -549,15 +553,26 @@ export function RoleTabHeader(props: {
     warning?: string;
     /** The account it starts on, in a project with a plan. */
     account?: string;
+    cost?: string;
+    here?: () => boolean;
   }>();
+  const consentRoute = useConsentRoute();
+  createEffect(
+    () => pending()?.here?.(),
+    (here) => {
+      if (here === false) setPending(undefined);
+    },
+  );
   const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
   const guarded =
     (
       label: string,
       run: (target: RoleTarget) => void,
       warning?: string,
       account?: string,
+      cost?: string,
     ) =>
     () => {
       setRestarted(false);
@@ -566,11 +581,16 @@ export function RoleTabHeader(props: {
         run(shown);
         return;
       }
-      setPending({ label, target: shown, run, warning, account });
-      onSettled(() => focusQuietly(confirmButton));
+      const here = cost ? consentRoute() : undefined;
+      setPending({ label, target: shown, run, warning, account, cost, here });
+      onSettled(() => {
+        if (here?.() !== false)
+          focusQuietly(cost ? cancelButton : confirmButton);
+      });
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     setPending(undefined);
+    if (action.here?.() === false) return;
     const now = target();
     if (
       now.role_id !== action.target.role_id ||
@@ -938,11 +958,7 @@ export function RoleTabHeader(props: {
   const sessionFileReason = () => moveSessionFileReason(props.terminal);
   const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
   const resumeReason = () =>
-    limitHolds() &&
-    !(
-      agent().client === "claude_code" &&
-      supportsFullLimit(props.controls.client())
-    )
+    limitHolds() && !supportsFullLimit(props.controls.client())
       ? restoreLimitReason()
       : (busyReason() ?? sessionReason());
   /** Why the session itself cannot go on, apart from what the role waits for. */
@@ -1283,10 +1299,10 @@ export function RoleTabHeader(props: {
       });
       const preview = launchPreviews[session].preview();
       const refusal = refusedBeforePress(preview, agent().role_id);
-      const mayConfirmFull =
-        (preview?.choice?.client ?? agent().client) === "claude_code" &&
-        refusal?.payload.details.reason === "vendor_limit_reached" &&
-        supportsFullLimit(props.controls.client());
+      const mayConfirmFull = canAskAboutFullLimit(
+        props.controls.client(),
+        refusal,
+      );
       if (refusal && !mayConfirmFull) {
         const args = request(target());
         then(() =>
@@ -1319,6 +1335,7 @@ export function RoleTabHeader(props: {
             ),
           undefined,
           account,
+          sessionCost(session),
         ),
       );
     };
@@ -1534,7 +1551,11 @@ export function RoleTabHeader(props: {
       if (current && current !== pack.previous) closeOptions();
       else if (error) {
         setPressedPack(undefined);
-        if (!changedAccount(error)) closeOptions();
+        const full =
+          error instanceof CoreError &&
+          !error.payload.admitted &&
+          error.payload.details.reason === "vendor_limit_reached";
+        if (!changedAccount(error) && !full) closeOptions();
       }
     },
   );
@@ -1557,9 +1578,10 @@ export function RoleTabHeader(props: {
     const send = (at: RoleTarget) => {
       if (request.pack) {
         setReplaced(at.expect_generation);
-        const pack = request.resolution
-          ? { previous: roleHandover()?.id }
-          : undefined;
+        const pack =
+          request.resolution || request.args.account_id
+            ? { previous: roleHandover()?.id }
+            : undefined;
         props.controls.runHandover(
           agent().role_id,
           "agent.relaunch",
@@ -1582,10 +1604,7 @@ export function RoleTabHeader(props: {
     setRestarted(false);
     const mayConfirmFull =
       !request.pack &&
-      agent().client === "claude_code" &&
-      request.refusal instanceof CoreError &&
-      request.refusal.payload.details.reason === "vendor_limit_reached" &&
-      supportsFullLimit(props.controls.client());
+      canAskAboutFullLimit(props.controls.client(), request.refusal);
     if (request.refusal && !mayConfirmFull) {
       const args = { ...request.args, ...target() };
       setReplaced(args.expect_generation);
@@ -1598,7 +1617,13 @@ export function RoleTabHeader(props: {
       return;
     }
     if (request.interrupts)
-      guarded(strings.handover.submit, send, undefined, request.accountLine)();
+      guarded(
+        strings.handover.submit,
+        send,
+        undefined,
+        request.accountLine,
+        request.accountCost,
+      )();
     else send(target());
   };
   const openMenu = () => {
@@ -2176,6 +2201,7 @@ export function RoleTabHeader(props: {
                 : text.confirmDetail(action().label))}
           </p>
           <Show when={action().account}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={action().cost}>{(line) => <p>{line()}</p>}</Show>
           <button
             type="button"
             class="danger"
@@ -2189,6 +2215,7 @@ export function RoleTabHeader(props: {
           <button
             type="button"
             class="quiet"
+            ref={(element) => (cancelButton = element)}
             onClick={() => setPending(undefined)}
           >
             {text.cancel}

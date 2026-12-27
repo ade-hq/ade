@@ -8,13 +8,18 @@ import {
   useContext,
   type ParentProps,
 } from "solid-js";
+import { accountClients } from "../accounts/clients";
 import { CoreError, type CoreClient } from "../ipc/client";
+import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import type { LaunchPreview } from "./launch-account";
 
 interface Refusal {
   accountId: string;
   readAt: string;
   resetsAt?: string;
+  fresh: boolean;
+  client?: Common_AccountClient;
   mayChargeExtra: boolean;
 }
 
@@ -38,6 +43,38 @@ export function supportsFullLimit(client: CoreClient | undefined): boolean {
   );
 }
 
+/** It is the start request that checks whether a full account can be offered. */
+export function canCheckFullPlan(
+  client: CoreClient | undefined,
+  preview: LaunchPreview | undefined,
+): boolean {
+  return Boolean(
+    supportsFullLimit(client) &&
+    !preview?.next &&
+    (preview?.reason === "vendor_limit_reached" ||
+      preview?.skipped?.some(
+        ({ reason }) => reason === "vendor_limit_reached",
+      )),
+  );
+}
+
+/** A preview leaves this one refusal to the person’s actual press. */
+export function canAskAboutFullLimit(
+  client: CoreClient | undefined,
+  error: unknown,
+): boolean {
+  return (
+    client !== undefined &&
+    supportsFullLimit(client) &&
+    error instanceof CoreError &&
+    !error.payload.admitted &&
+    ((error.code === "account_unusable" &&
+      error.payload.details.reason === "vendor_limit_reached") ||
+      (error.code === "no_account" &&
+        fullLimitRefusal(client, error) !== undefined))
+  );
+}
+
 export function fullLimitRefusal(
   client: CoreClient,
   error: unknown,
@@ -46,17 +83,18 @@ export function fullLimitRefusal(
     !supportsFullLimit(client) ||
     !(error instanceof CoreError) ||
     error.payload.admitted ||
-    error.code !== "account_unusable"
+    (error.code !== "account_unusable" && error.code !== "no_account")
   )
     return;
   const {
     account_id: accountId,
     reason,
+    client: accountClient,
     resets_at: resetsAt,
     confirm_full_limit: confirmation,
   } = error.payload.details;
   if (
-    reason !== "vendor_limit_reached" ||
+    (error.code === "account_unusable" && reason !== "vendor_limit_reached") ||
     typeof accountId !== "string" ||
     !confirmation ||
     typeof confirmation !== "object" ||
@@ -68,6 +106,8 @@ export function fullLimitRefusal(
     accountId,
     readAt: confirmation.read_at,
     resetsAt: typeof resetsAt === "string" ? resetsAt : undefined,
+    fresh: "fresh" in confirmation && confirmation.fresh === true,
+    client: accountClients.find((client) => client === accountClient),
     mayChargeExtra:
       "may_charge_extra" in confirmation &&
       confirmation.may_charge_extra === true,
@@ -161,7 +201,11 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
         <Show when={pending()}>
           {(question) => (
             <div class="team-dialog-body">
-              <h4 id={heading}>{text.full(question().accountName)}</h4>
+              <h4 id={heading}>
+                {question().fresh
+                  ? text.fresh(question().accountName)
+                  : text.full(question().accountName)}
+              </h4>
               <div id={details}>
                 <p>{reset(question().resetsAt)}</p>
                 <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>

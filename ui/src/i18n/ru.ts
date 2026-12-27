@@ -1130,11 +1130,16 @@ export const ru: typeof en = {
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
       overageStart: "Сверх подписки возможна доплата.",
+      chooseFullAccount: "Выберите аккаунт сами, чтобы всё равно запустить.",
       fullLimit: {
         full: (name?: string) =>
           name
             ? `По последним данным лимит аккаунта «${name}» исчерпан.`
             : "По последним данным лимит аккаунта исчерпан.",
+        fresh: (name?: string) =>
+          name
+            ? `Лимит аккаунта «${name}» исчерпан.`
+            : "Лимит аккаунта исчерпан.",
         resetMoment: (time: string) => longMoment(time),
         reset: (time: string) => `Ожидаемый сброс: ${time}.`,
         noReset: "Время сброса неизвестно.",

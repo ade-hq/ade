@@ -371,8 +371,13 @@ impl Service {
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
-    pub(super) fn read_claude_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
-        Ok(self.claude_reading(id, beside, false)?.0)
+    pub(super) fn read_claude_limits(
+        &self,
+        id: &str,
+        beside: bool,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
+        Ok(self.claude_reading(id, beside, false, fresh)?.0)
     }
 
     /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
@@ -382,6 +387,7 @@ impl Service {
         id: &str,
         beside: bool,
         for_models: bool,
+        fresh: &mut Option<String>,
     ) -> Result<(ReadLimitsResult, bool)> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let before = get(&handle.lock().expect("store poisoned"), id)?;
@@ -468,7 +474,9 @@ impl Service {
                 } else {
                     Models::NotAsked
                 };
-                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask, models)? {
+                if let Asked::Unable(why, _turn) =
+                    self.ask_claude_with_reading(&row, turn, ask, models, fresh)?
+                {
                     self.store_claude_answer(&row, Answer::none(why), None, ask)?;
                 } else {
                     asked = true;
@@ -487,6 +495,17 @@ impl Service {
         turn: Turn,
         ask: Ask,
         models: Models,
+    ) -> Result<Asked> {
+        self.ask_claude_with_reading(row, turn, ask, models, &mut None)
+    }
+
+    fn ask_claude_with_reading(
+        &self,
+        row: &AccountRecord,
+        turn: Turn,
+        ask: Ask,
+        models: Models,
+        fresh: &mut Option<String>,
     ) -> Result<Asked> {
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
@@ -597,7 +616,7 @@ impl Service {
             self.forget_claude_models(&row.account.id);
         }
         if ask != Ask::Check || !gone {
-            self.store_claude_answer(row, answer, Some(&question.version), ask)?;
+            *fresh = self.store_claude_answer(row, answer, Some(&question.version), ask)?;
         }
         Ok(Asked::Said(said, turn))
     }
@@ -653,7 +672,7 @@ impl Service {
         mut answer: Answer,
         version: Option<&str>,
         ask: Ask,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if answer.undated.is_some() {
             // The client has renamed the field or changed its shape: adehq has to follow.
             self.platform.trace.emit(
@@ -667,12 +686,12 @@ impl Service {
         let mut store = handle.lock().expect("store poisoned");
         // A folder can be looked at before it is an account.
         let Some(mut current) = store.account(id).map_err(store_error)? else {
-            return Ok(());
+            return Ok(None);
         };
         // Another folder than the account's: a person has just said that it takes the account's
         // place, and that check stores what it finds. Or the account went elsewhere meanwhile.
         if current.file_id != row.file_id || current.canonical != row.canonical {
-            return Ok(());
+            return Ok(None);
         }
         // A status-line update can supersede a reading while the block still applies.
         if let (Outcome::Block(_), Some(version)) = (&answer.outcome, version) {
@@ -702,7 +721,7 @@ impl Service {
             || current.account.sign_in != row.account.sign_in
             || current.account.sign_in.state != SignInState::SignedIn
         {
-            return Ok(());
+            return Ok(None);
         }
         let at = now();
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
@@ -715,7 +734,7 @@ impl Service {
                 .save_account_limits(&mut current, None, at)
                 .map_err(store_error)?;
             self.publish_account(current, false);
-            return Ok(());
+            return Ok(None);
         }
         let answer = if answer
             .read_at
@@ -741,7 +760,7 @@ impl Service {
                 })
         {
             self.accounts.proofs.note_discarded(&current, asked_at);
-            return Ok(());
+            return Ok(None);
         }
         if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
             self.accounts.proofs.note(&current, given);
@@ -752,8 +771,9 @@ impl Service {
         if current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
         {
-            return Ok(());
+            return Ok(None);
         }
+        let mut fresh = None;
         let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
             (Outcome::Reading(source, windows), Some(given), Some(asked_at)) => {
                 let kept = current.account.limits.clone();
@@ -762,13 +782,16 @@ impl Service {
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
                 if ask == Ask::Beside && !newer {
-                    return Ok(());
+                    return Ok(None);
                 }
                 // Numbers from the client's own copy: the service gave nothing new.
                 let old = (ask != Ask::Beside && at - given > PROOF_MS)
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
                 if newer {
                     let reading = self.accounts.limits.reading(source, windows, true, given);
+                    if old.is_none() && given >= asked_at {
+                        fresh = Some(reading.read_at.clone());
+                    }
                     store.save_limit_answer(&mut current, reading, old, asked_at, at)
                 } else {
                     store.save_claude_limits(&mut current, kept, old, at)
@@ -783,12 +806,13 @@ impl Service {
             (Outcome::Unavailable(why) | Outcome::Block(why), _, _) if ask != Ask::Beside => {
                 store.save_claude_limit_failure(&mut current, why, at)
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         if changed.map_err(store_error)? {
             self.publish_account(current, false);
+            return Ok(fresh);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The sign-in that a session on `row` would use in `cwd`, where a settings file of the

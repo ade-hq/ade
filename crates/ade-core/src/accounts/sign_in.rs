@@ -259,7 +259,7 @@ impl Service {
         } else {
             After::Request
         };
-        self.probe_registered(registered, snapshot, principal, after, accept)
+        self.probe_registered(registered, snapshot, principal, after, accept, &mut None)
     }
 
     pub(super) fn refresh_before_launch(
@@ -294,8 +294,18 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
     ) -> Result<AccountResult> {
+        self.probe_sign_in_with_reading(snapshot, principal, after, &mut None)
+    }
+
+    pub(super) fn probe_sign_in_with_reading(
+        &self,
+        snapshot: AccountRecord,
+        principal: Option<&Principal>,
+        after: After,
+        fresh: &mut Option<String>,
+    ) -> Result<AccountResult> {
         let registered = snapshot.clone();
-        self.probe_registered(&registered, snapshot, principal, after, |_| true)?
+        self.probe_registered(&registered, snapshot, principal, after, |_| true, fresh)?
             .ok_or_else(internal)
     }
 
@@ -308,6 +318,7 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
         accept: impl FnOnce(&AccountSignIn) -> bool,
+        fresh_reading: &mut Option<String>,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
             snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
@@ -436,9 +447,13 @@ impl Service {
                     self.accounts
                         .limits
                         .reading(LimitSource::AgyUsage, windows, true, at);
-                store
+                let read_at = reading.read_at.clone();
+                if store
                     .save_limit_answer(&mut row, reading, None, started, at)
-                    .map_err(store_error)?;
+                    .map_err(store_error)?
+                {
+                    *fresh_reading = Some(read_at);
+                }
             } else {
                 store
                     .save_account_limits(&mut row, None, at)

@@ -24,7 +24,8 @@ export async function openFullLimit(
   mayPay: boolean,
   shown?: { name: string; resetAt: string; formattedReset: string },
   place: "global" | "agents" | "overview" | "terminals" = "global",
-  access: "click" | "keyboard" | "legacy" | "changing-terms" = "click",
+  access:
+    "click" | "keyboard" | "legacy" | "changing-terms" | "fresh" = "click",
   neighbors: readonly { role: Common_AdapterRole; tab: Common_Terminal }[] = [],
 ) {
   const account = {
@@ -75,6 +76,7 @@ export async function openFullLimit(
       readAt,
       resetsAt: resetAt,
       mayChargeExtra: mayPay,
+      ...(access === "fresh" ? { fresh: true } : {}),
       ...(access === "legacy" ? { legacy: true } : {}),
       ...(access === "changing-terms" ? { chargeAfterFirstYes: true } : {}),
     },
@@ -104,7 +106,9 @@ export async function openFullLimit(
           : catalog[language].terminal.role.start,
     exact: true,
   });
-  const dialog = page.getByRole("dialog", { name: text.full(account.label) });
+  const dialog = page.getByRole("dialog", {
+    name: (access === "fresh" ? text.fresh : text.full)(account.label),
+  });
   const progress = page.getByText(catalog[language].terminal.startingRole, {
     exact: true,
   });

@@ -88,6 +88,7 @@ import {
   teamAround,
 } from "./sent-role";
 import { askedModel, lacksModel } from "./waiting-launch";
+import { canCheckFullPlan } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -574,7 +575,8 @@ export function CoreRoleForm(props: {
             !source &&
             !id &&
             planMode() !== "none" &&
-            !expected
+            !expected &&
+            !canCheckFullPlan(props.controls.client(), launch.preview())
           ) {
             setAsked((times) => times + 1);
             if (charged()) {
@@ -1039,7 +1041,13 @@ export function CoreRoleForm(props: {
               <Show
                 when={resume() && adoptionReason(error())}
                 fallback={
-                  <StartError controls={props.controls} error={error()} />
+                  <StartError
+                    controls={props.controls}
+                    error={error()}
+                    openAccountPicker={() =>
+                      document.getElementById(accountId)?.click()
+                    }
+                  />
                 }
               >
                 {(message) => (

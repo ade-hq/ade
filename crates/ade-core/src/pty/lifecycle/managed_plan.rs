@@ -208,6 +208,56 @@ pub(super) fn unchecked_account(
     Ok(at.map(|at| open.swap_remove(at)))
 }
 
+/// The unchecked path can name one subscription by default. Where several full
+/// subscriptions could otherwise start, the person has to name one themselves.
+pub(super) fn refuse_ambiguous_full(
+    service: &Service,
+    store: &Store,
+    (project, plan): (&str, &AccountPlan),
+    (client, selected): (AccountClient, &str),
+    gates: gate::Gates,
+) -> Result<()> {
+    if gates != gate::Gates::Pressed {
+        return Ok(());
+    }
+    let at = now();
+    let offer = |id: &str| -> Result<Option<super::Failure>> {
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            return Ok(None);
+        };
+        if row.account.client != client
+            || row.profile_retired
+            || crate::accounts::unusable_reason(&row.account).is_some()
+            || gate::refuse_held(store, id).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(
+            gate::asked_refusal(service, store, &row, Some(project), at, gates)
+                .map_err(store_failure)?
+                .filter(|refused| refused.details.contains_key("confirm_full_limit")),
+        )
+    };
+    let Some(refused) = offer(selected)? else {
+        return Ok(());
+    };
+    for (id, _) in gate::managed::entries(plan) {
+        if id != selected
+            && let Some(other) = offer(id)?
+        {
+            let mut failure = error(
+                ErrorCode::NoAccount,
+                "Choose an account to start at its full limit",
+                false,
+                json!({"reason": "vendor_limit_reached"}),
+            );
+            gate::note_ambiguous_full(&mut failure, &refused, &other);
+            return Err(failure);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn kind(role: &AdapterRole) -> Kind {
     if role.standing.is_some()
         || role.control.as_ref().is_some_and(|control| {
@@ -242,6 +292,7 @@ struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
     unread: Option<&'static str>,
+    fresh_read_at: Option<String>,
 }
 
 struct ModelSupport {
@@ -474,6 +525,73 @@ impl Criteria {
                 failure.message = format!("{refused}. {way}");
                 break;
             }
+        }
+        Ok(())
+    }
+
+    /// Offer a full account only if one plan candidate could start after that confirmation.
+    fn offer_full_account(
+        &self,
+        service: &Service,
+        store: &Store,
+        decision: &Decision,
+        failure: &mut super::Failure,
+    ) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        let mut offer = None;
+        let project = Some(self.request.project_id.as_str());
+        let at = now();
+        for item in &decision.candidates {
+            let Some(id) = &item.account_id else {
+                continue;
+            };
+            if item.blockers.is_empty()
+                || item.blockers.iter().any(|blocker| {
+                    !matches!(
+                        blocker.reason,
+                        "vendor_limit_reached"
+                            | "vendor_limit_unknown"
+                            | "limits_unknown"
+                            | "no_room"
+                            | "metered"
+                    )
+                })
+                || !seen.insert(id)
+            {
+                continue;
+            }
+            let Some(row) = store.account(id).map_err(store_failure)? else {
+                continue;
+            };
+            let refusal =
+                gate::asked_refusal(service, store, &row, project, at, gate::Gates::Pressed)
+                    .map_err(store_failure)?;
+            let Some(mut refusal) =
+                refusal.filter(|refused| refused.details.contains_key("confirm_full_limit"))
+            else {
+                continue;
+            };
+            if let Some(fresh) = self
+                .models
+                .iter()
+                .find(|models| models.id == *id)
+                .and_then(|models| models.fresh_read_at.as_deref())
+                && let Some(confirmation) = refusal.details.get_mut("confirm_full_limit")
+                && confirmation
+                    .get("read_at")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(fresh)
+            {
+                confirmation["fresh"] = json!(true);
+            }
+            if let Some((_, previous)) = &offer {
+                gate::note_ambiguous_full(failure, previous, &refusal);
+                return Ok(());
+            }
+            offer = Some((row.account.client, refusal));
+        }
+        if let Some((client, offer)) = offer {
+            gate::copy_full_offer(failure, client, &offer);
         }
         Ok(())
     }
@@ -1545,7 +1663,7 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked): (Asker, BTreeSet<String>, Asked),
+    (asker, excluded, asked, offer_full): (Asker, BTreeSet<String>, Asked, bool),
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
@@ -1553,6 +1671,7 @@ pub(super) fn choose_asked(
         own: None,
         proven: None,
         asker,
+        offer_full,
         new_agent: true,
         new_project: false,
     };
@@ -1576,6 +1695,7 @@ pub(super) fn choose_after_reset(
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
+        offer_full: false,
         new_agent: false,
         new_project: false,
     };
@@ -1594,6 +1714,7 @@ fn choose_with(
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
+    let offer_full = scan.offer_full && asker == Asker::Person;
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let mut store = db.lock().expect("store poisoned");
     if let Some(account) = proven {
@@ -1643,6 +1764,9 @@ fn choose_with(
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
+            if offer_full && failure.code == ErrorCode::NoAccount {
+                criteria.offer_full_account(service, &store, decision, &mut failure)?;
+            }
             Err(failure)
         }
     }
@@ -1707,6 +1831,8 @@ struct Scan {
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
     asker: Asker,
+    /// The person's request can name an eligible full account on a second press.
+    offer_full: bool,
     /// The start of a new agent, which may go to the asking agent's own account on a token
     /// (`Criteria::own_token`).
     new_agent: bool,
@@ -1903,6 +2029,7 @@ fn prepare(
                 });
             }
         }
+        let mut fresh_read_at = None;
         if installed {
             let env = billing_environment(service, client)?;
             let billing = BillingCheck {
@@ -1936,13 +2063,17 @@ fn prepare(
                 } == LimitVerdict::Unknown
                     || gate_unknown(service, db, &row, &request.project_id)?)
             {
-                let _ = service.read_limits_for_start(&row.account.id);
+                fresh_read_at = service
+                    .read_limits_for_start(&row.account.id)
+                    .ok()
+                    .flatten();
             }
         }
         models.push(AccountModels {
             id: row.account.id,
             models: account_models,
             unread,
+            fresh_read_at,
         });
     }
     if directory.is_some()
@@ -2369,6 +2500,7 @@ pub(crate) fn first_account(
         own: None,
         proven: None,
         asker: Asker::Person,
+        offer_full: false,
         new_agent: false,
         new_project: true,
     };
@@ -2560,6 +2692,7 @@ pub(crate) fn preview(
         own: None,
         proven: None,
         asker: Asker::Core,
+        offer_full: false,
         new_agent: false,
         new_project: false,
     };
@@ -2890,6 +3023,7 @@ pub(super) fn start_hint(
             own: None,
             proven: None,
             asker: Asker::Person,
+            offer_full: false,
             new_agent: false,
             new_project: false,
         },
