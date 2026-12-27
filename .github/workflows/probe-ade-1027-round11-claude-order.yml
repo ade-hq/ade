@@ -1,0 +1,89 @@
+name: ADE-1027 forced Claude recovery order
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-round11-claude-order"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CASE: ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+jobs:
+  episode:
+    if: github.repository == 'ade-hq/ade'
+    name: Claude recovery (${{ matrix.order }})
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [held, forced]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Repeat the unchanged case ten times
+        if: matrix.order == 'held'
+        shell: bash
+        run: |
+          for round in $(seq 1 10); do
+            echo "Held recovery round $round"
+            log=$(mktemp)
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$CASE" -- --exact --nocapture | tee "$log"
+            grep -qF "test $CASE ... ok" "$log"
+          done
+      - name: Insert one tick into the charge setup
+        if: matrix.order == 'forced'
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const file = 'crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs';
+          let text = readFileSync(file, 'utf8');
+          function insertBefore(anchor, addition) {
+            if (text.split(anchor).length !== 2) throw Error('Unexpected fixture text');
+            text = text.replace(anchor, addition + anchor);
+          }
+          insertBefore('    let older = now() - 2 * MINUTE;\n', '    crate::supervisor::duty::tick(&core.service());\n');
+          insertBefore(
+            '    shows_automatic_recovery(&core, &pair.project, terminal).await;\n\n    under_lock(&core, || account.reading_at(&core, 100, reset, older));',
+            [
+              '    let role = worker.started["role"]["id"].as_str().unwrap();',
+              '    let store = core.service().store_handle().unwrap();',
+              '    let (open, closed) = {',
+              '        let store = store.lock().unwrap();',
+              '        (store.open_episode(role).unwrap(), store.last_episode(role).unwrap())',
+              '    };',
+              '    eprintln!("Episode at confirmed none: open={open:?}; last_closed={closed:?}");',
+              '',
+            ].join('\n'),
+          );
+          writeFileSync(file, text);
+          NODE
+      - name: Require the original stopped-tab assertion to fail
+        if: matrix.order == 'forced'
+        shell: bash
+        run: |
+          log=$(mktemp)
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$CASE" -- --exact --nocapture 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ] &&
+             grep -qF "test $CASE ... FAILED" "$log" &&
+             grep -qF 'charge_notice.rs:7:5:' "$log" &&
+             grep -qF 'left: Bool(false)' "$log"; then
+            echo "Observed the original assertion failure with the forced tick."
+            exit 1
+          fi
+          echo "::error::The forced tick did not reproduce the original assertion failure."
+          exit 2
