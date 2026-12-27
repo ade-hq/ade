@@ -1293,9 +1293,13 @@ impl Manager {
                 && (!lease.active
                     || lease.terminal != terminal.id
                     || lease.generation != terminal.generation
-                    || generations.last().is_some_and(|generation| {
-                        generation.ended_at.is_some() && generation.survivors == Survivors::Possible
-                    }))
+                    // A list brings the generations of every tab.
+                    || (generations.iter())
+                        .rfind(|generation| generation.terminal_id == terminal.id)
+                        .is_some_and(|generation| {
+                            generation.ended_at.is_some()
+                                && generation.survivors == Survivors::Possible
+                        }))
             {
                 binding.session.resumable = false;
                 binding.notes.push(AdapterNote::LeaseHeld);
