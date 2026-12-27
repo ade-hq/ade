@@ -193,7 +193,7 @@ fn table_of(word: Option<&str>) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::fixture::Fixture;
+    use crate::{store::Store, usage::fixture::Fixture};
 
     fn log_of(run: impl FnOnce()) -> String {
         let file = tempfile::NamedTempFile::new().unwrap();
