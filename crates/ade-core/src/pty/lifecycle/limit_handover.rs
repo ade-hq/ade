@@ -483,6 +483,7 @@ fn resume_source(
             resume: Some(&source.binding.session),
             gated: false,
             gates_judged: false,
+            limit_check: None,
             gates: Gates::Strict,
             codex_rights: None,
         },
