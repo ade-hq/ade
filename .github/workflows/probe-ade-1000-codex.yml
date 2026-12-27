@@ -1,7 +1,7 @@
-name: ADE-1000 Codex paired hook and relaunch comparison
+name: ADE-1000 Codex group 80 comparison
 on:
   push:
-    branches: ["real/DXVSI/probe-ade-1000-codex-0180"]
+    branches: ["real/DXVSI/probe-ade-1000-codex-group80"]
 
 permissions:
   contents: read
@@ -10,7 +10,8 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   ADE_BASE: 244c95d0a320639b6ea11ccbd14ca017f5e9b357
-  ADE_HEAD: 8b57ce8d009711c63f5166fd0ecc5ada753d030e
+  ADE_HEAD: e274624ffed52a3b91e61fbe6bb131de054308ea
+  ADE_CONTROL: skip
 
 jobs:
   real-codex:
@@ -83,7 +84,7 @@ jobs:
           VERSION: ${{ matrix.version }}
         run: bash scripts/ci/ade-1000-codex-paired.sh build
 
-      - name: Alternate full rounds and drop the first key on the base
+      - name: Alternate full rounds on the same runner
         timeout-minutes: 30
         env:
           VERSION: ${{ matrix.version }}

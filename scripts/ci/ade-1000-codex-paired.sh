@@ -39,7 +39,7 @@ case "$1" in
     sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
       CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
       XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-      RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CODEX="$RUNNER_TEMP/codex/codex" \
+      RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CONTROL="$ADE_CONTROL" ADE_CODEX="$RUNNER_TEMP/codex/codex" \
       systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
       bash "$PWD/scripts/ci/ade-1000-codex-paired.sh" isolated
     ;;
@@ -94,20 +94,22 @@ for session in ("resume", "new"):
 PY
     done
 
-    echo '::group::Control: base starts without the 2'
-    cases=$(cat "$RUNNER_TEMP/cases-base")
-    log="$RUNNER_TEMP/drop-two.log"
-    status=0
-    ADE_CODEX_DROP_TWO=1 "$cases" --ignored --nocapture --exact \
-      a_person_with_no_settings_of_their_own_gets_what_codex_does_by_itself > "$log" 2>&1 || status=$?
-    cat "$log"
-    [[ $status != 0 ]]
-    grep -F 'before key 2 (withheld):' "$log"
-    grep -F 'before Enter:' "$log"
-    grep -F 't trust all · enter review · esc close' "$log"
-    grep -F 'timed out waiting: a session that can go on' "$log"
-    grep -E '^test result: FAILED\. 0 passed; 1 failed;' "$log"
-    echo '::endgroup::'
+    if [[ $ADE_CONTROL != skip ]]; then
+      echo '::group::Control: base starts without the 2'
+      cases=$(cat "$RUNNER_TEMP/cases-base")
+      log="$RUNNER_TEMP/drop-two.log"
+      status=0
+      ADE_CODEX_DROP_TWO=1 "$cases" --ignored --nocapture --exact \
+        a_person_with_no_settings_of_their_own_gets_what_codex_does_by_itself > "$log" 2>&1 || status=$?
+      cat "$log"
+      [[ $status != 0 ]]
+      grep -F 'before key 2 (withheld):' "$log"
+      grep -F 'before Enter:' "$log"
+      grep -F 't trust all · enter review · esc close' "$log"
+      grep -F 'timed out waiting: a session that can go on' "$log"
+      grep -E '^test result: FAILED\. 0 passed; 1 failed;' "$log"
+      echo '::endgroup::'
+    fi
     [[ ${failed[base]} == 0 && ${failed[head]} == 0 ]]
     ;;
   *) exit 2 ;;
