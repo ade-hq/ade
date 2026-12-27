@@ -419,6 +419,13 @@ function coreBridge(setup: Setup) {
   /** A key the core takes on every OS (platform `check_slug`). */
   const devices = new Set(["con", "prn", "aux", "nul"]);
   for (let n = 1; n <= 9; n++) devices.add(`com${n}`).add(`lpt${n}`);
+  /** The core starts a subscription there only when the person names it (accounts.md 3.4). */
+  const byToken = (item: Common_Account) =>
+    item.sign_in.method === "oauth_token";
+  const leaves = (item: Common_Account) =>
+    item.overage === "possible" || byToken(item);
+  const leftFor = (item: Common_Account) =>
+    byToken(item) && item.overage === "none" ? "billing_unverified" : "metered";
   const goodKey = (key: string) =>
     /^[a-z0-9]+(-[a-z0-9]+)*$/.test(key) &&
     key.length <= 64 &&
@@ -444,9 +451,7 @@ function coreBridge(setup: Setup) {
           ? (accounts.find(
               (item) =>
                 item.client === role.client &&
-                (scenario.charges
-                  ? item.overage !== "possible"
-                  : item.is_default),
+                (scenario.charges ? !leaves(item) : item.is_default),
             )?.id ?? null)
           : null),
       start: role.start,
@@ -541,7 +546,7 @@ function coreBridge(setup: Setup) {
                       client: item.client,
                       model: "sonnet",
                       effort: null,
-                      reasons: ["metered"],
+                      reasons: [leftFor(item)],
                     })),
                   }
                 : scenario.byHand
@@ -1578,7 +1583,7 @@ function coreBridge(setup: Setup) {
                     planNext.account_id
                       ? item.id === planNext.account_id
                       : scenario.charges
-                        ? item.overage !== "possible"
+                        ? !leaves(item)
                         : !full && !item.is_default,
                   );
                   const choice =
@@ -1618,7 +1623,7 @@ function coreBridge(setup: Setup) {
                       scenario.charges && !planned
                         ? accounts.map((item) => ({
                             account_id: item.id,
-                            reason: "metered",
+                            reason: leftFor(item),
                           }))
                         : [],
                   });
@@ -2086,6 +2091,8 @@ const charging: Common_Account = {
   overage: "possible",
   sign_in: { ...account.sign_in, identity: "person@example.com" },
 };
+const tokenLine =
+  "Аккаунт «Claude 1» подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам. Можно запустить на нём.";
 const chargeLine =
   "На аккаунте «Claude 1» возможна доплата сверх подписки, поэтому adehq не выбирает его сам. Можно запустить на нём или сначала проверить доплату.";
 
@@ -2126,7 +2133,7 @@ test("@chromium the wizard names the only account that can charge extra and star
 
 for (const width of [390, 1200])
   test(
-    `the wizard names the account to choose by hand, ${width}`,
+    `the wizard names the account on a token and starts there, ${width}`,
     {
       tag: "@webkit",
       annotation: {
@@ -2147,15 +2154,70 @@ for (const width of [390, 1200])
       });
       await start(page);
       await answer(page, { title: "Склад" });
-      const line = wizard(page)
-        .locator(".wizard-problems")
-        .getByText(
-          "Агента можно запустить на «Claude 1», если выбрать этот аккаунт вручную.",
-        );
-      await expect(line).toBeVisible();
-      await capture(page, info, "by-hand");
+      const problems = wizard(page).locator(".wizard-problems");
+      await expect(
+        problems.getByText(tokenLine, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        problems.getByRole("button", { name: "Проверить", exact: true }),
+      ).toHaveCount(0);
+      await capture(page, info, "token");
+      await problems
+        .getByRole("button", { name: "Запустить на «Claude 1»", exact: true })
+        .click();
+      await expect(problems).toHaveCount(0);
+      await wizard(page)
+        .getByRole("button", { name: "Да, создать", exact: true })
+        .click();
+      await expect(page.locator("#project-title")).toHaveText("Склад");
+      expect((await createdRoles(page))[0]).toMatchObject({
+        key: "pm",
+        account_id: work,
+      });
     },
   );
+
+// An answer about extra charges does not make adehq take a token, so the card says the same after it.
+for (const overage of ["unknown", "none"] as const)
+  test(`@chromium a waiting PM starts on the only account by its token, extra charges ${overage}`, async ({
+    page,
+  }, info) => {
+    await openCore(page, 1200, {
+      noAccounts: true,
+      waitingPlan: true,
+      charges: true,
+    });
+    await addFixtureAccount(page, {
+      ...account,
+      label: "Claude 1",
+      overage,
+      sign_in: { ...account.sign_in, method: "oauth_token" },
+    });
+    await start(page);
+    await answer(page, { title: "Склад" });
+    // The wizard is its own case, so what it says does not hide the card.
+    await expect
+      .soft(wizard(page).locator(".wizard-problems"))
+      .toContainText(tokenLine);
+    await capture(page, info, `token-wizard-${overage}`);
+    await deferCreation(wizard(page));
+    await expect(page.locator("#project-title")).toHaveText("Склад");
+    const row = agentsPanel(page).getByRole("group", {
+      name: "PM",
+      exact: true,
+    });
+    await expect(row.getByText(tokenLine, { exact: true })).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: "Проверить", exact: true }),
+    ).toHaveCount(0);
+    await capture(page, info, `token-card-${overage}`);
+    await row
+      .getByRole("button", { name: "Запустить на «Claude 1»", exact: true })
+      .click();
+    await expect
+      .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+      .toMatchObject({ role: { key: "pm" }, account_id: work });
+  });
 
 test("@chromium a waiting PM starts on the account that can charge extra only by its name", async ({
   page,

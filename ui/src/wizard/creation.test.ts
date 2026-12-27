@@ -389,9 +389,9 @@ test("a refusal names the account that starts once the person chooses it, if the
     id: "own",
     label: "Claude 1",
     kind: "subscription",
-    client: "claude_code",
+    client: "qwen_code",
     overage: "none",
-    sign_in: { state: "signed_in", method: "oauth_token" },
+    sign_in: { state: "signed_in", method: null },
   } as Common_Account;
   const problem = (reason: string, by_hand: string) => {
     const refused = refusedByList(reason, null);
@@ -412,12 +412,29 @@ test("a refusal names the account that starts once the person chooses it, if the
     expect(show("vendor_limit_reached", "own")).toBe(`${full} ${said[chosen]}`);
     expect(show("billing_unverified", "gone")).toBe(none);
     // The line about extra charges names its account itself.
-    const charged = { ...known, id: "listed", overage: "possible" } as const;
+    const listed = { ...known, id: "listed", client: "claude_code" } as const;
     expect(
       show("metered", "listed", {
-        ...charged,
+        ...listed,
+        overage: "possible",
         sign_in: { ...known.sign_in, method: "claude.ai" },
       }),
     ).toBe(accounts.extraCharges.charged(["Claude 1"]));
+    // So does the line about a token, whatever the person said of extra charges.
+    for (const overage of ["unknown", "none"] as const) {
+      const token = {
+        ...listed,
+        overage,
+        sign_in: { ...known.sign_in, method: "oauth_token" },
+      };
+      const reason = overage === "none" ? "billing_unverified" : "metered";
+      expect(show(reason, "listed", token)).toBe(
+        accounts.extraCharges.byToken(["Claude 1"]),
+      );
+      const [row] = accountsToName(problem(reason, "listed"), "claude_code", [
+        token,
+      ]);
+      expect(row).toEqual({ value: "listed", label: "Claude 1" });
+    }
   }
 });

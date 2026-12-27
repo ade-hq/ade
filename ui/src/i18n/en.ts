@@ -145,6 +145,12 @@ const firstNames = (names: readonly string[]) =>
 const leftToPerson = (accounts: readonly string[]) =>
   `Extra charges are possible on ${namedAccounts(accounts)}, so adehq does not choose ${accounts.length === 1 ? "it" : "them"} by itself`;
 
+/** ADE-946: the same on an account whose client is signed in with a token. */
+const leftByToken = (accounts: readonly string[]) =>
+  accounts.length === 1
+    ? `The account ${namedAccounts(accounts)} is connected by a token, and adehq cannot tell whose subscription it is, so it does not choose it on its own`
+    : `The accounts ${namedAccounts(accounts)} are connected by a token, and adehq cannot tell whose subscriptions they are, so it does not choose them on its own`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
@@ -6305,6 +6311,10 @@ export const en = {
     extraCharges: {
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
+      /** The same two of accounts that are signed in with a token. */
+      leftByToken,
+      byToken: (accounts: readonly string[]) =>
+        `${leftByToken(accounts)}. ${accounts.length === 1 ? "You can start on it" : "You can start on one of them"}.`,
       /** At the account field of a form that was sent without one. */
       unchosen: "Choose an account.",
       charged: (accounts: readonly string[]) =>

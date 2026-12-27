@@ -17,7 +17,13 @@ import type {
   Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
-import { chargedAccounts, type PassedOver } from "../accounts/extra-charges";
+import {
+  labelsOf,
+  leftToPerson,
+  leftWithStart,
+  type LeftToPerson,
+  type PassedOver,
+} from "../accounts/extra-charges";
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
 import { byHandText, planRefusal } from "../core/holds";
@@ -396,15 +402,15 @@ const passedOver = ({
       reason: Array.isArray(reasons) ? (reasons as unknown[])[0] : undefined,
     }));
 
-/** The accounts that adehq leaves to the person, since they can charge extra (accounts.md 3.4). */
-export const chargedProblem = (
+/** The accounts that adehq leaves to the person (accounts.md 3.4). */
+export const leftProblem = (
   problem: Common_ProjectCreateProblem,
   client: Common_AccountClient,
   accounts: readonly Common_Account[],
-): Common_Account[] =>
+): LeftToPerson | undefined =>
   listRefusal(problem)
-    ? chargedAccounts(passedOver(problem), client, accounts)
-    : [];
+    ? leftToPerson(passedOver(problem), client, accounts)
+    : undefined;
 
 /** A problem of the plan in words (projects.md 2.2 check 3). `role`: the one it is about. */
 export function problemText(
@@ -415,11 +421,8 @@ export function problemText(
   const { code, details } = problem;
   const reason = detailString(details, "reason");
   const refusal = role && listRefusal(problem);
-  const charged = role ? chargedProblem(problem, role.client, accounts) : [];
-  if (role && charged.length > 0)
-    return strings.accounts.extraCharges.charged(
-      charged.map((account) => account.label),
-    );
+  const left = role && leftProblem(problem, role.client, accounts);
+  if (left) return leftWithStart(labelsOf(left));
   if (refusal) {
     const line =
       refusal.cause === "limits"
@@ -546,7 +549,7 @@ export function fullList(
   for (const problem of plan.problems) {
     const role = problemRole(problem, plan.roles);
     const refusal = listRefusal(problem);
-    if (role && chargedProblem(problem, role.client, accounts).length > 0)
+    if (role && leftProblem(problem, role.client, accounts))
       return { ...named(role), charged: true };
     if (role && refusal?.cause === "limits")
       return {
@@ -576,7 +579,7 @@ export function accountsToName(
 ): { value: string; label: string; hint?: string }[] {
   if (!listRefusal(problem)) return [];
   const rows = (problem.details.candidates as unknown[]).filter(isRecord);
-  const charged = chargedProblem(problem, client, accounts);
+  const left = leftProblem(problem, client, accounts);
   return accounts
     .filter((account) => account.client === client)
     .map((account) => {
@@ -586,9 +589,9 @@ export function accountsToName(
         ...(account.kind === "subscription"
           ? []
           : [strings.accounts.kind[account.kind]]),
-        ...(charged.includes(account)
+        ...(left?.charged.includes(account)
           ? [strings.accounts.extraCharges.mark]
-          : reason
+          : reason && !left?.token.includes(account)
             ? [choiceReason(reason, row?.until, client)]
             : []),
       ].join(", ");

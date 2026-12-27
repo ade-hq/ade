@@ -1,11 +1,13 @@
 // Extra charges after a subscription's limit (accounts.md 1.4). adehq never picks an account that a
 // person marked as able to charge: it names the account, and the person starts there or checks it.
+// Nor does it pick one signed in with a token (3.4), whose reason is another one.
 import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountOverage,
 } from "../ipc/wire.generated";
 import { isFullReason } from "../core/holds";
+import { strings } from "../strings";
 import { reportedKind } from "./clients";
 
 /** The programs whose own pages say whether extra use can be charged, in the window's order. */
@@ -38,6 +40,16 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
       reportedKind(account.sign_in) === "subscription",
   );
 
+/**
+ * Signed in with a token: adehq cannot tell whose subscription it is, whatever the person has said
+ * of extra charges.
+ */
+const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
+  client === "claude_code" &&
+  kind === "subscription" &&
+  sign_in.state !== "signed_out" &&
+  sign_in.method === "oauth_token";
+
 /** One account that the core passed over, with the first reason against it. */
 export interface PassedOver {
   account_id?: unknown;
@@ -62,6 +74,75 @@ export function chargedAccounts(
         (row) => row.account_id === account.id && row.reason === "metered",
       ),
   );
+}
+
+/** What the core says first of a token, by the answer on extra charges. */
+const tokenReasons: readonly unknown[] = ["metered", "billing_unverified"];
+
+/** Those of them that adehq passed over since they are signed in with a token. */
+export const tokenAccounts = (
+  passed: readonly PassedOver[],
+  client: Common_AccountClient | undefined,
+  accounts: readonly Common_Account[],
+): Common_Account[] =>
+  accounts.filter(
+    (account) =>
+      (!client || account.client === client) &&
+      signedInByToken(account) &&
+      passed.some(
+        (row) =>
+          row.account_id === account.id && tokenReasons.includes(row.reason),
+      ),
+  );
+
+/** The accounts on which only the person starts, by the reason. One can have both. */
+export interface LeftToPerson<T = Common_Account> {
+  charged: readonly T[];
+  token: readonly T[];
+}
+
+/** `undefined`: adehq leaves none to the person. */
+export function leftToPerson(
+  passed: readonly PassedOver[],
+  client: Common_AccountClient | undefined,
+  accounts: readonly Common_Account[],
+): LeftToPerson | undefined {
+  const charged = chargedAccounts(passed, client, accounts);
+  const token = tokenAccounts(passed, client, accounts);
+  return charged.length + token.length > 0 ? { charged, token } : undefined;
+}
+
+export const leftAccounts = ({ charged, token }: LeftToPerson) => [
+  ...new Set([...charged, ...token]),
+];
+
+export const labelsOf = ({
+  charged,
+  token,
+}: LeftToPerson): LeftToPerson<string> => ({
+  charged: charged.map(({ label }) => label),
+  token: token.map(({ label }) => label),
+});
+
+/** Why adehq does not choose them, a sentence for each sort and no full stop at the end. */
+export function leftReason({ charged, token }: LeftToPerson<string>): string {
+  const words = strings.accounts.extraCharges;
+  return [
+    ...(charged.length > 0 ? [words.leftToPerson(charged)] : []),
+    ...(token.length > 0 ? [words.leftByToken(token)] : []),
+  ].join(". ");
+}
+
+/** The same beside the buttons that start there. */
+export function leftWithStart({
+  charged,
+  token,
+}: LeftToPerson<string>): string {
+  const words = strings.accounts.extraCharges;
+  return [
+    ...(charged.length > 0 ? [words.charged(charged)] : []),
+    ...(token.length > 0 ? [words.byToken(token)] : []),
+  ].join(" ");
 }
 
 /** Whether another account only waits for its limit. */

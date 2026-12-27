@@ -154,6 +154,12 @@ const leftToPerson = (accounts: readonly string[]) =>
     ? `На аккаунте ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает его сам`
     : `На аккаунтах ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает их сам`;
 
+/** ADE-946: the same on an account whose client is signed in with a token. */
+const leftByToken = (accounts: readonly string[]) =>
+  accounts.length === 1
+    ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам`
+    : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки, поэтому не выбирает их сам`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
@@ -6354,6 +6360,10 @@ export const ru: typeof en = {
     extraCharges: {
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
+      /** The same two of accounts that are signed in with a token. */
+      leftByToken,
+      byToken: (accounts: readonly string[]) =>
+        `${leftByToken(accounts)}. ${accounts.length === 1 ? "Можно запустить на нём" : "Можно запустить на одном из них"}.`,
       /** At the account field of a form that was sent without one. */
       unchosen: "Выберите аккаунт.",
       charged: (accounts: readonly string[]) =>

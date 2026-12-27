@@ -501,6 +501,52 @@ test("a plan that leaves its account to the person says so, not that none has ro
   expect(withCharged(named, { list: () => [listed("a")] })).toBe(named);
 });
 
+// An answer that nothing extra is charged leaves the token where it was, and so does the form's line.
+test("a plan that passes over a token names it, answered or not", () => {
+  const { leftByToken } = strings.accounts.extraCharges;
+  for (const [overage, reason] of [
+    ["unknown", "metered"],
+    ["none", "billing_unverified"],
+  ] as const) {
+    const own = {
+      id: "a",
+      label: "A",
+      kind: "subscription",
+      client: "claude_code",
+      overage,
+      sign_in: { state: "signed_in", method: "oauth_token" },
+    } as Common_Account;
+    const answer = withCharged(
+      {
+        next: null,
+        reason,
+        retry_at: null,
+        skipped: [{ account_id: "a", reason }],
+      } as unknown as Parameters<typeof withCharged>[0],
+      { list: () => [own] },
+    );
+    expect(planItem(answer, name)).toBe(strings.wizard.core.pickAccount);
+    expect(chargedHint(answer)).toBe(`${leftByToken(["A"])}.`);
+    expect(unnamedReason(answer, "claude_code")).toBe(`${leftByToken(["A"])}.`);
+  }
+});
+
+test("the words of a token follow how many accounts there are", () => {
+  const words = (catalog: typeof ru) => catalog.accounts.extraCharges;
+  expect(words(ru).byToken(["A"])).toBe(
+    "Аккаунт «A» подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам. Можно запустить на нём.",
+  );
+  expect(words(ru).leftByToken(["A", "B"])).toBe(
+    "Аккаунты «A» и «B» подключены по токену, и adehq не видит, чьи это подписки, поэтому не выбирает их сам",
+  );
+  expect(words(en).leftByToken(["A", "B"])).toBe(
+    "The accounts “A” and “B” are connected by a token, and adehq cannot tell whose subscriptions they are, so it does not choose them on its own",
+  );
+  expect(words(en).byToken(["A"])).toBe(
+    "The account “A” is connected by a token, and adehq cannot tell whose subscription it is, so it does not choose it on its own. You can start on it.",
+  );
+});
+
 test("the names of the accounts are joined, and of many only three are said", () => {
   const { leftToPerson } = ru.accounts.extraCharges;
   expect(leftToPerson(["A", "B"])).toContain("На аккаунтах «A» и «B» возможна");

@@ -9,7 +9,12 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
-import { chargedAccounts } from "../accounts/extra-charges";
+import {
+  labelsOf,
+  leftAccounts,
+  leftToPerson,
+  leftWithStart,
+} from "../accounts/extra-charges";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
@@ -287,23 +292,25 @@ export function SavedRoleStart(props: {
     );
   });
   askAtReset(launch, () => (props.open ? full()?.until : undefined));
-  /** Accounts that adehq leaves to the person, since they can charge extra. */
+  /** Accounts that adehq leaves to the person. */
   const charged = props.hold(() => {
     const preview = launch.refusal();
-    const found = chargedAccounts(
+    const left = leftToPerson(
       preview?.skipped ?? [],
       props.role.client,
       controls.accounts()?.list() ?? [],
     );
+    if (!left) return;
+    const found = leftAccounts(left);
     const picked = accountChoice();
     const start = picked
       ? found.find((account) => account.id === picked)
       : found[0];
     if (!start || (picked && needsSetup())) return;
     return {
-      line: strings.accounts.extraCharges.charged(
-        found.map((account) => account.label),
-      ),
+      line: leftWithStart(labelsOf(left)),
+      /** An answer about extra charges changes nothing for a token. */
+      check: left.charged.length > 0,
       /** Of several the person names one, and none is chosen for them. */
       start: picked || found.length === 1 ? start : undefined,
     };
@@ -496,16 +503,18 @@ export function SavedRoleStart(props: {
                     </button>
                   )}
                 </Show>
-                <button
-                  ref={(element) => (checkButton = element)}
-                  type="button"
-                  class="ov-button"
-                  aria-haspopup="dialog"
-                  aria-describedby={chargedId}
-                  onClick={() => setChecking(true)}
-                >
-                  {strings.accounts.extraCharges.check}
-                </button>
+                <Show when={found().check}>
+                  <button
+                    ref={(element) => (checkButton = element)}
+                    type="button"
+                    class="ov-button"
+                    aria-haspopup="dialog"
+                    aria-describedby={chargedId}
+                    onClick={() => setChecking(true)}
+                  >
+                    {strings.accounts.extraCharges.check}
+                  </button>
+                </Show>
               </div>
             </>
           )}
