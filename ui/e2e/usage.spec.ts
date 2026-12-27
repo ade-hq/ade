@@ -5370,3 +5370,48 @@ test.describe("ADE-947 account summary at 390", () => {
     );
   });
 });
+
+// This carrier captures the real page with deterministic account and ledger replies.
+test("ADE-947 PM captures the past-month Limits page", async ({
+  page,
+}, info) => {
+  const accounts = paceAccounts().map((item): LimitsRow =>
+    item.account_id === paceKey
+      ? {
+          ...item,
+          sign_in: "signed_out",
+          reading: { state: "none", why: "signed_out" },
+        }
+      : item,
+  );
+  const recorded = accounts.filter(({ account_id }) => account_id !== paceKey);
+  const ledger = limitsLedger(recorded, 1_234_000);
+  await page.setViewportSize({ width: 390, height: 3000 });
+  await openCore(page, "section=limits&period=2026-11", {
+    limits: { ...limits, accounts },
+    spend: {
+      ...ledger,
+      month_coverage: {
+        retained_from: "2026-11-01T00:00:00.000Z",
+        first_recorded_hour: "2026-11-03T06:00:00.000Z",
+        last_recorded_hour: "2026-11-27T21:00:00.000Z",
+      },
+    },
+  });
+  await expect(page.locator(".usage-matrix tbody tr").first()).toBeVisible();
+  await expect(page.locator("[data-account]")).toHaveCount(8);
+  await expect(page.locator("[data-slowed]:visible")).toHaveCount(5);
+  await page.evaluate(() => document.fonts.ready);
+  for (const { width, height } of [
+    { width: 390, height: 3000 },
+    { width: 800, height: 2200 },
+    { width: 1200, height: 1780 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator("[data-account]")).toHaveCount(8);
+    await shot(page, {
+      path: info.outputPath("ade-947-" + width + ".png"),
+      animations: "disabled",
+    });
+  }
+});

@@ -1,0 +1,70 @@
+name: Limits page cases and PM frames
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-947-limits-page
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Linux ${{ matrix.engine }} candidate and control
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the candidate
+        run: |
+          git diff --exit-code 223ecd88b39023cc7d29facdeadbe26e5b96b798 -- ui/src crates
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Run the new cases on the candidate
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'ADE-947 (applies|keeps|shows)'
+      - name: Capture the real Limits page
+        if: matrix.engine == 'webkit' && !cancelled()
+        run: |
+          bun run e2e:browser --project=webkit --workers=1 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'ADE-947 PM captures'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.engine == 'webkit' && !cancelled()
+        with:
+          name: limits-page-pm
+          path: artifacts/browser/**/ade-947-*.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Prove the assertions on the unchanged UI
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=c6dab62ea8aa39a5d2c4b0abb1614ea4fa5eea13 --worktree -- ui/src
+          bun run build
+          mkdir -p artifacts
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=json \
+              ui/e2e/usage.spec.ts --grep 'ADE-947 (applies|keeps|shows)' > artifacts/ade947-control.json
+          then
+            echo "Control unexpectedly passed"
+            exit 1
+          fi
+          node scripts/ci/verify-ade-947-control.mjs "$PLAYWRIGHT_PROJECT"
