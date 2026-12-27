@@ -606,7 +606,14 @@ impl Press {
                 open: false,
             });
         }
-        if let Some(source) = confirmed {
+        // A full-limit confirmation on the saved choice uses that choice's start checks.
+        if let Some(source) = confirmed.filter(|source| {
+            !matches!(self.gates, Gates::PressedAtFull(_))
+                || self
+                    .choice
+                    .as_ref()
+                    .is_none_or(|(_, id)| id != &source.account_id)
+        }) {
             let mut pressed = PressedCharges::default();
             self.own_account_by_plan(service, db, source, false, &mut pressed)?;
             return Ok(Route {
