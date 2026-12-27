@@ -1827,6 +1827,10 @@ pub(super) fn choose_after_reset(
     choose_with(service, db, plan, request, review, cwd, (scan, asked, None))
 }
 
+/// What a start may ask a client: about charges, and about a stored token where it is a start of an
+/// agent that names no account.
+type Questions<'a> = (&'a mut PressedCharges, Option<&'a mut TokenQuestion>);
+
 fn choose_with(
     service: &Service,
     db: &SharedStore,
@@ -1834,14 +1838,10 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (mut scan, asked, questions): (
-        Scan,
-        Option<Asked>,
-        Option<(&mut PressedCharges, Option<&mut TokenQuestion>)>,
-    ),
+    (mut scan, asked, questions): (Scan, Option<Asked>, Option<Questions<'_>>),
 ) -> Result<Pick> {
     let (mut pressed, token) = questions.unzip();
-    let mut token = token.flatten();
+    let token = token.flatten();
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
@@ -1932,7 +1932,7 @@ fn choose_with(
         }
         pick::Outcome::Refused { .. } => {
             // With a question still open the start is not refused yet, so nothing is written down.
-            let open = match token.as_deref_mut() {
+            let open = match token {
                 Some(token) => token.opens(&store, &criteria, &asker, decision)?,
                 None => false,
             };
