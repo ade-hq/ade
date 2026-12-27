@@ -1,32 +1,23 @@
-name: ADE-1027 charge check preview and page cases
-
+name: ADE-1027 page cases in WebKit
 on:
   push:
     branches: ["DXVSI/probe-ade-1027-page"]
-
 permissions:
   contents: read
-
 jobs:
-  page:
-    name: ${{ matrix.scene }}
+  webkit:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        scene: [page, earlier page]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
-      ADE_BROWSER_NIGHT: "1"
+      ADE_BROWSER_NIGHT: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 12
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -34,56 +25,23 @@ jobs:
       - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - name: Restore the page before these changes
-        if: matrix.scene == 'earlier page'
-        run: |
-          git fetch --depth=1 origin cf50187c6df06f75d923f682a837c37d6c0ea2b4
-          git restore --source=cf50187c6df06f75d923f682a837c37d6c0ea2b4 -- ui/src
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check the dated words in both languages
-        if: matrix.scene == 'page'
-        run: bun run test:ui ui/src/accounts/extra-charge-display.test.ts
-      - name: Check the restart menu and the spare account
-        if: matrix.scene == 'page'
+      - name: Check the four named page cases in WebKit
         run: |
           set -o pipefail
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/playwright.config.ts";
+          const config = readFileSync(path, "utf8");
+          const exclude = "      grepInvert: /@chromium\\b/,\n";
+          if (config.split(exclude).length !== 2) {
+            throw new Error("Expected one Chromium-only exclusion for WebKit");
+          }
+          writeFileSync(path, config.replace(exclude, ""));
+          JS
           log="$(mktemp)"
-          bun run e2e:browser --project=chromium --workers=1 --reporter=list \
+          bun run e2e:browser --project=webkit --workers=1 --reporter=list \
             roster-start.spec.ts account-choice.spec.ts \
             --grep 'the restart menu (checks old charge evidence|leaves a fresh charge reading)|a spare account keeps its limit beside a dated charge reading|a stopped tab names the charge check' 2>&1 | tee "$log"
           grep -Eq '^[[:space:]]*4 passed' "$log"
-          bun run e2e:browser --project=webkit --workers=1 --reporter=list \
-            roster-start.spec.ts --grep 'a stopped tab names the charge check' 2>&1 | tee "$log"
-          grep -Eq '^[[:space:]]*1 passed' "$log"
-      - name: Exercise the missing rules in the earlier page
-        if: matrix.scene == 'earlier page'
-        run: |
-          bun run e2e:browser --project=chromium --workers=1 --reporter=list \
-            roster-start.spec.ts --grep 'a stopped tab names the charge check'
-  core:
-    name: Charge hint uses the core plan
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bash scripts/ci/tests-in-memory.sh
-      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - run: >-
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib
-          ipc::control::tests::account_plan::standing::extra_usage::the_preview_names_a_due_charge_read_only_if_it_alone_blocks_the_plan
-          -- --exact --nocapture
