@@ -29,11 +29,13 @@ pub(super) struct WayOn {
 }
 
 impl WayOn {
+    /// `at`: the time of the look that asks, which goes by the same one.
     pub(super) fn of(
         store: &Store,
         role: &str,
         terminal: &str,
         block: Option<&AccountMoveBlocked>,
+        at: Millis,
     ) -> Result<Self, StoreError> {
         let Some(row) = store.terminal(terminal)? else {
             return Ok(Self::default());
@@ -74,14 +76,13 @@ impl WayOn {
         // model"; accounts.md 5.3), and an open recovery looks by itself.
         let tries =
             moves && !ordered && (ended.is_none() || (adapter.stopped_by_plan() && open.is_none()));
-        let held = first_end(block, MoveSkipReason::AccountHeld, true);
-        let overload = first_end(block, MoveSkipReason::ModelOverloaded, true);
+        let held = first_end(block, MoveSkipReason::AccountHeld, true, at);
+        let overload = first_end(block, MoveSkipReason::ModelOverloaded, true, at);
         // Only a project that moves its agents has a time here.
-        let kept = first([
-            first_end(block, MoveSkipReason::Slowed, true),
-            first_end(block, MoveSkipReason::ReadingUnknown, true),
-        ]);
-        let next = first([overload.clone(), kept.clone()]);
+        let kept = [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown]
+            .map(|reason| first_end(block, reason, true, at));
+        let kept = first(kept, at);
+        let next = first([overload.clone(), kept.clone()], at);
         // The core tries again when another version of the client is installed, whenever that is.
         let another_version = block.is_some_and(|block| {
             block
@@ -101,9 +102,9 @@ impl WayOn {
                 None => own_reset(&adapter),
             };
             // Another account takes the agent only where the project moves its agents.
-            let held = first_end(block, MoveSkipReason::AccountHeld, moves);
+            let held = first_end(block, MoveSkipReason::AccountHeld, moves, at);
             (
-                first([own, held, overload.filter(|_| moves), kept.clone()]),
+                first([own, held, overload.filter(|_| moves), kept.clone()], at),
                 true,
             )
         } else if next.is_some() && tries {
@@ -170,7 +171,7 @@ pub(crate) fn limit_goes_on(
     block: Option<&AccountMoveBlocked>,
     account: Option<&str>,
 ) -> Result<Option<bool>, StoreError> {
-    let way = WayOn::of(store, role, terminal, block)?;
+    let way = WayOn::of(store, role, terminal, block, now())?;
     let pending = limit_move_pending(service, store, role, terminal, account, &way)?;
     if way.tries_move || !way.goes_on {
         return Ok(way.limit_answer(None, pending));
@@ -245,18 +246,18 @@ fn first_end(
     block: Option<&AccountMoveBlocked>,
     reason: MoveSkipReason,
     any: bool,
+    at: Millis,
 ) -> Option<Timestamp> {
     let block = block?;
     let skipped = block
         .skipped
         .iter()
         .filter(|skip| skip.reason == reason && (any || skip.account_id == block.from_account_id));
-    first(skipped.map(|skip| skip.until.clone()))
+    first(skipped.map(|skip| skip.until.clone()), at)
 }
 
-/// The first of these times that is still to come.
-fn first(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestamp> {
-    let at = now();
+/// The first of these times that is still to come at this one.
+fn first(times: impl IntoIterator<Item = Option<Timestamp>>, at: Millis) -> Option<Timestamp> {
     let ahead = times
         .into_iter()
         .flatten()
@@ -267,12 +268,22 @@ fn first(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestamp
 /// The hold, the overload, the kept reserve or the recovery behind this tab's `no_account` has
 /// changed: what stands on the work follows. Nobody hears of it a second time.
 pub(crate) fn account_follows(service: &Service, store: &mut Store, terminal: &str) {
-    if follow_account(service, store, terminal).is_err() {
+    account_follows_at(service, store, terminal, now());
+}
+
+/// The same for a look that has a time of its own.
+pub(crate) fn account_follows_at(service: &Service, store: &mut Store, terminal: &str, at: Millis) {
+    if follow_account(service, store, terminal, at).is_err() {
         service.trace("tasks.account_follow_failed");
     }
 }
 
-fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Result<(), TaskFault> {
+fn follow_account(
+    service: &Service,
+    store: &mut Store,
+    terminal: &str,
+    at: Millis,
+) -> Result<(), TaskFault> {
     let Some(role) = store.role_id(terminal).map_err(|_| internal())? else {
         return Ok(());
     };
@@ -290,7 +301,7 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
             continue;
         };
         let block = store.active_move_block(terminal).map_err(|_| internal())?;
-        let way = WayOn::of(store, &role, terminal, block.as_ref()).map_err(|_| internal())?;
+        let way = WayOn::of(store, &role, terminal, block.as_ref(), at).map_err(|_| internal())?;
         let ended = TaskWorkerEnded {
             until: way.until,
             goes_on: way.goes_on.then_some(true),
@@ -298,6 +309,12 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
             unanswered: way.unanswered,
             ..previous.clone()
         };
+        // Nobody is told that the agent stays down while a move has it or a try of the core asks for
+        // an account. Each looks again once it is over.
+        let ends = previous.goes_on == Some(true) && ended.goes_on.is_none();
+        if ends && service.pty.on_its_way(terminal) {
+            continue;
+        }
         if ended != *previous {
             write(service, store, &task, assignment, Some(ended))?;
         }

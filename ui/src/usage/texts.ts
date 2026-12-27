@@ -7,6 +7,7 @@ import type {
   Common_UsageLimitWindow,
   Common_UsagePaceReason,
 } from "../ipc/wire.generated";
+import { quotaRemaining } from "../i18n/quota";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import type {
@@ -248,7 +249,7 @@ export function roomText(
     );
   if (stopped) return limits.pace.noRoom;
   return limits.pace.room(
-    room < 1 ? `< ${strings.percentOf(1)}` : strings.percentOf(room),
+    strings.quota.amount(room, "short") ?? `< ${strings.percentOf(1)}`,
   );
 }
 
@@ -261,22 +262,30 @@ export function paceText(
   const { pace } = limits;
   const shown = windows.find((window) => window.name === reason.window);
   const name = shown ? windowName(shown, windows) : limits.names.other;
-  const used = strings.percentOf(reason.used_percent);
+  const remaining = quotaRemaining(reason.used_percent);
+  const left = strings.quota.left(remaining);
   const until = pace.until(reason.until);
   switch (reason.reason) {
     case "claude_week_spare":
-      return pace.claude_week_spare(used, until);
+      return pace.claude_week_spare(left, until);
     case "weekly_pace":
       return reason.runs_out_at && reason.until
         ? pace.weekly_pace(reason.runs_out_at, reason.until)
         : null;
-    default:
-      return pace[reason.reason](
+    default: {
+      const code =
+        remaining === 0 &&
+        (reason.reason === "reserve_reached" ||
+          reason.reason === "new_worker_room")
+          ? "no_room"
+          : reason.reason;
+      return pace[code](
         name,
-        used,
+        left,
         until,
         reason.some_models ? pace.onTheseModels : pace.here,
       );
+    }
   }
 }
 
@@ -294,8 +303,7 @@ export function shareText(
     return kind === "ceiling" ? limits.ceilingZero : limits.shareZero;
   const qwenQuota =
     account.client === "qwen_code" && "windows" in account.reading;
-  const percent =
-    gate.percent === null ? null : strings.percentOf(gate.percent);
+  const used = gate.percent === null ? null : strings.quota.used(gate.percent);
   const state = (): string => {
     switch (share.basis) {
       case "reached":
@@ -306,10 +314,7 @@ export function shareText(
       // The account's window is spent, the project's part of it is what counts.
       // falls through
       case "observed":
-        if (percent === null) return limits.unknown;
-        return kind === "ceiling"
-          ? limits.now(percent)
-          : limits.counted(percent);
+        return used ?? limits.unknown;
       case "no_current_window":
         return kind === "ceiling" ? limits.noCurrentWindow : limits.shareReset;
       default:

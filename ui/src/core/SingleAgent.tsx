@@ -1107,6 +1107,7 @@ export function AgentLimits(props: {
                           resetsAt={value().resetsAt}
                           note={value().note}
                           end={value().end}
+                          separateLabel
                         />
                       </li>
                     );

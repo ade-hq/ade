@@ -280,18 +280,7 @@
 .usage-percent {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  white-space: nowrap;
-}
-
-.usage-percent-pair {
-  display: grid;
-  justify-items: end;
-}
-
-.usage-used-label {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  white-space: nowrap;
+  text-align: end;
 }
 
 .usage-limit-text {
@@ -549,6 +538,10 @@
   font-size: var(--text-xs);
 }
 
+.usage-window-reached {
+  color: var(--danger);
+}
+
 .usage-slowdowns {
   display: grid;
   gap: var(--space-1);
@@ -785,7 +778,7 @@
   display: none;
 }
 
-.usage-spend-details {
+.ov-link.usage-spend-details {
   justify-self: start;
   white-space: normal;
 }
@@ -820,15 +813,52 @@
   }
 
   .usage-summary-windows {
+    container: usage-summary / inline-size;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
+    gap: calc(var(--space-1) / 2);
   }
 
   .usage-summary-windows .usage-window-cell {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    padding-block: var(--space-1);
+  }
+
+  .usage-summary-windows .usage-window-value {
+    grid-template-columns: minmax(0, 1fr) auto;
+    max-inline-size: none;
+  }
+
+  .usage-summary-windows .usage-percent {
+    white-space: nowrap;
+  }
+
+  .usage-summary-windows .usage-forecast {
+    display: block;
+    margin-block-start: 0;
+  }
+
+  .usage-summary-windows :is(.usage-window-name, .usage-forecast) {
+    overflow-wrap: normal;
+  }
+
+  .usage-summary-read,
+  .usage-forecast[data-summary] .usage-forecast-context,
+  .usage-forecast[data-summary]:has(.usage-forecast-short)
+    .usage-forecast-full {
+    display: none;
+  }
+
+  .usage-forecast[data-summary] .usage-forecast-short {
+    display: inline;
+  }
+}
+
+/* Keep two lines per window when there is room at the current text size. */
+@container usage-summary (min-width: 18em) {
+  .usage-summary-windows .usage-window-cell {
+    grid-template-columns: minmax(min-content, 3fr) minmax(min-content, 2fr);
     column-gap: var(--space-2);
     align-items: center;
-    padding-block: var(--space-1);
+    padding-block: calc(var(--space-1) / 2);
   }
 
   .usage-summary-windows .usage-window {
@@ -841,36 +871,21 @@
 
   .usage-summary-windows .usage-window-value {
     grid-area: 1 / 2;
-    max-inline-size: none;
+    grid-template-columns: minmax(2rem, 1fr) auto;
   }
 
   .usage-summary-windows .usage-window-text {
-    grid-area: 2 / 1;
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .usage-summary-windows
+    .usage-window-cell:has(.usage-forecast)
+    .usage-window-text {
+    grid-column-end: 2;
   }
 
   .usage-summary-windows .usage-forecast {
     grid-area: 2 / 2;
-    display: block;
-    margin-block-start: 0;
-  }
-
-  .usage-summary-windows
-    :is(.usage-window-name, .usage-window-text, .usage-forecast) {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .usage-summary-windows .usage-used-label,
-  .usage-summary-read,
-  .usage-forecast[data-summary] .usage-forecast-context,
-  .usage-forecast[data-summary]:has(.usage-forecast-short)
-    .usage-forecast-full {
-    display: none;
-  }
-
-  .usage-forecast[data-summary] .usage-forecast-short {
-    display: inline;
   }
 }
 
