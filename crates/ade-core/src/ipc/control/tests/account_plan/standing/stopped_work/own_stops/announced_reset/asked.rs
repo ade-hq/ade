@@ -230,7 +230,17 @@ async fn the_restore_of_the_window_looks_as_strictly_as_before() {
         assert_eq!(ok(&close)["failures"], json!([]), "{close}");
         core.restart();
         let mut owner = core.owner().await;
-        let status = owner.req("core.status", json!({})).await;
+        // The client is asked first who pays, and the window waits for no client.
+        let until = Instant::now() + BOUND;
+        let status = loop {
+            let status = owner.req("core.status", json!({})).await;
+            assert_no_launch(&core);
+            if ok(&status)["restore_summary"][0]["state"] != "checking_payer" {
+                break status;
+            }
+            assert!(Instant::now() < until, "still checking: {status}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
         let summary = &ok(&status)["restore_summary"];
         assert_eq!(summary[0]["state"], "unavailable", "{summary}");
         assert_no_launch(&core);
