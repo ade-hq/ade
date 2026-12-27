@@ -1516,7 +1516,7 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
 fn key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key() {
     let root = tempfile::tempdir().unwrap();
     let key = synthetic_key();
-    let vendor = Vendor::start(vec![(&key, 200), (&key, 429), (&key, 401)]);
+    let vendor = Vendor::start(vec![(&key, 200), (&key, 429), (&key, 200), (&key, 401)]);
     let (mut core, machine, mut stream) = start(root.path(), &vendor);
     let (_, id) = add(&core, &mut *stream, &key);
     core.stop(&mut *stream);
@@ -1548,21 +1548,34 @@ fn key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key() {
         assert_eq!(list["result"]["catalog"]["error"], "rate_limited");
         assert_eq!(list["result"]["refresh_throttled"], true);
     }
-    let check = core.request(
+    let accepted = core.request(
         &mut *stream,
         7,
         "account.key_check",
         json!({"account_id": id}),
     );
-    assert_eq!(check["error"]["details"]["reason"], "rejected");
-    let list = core.request(
+    assert_eq!(accepted["result"]["payer"], "key");
+    let list_args = json!({"client": "claude_code", "account_id": id});
+    let cached = core.request(&mut *stream, 8, "account.model_options", list_args.clone());
+    assert_eq!(cached["result"]["models"][0]["id"], "test-model");
+    assert_eq!(cached["result"]["models"].as_array().unwrap().len(), 1);
+    assert_eq!(cached["result"]["catalog"]["refreshable"], true);
+    assert_eq!(cached["result"]["refresh_throttled"], true);
+
+    let check = core.request(
         &mut *stream,
-        8,
-        "account.model_options",
-        json!({"client": "claude_code", "account_id": id}),
+        9,
+        "account.key_check",
+        json!({"account_id": id}),
     );
+    assert_eq!(check["error"]["details"]["reason"], "rejected");
+    let list = core.request(&mut *stream, 10, "account.model_options", list_args);
     assert_eq!(list["result"]["models"], json!([]));
     assert_eq!(list["result"]["catalog"]["refreshable"], false);
+    assert!(
+        list["result"].get("refresh_throttled").is_none(),
+        "revocation must remove the running core's cached model refresh state"
+    );
     core.stop(&mut *stream);
     vendor.finish();
 }
