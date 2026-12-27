@@ -159,6 +159,17 @@ impl Episode {
             _ => None,
         }
     }
+
+    pub(crate) fn finish_charge_wait(&mut self, at: Millis) {
+        if self.wait_reason.as_deref() != Some(crate::pty::EXTRA_CHARGES_UNANSWERED) {
+            return;
+        }
+        if let Some(started) = self.wait_started_at.take() {
+            let elapsed = at.saturating_sub(started.max(self.opened_at)).max(0);
+            self.deadline_at = self.deadline_at.saturating_add(elapsed);
+        }
+        self.probe = 0;
+    }
 }
 
 /// One history row. The store numbers it within its role when it is written.
@@ -302,6 +313,20 @@ impl Store {
             [],
             episode,
         )
+    }
+
+    pub(crate) fn extra_charge_wait_is_active(
+        &self,
+        account: &str,
+        asked_by: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recovery_episodes
+             WHERE closed_at IS NULL AND state = 'waiting'
+               AND (id = ?2 OR (account_id = ?1 AND wait_reason = ?3)))",
+            params![account, asked_by, crate::pty::EXTRA_CHARGES_UNANSWERED],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn episode_of(
@@ -708,7 +733,12 @@ impl Store {
                 .filter(|episode| !for_sign_in(episode) && !timeless)
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
-            deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),
+            deadline_at: open
+                .as_ref()
+                .filter(|episode| {
+                    episode.wait_reason.as_deref() != Some(crate::pty::EXTRA_CHARGES_UNANSWERED)
+                })
+                .map(|episode| timestamp(episode.deadline_at)),
             last,
             restarted_at: self.last_restart(role)?.map(timestamp),
             waiting_account_id: open
@@ -840,6 +870,7 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
              account_id = excluded.account_id, wait_reason = excluded.wait_reason,
              wait_due_at = excluded.wait_due_at, wait_started_at = excluded.wait_started_at,
              probe = excluded.probe, due_at = excluded.due_at, op_id = excluded.op_id,
+             deadline_at = excluded.deadline_at,
              target_generation = excluded.target_generation,
              confirmed_at = excluded.confirmed_at, reason = excluded.reason,
              mail_id = excluded.mail_id, notice_id = excluded.notice_id,

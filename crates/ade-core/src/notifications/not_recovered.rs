@@ -6,6 +6,27 @@ use super::{Language, Notifications, client_name};
 use crate::{supervisor::Service, wire::agents::AccountClient};
 
 impl Notifications {
+    pub(crate) fn recovery_waiting_for_charges(
+        &self,
+        service: &Arc<Service>,
+        account: String,
+        client: AccountClient,
+        link: Option<String>,
+    ) {
+        service.trace("notifications.recovery_waiting_for_charges");
+        let language = Language::chosen(service);
+        let program = client_name(client);
+        let text = match language {
+            Language::English => {
+                format!("The agent comes back once {program} says whether there are extra charges.")
+            }
+            Language::Russian => {
+                format!("Агент вернётся, когда {program} ответит, есть ли доплата.")
+            }
+        };
+        self.deliver(service, language, (account, text), link);
+    }
+
     /// The names are `None` where the record cannot be read. The link opens the role's tab.
     pub(crate) fn recovery_failed(
         &self,
@@ -23,6 +44,14 @@ impl Notifications {
         let missing_program = reason == Some("client_not_installed");
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
+            Language::English if reason == Some("extra_charges_unchecked") => (
+                "A role",
+                format!("Not recovered{why}. Start the agent yourself."),
+            ),
+            Language::Russian if reason == Some("extra_charges_unchecked") => (
+                "Роль",
+                format!("Не восстановлен{why}. Запустите агента сами."),
+            ),
             Language::English => (
                 "A role",
                 if missing_program {
@@ -138,6 +167,10 @@ pub(crate) fn words(
         "metered" => (
             "work on this account can cost money",
             "работа на этом аккаунте может стоить денег",
+        ),
+        "extra_charges_unchecked" => (
+            "could not check whether there are extra charges",
+            "не удалось проверить, возможна ли доплата",
         ),
         "sign_in" => ("the account needs a sign-in", "аккаунту нужен вход"),
         "checkout" => ("the worktree is gone", "рабочей копии больше нет"),

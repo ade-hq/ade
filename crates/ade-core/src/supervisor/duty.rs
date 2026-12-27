@@ -22,11 +22,11 @@ use super::{
     recovery_reason::RecoveryEndReason,
 };
 use crate::{
-    accounts::{claude_usage, departure, gate, limits},
+    accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words},
     pick::CAPACITY_BLOCK_MS,
-    pty::{RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
+    pty::{EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -34,7 +34,9 @@ use crate::{
     tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
         JsonObject,
-        accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{
+            AccountLimitWindow, AccountOverage, LimitVerdict, SignInState, parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterRole, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -55,6 +57,9 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DEADLINE_MS: i64 = 8 * DAY_MS;
 /// Probe delays while room stays unknown, each subject to the reader's interval.
 const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
+const FIRST_CHARGE_RECHECK_MS: i64 = 60_000;
+const CHARGE_RECHECK_MS: i64 = 300_000;
+const CHARGE_WAIT_NOTICE_MS: i64 = 30 * 60_000;
 /// A dated wait still looks at the account this often, so a reading that shows
 /// room early can wake recovery sooner.
 pub(crate) const DATED_RECHECK_MS: i64 = 900_000;
@@ -258,7 +263,11 @@ pub(crate) fn tick(service: &Arc<Service>) {
         }
     };
     let mut stepped = false;
+    let mut charge_waiters = Vec::new();
     for episode in episodes {
+        if episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED) {
+            charge_waiters.push(episode.role_id.clone());
+        }
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
                 at >= episode.deadline_at
@@ -277,12 +286,64 @@ pub(crate) fn tick(service: &Arc<Service>) {
             }
         }
     }
+    notify_charge_waiters(service, &store, charge_waiters, at);
     continuation::tick(service, &store);
     if stepped {
         // Publish the PM notices the steps committed.
         crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
     }
     deliver_owner_notices(service, &store);
+}
+
+fn notify_charge_waiters(
+    service: &Arc<Service>,
+    store: &Mutex<Store>,
+    roles: Vec<String>,
+    at: i64,
+) {
+    for role in roles {
+        let pending = (|| -> Result<_> {
+            let db = store.lock().expect("store poisoned");
+            let Some(episode) = db.open_episode(&role)? else {
+                return Ok(None);
+            };
+            let Some(id) = episode.account_id.as_deref().filter(|_| {
+                episode.state == EpisodeState::Waiting
+                    && episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED)
+            }) else {
+                return Ok(None);
+            };
+            let Some(row) = db
+                .account(id)?
+                .filter(|row| row.account.overage == AccountOverage::Unknown)
+            else {
+                return Ok(None);
+            };
+            let Some(mut wait) = row.extra_charge_recovery_wait().cloned().filter(|wait| {
+                !wait.notified && at.saturating_sub(wait.started_at) >= CHARGE_WAIT_NOTICE_MS
+            }) else {
+                return Ok(None);
+            };
+            wait.notified = true;
+            db.save_extra_charge_recovery_wait(&row, Some(wait))?;
+            Ok(Some((episode, row.account)))
+        })();
+        match pending {
+            Ok(Some((episode, account))) => {
+                let link = service
+                    .remote
+                    .terminal_link(&episode.terminal_id, &episode.project_id);
+                service.notifications.recovery_waiting_for_charges(
+                    service,
+                    account.label,
+                    account.client,
+                    link,
+                );
+            }
+            Ok(None) => {}
+            Err(_) => service.trace("recovery.notify_mark_failed"),
+        }
+    }
 }
 
 /// A wait wakes before its due time when an account of its plan has a reading or
@@ -300,6 +361,15 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         return false;
     };
     let reason = episode.wait_reason.as_deref();
+    if reason == Some(EXTRA_CHARGES_UNANSWERED)
+        && match store.account(account) {
+            Ok(Some(row)) => row.changed_at() > checked,
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    {
+        return true;
+    }
     let held = reason == Some("account_held");
     if held {
         if matches!(crate::pick::Hold::on(store, account, now()), Ok(None)) {
@@ -312,7 +382,7 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
             return true;
         }
-    } else if reason != Some("busy") {
+    } else if !matches!(reason, Some("busy" | EXTRA_CHARGES_UNANSWERED)) {
         // A busy wait hears the other accounts only: its own is looked at by its probe time.
         return false;
     }
@@ -899,7 +969,9 @@ fn advance(
     by: &By<'_>,
 ) -> Result<Attempt> {
     let began = now();
-    let exhausted = if began >= episode.deadline_at {
+    let exhausted = if began >= episode.deadline_at
+        && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
+    {
         Some(RecoveryEndReason::Deadline)
     } else if episode.attempts >= MAX_ATTEMPTS {
         Some(RecoveryEndReason::Attempts)
@@ -1169,7 +1241,9 @@ fn schedule_wait(
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
-    let shown = |until: Option<i64>| until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK));
+    let shown = |until: Option<i64>| {
+        until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED))
+    };
     // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
     let next_step = |episode: &mut Episode| {
         let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
@@ -1183,11 +1257,31 @@ fn schedule_wait(
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
         episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
+    if reason != EXTRA_CHARGES_UNANSWERED {
+        episode.finish_charge_wait(at);
+    }
     // The reset that a kept try waits behind stays while the reading after it is still to come.
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
-    let due = if evidence && let Some(until) = until {
+    let due = if reason == EXTRA_CHARGES_UNANSWERED {
+        let schedule = account
+            .as_deref()
+            .map(|id| store.account(id))
+            .transpose()?
+            .flatten();
+        let shared = schedule
+            .as_ref()
+            .and_then(AccountRecord::extra_charge_recovery_wait);
+        episode.wait_started_at = Some(shared.map_or(at, |wait| wait.started_at));
+        let next = shared.filter(|wait| wait.next_at > at).map_or_else(
+            || at.saturating_add(FIRST_CHARGE_RECHECK_MS),
+            |wait| wait.next_at,
+        );
+        until
+            .filter(|reset| *reset > at)
+            .map_or(next, |reset| next.min(reset))
+    } else if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
         // The row of a kept try names the reset of the account that was left: nothing is made
@@ -1238,7 +1332,11 @@ fn schedule_wait(
         Some(asked) if Some(asked) != read => due.min(asked),
         _ => due,
     };
-    episode.due_at = Some(due.min(episode.deadline_at));
+    episode.due_at = Some(if reason == EXTRA_CHARGES_UNANSWERED {
+        due
+    } else {
+        due.min(episode.deadline_at)
+    });
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
         row.reason = Some(reason.into());
@@ -1264,6 +1362,50 @@ fn schedule_wait(
         tell_try_failed(service, store, &mut episode, at)?;
     }
     Ok(())
+}
+
+/// Claim one due usage question under the store lock. Its caller makes the question after
+/// releasing the store and project locks. A late tick advances from this look, never from each
+/// missed interval.
+pub(crate) fn claim_charge_look(
+    store: &Store,
+    id: &str,
+    episode: &str,
+    reset: Option<i64>,
+    at: i64,
+) -> Result<bool> {
+    let Some(row) = store.account(id)? else {
+        return Ok(false);
+    };
+    if row.account.overage != AccountOverage::Unknown {
+        return Ok(false);
+    }
+    let mut previous = row.extra_charge_recovery_wait();
+    if let Some(wait) = previous
+        && !store.extra_charge_wait_is_active(id, &wait.asked_by)?
+    {
+        previous = None;
+    }
+    if previous.is_some_and(|wait| {
+        wait.next_at > at && !reset.is_some_and(|reset| wait.asked_at < reset && reset <= at)
+    }) {
+        return Ok(false);
+    }
+    let wait = RecoveryWait {
+        home: row.canonical.clone(),
+        file_id: row.file_id.clone(),
+        asked_by: episode.into(),
+        started_at: previous.map_or(at, |wait| wait.started_at),
+        asked_at: at,
+        next_at: at.saturating_add(if previous.is_some() {
+            CHARGE_RECHECK_MS
+        } else {
+            FIRST_CHARGE_RECHECK_MS
+        }),
+        notified: previous.is_some_and(|wait| wait.notified),
+    };
+    store.save_extra_charge_recovery_wait(&row, Some(wait))?;
+    Ok(true)
 }
 
 /// Whether the account that this wait is for has had the one try that its announced time allowed.

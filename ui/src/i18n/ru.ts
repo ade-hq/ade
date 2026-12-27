@@ -8519,6 +8519,7 @@ export const ru: typeof en = {
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
         metered: "работа на этом аккаунте может стоить денег",
+        extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
         sign_in: "аккаунту нужен вход",
         checkout: "рабочей копии больше нет",
         identity_mismatch: "ответила другая сессия",

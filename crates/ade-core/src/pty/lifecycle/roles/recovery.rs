@@ -24,7 +24,9 @@ use crate::{
     },
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
+        accounts::{
+            AccountOverage, LimitVerdict, MoveSkipReason, Payer, SignInState, parse_limit_timestamp,
+        },
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
         },
@@ -75,6 +77,15 @@ pub(crate) enum Attempt {
 
 /// The client of an account did not say who is signed in: it is asked again.
 pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
+pub(crate) const EXTRA_CHARGES_UNANSWERED: &str = "extra_charges_unanswered";
+
+fn unanswered_charges(row: &AccountRecord) -> bool {
+    matches!(
+        row.account.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && row.account.overage == AccountOverage::Unknown
+        && crate::accounts::moves::unchecked(row)
+}
 
 impl Attempt {
     /// Something was slow or busy and passes.
@@ -653,7 +664,9 @@ impl Admission {
         {
             return Err(refused("stopped"));
         }
-        if now() >= episode.deadline_at {
+        let at = now();
+        episode.finish_charge_wait(at);
+        if at >= episode.deadline_at {
             return Err(refused("deadline"));
         }
         #[cfg(test)]
@@ -1173,6 +1186,57 @@ impl Manager {
         };
         if !exact.resume_supported {
             return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
+        }
+        if matches!(exact.refusal, Some(RecoveryEndReason::Metered)) {
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(source)
+                .map_err(store_failure)?;
+            if let Some(account) = account.filter(unanswered_charges) {
+                let env =
+                    super::super::moves::billing_environment(service, account.account.client)?;
+                if service
+                    .paid_elsewhere(
+                        &account,
+                        binding.id.as_deref(),
+                        exact.location.cwd.as_path(),
+                        &env,
+                    )
+                    .is_some_and(|payer| {
+                        payer.is_key() || payer.path.is_some() || payer.variable.is_some()
+                    })
+                {
+                    return replace(Attempt::GiveUp(RecoveryEndReason::Metered));
+                }
+                if account.account.payer() != Payer::Plan
+                    || account
+                        .account
+                        .client
+                        .definition()
+                        .capabilities
+                        .limit_probe
+                        .is_none()
+                    || account.account.client == AccountClient::ClaudeCode
+                        && crate::accounts::claude_usage::not_asked(&account)
+                {
+                    return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
+                }
+                let db = store.lock().expect("store poisoned");
+                let reset =
+                    duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
+                if !heard.limits
+                    && managed_plan::charge_read_gates(service, &db, &account, &project.id)?
+                        .is_some()
+                    && duty::claim_charge_look(&db, source, &episode.id, reset, now())
+                        .map_err(store_failure)?
+                {
+                    heard.open = Some(Question::Limits(source.clone()));
+                    return Ok(Attempt::busy(source));
+                }
+                drop(db);
+                return replace(wait(EXTRA_CHARGES_UNANSWERED, reset, false));
+            }
         }
         if !heard.limits
             && matches!(

@@ -8486,6 +8486,7 @@ export const en = {
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
         metered: "work on this account can cost money",
+        extra_charges_unchecked: "could not check whether there are extra charges",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",

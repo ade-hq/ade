@@ -63,6 +63,7 @@ reasons! {
         AccountPolicy => "account_policy",
         AccountRemoved => "account_removed",
         Metered => "metered",
+        ExtraChargesUnchecked => "extra_charges_unchecked",
         SignIn => "sign_in",
         Checkout => "checkout",
         IdentityMismatch => "identity_mismatch",

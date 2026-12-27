@@ -7,6 +7,7 @@ use super::{
 
 mod beside;
 mod brought_back;
+mod charge_recovery;
 mod extra_usage;
 mod failback;
 mod goes_on;
