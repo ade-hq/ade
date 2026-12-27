@@ -14,6 +14,7 @@ import {
   ago,
   changeAccount,
   mainAccount,
+  publishTerminal,
   roles,
   teamId,
   terminals,
@@ -31,6 +32,7 @@ const works: Common_Terminal = {
   agent: { ...source.agent!, state: "running", state_since: ago(5) },
 };
 const NAMED = ago(10);
+const EARLIER = ago(20);
 const held: Common_Terminal = {
   ...source,
   state: "exited",
@@ -179,18 +181,19 @@ for (const [width, height] of [
           info.outputPath(`ade-1034-held-${language}-${size}.png`),
         );
 
-        // The account shows no key, and no newer check has said so.
-        await changeAccount(page, {
-          ...account("claude.ai", ago(30)),
-          label: "Plan",
+        // The account shows no key, and no newer check has said so. The tab's own event comes after the
+        // account's, so its time in the words says that the page has heard of both.
+        await changeAccount(page, account("claude.ai", ago(30)));
+        await publishTerminal(page, {
+          ...held,
+          agent: { ...held.agent!, key_named_at: EARLIER },
         });
-        await expect(
-          tab.getByText("Plan", { exact: true }).first(),
-        ).toBeAttached();
-        await stands(tab, then);
+        const first = text.heldByKey(EARLIER);
+        expect(first).not.toBe(then);
+        await stands(tab, first);
 
         await changeAccount(page, account("claude.ai", ago(1)));
-        await stands(tab, `${then} ${text.planAgain}`);
+        await stands(tab, `${first} ${text.planAgain}`);
         await frame(
           page,
           info.outputPath(`ade-1034-again-${language}-${size}.png`),
