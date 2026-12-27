@@ -129,10 +129,14 @@ impl Manager {
             }
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
-            // Whatever leaves the task in the queue, a stop or a removal since the first pass wins
-            // over the next one.
+            // A stop or a removal since the first pass wins over the next one, unless the task waits
+            // for the person's approval.
             let first = seen.entry(id.clone()).or_default();
             if let Err(error) = self.resume_dispatch(service, &shared, &entry, first) {
+                if error.code == ErrorCode::ApprovalRequired {
+                    // The approval is a later word than a stop until then.
+                    *first = roles::First::default();
+                }
                 if roles::changed_while_asked(&error) {
                     // The next pass takes the agent as it is then.
                     #[cfg(test)]
@@ -271,7 +275,6 @@ impl Manager {
             let store = shared.lock().expect("store poisoned");
             roles::Basis::read(self, &store, &role, &row, &location, true)?
         };
-        first.holds(&before).map_err(ended_since)?;
         drop(turn);
         drop(order);
         let args = TaskAssignArgs {
@@ -294,6 +297,8 @@ impl Manager {
             service,
             &ApprovalRequest::for_receipt(&receipt.request, None),
         )?;
+        // After the approval's state: a stop does not refuse a task that still waits for it.
+        first.holds(&before).map_err(ended_since)?;
         let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
             let subject = if let Some(head) = &task.summary.head {
                 let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;

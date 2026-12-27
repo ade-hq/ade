@@ -93,6 +93,48 @@ async fn a_task_asks_the_person_where_a_key_pays_by_now_before_the_role_is_stopp
     assert_eq!(asked, 1);
 }
 
+/// Event: the same, and the person stops the worker while the task waits for their word. Then they
+/// approve the task. That is their later word, so the worker starts for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_after_a_stop_starts_the_role_for_the_task() {
+    for stops in [false, true] {
+        let (mut case, mut lead, role) = at_rest(AccountClient::ClaudeCode, "", Now::Key).await;
+        gives(&case, &mut lead, &role.started).await;
+        wait("the question to the person", || {
+            let (_, reason, error) = queue(&case);
+            assert_eq!(error, Value::Null);
+            (reason.as_deref() == Some("approval_pending")).then_some(())
+        })
+        .await;
+        still_at_rest(&case, &role);
+        if stops {
+            let stop = stop(&role.started);
+            ok(&case
+                .owner
+                .mutation("agent.stop", stop, Uuid::now_v7())
+                .await);
+            // Two more looks at the queue.
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            case.nobody_launched();
+        }
+        let args = json!({"project_id": case.project});
+        let list = case.owner.req("control.approval.list", args).await;
+        let cards = ok(&list)["approvals"].as_array().unwrap();
+        let card = cards.iter().find(|card| card["op"] == "task.dispatch");
+        let yes = json!({"approval_id": card.unwrap()["id"], "decision": "approve"});
+        ok(&case.owner.req("control.approval.decide", yes).await);
+
+        let (state, error) = wait("the end of the task's start", || {
+            let (state, _, error) = queue(&case);
+            (state != "queued").then_some((state, error))
+        })
+        .await;
+        println!("stopped {stops}: {state} {error}");
+        assert_eq!(state, "admitted", "the approved task starts nobody");
+        assert_eq!(case.launched().session, role.launch.session);
+    }
+}
+
 /// Event: the same, and the client does not say who is signed in. The task waits through the tries
 /// that the queue has, the worker stands, and then the one who gave the task hears the reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
