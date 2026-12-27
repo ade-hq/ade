@@ -1,4 +1,4 @@
-name: ADE-946 review of the rule
+name: ADE-967 silent client probe
 
 # On the probe branch only, never merged.
 on:
@@ -70,7 +70,6 @@ jobs:
 
   probe:
     name: Probe ${{ matrix.part }}
-    needs: compile
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 65
@@ -79,9 +78,6 @@ jobs:
       matrix:
         include:
           - {part: cases, runner: ubuntu-24.04}
-          - {part: wizard, runner: ubuntu-24.04}
-          - {part: halves, runner: ubuntu-24.04}
-          - {part: moves, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

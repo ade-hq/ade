@@ -1155,3 +1155,182 @@ async fn no_qwen_session_goes_on_for_an_agent_where_the_projects_settings_choose
         launch.session
     );
 }
+
+/// What the person is to read once where an agent stays down because of a silent client.
+const STAYS: &str = "The agent did not move to another account: Claude Code did not say who is \
+                     signed in there. Start the agent yourself.";
+/// The hour of questions lasts twelve seconds here.
+const HOUR_OF_QUESTIONS: Duration = Duration::from_secs(20);
+
+/// An agent has come to the limit of its account, and the gate has stopped it. The plan has one
+/// other account, with room by a reading of a minute ago and `claude.ai` stored. `organisation`: its
+/// folder holds settings of an organisation, so adehq does not ask there who is signed in.
+async fn stopped_at_the_limit(
+    organisation: bool,
+    now_stands: Now,
+    since: impl FnOnce(&Case),
+) -> (Case, Working) {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    pack_git(&case.core, true);
+    let service = case.core.service();
+    let state = &service.platform.paths.dirs().state;
+    fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
+    service.notifications.test_capture(&service);
+    let role = case.working().await;
+    let both = [(&case.own, None), (&case.other, None)];
+    plan(&case.core, &case.project, &both, &[], true);
+    if organisation {
+        fs::write(case.other.home.join("remote-settings.json"), "{}").unwrap();
+    }
+    case.since_the_reading(&case.other, now_stands);
+    since(&case);
+    assert_said(
+        &case.core,
+        &case.other,
+        ("subscription", "none", Some("claude.ai")),
+    );
+    case.own.reading(&case.core, 100, now() + HOUR);
+    check_gates(&case.core, &case.project);
+    wait("the stop at the limit", || {
+        let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+        let terminal = [role.terminal()["id"].as_str()];
+        (case.core.db())
+            .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
+            .unwrap()
+    })
+    .await;
+    (case, role)
+}
+
+/// A launch after the stop, as the case tells it: on which account, and in which session.
+fn told_launch(case: &Case, role: &Working, launch: &Launch) -> String {
+    let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    let there = home == Some(case.other.home.as_os_str());
+    let session = if launch.session == role.launch.session {
+        "its own session"
+    } else {
+        "a new session"
+    };
+    format!("{session}, on the other account: {there}")
+}
+
+/// Nobody starts by the stored sign-in of a client that was asked for the move and said nothing, and
+/// the person reads it once. `key`: a person has signed the account in with a key outside adehq.
+async fn a_silent_client_there_starts_nobody(key: bool) {
+    let (mut case, role) = stopped_at_the_limit(true, Now::Silent, |case| {
+        if key {
+            let home = &case.other.home;
+            fs::write(home.join(CLAUDE_SIGNED_IN_WITH), "api_key").unwrap();
+            // Where the client keeps such a key itself.
+            let state = home.join(".claude.json");
+            let kept = fs::read(&state).unwrap_or_else(|_| b"{}".to_vec());
+            let mut kept: Value = serde_json::from_slice(&kept).unwrap();
+            kept["primaryApiKey"] = json!("fixture");
+            fs::write(state, kept.to_string()).unwrap();
+        }
+    })
+    .await;
+    let launched = (case.core.launches.recv_timeout(Duration::from_secs(5))).ok();
+    let until = Instant::now() + HOUR_OF_QUESTIONS;
+    let service = case.core.service();
+    let read = || {
+        let shown = service.notifications.test_shown();
+        shown.iter().filter(|text| text.contains(STAYS)).count()
+    };
+    while launched.is_none() && read() == 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let started = launched.as_ref().map(|one| told_launch(&case, &role, one));
+    println!("a key {key}, started: {started:?}");
+    println!(
+        "a key {key}, the person reads: {:?}",
+        service.notifications.test_shown()
+    );
+    let times = read();
+
+    // The client speaks again: this is what stood there all the time.
+    *case.answer.lock().unwrap() = Some("claude.ai");
+    let check = json!({"account_id": case.other.id});
+    let checked = case.owner.req("account.check_sign_in", check).await;
+    println!("a key {key}, the client asked afterwards: {checked}");
+    let pays = said(&case.core, &case.other)[3].clone();
+    println!("a key {key}, who pays there: {pays:?}");
+
+    // Every sentence is told, so that none hides another.
+    let mut wrong = Vec::new();
+    let expected = if key { "api_key" } else { "claude.ai" };
+    if pays.as_deref() != Some(expected) {
+        wrong.push(format!(
+            "the account was signed in with {expected}: {pays:?}"
+        ));
+    }
+    if let Some(started) = &started {
+        wrong.push(format!(
+            "no session starts on the account whose client said nothing: {started}"
+        ));
+    }
+    if times != 1 {
+        wrong.push(format!(
+            "the person reads once that the agent did not move and why: {times} times"
+        ));
+    }
+    assert!(wrong.is_empty(), "a key {key}: {wrong:#?}");
+}
+
+/// Event: the client says nothing when the agent is to move there, and the plan is what pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_stored_sign_in_speaks_for_a_silent_client_in_a_folder_of_an_organisation() {
+    a_silent_client_there_starts_nobody(false).await;
+}
+
+/// Event: the same, and since the last check a person has signed the account in with a key outside
+/// adehq.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_key_pays_behind_a_silent_client_in_a_folder_of_an_organisation() {
+    a_silent_client_there_starts_nobody(true).await;
+}
+
+/// The same stop, where the rule holds today or the agent may go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_decides_the_start_after_a_stop_beside_a_folder_of_an_organisation() {
+    let mut came = Vec::new();
+    let mut expected = Vec::new();
+    for (what, organisation, now_stands, helper, starts) in [
+        (
+            "an ordinary folder, silent",
+            false,
+            Now::Silent,
+            false,
+            None,
+        ),
+        ("the client names a key", true, Now::Key, false, None),
+        (
+            "silent, a key in the settings",
+            true,
+            Now::Silent,
+            true,
+            None,
+        ),
+        (
+            "the client names the plan",
+            true,
+            Now::Plan,
+            false,
+            Some("its own session, on the other account: true"),
+        ),
+    ] {
+        let (case, role) = stopped_at_the_limit(organisation, now_stands, |case| {
+            if helper {
+                let settings = json!({"apiKeyHelper": "print-a-key"}).to_string();
+                fs::write(case.other.home.join("settings.json"), settings).unwrap();
+            }
+        })
+        .await;
+        let launched = (case.core.launches.recv_timeout(Duration::from_secs(5))).ok();
+        let started = launched.map(|one| told_launch(&case, &role, &one));
+        println!("control, {what}: {started:?}");
+        came.push((what, started));
+        expected.push((what, starts.map(str::to_owned)));
+    }
+    assert_eq!(came, expected);
+}

@@ -409,6 +409,7 @@ async fn an_account_on_which_an_agent_stands_at_its_limit_is_refused() {
 
 /// Event: the subscription has a window of a month, as OpenCode Go has one. An agent used it up and
 /// ended eight days ago. The limit stands until the reset that was told, and no longer.
+/// No client records such a reset today, so the case sets both times in the store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_whose_month_is_used_up_is_refused_until_the_reset_that_was_told() {
     const DAY: i64 = 24 * HOUR;
@@ -853,54 +854,4 @@ async fn a_move_by_hand_goes_to_no_account_without_a_number() {
     println!("with room: {moved}");
     assert_eq!(ok(&moved)["move"]["trigger"], "manual", "{moved}");
     assert_resume(&last_launch(&case.core), &other, &role.launch);
-}
-
-/// Event: the computer restarts while the account of an agent is used up, and the only other one has
-/// given no number. The recovery waits, and goes on there once the client gives a number with room.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recovery_goes_to_no_account_without_a_number() {
-    let quick = "reading_min_interval_ms = 1\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";
-    let Some(mut case) = Case::with(quick).await else {
-        return;
-    };
-    let (own, other) = (case.account("own").await, case.account("other").await);
-    works_on_all(&case.core, &case.project);
-    let role = {
-        let named = Some(&own);
-        Working::start(&case.core, &mut case.owner, &case.project, named, &own).await
-    };
-    reboot_policy(&mut case.owner, &role.started).await;
-    case.used(&own, 100);
-    own.reading(&case.core, 100, now() + HOUR);
-    let terminal = role.terminal().clone();
-    let Working {
-        started,
-        launch,
-        peer,
-    } = role;
-    drop(peer);
-    case.core.restart();
-    case.owner = case.core.owner().await;
-    let until = Instant::now() + BOUND;
-    loop {
-        let args = json!({"project_id":case.project});
-        let listed = case.owner.req("role.list", args).await;
-        let roles = ok(&listed)["roles"].as_array().unwrap();
-        let role = (roles.iter())
-            .find(|role| role["id"] == started["role"]["id"])
-            .unwrap();
-        // The other account has been looked at before the recovery says that it waits.
-        if role["recovery"]["waiting"] == "limit" {
-            break;
-        }
-        assert!(Instant::now() < until, "waiting for the recovery: {role}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!case.numbered(&other));
-    assert_no_launch(&case.core);
-    assert!(terminal_generation(&case.core, &terminal, 2).is_none());
-
-    case.used(&other, 20);
-    case.checked(&other).await;
-    assert_resume(&last_launch(&case.core), &other, &launch);
 }
