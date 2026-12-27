@@ -38,6 +38,26 @@ fn fake_qwen(core: &Core) -> mpsc::Receiver<Launch> {
     launches
 }
 
+impl Account {
+    /// A subscription in the folder that the client takes by itself.
+    pub(in super::super) async fn in_the_default_folder(
+        core: &Core,
+        owner: &mut Client,
+        client: AccountClient,
+    ) -> Self {
+        let home = core.root.path().join("home").join(client.plain_home());
+        fs::create_dir_all(&home).unwrap();
+        let args = json!({"client": client, "kind": "subscription", "path": home,
+            "label": "default", "overage": "none"});
+        let registered = owner
+            .mutation("account.register", args, Uuid::now_v7())
+            .await;
+        let location = &ok(&registered)["account"]["home"]["location"];
+        assert_eq!(*location, "client_default", "{registered}");
+        Self::from_response(&registered, client)
+    }
+}
+
 /// An agent of the plan on the account in the client's default folder, and a lead beside it.
 struct InDefaultFolder {
     case: Case,
@@ -52,16 +72,7 @@ impl InDefaultFolder {
         // Codex has its stand-in in either case.
         let mut case = Case::new(AccountClient::Codex).await;
         let qwen = fake_qwen(&case.core);
-        let home = case.core.root.path().join("home").join(client.plain_home());
-        fs::create_dir_all(&home).unwrap();
-        let args = json!({"client": client, "kind": "subscription", "path": home,
-            "label": "default", "overage": "none"});
-        let registered = (case.owner)
-            .mutation("account.register", args, Uuid::now_v7())
-            .await;
-        let location = &ok(&registered)["account"]["home"]["location"];
-        assert_eq!(*location, "client_default", "{registered}");
-        case.own = Account::from_response(&registered, client);
+        case.own = Account::in_the_default_folder(&case.core, &mut case.owner, client).await;
         if client == AccountClient::Codex {
             case.own.catalogue(&[SOL]);
             trust_hooks(&case.core, &case.own);
