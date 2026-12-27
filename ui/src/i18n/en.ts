@@ -1048,6 +1048,8 @@ export const en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `The conversation changed while ${appName} was copying it. Start it again. If it is open somewhere else, stop it there first.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>

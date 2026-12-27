@@ -1048,6 +1048,8 @@ export const ru: typeof en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>
