@@ -7,15 +7,12 @@ permissions:
 defaults:
   run:
     shell: bash
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   codex-provider:
-    name: Product Codex route arguments and controls (both versions)
+    name: Built-in Codex provider baseline (both versions)
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,24 +40,8 @@ jobs:
           }
           fetch 0.178.0 0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f
           fetch 0.180.0 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
-      - name: Install pinned Bun and build libraries
-        run: bash scripts/ci/hosted-setup.sh bun build
-      - name: Build the actual account-key helper and extract the product provider arguments
-        run: |
-          set -euo pipefail
-          bun install --frozen-lockfile
-          bun run build
-          cargo build --locked -p ade-core --bin ade-core --features test-loopback
-          export ADE_924_PROBE_HELPER="$GITHUB_WORKSPACE/target/debug/ade-core"
-          export ADE_924_PROBE_ARGUMENTS="$RUNNER_TEMP/ade-924-codex/args.json"
-          output=$(mktemp)
-          cargo test --locked -p ade-core --features test-loopback --lib \
-            accounts::billing_route::tests::write_owned_codex_arguments_for_provider_probe \
-            -- --exact --ignored | tee "$output"
-          grep -F 'test result: ok. 1 passed; 0 failed' "$output"
-          rm "$output"
-      - name: Run the actual clients and the controls on loopback only
-        timeout-minutes: 14
+      - name: Run one control turn per version on loopback only
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           probe_home="$RUNNER_TEMP/ade-924-codex-home"
@@ -72,7 +53,7 @@ jobs:
             failed=0
             for version in 0.178.0 0.180.0; do
               sudo -u "$1" -- env -i HOME="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-                "$3" "$4" "$5/$version/codex" "$version" "$5/args.json" || failed=1
+                "$3" "$4" "$5/$version/codex" "$version" --baseline || failed=1
             done
             exit "$failed"
           ' _ "$(id -un)" "$probe_home" "$(command -v node)" \

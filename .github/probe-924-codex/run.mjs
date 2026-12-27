@@ -118,13 +118,14 @@ async function standIn(key) {
   return { server, count, url: `http://127.0.0.1:${server.address().port}/v1` };
 }
 
-function serverClient(binary, args, cwd, env) {
+function serverClient(binary, args, cwd, env, describeFailure) {
   const child = spawn(binary, [...args, "app-server"], {
     cwd,
     env,
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   const received = [];
+  const stderr = [];
   let exit;
   let number = 0;
   const closed = new Promise((resolve) => {
@@ -138,6 +139,11 @@ function serverClient(binary, args, cwd, env) {
     });
   });
   child.stdin.on("error", () => {});
+  const errors = createInterface({ input: child.stderr });
+  errors.on("line", (line) => {
+    if (stderr.length === 12) stderr.shift();
+    stderr.push(line);
+  });
   const lines = createInterface({ input: child.stdout });
   lines.on("line", (line) => {
     try {
@@ -161,13 +167,24 @@ function serverClient(binary, args, cwd, env) {
     const start = received.length;
     send({ id, method, params });
     const response = await next(start, (item) => item.id === id);
-    if (!response.result || response.error) throw new Error(`Rpc:${method}`);
+    if (!response.result || response.error) {
+      describeFailure(`RPC ${method}`, response.error?.message);
+      throw new Error(`Rpc:${method}`);
+    }
     return response.result;
   }
   return {
-    async start() {
+    async start(controlKey) {
       await call("initialize", { clientInfo: { name: "ade_probe", version: "1" } });
       send({ method: "initialized" });
+      if (controlKey) {
+        const before = await call("account/read", { refreshToken: false });
+        console.log(`Built-in account with OPENAI_API_KEY alone: ${safeName(before.account?.type ?? "none")}`);
+        const login = await call("account/login/start", { type: "apiKey", apiKey: controlKey });
+        const after = await call("account/read", { refreshToken: false });
+        if (login.type !== "apiKey" || after.account?.type !== "apiKey")
+          throw new Error("BuiltInApiKeyNotSelected");
+      }
       const result = await call("thread/start", { cwd, approvalPolicy: "never" });
       return result.thread.id;
     },
@@ -181,7 +198,12 @@ function serverClient(binary, args, cwd, env) {
         start,
         (msg) => msg.method === "turn/completed" && msg.params?.turn?.id === result.turn.id,
       );
-      if (completed.params.turn.status !== "completed") throw new Error("TurnFailed");
+      if (completed.params.turn.status !== "completed") {
+        describeFailure("turn/completed", completed.params.turn.error?.message);
+        for (const item of received.slice(start).filter((item) => item.method === "error"))
+          describeFailure("error notification", item.params?.error?.message);
+        throw new Error("TurnFailed");
+      }
       if (!received.slice(start).some((msg) => msg.method === "item/completed" &&
           msg.params?.item?.type === "agentMessage" && msg.params.item.text === answer))
         throw new Error("StandInAnswerMissing");
@@ -192,6 +214,9 @@ function serverClient(binary, args, cwd, env) {
         child.kill("SIGKILL");
       await closed;
       return exit;
+    },
+    reportFailure() {
+      for (const line of stderr) describeFailure("stderr", line);
     },
   };
 }
@@ -213,6 +238,16 @@ async function run(binary, initialArgs, row, pinned) {
   const servers = [];
   const programs = [];
   const label = `${pinned ? "product-args" : "control"} ${row}`;
+  const describeFailure = (where, message) => {
+    if (typeof message !== "string" || !message.trim()) return;
+    const sanitized = message.replaceAll(key, "[synthetic key]")
+      .replaceAll(root, "[probe home]")
+      .replace(/https?:\/\/[^\s"'<>]+/gu, "[url]")
+      .replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
+    console.log(`${label} ${where}: ${sanitized.slice(0, 400)}`);
+  };
+  let a;
+  let b;
   let stage = "fixtures";
   try {
     await Promise.all([home, config, join(project, ".codex"), runtime].map(
@@ -223,9 +258,9 @@ async function run(binary, initialArgs, row, pinned) {
       stdio: "ignore",
     });
     if (init.status !== 0) throw new Error("GitInit");
-    const a = await standIn(key);
+    a = await standIn(key);
     servers.push(a.server);
-    const b = await standIn(key);
+    b = await standIn(key);
     servers.push(b.server);
     const peer = await helperPeer(join(runtime, "ade", "core.sock"), terminal, key);
     servers.push(peer.server);
@@ -240,7 +275,8 @@ async function run(binary, initialArgs, row, pinned) {
       "",
     ].join("\n");
     await writeFile(settings, user(
-      row === "user-config" ? b.url : row === "inherited-environment" ? null : a.url,
+      row === "built-in-baseline" || row === "user-config" ? b.url
+        : row === "inherited-environment" ? null : a.url,
     ));
     if (row === "project-config") {
       await writeFile(join(project, ".codex", "config.toml"),
@@ -263,9 +299,11 @@ async function run(binary, initialArgs, row, pinned) {
       ...(!pinned && row === "inherited-environment" ? { OPENAI_BASE_URL: b.url } : {}),
     };
     async function begin() {
-      const client = serverClient(binary, [...(pinned ? pinnedArgs : []), ...profile], project, env);
+      const client = serverClient(
+        binary, [...(pinned ? pinnedArgs : []), ...profile], project, env, describeFailure,
+      );
       programs.push(client);
-      return { client, thread: await client.start() };
+      return { client, thread: await client.start(pinned ? undefined : key) };
     }
     stage = "first-turn";
     const { client, thread } = await begin();
@@ -307,14 +345,19 @@ async function run(binary, initialArgs, row, pinned) {
       (row !== "live-change" || (liveA === 1 && liveB === 0));
     const demonstrated = row === "live-change"
       ? liveA + liveB === 1 && restartedB === 1
-      : firstB === 1 || (row === "project-config" && projectLayerSeen && restartedB === 1);
+      : row === "built-in-baseline"
+        ? firstA === 0 && b.count.requests > 0 && b.count.requests === b.count.authorized && firstB === 1
+        : firstB === 1 || (row === "project-config" && projectLayerSeen && restartedB === 1);
     const shown = pinned ? guarded : demonstrated;
     console.log(`${label}: first=${firstA}/${firstB} live=${liveA}/${liveB} fresh-B=${restartedB}` +
       ` A=${a.count.requests}/${a.count.authorized} B=${b.count.requests}/${b.count.authorized}` +
       ` helper=${peer.count.requests} project-layer=${projectLayerSeen} ${shown ? "verified" : "failed"}`);
     return shown;
   } catch (error) {
-    console.log(`${label}: stage=${stage} error=${safeName(error.message)}`);
+    const exits = await Promise.all(programs.map((program) => program.close()));
+    for (const program of programs) program.reportFailure();
+    console.log(`${label}: stage=${stage} error=${safeName(error.message)} exit=${exits.join(",") || "none"}` +
+      ` A=${a?.count.requests ?? 0}/${a?.count.authorized ?? 0} B=${b?.count.requests ?? 0}/${b?.count.authorized ?? 0}`);
     return false;
   } finally {
     await Promise.all(programs.map((program) => program.close()));
@@ -333,20 +376,25 @@ try {
   if (version.status !== 0 || version.stdout.trim() !== `codex-cli ${expected}`)
     throw new Error("VersionMismatch");
   console.log(`Codex ${expected}`);
-  const args = JSON.parse(await readFile(argsFile, "utf8"));
-  if (args.length !== 4 || args[3].split(origin).length !== 2)
-    throw new Error("ProductProviderOverride");
-  console.log("Product provider arguments: the OpenAI origin alone is replaced with loopback A.");
-  console.log("A/B show requests / requests with the synthetic credential. First/live show completed responses at A/B.");
-  let verified = 0;
-  const rows = ["user-config", "project-config", "selected-profile", "inherited-environment", "live-change"];
-  for (const row of rows) {
-    const control = await run(binary, args, row, false);
-    const pinned = await run(binary, args, row, true);
-    if (control && pinned) verified++;
+  if (argsFile === "--baseline") {
+    console.log("Built-in provider, app-server, loopback B, no product arguments or profile.");
+    if (!await run(binary, [], "built-in-baseline", false)) process.exitCode = 1;
+  } else {
+    const args = JSON.parse(await readFile(argsFile, "utf8"));
+    if (args.length !== 4 || args[3].split(origin).length !== 2)
+      throw new Error("ProductProviderOverride");
+    console.log("Product provider arguments: the OpenAI origin alone is replaced with loopback A.");
+    console.log("A/B show requests / requests with the synthetic credential. First/live show completed responses at A/B.");
+    let verified = 0;
+    const rows = ["user-config", "project-config", "selected-profile", "inherited-environment", "live-change"];
+    for (const row of rows) {
+      const control = await run(binary, args, row, false);
+      const pinned = await run(binary, args, row, true);
+      if (control && pinned) verified++;
+    }
+    console.log(`${verified} of ${rows.length} Codex row pairs verified`);
+    if (verified !== rows.length) process.exitCode = 1;
   }
-  console.log(`${verified} of ${rows.length} Codex row pairs verified`);
-  if (verified !== rows.length) process.exitCode = 1;
 } catch (error) {
   console.log(`Probe failed: ${safeName(error.message)}`);
   process.exitCode = 1;
