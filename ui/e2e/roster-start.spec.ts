@@ -1886,7 +1886,7 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
           next: null,
           reason: "metered",
           skipped: [{ account_id: account.id, reason: "metered" }],
-          ...(chargeOnly ? { charge_check_account_id: account.id } : {}),
+          ...(chargeOnly ? { charge_check: { account_id: account.id } } : {}),
         },
       },
       launches: ["started"],

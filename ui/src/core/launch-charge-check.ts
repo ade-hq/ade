@@ -72,9 +72,7 @@ const readingReason = (reason: unknown) =>
 
 export function previewChargeAccounts(preview: LaunchPreview) {
   return [
-    ...(preview.charge_check_account_id
-      ? [preview.charge_check_account_id]
-      : []),
+    ...(preview.charge_check ? [preview.charge_check.account_id] : []),
     ...(preview.choice?.applies ? [preview.choice.account_id] : []),
     ...(preview.next ? [preview.next.account_id] : []),
     ...(preview.skipped ?? [])
@@ -96,8 +94,9 @@ export function pressChargeAccount(
     preview.reason === "capacity_block"
   )
     return;
-  if (preview.charge_check_account_id)
-    return accounts?.find(({ id }) => id === preview.charge_check_account_id);
+  const chargeCheck = preview.charge_check;
+  if (chargeCheck)
+    return accounts?.find(({ id }) => id === chargeCheck.account_id);
   const now = Date.now();
   if (preview.next) {
     return accounts?.find(

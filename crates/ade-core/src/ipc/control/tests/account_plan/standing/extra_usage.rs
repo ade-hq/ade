@@ -468,15 +468,15 @@ async fn the_preview_names_a_due_charge_read_only_if_it_alone_blocks_the_plan() 
     let clear_share = window.req("account.plan.preview", args.clone()).await;
     let preview = ok(&clear_share);
     assert!(preview["next"].is_null(), "{preview}");
-    assert_eq!(preview["charge_check_account_id"], account.id, "{preview}");
+    assert_eq!(
+        preview["charge_check"]["account_id"], account.id,
+        "{preview}"
+    );
 
     plan(&core, &pair.project, &[(account, Some(0))], &[], false);
     let full_share = window.req("account.plan.preview", args).await;
     let preview = ok(&full_share);
     assert!(preview["next"].is_null(), "{preview}");
-    assert!(
-        preview.get("charge_check_account_id").is_none(),
-        "{preview}"
-    );
+    assert!(preview.get("charge_check").is_none(), "{preview}");
     assert_eq!(vendor.asked_of(account), before);
 }
