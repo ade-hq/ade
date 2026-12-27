@@ -599,7 +599,8 @@ async fn shows_a_key_named_after_the_start(client: AccountClient) {
     is_answered(&case).await;
     let told = tokio::time::timeout(BOUND, async {
         loop {
-            let event = window.read().await;
+            // Longer than the bound around it, which names what is missing.
+            let event = window.read_within(2 * BOUND).await;
             let account = &event["data"]["account"];
             if event["name"] == "account.updated"
                 && account["id"] == json!(case.own.id)
@@ -610,7 +611,11 @@ async fn shows_a_key_named_after_the_start(client: AccountClient) {
         }
     });
     let told = told.await;
-    assert!(told.is_ok(), "{client:?}: no open window heard of the key");
+    assert!(
+        told.is_ok(),
+        "{client:?}: no open window heard of the key, the account still stands as {:?}",
+        said(&case.core, &case.own)
+    );
     assert_eq!(shown_method(&case, &mut owner).await, keys[0], "{client:?}");
     assert_eq!(generation(&case, &agent), 2, "{client:?}");
     assert_eq!(agent.shown(&mut owner).await, None, "{client:?}");
