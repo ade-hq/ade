@@ -1391,20 +1391,25 @@ export function ProjectTerminals(props: {
     const needsConsent = Boolean(
       choice?.confirmKey || (from === "palette" && choice?.cost),
     );
-    if (choice)
-      setFreshStart({
-        program,
-        choice,
-        worktree: props.controls.worktreeId() || null,
-        onConsentRoute: captureConsentRoute(),
-        needsConsent,
-      });
+    const selection = choice
+      ? {
+          program,
+          choice,
+          worktree: props.controls.worktreeId() || null,
+          onConsentRoute: captureConsentRoute(),
+          needsConsent,
+        }
+      : undefined;
+    if (selection) setFreshStart(selection);
     if (program === "claude" || program === "codex") setChoosing(program);
     else if (program === "opencode2" || needsConsent) setPrompt(program);
-    else void launchFresh(program);
+    else void launchFresh(program, selection);
   }
-  async function launchFresh(program: TerminalAgentProgram, model?: string) {
-    const selection = freshStart();
+  async function launchFresh(
+    program: TerminalAgentProgram,
+    selection: ReturnType<typeof freshStart>,
+    model?: string,
+  ) {
     if (
       !props.open ||
       selection?.program !== program ||
@@ -2370,7 +2375,7 @@ export function ProjectTerminals(props: {
                       get disabled() {
                         return freshStart()?.choice.state !== "ready";
                       },
-                      launch: () => launchFresh(program),
+                      launch: () => launchFresh(program, freshStart()),
                     }
                   : undefined
               }
@@ -2395,7 +2400,7 @@ export function ProjectTerminals(props: {
               title={launchQuestion(program)}
               label={text.single.startClient(launchClientName(program))}
               controls={props.controls}
-              start={(model) => launchFresh(program, model)}
+              start={(model) => launchFresh(program, freshStart(), model)}
               operationError={() => operationError()}
               close={() => setPrompt(undefined)}
               restoreFocus={restoreLaunchFocus}

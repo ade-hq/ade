@@ -1,4 +1,4 @@
-name: ADE-1003 terminal press diagnostic
+name: ADE-1003 terminal launch browser cases
 
 on:
   push:
@@ -10,10 +10,10 @@ permissions:
 
 jobs:
   browser:
-    name: ${{ matrix.engine }} terminal press diagnostic
+    name: ${{ matrix.engine }} terminal launch and negative controls
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -33,27 +33,94 @@ jobs:
           package-manager-cache: false
       - name: Install Bun
         run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build browser sources
+      - name: Build the exact browser sources
+        id: build
         run: |
           cat > ui/playwright.ade-1003.config.ts <<'CONFIG'
           import config from './playwright.config';
           export default {
             ...config,
-            use: { ...config.use, trace: 'on', screenshot: 'on' },
+            use: { ...config.use, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
             projects: config.projects?.map((project) => ({ ...project, grepInvert: undefined })),
           };
           CONFIG
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Record the Antigravity press and run the three palette cases
+      - name: Run the whole terminal launch spec
+        shell: bash
         run: |
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'a checked key asks again and a possible overage|the Overview palette' | tee "$RUNNER_TEMP/terminal-press.log"
-          grep -F '4 passed' "$RUNNER_TEMP/terminal-press.log"
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts | tee "$RUNNER_TEMP/terminal-launch-browser.log"
+          grep -F '43 passed' "$RUNNER_TEMP/terminal-launch-browser.log"
+      - name: Preserve artifacts from the whole spec
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: mv artifacts/browser artifacts/whole
+      - name: Prove the table catches the same-event signal read in Antigravity
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node --input-type=module <<'CONTROL'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const file = 'ui/src/core/ProjectTerminals.tsx';
+          const source = fs.readFileSync(file, 'utf8');
+          const before = '    else void launchFresh(program, selection);';
+          assert.equal(source.split(before).length, 2);
+          fs.writeFileSync(file, source.replace(before, '    else void launchFresh(program, program === "agy" ? freshStart() : selection);'));
+          CONTROL
+          trap 'git restore -- ui/src/core/ProjectTerminals.tsx' EXIT
+          bun run build
+          log="$RUNNER_TEMP/terminal-launch-antigravity-control.log"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'one menu press starts one tab for' > "$log" 2>&1; then
+            tail -n 80 "$log"
+            exit 1
+          fi
+          tail -n 80 "$log"
+          mv artifacts/browser artifacts/antigravity-control
+          grep -F '4 failed' "$log"
+          grep -F '18 passed' "$log"
+          for width in 390 1200; do
+            for kind in 'default account' 'no account'; do
+              grep -F "one menu press starts one tab for Antigravity, $kind, at $width px" "$log"
+            done
+          done
+          test "$(grep -Fc 'expect(locator).toHaveCount() failed' "$log")" = 4
+      - name: Prove that keeping consent on page exit fails at both widths
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node --input-type=module <<'CONTROL'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const file = 'ui/src/core/ProjectTerminals.tsx';
+          const source = fs.readFileSync(file, 'utf8');
+          const before = '      if (left) dismissLaunches();';
+          assert.equal(source.split(before).length, 2);
+          fs.writeFileSync(file, source.replace(before, '      if (left) return;'));
+          CONTROL
+          trap 'git restore -- ui/src/core/ProjectTerminals.tsx' EXIT
+          bun run build
+          log="$RUNNER_TEMP/terminal-launch-route-control.log"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'history navigation cancels the paid key question' > "$log" 2>&1; then
+            tail -n 80 "$log"
+            exit 1
+          fi
+          tail -n 80 "$log"
+          grep -F '2 failed' "$log"
+          for width in 390 1200; do
+            grep -F "history navigation cancels the paid key question at $width px" "$log"
+          done
+          test "$(grep -Fc 'expect(locator).toBeHidden() failed' "$log")" = 2
+          mv artifacts/browser artifacts/route-control
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
-          name: terminal-press-diagnostic-${{ matrix.engine }}
-          path: artifacts/browser/
+          name: terminal-launch-${{ matrix.engine }}
+          path: |
+            artifacts/browser/
+            artifacts/whole/
+            artifacts/antigravity-control/
+            artifacts/route-control/
+            ${{ runner.temp }}/terminal-launch-*.log
           if-no-files-found: error
           retention-days: 7
