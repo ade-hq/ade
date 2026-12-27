@@ -1,4 +1,4 @@
-name: ADE-859 watcher fence control
+name: ADE-859 shutdown candidate
 
 on:
   push:
@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   clippy:
-    name: Linux Clippy and watcher fence control
+    name: Linux Clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -35,27 +35,93 @@ jobs:
       - run: bun run build
       - name: Clippy before running any case
         run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
-      - name: Prove the watched agent misses its own hangup in three attempts
+
+  cases:
+    name: ${{ matrix.label }} shutdown cases
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: Linux
+          - os: macos-15
+            label: macOS
+          - os: windows-2025
+            label: Windows
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Use the short fixture directory on Windows
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run each shutdown case and verify its test count
         run: |
           mkdir -p artifacts/ade-859
-          misses=0
-          for trial in 1 2 3; do
-            log="artifacts/ade-859/watcher-fence-$trial.log"
-            if cargo test --locked -p ade-core --lib ade_859_ten_agents_get_their_hangup_while_the_store_is_parked -- --test-threads=1 2>&1 | tee "$log"; then
-              printf 'Trial %s unexpectedly passed\n' "$trial"
-            elif grep -Eq '^running 1 test[[:space:]]*$' "$log" &&
-                 grep -Eq 'an agent whose watcher holds the lifecycle fence gets its hangup with the store parked: \[\("[^" ]+", StopObservation \{ hangup: false, killed: false, exited: false \}' "$log"; then
-              printf 'Trial %s: the watched agent missed hangup and stayed live\n' "$trial"
-              misses=$((misses + 1))
+          failed=0
+          run_case() {
+            local name="$1" log="artifacts/ade-859/$2.log"
+            shift 2
+            if cargo test --locked "$@" "$name" -- --test-threads=1 2>&1 | tee "$log" &&
+               grep -Eq '^running 1 test[[:space:]]*$' "$log" &&
+               grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"; then
+              printf 'PASS: %s (%s)\n' "$name" "$log"
             else
-              printf 'Trial %s failed outside the watched-agent assertion\n' "$trial"
+              printf 'FAIL: %s (%s)\n' "$name" "$log"
+              return 1
+            fi
+          }
+          trials=1
+          if [[ "$RUNNER_OS" == Linux ]]; then trials=30; fi
+          passed=0
+          for ((trial=1; trial<=trials; trial++)); do
+            if run_case ade_859_ten_agents_get_their_hangup_while_the_store_is_parked "parked-store-$trial" -p ade-core --lib; then
+              passed=$((passed + 1))
+            else
+              failed=1
             fi
           done
-          printf 'Watched agent missed hangup in %s of 3 trials\n' "$misses"
-          if [[ "$misses" != 3 ]]; then exit 2; fi
-          exit 1
+          printf 'Parked-store shutdown: %s of %s trials passed\n' "$passed" "$trials"
+          for name in \
+            ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once \
+            ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset; do
+            run_case "$name" "$name" -p ade-core --lib || failed=1
+          done
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            for name in \
+              a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process \
+              a_client_that_hangs_does_not_keep_the_agents_from_stopping; do
+              run_case "$name" "$name" -p ade-core --lib || failed=1
+            done
+            for name in \
+              lifetime_stop_request \
+              windows_session_end_stops_the_core \
+              ade_971_windows_instance_publications_with_ade_reader \
+              ade_971_windows_instance_publications_with_delete_denied; do
+              run_case "$name" "$name" -p ade-platform --test windows_ipc_lifetime || failed=1
+            done
+          fi
+          exit "$failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ade-859-watcher-fence-control
+          name: ade-859-${{ matrix.label }}
           path: artifacts/ade-859/
