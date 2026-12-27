@@ -7419,6 +7419,10 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "The limit has reset. Start the agent yourself.",
+      resetTimePassed:
+        "The limit's reset time has passed. Start the agent yourself.",
       startAfterReset:
         "adehq will not go on by itself: start the agent after the reset.",
       startWhenLimitFree:

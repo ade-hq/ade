@@ -7450,6 +7450,9 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "Лимит сброшен. Запустите агента сами.",
+      resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",
       startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
       startWhenLimitFree:
         "adehq сам не продолжит: запустите агента, когда лимит освободится.",

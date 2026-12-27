@@ -616,6 +616,8 @@ impl Service {
             return Ok(None);
         }
         let (windows, complete) = claude_windows(rate_limits);
+        let verdict = |row: &AccountRecord| Some(row.account.limits.as_ref()?.verdict);
+        let before = verdict(&row);
         let reading =
             self.accounts
                 .limits
@@ -624,7 +626,12 @@ impl Service {
             return Ok(None);
         }
         let id = row.account.id.clone();
-        self.publish_account(row, false);
+        if verdict(&row) == before {
+            self.publish_account(row, false);
+        } else {
+            // Agents that stopped at this account's limit can now know that it is over.
+            self.publish_account_after_limit_answer(store, row);
+        }
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }

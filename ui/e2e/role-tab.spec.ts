@@ -3053,6 +3053,159 @@ test.describe("limit gates", () => {
     }
   });
 
+  // ADE-1024: after the reset nothing starts this agent, so its tab says what is
+  // known of the limit and leaves the start to the person.
+  for (const language of ["ru", "en"] as const) {
+    const lines = {
+      ru: {
+        read: "Лимит сброшен. Запустите агента сами.",
+        passed: "Время сброса лимита прошло. Запустите агента сами.",
+      },
+      en: {
+        read: "The limit has reset. Start the agent yourself.",
+        passed: "The limit's reset time has passed. Start the agent yourself.",
+      },
+    }[language];
+    test(`after the reset the tab leaves the start to the person, ${language}`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      const stopped: Common_Terminal = {
+        ...terminal,
+        survivors: "none",
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+          gate_stop: {
+            gate: "vendor_limit",
+            limit_percent: 100,
+            percent: 100,
+            window: "five_hour",
+            resets_at: reset,
+          },
+        },
+      };
+      const passed: Common_Terminal = { ...stopped, limit_goes_on: false };
+      const read: Common_Terminal = { ...passed, limit_room: true };
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: passed,
+        epoch,
+        at,
+        accounts: [subscription],
+        limitAnswer: true,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const update = (next: Common_Terminal) =>
+        page.evaluate((value) => {
+          const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          send(value);
+        }, next);
+      // The project's overview, not shown here, has the same header.
+      const line = page
+        .getByRole("tabpanel", {
+          name: { ru: "Терминалы", en: "Terminals" }[language],
+          exact: true,
+        })
+        .locator(".role-tab-header .role-tab-gate");
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        for (const [state, tab] of [
+          ["passed", passed],
+          ["read", read],
+        ] as const) {
+          await update(tab);
+          await expect(line).toHaveText(lines[state]);
+          await expectColumns(page);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(`ade-1024-${language}-${width}-${state}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+      // A move, a recovery or a return is still due, or the core has not said.
+      for (const goesOn of [
+        { limit_goes_on: true },
+        { limit_goes_on: true, limit_room: true },
+        {},
+      ] as const) {
+        await update({ ...stopped, ...goesOn });
+        await expect(line).toHaveCount(0);
+        await update(passed);
+        await expect(line).toHaveText(lines.passed);
+      }
+    });
+  }
+
+  test("an account at its next limit is not called free", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        survivors: "none",
+        limit_goes_on: false,
+        agent: {
+          ...terminal.agent!,
+          notes: [],
+          gate_stop: {
+            gate: "vendor_limit",
+            limit_percent: 100,
+            percent: 100,
+            window: "five_hour",
+            resets_at: reset,
+          },
+        },
+      },
+      epoch,
+      at,
+      accounts: [
+        {
+          ...subscription,
+          limits: {
+            source: "claude_usage_control",
+            read_at: "2026-12-10T14:04:00.000Z",
+            verdict: "full",
+            windows: [
+              {
+                name: "seven_day",
+                used_percent: 100,
+                resets_at: "2026-12-14T09:00:00.000Z",
+                window_minutes: 10080,
+                reached: true,
+              },
+            ],
+          },
+        },
+      ],
+      limitAnswer: true,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page
+      .getByRole("tabpanel", { name: "Терминалы", exact: true })
+      .locator(".role-tab-header");
+    await expect(header.locator(".role-tab-limit p")).toBeVisible();
+    await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
+  });
+
   const projectSettings = {
     project_id: projectId,
     auto_move: false,

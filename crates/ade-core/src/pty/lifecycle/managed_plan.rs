@@ -17,16 +17,16 @@ use crate::{
         Selection, Snapshot,
     },
     store::{
-        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, TerminalRecord,
+        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, StoreError, TerminalRecord,
         account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
     supervisor::{duty, recovery_reason::RecoveryEndReason},
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
-            ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs,
-            SignInState, parse_limit_timestamp,
+            AccountBinding, AccountClient, AccountGateStop, AccountKind, AccountLimitReading,
+            AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, AccountOverage,
+            AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal,
+            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -127,11 +127,13 @@ pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccou
     )
 }
 
+/// Whether the account that the stopped agent has left still keeps it down.
 pub(super) fn source_blocked(
     service: &Service,
     store: &Store,
     (project, role): (&str, &str),
     account: &str,
+    stop: (&str, u64),
 ) -> Result<bool> {
     let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
         return Ok(false);
@@ -145,17 +147,110 @@ pub(super) fn source_blocked(
     {
         return Ok(true);
     }
-    Ok(gate::stopping(
-        gate::checks(
-            store,
-            &row,
-            Some(project),
-            now(),
-            service.accounts.limits.fresh_ms,
-        )
-        .map_err(store_failure)?,
-    )
-    .is_some())
+    if stop_stands(store, project, stop, &row)? {
+        return Ok(true);
+    }
+    let fresh_ms = service.accounts.limits.fresh_ms;
+    let checks = gate::checks(store, &row, Some(project), now(), fresh_ms);
+    Ok(gate::stopping(checks.map_err(store_failure)?).is_some())
+}
+
+/// Whether the limit that stopped this generation still stands on its account, `row`: until the
+/// reset that the stop has named, unless something has lifted it before.
+fn stop_stands(
+    store: &Store,
+    project: &str,
+    (terminal, generation): (&str, u64),
+    row: &AccountRecord,
+) -> Result<bool> {
+    let adapter = store
+        .claude_generation(terminal, generation)
+        .map_err(store_failure)?;
+    let Some(stop) = adapter.and_then(|adapter| adapter.binding.gate_stop) else {
+        return Ok(false);
+    };
+    let reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
+    if reset.is_none_or(|reset| reset <= now()) {
+        return Ok(false);
+    }
+    let since = since_stop(store, project, (terminal, generation), &stop, row);
+    Ok(since.map_err(store_failure)? == SinceStop::Nothing)
+}
+
+/// What has come since a stop that could lift its limit before the reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinceStop {
+    /// The numbers can be gone by now: a client that is too old takes them away.
+    Nothing,
+    /// Room that was asked for after the stop, however long ago. Room from before it is older than
+    /// the limit.
+    Room,
+    /// The person has raised the bound or taken it away.
+    Raised,
+}
+
+/// Whether room was asked for on the account of this stopped agent after its stop, at `ended`.
+/// A reading from before that says nothing, so the plan is not read for it.
+pub(crate) fn room_since_stop(
+    store: &Store,
+    project: &str,
+    (stopped, ended): ((&str, u64), Option<i64>),
+    stop: &AccountGateStop,
+    account: &str,
+) -> std::result::Result<bool, StoreError> {
+    let Some(row) = store.account(account)? else {
+        return Ok(false);
+    };
+    let Some(reading) = &row.account.limits else {
+        return Ok(false);
+    };
+    let asked = store.limit_evidence_at(account, reading)?;
+    if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {
+        return Ok(false);
+    }
+    Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
+}
+
+fn since_stop(
+    store: &Store,
+    project: &str,
+    (terminal, generation): (&str, u64),
+    stop: &AccountGateStop,
+    row: &AccountRecord,
+) -> std::result::Result<SinceStop, StoreError> {
+    let reading = row.account.limits.as_ref();
+    // The numbers count as they were when they were read: they do not grow too old here.
+    let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
+    let checks = gate::checks(
+        store,
+        row,
+        Some(project),
+        read.unwrap_or_else(now),
+        i64::MAX,
+    )?;
+    let bound =
+        (checks.iter()).find(|check| check.kind == stop.gate && check.limit <= stop.limit_percent);
+    let Some(bound) = bound else {
+        // Nobody can take away the limit of the vendor: without its check nobody knows it.
+        return Ok(if stop.gate == gate::GateKind::VendorLimit {
+            SinceStop::Nothing
+        } else {
+            SinceStop::Raised
+        });
+    };
+    let Some(reading) = reading.filter(|_| bound.gate.state == LimitGateState::Under) else {
+        return Ok(SinceStop::Nothing);
+    };
+    let asked = store.limit_evidence_at(&row.account.id, reading)?;
+    let ended = store
+        .generation(terminal, generation)?
+        .and_then(|record| record.ended_at);
+    let after = asked.zip(ended).is_some_and(|(asked, ended)| asked > ended);
+    Ok(if after {
+        SinceStop::Room
+    } else {
+        SinceStop::Nothing
+    })
 }
 
 /// The account of a start in a project on all accounts where no checked one can do this work: the
@@ -1492,6 +1587,8 @@ pub(super) struct Apart {
     pub(super) chose_again: bool,
     /// Whoever waits has been told that the questions to a silent client are over.
     pub(super) end_told: bool,
+    /// The try is for another version of the client.
+    pub(super) updated: bool,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
@@ -1765,7 +1862,8 @@ fn ended_waits(
             }
         }
         let updated = kept_off::updated(service, store, &block, at)?;
-        changed |= !updated.is_empty();
+        let newer = !updated.is_empty();
+        changed |= newer;
         waited.extend(updated);
         match silence::due(store, &core, &mut block, changed, at)? {
             silence::Due::Nothing => {}
@@ -1818,6 +1916,7 @@ fn ended_waits(
                 excluded: silence::asked_later(store, &block, &waited)?,
                 waited,
                 end_told,
+                updated: newer,
                 ..Apart::default()
             };
             ended.push((row, apart));
