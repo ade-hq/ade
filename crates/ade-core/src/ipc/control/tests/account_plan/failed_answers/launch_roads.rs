@@ -11,10 +11,6 @@ struct Vendor {
 
 impl Vendor {
     fn install(core: &Core) -> Self {
-        Self::install_with_usage(core, agy_usage)
-    }
-
-    fn install_with_usage(core: &Core, usage: fn() -> Vec<u8>) -> Self {
         let models = Arc::new(AtomicUsize::new(0));
         let silent = Arc::new(AtomicBool::new(false));
         let version_silent = Arc::new(AtomicBool::new(false));
@@ -35,7 +31,7 @@ impl Vendor {
                     if unanswered.load(Ordering::Acquire) {
                         ctx.exit(1);
                     } else {
-                        ctx.write_out(&usage()).unwrap();
+                        ctx.write_out(&agy_usage()).unwrap();
                     }
                 } else if args == ["--output-format", "json", "models"] {
                     reads.fetch_add(1, Ordering::AcqRel);
@@ -602,16 +598,7 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     let mut owner = core.owner().await;
     let project = core.project("team");
     let (account, _, _) = agy(&core, &mut owner).await;
-    // The project can use this Gemini-only account for the review. The general quota fixture
-    // also advertises hosted Claude, which would provide an independent reviewer.
-    let vendor = Vendor::install_with_usage(&core, || {
-        let mut usage: Value = serde_json::from_slice(&agy_usage()).unwrap();
-        usage["command"]["data"]["groups"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|group| group["name"] == "Gemini Models");
-        usage.to_string().into_bytes()
-    });
+    let vendor = Vendor::install(&core);
     check(&mut owner, &account).await;
     let claude = Account::register(
         &core,
@@ -701,16 +688,22 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
             params![careful.to_string(), project],
         )
         .unwrap();
-    plan(&core, &project, &[(&account, None)], &[], false);
-    let shared = core.service().store_handle().unwrap();
-    let makers = crate::strictness::makers(&shared.lock().unwrap(), &project).unwrap();
-    assert_eq!(
-        makers.into_iter().collect::<Vec<_>>(),
-        [crate::wire::tasks::TaskVendor::Google]
-    );
+    // The named reviewer keeps its Antigravity account. The project's independent
+    // account has no room for new work, so the same-maker exception still needs approval.
+    let alternate = Account::register(
+        &core,
+        &mut owner,
+        "review-alternate",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    alternate.reading(&core, 40, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&alternate, Some(0))], &[], false);
+    let why = "No other maker is available";
     let review = lead_peer.mutation("task.dispatch", json!({
         "task_id":task,"to":{"kind":"role","role_id":reviewer["role"]["id"]},"purpose":"review",
-        "same_maker":{"why":"No other maker is available"}
+        "same_maker":{"why":why}
     }), Uuid::now_v7()).await;
     assert!(
         ok(&review)["queued_dispatch"]["op_id"].is_string(),
@@ -732,6 +725,10 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     )
     .await;
     assert_eq!(first["reasons"], json!(["strictness"]), "{first}");
+    let exception = &first["subject"]["same_maker"];
+    assert_eq!(exception["task_id"], *task, "{first}");
+    assert_eq!(exception["vendors"], json!(["google"]), "{first}");
+    assert_eq!(exception["why"], why, "{first}");
     vendor.silent.store(true, Ordering::Release);
     let yes = owner
         .req(
