@@ -2446,6 +2446,13 @@ fn update_adapter(
                 )
             })
             .unwrap_or_default();
+    #[cfg(test)]
+    {
+        let pause = session.before_adapter_store.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)

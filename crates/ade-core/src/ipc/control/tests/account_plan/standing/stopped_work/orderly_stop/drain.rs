@@ -31,16 +31,37 @@ fn terminal_id(role: &Role) -> &str {
     role.terminal["id"].as_str().unwrap()
 }
 
-fn got_hangup(core: &Core, role: &Role) -> bool {
+#[derive(Debug)]
+struct StopObservation {
+    hangup: bool,
+    killed: bool,
+    exited: bool,
+}
+
+impl StopObservation {
+    fn closed(&self) -> bool {
+        self.hangup && !self.killed && self.exited
+    }
+}
+
+fn observe_stop(core: &Core, role: &Role) -> StopObservation {
     let tag = format!("{}:1", terminal_id(role));
-    let trace = core.trace.0.lock().unwrap();
-    trace
-        .iter()
-        .any(|event| event.tag == tag && event.stage == Stage::Hangup)
-        && !trace
-            .iter()
-            .any(|event| event.tag == tag && event.stage == Stage::Kill)
-        && core.machine.identity_of(role.launch.pid).is_none()
+    let (hangup, killed) = {
+        let trace = core.trace.0.lock().unwrap();
+        (
+            trace
+                .iter()
+                .any(|event| event.tag == tag && event.stage == Stage::Hangup),
+            trace
+                .iter()
+                .any(|event| event.tag == tag && event.stage == Stage::Kill),
+        )
+    };
+    StopObservation {
+        hangup,
+        killed,
+        exited: core.machine.identity_of(role.launch.pid).is_none(),
+    }
 }
 
 fn saved_end(core: &Core, role: &Role) -> Option<String> {
@@ -112,32 +133,50 @@ async fn ade_859_ten_agents_get_their_hangup_while_the_store_is_parked() {
     for role in &roles {
         assert!(core.machine.identity_of(role.launch.pid).is_some());
     }
-    let (missing, stopped) = {
+    let (observations, stopped) = {
         let service = core.service();
+        let (at_store, reached_store) = mpsc::channel();
+        let (release_watcher, resume_watcher) = mpsc::channel();
+        service
+            .pty
+            .pause_before_adapter_store(terminal_id(&roles[0]), move || {
+                if at_store.send(()).is_ok() {
+                    let _ = resume_watcher.recv_timeout(BOUND);
+                }
+            });
+        reached_store
+            .recv_timeout(BOUND)
+            .expect("the first agent's watcher holds its lifecycle fence");
         service.pty.begin_stop();
         let store = service.store_handle().unwrap();
         let parked = store.lock().unwrap();
+        release_watcher.send(()).unwrap();
         thread::scope(|scope| {
             let stop = scope.spawn(|| service.pty.stop_all(&service));
             let until = Instant::now() + Duration::from_secs(3);
-            let missing = loop {
-                let missing: Vec<_> = roles
+            let observations = loop {
+                let observations: Vec<_> = roles
                     .iter()
-                    .filter(|role| !got_hangup(&core, role))
-                    .map(terminal_id)
+                    .map(|role| (terminal_id(role), observe_stop(&core, role)))
                     .collect();
-                if missing.is_empty() || Instant::now() >= until {
-                    break missing;
+                if observations.iter().all(|(_, observed)| observed.closed())
+                    || Instant::now() >= until
+                {
+                    break observations;
                 }
                 thread::sleep(Duration::from_millis(10));
             };
             drop(parked);
-            (missing, stop.join().unwrap())
+            (observations, stop.join().unwrap())
         })
     };
     assert!(
-        missing.is_empty(),
-        "each agent gets its hangup with the store parked: {missing:?}"
+        observations[0].1.hangup,
+        "an agent whose watcher holds the lifecycle fence gets its hangup with the store parked: {observations:?}"
+    );
+    assert!(
+        observations.iter().all(|(_, observed)| observed.closed()),
+        "each agent gets its hangup and closes with the store parked: {observations:?}"
     );
     assert!(stopped);
     for role in &roles {
@@ -181,7 +220,7 @@ async fn ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once() {
     };
     for role in &roles {
         assert!(
-            got_hangup(&core, role),
+            observe_stop(&core, role).closed(),
             "{} got its own hangup",
             terminal_id(role)
         );
