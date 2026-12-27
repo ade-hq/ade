@@ -8,6 +8,7 @@ defaults:
   run:
     shell: bash
 env:
+  PRODUCT_HEAD: 07af571db17a758f308aaf3ab89db2fea11bd669
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -32,13 +33,19 @@ jobs:
           package-manager-cache: false
       - name: Verify the source
         run: |
-          git diff --exit-code HEAD^ HEAD -- crates ui contracts docs Cargo.toml Cargo.lock package.json bun.lock rust-toolchain.toml
-          git show -s --format='%H %s' HEAD^
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- crates ui contracts docs Cargo.toml Cargo.lock package.json bun.lock rust-toolchain.toml
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
           node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
       - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - name: Prepare compile inputs
-        run: mkdir -p ui/dist artifacts/group89b
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+          mkdir -p artifacts/group89b
       - name: Clippy with loopback and sandbox
         run: |
           cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings 2>&1 | tee artifacts/group89b/clippy.log
