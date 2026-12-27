@@ -209,6 +209,11 @@ function caseTimes(block) {
 function printIntervals(records, range) {
   const start = records.find((record) => record.kind === "start");
   const progress = records.findLast((record) => record.kind === "progress");
+  const recordedFrom = start && utc(start.at);
+  const recordedUntil = progress && utc(progress.until);
+  if (recordedFrom && recordedUntil) {
+    console.log(`Disk clock recorded: ${recordedFrom} to ${recordedUntil} UTC`);
+  }
   const from = range ? range[0] - 30_000 : -Infinity;
   const until = range ? range[1] : Infinity;
   const slow = records.filter((record) => record.kind === "slow");
@@ -230,15 +235,28 @@ function printIntervals(records, range) {
     );
     showed = true;
   }
-  if (
-    !start ||
-    !progress ||
-    records.some((record) => record.kind === "failed") ||
-    (range && (start.at > range[0] || progress.until < range[1]))
-  ) {
+  if (!recordedFrom || !recordedUntil) {
     console.log("Disk clock: no data for the full interval");
-  } else if (!showed) {
-    console.log("Disk clock: no slow sample in the recorded interval");
+    return;
+  }
+
+  if (!range) {
+    const slowFree = showed
+      ? ""
+      : `no slow write between ${recordedFrom} and ${recordedUntil} UTC; `;
+    console.log(`Disk clock: ${slowFree}no data after ${recordedUntil} UTC`);
+    return;
+  }
+
+  const missingStart = start.at > from;
+  const missingEnd =
+    progress.until < until ||
+    records.some((record) => record.kind === "failed");
+  if (missingStart)
+    console.log(`Disk clock: no data before ${recordedFrom} UTC`);
+  if (missingEnd) console.log(`Disk clock: no data after ${recordedUntil} UTC`);
+  if (!showed && !missingStart && !missingEnd) {
+    console.log("Disk clock: no slow write in the requested interval");
   }
 }
 
