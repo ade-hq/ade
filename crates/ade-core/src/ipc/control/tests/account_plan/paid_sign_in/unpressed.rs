@@ -797,7 +797,8 @@ async fn a_press_of_an_agent_on_a_chosen_account_that_costs_money_is_asked_of_th
     }
 }
 
-/// How a start on the account that the person chose for the agent is asked for.
+/// How a start is asked for on the account that the person chose for the agent, or that the one who
+/// asks names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Road {
     /// The session goes on where it is.
@@ -810,24 +811,51 @@ enum Road {
     StartedAgain,
     /// The session goes to another account, which is a move.
     TakenElsewhere,
+    /// A new agent on the account that is named.
+    NamedForANewAgent,
+    /// The agent in a new session on the account that is named.
+    NamedForANewSession,
+    /// The session goes on where it is, and that account is named.
+    NamedAndResumed,
+    /// The session goes to the account that is named.
+    NamedAndTakenElsewhere,
 }
+
+const BY_NAME: [Road; 3] = [
+    Road::NamedForANewAgent,
+    Road::NamedForANewSession,
+    Road::NamedAndResumed,
+];
 
 impl Road {
     fn account(self, case: &Case) -> &Account {
         match self {
-            Self::Resumed | Self::NewThere | Self::StartedAgain => &case.own,
-            Self::NewElsewhere | Self::TakenElsewhere => &case.other,
+            Self::Resumed | Self::NewThere | Self::StartedAgain | Self::NamedAndResumed => {
+                &case.own
+            }
+            _ => &case.other,
         }
+    }
+
+    fn by_name(self) -> bool {
+        BY_NAME.contains(&self) || self == Self::NamedAndTakenElsewhere
+    }
+
+    fn goes_on(self) -> bool {
+        matches!(self, Self::Resumed | Self::NamedAndResumed)
     }
 }
 
-/// An agent on the account that the person chose, and what holds there since adehq last heard of it.
+/// An agent whose account the person chose, unless the start names one, and what holds there since
+/// adehq last heard of it.
 async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Client, Working) {
     let (mut case, lead, role) = Case::with_an_agent(client).await;
     let both = [(&case.own, None), (&case.other, None)];
     plan(&case.core, &case.project, &both, &[], false);
     let account = road.account(&case);
-    super::super::choice::choose(&case.core, &role.started["role"]["id"], account);
+    if !road.by_name() {
+        super::super::choice::choose(&case.core, &role.started["role"]["id"], account);
+    }
     if road == Road::StartedAgain {
         let stopped = case
             .owner
@@ -847,18 +875,28 @@ async fn asks_for(case: &Case, by: &mut Client, role: &Working, road: Road) -> V
                 "control": {"set": "worker"}});
             return by.mutation("agent.start", args, Uuid::now_v7()).await;
         }
-        Road::Resumed | Road::TakenElsewhere => "resume",
-        Road::NewThere | Road::NewElsewhere => "new",
+        Road::NamedForANewAgent => return case.names(by, "named", &case.other).await,
+        Road::Resumed
+        | Road::TakenElsewhere
+        | Road::NamedAndResumed
+        | Road::NamedAndTakenElsewhere => "resume",
+        Road::NewThere | Road::NewElsewhere | Road::NamedForANewSession => "new",
     };
-    role.relaunch(by, 1, json!({"session": session})).await
+    let mut press = json!({"session": session});
+    if road.by_name() {
+        let account = road.account(case);
+        press["account_id"] = json!(account.id);
+        press["client"] = json!(account.client);
+    }
+    role.relaunch(by, 1, press).await
 }
 
 fn asked_who(account: &Account) -> usize {
     fs::read(account.home.join(ASKED_WHO)).map_or(0, |asked| asked.len())
 }
 
-/// Each start that an agent asks for on the person's choice, by what the client names there now.
-async fn an_agent_asks_on_the_persons_choice(client: AccountClient, roads: &[Road]) {
+/// Each start that an agent asks for on such an account, by what the client names there now.
+async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
     for &road in roads {
         for now_stands in [Now::Key, Now::Silent, Now::Plan] {
             let (case, mut lead, role) = chosen(client, road, now_stands).await;
@@ -878,7 +916,7 @@ async fn an_agent_asks_on_the_persons_choice(client: AccountClient, roads: &[Roa
                 Now::Plan => {
                     assert_account(ok(&answer), account);
                     let same = case.launched().session == role.launch.session;
-                    assert_eq!(same, road == Road::Resumed, "{road:?}");
+                    assert_eq!(same, road.goes_on(), "{road:?}");
                     by_plan
                 }
                 Now::Key => {
@@ -910,14 +948,97 @@ async fn a_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
         Road::NewElsewhere,
         Road::StartedAgain,
     ];
-    an_agent_asks_on_the_persons_choice(AccountClient::ClaudeCode, &roads).await;
+    an_agent_asks(AccountClient::ClaudeCode, &roads).await;
 }
 
 /// Event: the same with Codex, which is asked for its account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
     let roads = [Road::Resumed, Road::NewThere, Road::NewElsewhere];
-    an_agent_asks_on_the_persons_choice(AccountClient::Codex, &roads).await;
+    an_agent_asks(AccountClient::Codex, &roads).await;
+}
+
+/// Event: the agent that asks names the account itself. Its word is no consent to pay, so the same
+/// holds there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_on_an_account_that_an_agent_names_asks_who_pays_there_now() {
+    an_agent_asks(AccountClient::ClaudeCode, &BY_NAME).await;
+}
+
+/// Event: the same with Codex.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_on_an_account_that_an_agent_names_asks_who_pays_there_now() {
+    an_agent_asks(AccountClient::Codex, &BY_NAME).await;
+}
+
+/// Event: an agent names another account for a session that would go on there, and a key pays there
+/// by now. No session goes to an account that costs money, whoever is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_session_goes_to_an_account_that_an_agent_names_where_a_key_pays_by_now() {
+    let road = Road::NamedAndTakenElsewhere;
+    for client in CLIENTS {
+        let (case, mut lead, role) = chosen(client, road, Now::Key).await;
+        let answer = asks_for(&case, &mut lead, &role, road).await;
+        println!("{client:?}: {answer}");
+        assert_eq!(answer["error"]["code"], "metered_target", "{answer}");
+        case.nobody_launched();
+        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+    }
+}
+
+/// Event: the account goes by the token of a subscription, and the person said that it has no extra
+/// charges. An agent names it, and nothing new stands in its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_by_a_token_starts_as_before_where_an_agent_names_it() {
+    for road in BY_NAME {
+        let (case, mut lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Token).await;
+        let account = road.account(&case);
+        let answer = asks_for(&case, &mut lead, &role, road).await;
+        println!("{road:?}: {answer}");
+        assert_account(ok(&answer), account);
+        case.launched();
+        assert_said(
+            &case.core,
+            account,
+            ("subscription", "none", Some("oauth_token")),
+        );
+    }
+}
+
+/// Event: an agent names an account of Antigravity, which can never say who pays. The kind that the
+/// person gave it counts, and the start waits for no answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_whose_client_never_says_who_pays_starts_as_before_where_an_agent_names_it() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let mut lead = case.lead().await;
+    let (account, _, launches) =
+        super::super::failed_answers::agy(&case.core, &mut case.owner).await;
+    let both = [(&case.own, None), (&account, None)];
+    plan(&case.core, &case.project, &both, &[], false);
+    let answer = case.names(&mut lead, "named", &account).await;
+    println!("{answer}");
+    assert_account(ok(&answer), &account);
+    launches.recv_timeout(BOUND).unwrap();
+}
+
+/// Event: the session was begun with another provider of Codex, which it keeps whatever the settings
+/// say now. An agent asks for it to go on where the person chose, and nobody can say who pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_session_begun_with_another_provider_is_asked_of_the_person() {
+    let client = AccountClient::Codex;
+    for road in [Road::Resumed, Road::NamedAndResumed] {
+        let (case, mut lead, role) = chosen(client, road, Now::Plan).await;
+        let meta = json!({"type": "session_meta",
+            "payload": {"id": role.launch.session, "model_provider": "gateway"}});
+        let file = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+        let folder = case.own.home.join("sessions/2026/12/18");
+        fs::write(folder.join(file), format!("{meta}\n")).unwrap();
+        let answer = asks_for(&case, &mut lead, &role, road).await;
+        println!("{road:?}: {answer}");
+        assert_eq!(reasons(&answer), json!(["payer_unknown"]), "{answer}");
+        case.nobody_launched();
+        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+    }
 }
 
 /// Event: the same, and the session would go to the chosen account from another one. A key takes no
@@ -940,8 +1061,8 @@ async fn no_session_of_an_agent_goes_to_the_persons_choice_where_a_key_pays_by_n
     }
 }
 
-/// Event: the same key, and the person presses. They chose the account, so nobody is asked anything
-/// and the agent starts.
+/// Event: the same key, and the person presses. They chose the account or name it, so nobody is asked
+/// anything and the agent starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
     for road in [
@@ -949,6 +1070,9 @@ async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
         Road::NewThere,
         Road::NewElsewhere,
         Road::StartedAgain,
+        Road::NamedForANewAgent,
+        Road::NamedForANewSession,
+        Road::NamedAndResumed,
     ] {
         let (case, _lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Key).await;
         let account = road.account(&case);

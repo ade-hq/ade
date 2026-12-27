@@ -167,6 +167,30 @@ impl RoleLaunch {
         crate::accounts::gate::refuse_held(store, &account.account_id)
     }
 
+    /// The one question before a start on the account that an agent has named (accounts.md 4.4).
+    fn check_named_payer(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        asks: &Principal,
+    ) -> Result<()> {
+        let Some(account) = &self.account else {
+            return Ok(());
+        };
+        let cwd = self.row.cwd_canonical.as_path();
+        route::check_named_payer(service, store, asks, &account.account_id, cwd)
+    }
+
+    fn refuse_metered(&self, store: &Store) -> Result<()> {
+        let Some(binding) = &self.account else {
+            return Ok(());
+        };
+        let account = store.account(&binding.account_id).map_err(store_failure)?;
+        let refusal =
+            (account.as_ref()).and_then(|account| crate::accounts::moves::metered_refusal(account));
+        refusal.map_or(Ok(()), Err)
+    }
+
     pub(super) fn approval_check(
         &self,
         receipt: &Receipt,
@@ -186,6 +210,8 @@ impl RoleLaunch {
                 role_id: registered_role.then(|| self.role.id.clone()),
                 project_id: Some(self.role.project_id.clone()),
             }),
+            session: (self.plan.generation.previous.as_ref())
+                .and_then(|session| session.id.clone()),
             new_role: !registered_role,
             managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
@@ -1128,6 +1154,7 @@ impl Manager {
             return Err(invalid("/args/by_plan"));
         }
         let gates = Gates::of(&receipt.request.principal);
+        let named = args.account_id.is_some();
         let mut held_client = None;
         let mut unchecked = None;
         let (managed_plan, chosen) = {
@@ -1864,6 +1891,7 @@ impl Manager {
                 op: receipt.request.op.clone(),
                 sandbox_override: args.sandbox,
                 selection: None,
+                session: None,
                 new_role: !registered_role,
                 managed: false,
                 prompt: task_prompt
@@ -1933,6 +1961,9 @@ impl Manager {
             launch.saves_account = false;
             launch.non_metered = true;
             launch.account_pick = Some(Arc::new(pick));
+        }
+        if named {
+            launch.check_named_payer(service, store, &receipt.request.principal)?;
         }
         launch.task_start = task_start;
         launch.save_profile = args.profile;
@@ -2114,6 +2145,7 @@ impl Manager {
         // Room alone ended the limit: the line's row then has no reset.
         let mut by_room = false;
         let mut pristine_account = None;
+        let mut moved = false;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2176,7 +2208,8 @@ impl Manager {
                             project_id: Some(role.project_id.clone()),
                         },
                     )?;
-                    if target != source {
+                    moved = target != source;
+                    if moved {
                         if binding.client == AccountClient::OpenCode2 {
                             return Err(not_resumable("account_mismatch"));
                         }
@@ -2304,6 +2337,7 @@ impl Manager {
                 op: receipt.request.op.clone(),
                 sandbox_override: args.sandbox,
                 selection: None,
+                session: None,
                 new_role: false,
                 managed: false,
                 prompt: prompt.clone(),
@@ -2363,6 +2397,13 @@ impl Manager {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
+        }
+        if named && promotion.is_none() {
+            launch.check_named_payer(service, store, &receipt.request.principal)?;
+            if moved {
+                // No session goes to an account that costs money, and its client may just have said so.
+                launch.refuse_metered(&store.lock().expect("store poisoned"))?;
+            }
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;

@@ -304,6 +304,37 @@ pub(in crate::pty::lifecycle) fn check_choice_payer(
     (role, account): (&str, &str),
     cwd: &Path,
 ) -> Result<()> {
+    ask_payer(service, db, asks, account, cwd).map_err(|cause| choice_refusal(cause, role, account))
+}
+
+/// The same before a start on an account that the agent has named itself: its word is no consent to
+/// pay (accounts.md 4.4).
+pub(in crate::pty::lifecycle) fn check_named_payer(
+    service: &Service,
+    db: &SharedStore,
+    asks: &Principal,
+    account: &str,
+    cwd: &Path,
+) -> Result<()> {
+    ask_payer(service, db, asks, account, cwd).map_err(|cause| {
+        if accounts::moves::no_answer(&cause) {
+            payer_unanswered(account)
+        } else if cause.code == ErrorCode::NoMoveTarget {
+            // The words of a start on an account in which nobody is signed in.
+            unusable(account, "signed_out")
+        } else {
+            cause
+        }
+    })
+}
+
+fn ask_payer(
+    service: &Service,
+    db: &SharedStore,
+    asks: &Principal,
+    account: &str,
+    cwd: &Path,
+) -> Result<()> {
     if !asked_by_an_agent(asks) {
         return Ok(());
     }
@@ -313,9 +344,7 @@ pub(in crate::pty::lifecycle) fn check_choice_payer(
     };
     let row = row.ok_or_else(changed)?;
     let env = moves::billing_environment(service, row.account.client)?;
-    service
-        .ask_choice_payer(&row, cwd, &env)
-        .map_err(|cause| choice_refusal(cause, role, account))
+    service.ask_agents_payer(&row, cwd, &env)
 }
 
 /// Why nobody starts on the person's choice. A silent client can answer the next time.

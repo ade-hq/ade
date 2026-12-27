@@ -94,6 +94,8 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub op: String,
     pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
+    /// The session that goes on: Codex keeps the provider that it was begun with.
+    pub session: Option<String>,
     pub new_role: bool,
     pub managed: bool,
     pub prompt: Option<String>,
@@ -198,7 +200,8 @@ impl LaunchApproval {
             // What is stored does not say it yet: the client has named a key, or the settings do.
             if !reasons.contains(&ControlApprovalReason::ApiAccount) {
                 let cwd = row.cwd_canonical.as_path();
-                match super::moves::paid_elsewhere(service, &account, None, cwd) {
+                match super::moves::paid_elsewhere(service, &account, self.session.as_deref(), cwd)
+                {
                     None => {}
                     Some(named) if named.is_key() => {
                         reasons = vec![ControlApprovalReason::ApiAccount];

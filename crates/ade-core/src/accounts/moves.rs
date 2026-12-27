@@ -876,11 +876,11 @@ impl Service {
         Ok(())
     }
 
-    /// Who is signed in on the account that the person chose, before a start there that an agent asked
-    /// for (accounts.md 5.3). The person's word on the account stands, so nothing is refused for what it
-    /// costs: the start goes on to the approval, which goes by what is known of the account. For that
-    /// the client's answer is stored as the account's own check stores it.
-    pub(crate) fn ask_choice_payer(
+    /// Who is signed in now, before a start that an agent asked for on the account that the person chose
+    /// or that the agent named (accounts.md 4.4). Nothing is refused for what the account costs: the
+    /// start goes on to the approval, which goes by what is known of the account. For that the client's
+    /// answer is stored as the account's own check stores it.
+    pub(crate) fn ask_agents_payer(
         &self,
         row: &AccountRecord,
         cwd: &Path,
