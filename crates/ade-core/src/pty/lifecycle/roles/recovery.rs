@@ -10,6 +10,8 @@ use crate::{
         claude_usage::PROOF_MS,
         gate,
         moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
+        recovery_payer::{self, Waiting},
+        sign_in_mark::Mark,
     },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
@@ -309,6 +311,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
     fresh_after_billing: Option<FreshAfterBilling>,
+    mark: Option<(ade_platform::FileId, Mark)>,
 }
 
 /// The refusal of a start whose answer about the sign-in has aged.
@@ -339,6 +342,7 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         Some("stopped") => Attempt::Cancel(RecoveryEndReason::Stopped),
         Some("policy") => Attempt::Cancel(RecoveryEndReason::AuthorityChanged),
         Some("reading" | "account") => wait("reading"),
+        Some("sign_in_changed") => wait(SIGN_IN_CHECK),
         Some("plan_changed") => wait("plan_changed"),
         Some("account_policy") => Attempt::GiveUp(RecoveryEndReason::AccountPolicy),
         Some("attempts") => Attempt::GiveUp(RecoveryEndReason::Attempts),
@@ -482,6 +486,7 @@ struct RouteAnswer {
     route: String,
     check: OwnRecoveryRoute,
     at: i64,
+    mark: Option<(ade_platform::FileId, Mark)>,
     told: std::result::Result<(), RouteFailure>,
     agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
@@ -510,11 +515,28 @@ struct Heard {
 }
 
 impl Heard {
-    fn answer(&mut self, service: &Service, question: Question) {
+    fn answer(
+        &mut self,
+        service: &Service,
+        store: &SharedStore,
+        episode: &Episode,
+        share: bool,
+        question: Question,
+    ) {
+        let scoped = recovery_payer::scoped()
+            && episode
+                .session
+                .as_ref()
+                .is_some_and(|(client, _)| *client == AccountClient::ClaudeCode);
+        let waiting = |id: &str| {
+            scoped.then(|| {
+                Waiting::before_question(&store.lock().expect("store poisoned"), episode, id, share)
+            })
+        };
         match question {
             Question::Limits(account) => {
                 self.limits = true;
-                let _ = service.read_limits_for_start(&account);
+                let _ = service.read_limits_for_recovery(&account, waiting(&account));
             }
             Question::Charges(mut look) => {
                 self.limits = true;
@@ -524,6 +546,24 @@ impl Heard {
             Question::Route(question) => {
                 self.routes += 1;
                 let (account, cwd) = (&question.account, &question.cwd);
+                let route = route_key(account);
+                if scoped
+                    && question.check == OwnRecoveryRoute::Again
+                    && let Some((at, mark)) = service.take_recovery_payer(account, episode, cwd)
+                {
+                    self.route = Some(RouteAnswer {
+                        route,
+                        check: question.check,
+                        at,
+                        mark: Some((account.file_id.clone(), mark)),
+                        told: Ok(()),
+                        agy: None,
+                    });
+                    return;
+                }
+                let waiting = waiting(&account.account.id);
+                let at = now();
+                let mark = scoped.then(|| service.sign_in_mark(account));
                 let told = continuation_billing(service, account, question.session.as_deref())
                     .ok_or(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute))
                     .and_then(|codex| {
@@ -535,13 +575,21 @@ impl Heard {
                             question.check,
                         )
                     });
+                if matches!(told, Ok(true))
+                    && question.check == OwnRecoveryRoute::Again
+                    && let (Some(mut waiting), Some(mark)) = (waiting, mark.clone())
+                {
+                    waiting.take(episode);
+                    service.keep_recovery_payer(account, waiting, Some(cwd), at, mark);
+                }
                 let agy = (told.is_ok() && account.account.client == AccountClient::Antigravity)
                     .then(|| read_antigravity_for_recovery(service, account));
                 self.route = Some(RouteAnswer {
-                    route: route_key(&question.account),
+                    route,
                     check: question.check,
-                    at: now(),
-                    told,
+                    at: if scoped { at } else { now() },
+                    mark: mark.map(|mark| (account.file_id.clone(), mark)),
+                    told: told.map(drop),
                     agy,
                 });
             }
@@ -678,6 +726,11 @@ impl Admission {
             .map_err(|_| refused("account"))?;
         if route_key(&account) != self.route {
             return Err(refused("account"));
+        }
+        if let Some((folder, mark)) = &self.mark
+            && (*folder != account.file_id || !mark.allows_start(&service.sign_in_mark(&account)))
+        {
+            return Err(refused("sign_in_changed"));
         }
         let account = self.judged(service, &account);
         let verdict = match self.purpose {
@@ -1115,7 +1168,7 @@ impl Manager {
                     attempt => attempt,
                 });
             };
-            heard.answer(service, question);
+            heard.answer(service, store, episode, duty.is_none(), question);
             // The stop of the core cut the question off: the next core puts it again.
             if self.check_stopping().is_err() {
                 return Ok(Attempt::Later);
@@ -1439,6 +1492,15 @@ impl Manager {
                 )
             });
         };
+        // These starts go one per pass. Keep a waiting start's payer answer for the pass in
+        // which it can actually launch.
+        if recovery_payer::scoped()
+            && account.account.client == AccountClient::ClaudeCode
+            && duty.is_none()
+            && service.recovery.taken(&account.account.id)
+        {
+            return Ok(Attempt::Later);
+        }
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
         let hold = Hold::on(
             &store.lock().expect("store poisoned"),
@@ -1589,9 +1651,16 @@ impl Manager {
         };
         let told = match heard.told(&route, check) {
             // The person can have changed the settings since the question.
-            Some(told) => {
-                told.and_then(|()| service.recovery_route_stands(&account, cwd, &env, codex))
-            }
+            Some(told) => told.and_then(|()| {
+                if let Some((folder, mark)) =
+                    heard.route.as_ref().and_then(|answer| answer.mark.as_ref())
+                    && (*folder != account.file_id
+                        || !mark.allows_start(&service.sign_in_mark(&account)))
+                {
+                    return Err(RouteFailure::Wait(SIGN_IN_CHECK));
+                }
+                service.recovery_route_stands(&account, cwd, &env, codex)
+            }),
             None if heard.routes < 2 => {
                 heard.open = Some(Question::Route(Box::new(RouteQuestion {
                     cwd: cwd.to_owned(),
@@ -1736,9 +1805,10 @@ impl Manager {
             asked: heard
                 .route
                 .as_ref()
-                .filter(|_| check != OwnRecoveryRoute::Again)
+                .filter(|answer| check != OwnRecoveryRoute::Again || answer.mark.is_some())
                 .map(|answer| answer.at),
             fresh_after_billing: None,
+            mark: heard.route.as_ref().and_then(|answer| answer.mark.clone()),
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -2064,6 +2134,7 @@ impl Manager {
                 by_time: proven,
                 left_silent: timed.left_silent,
                 asked: asked_at,
+                mark: None,
                 fresh_after_billing: None,
             };
             let retry_fresh = matches!(
@@ -2120,6 +2191,7 @@ impl Manager {
                                 asked: asked_at,
                                 fresh_after_billing: billing_refused
                                     .then_some(FreshAfterBilling::WithContext),
+                                mark: None,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),

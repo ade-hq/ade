@@ -951,7 +951,7 @@ impl Service {
         env: &Environment,
         codex: CodexBilling<'_>,
         route: OwnRecoveryRoute,
-    ) -> std::result::Result<(), RouteFailure> {
+    ) -> std::result::Result<bool, RouteFailure> {
         let start = match route {
             OwnRecoveryRoute::Again => Start::Again,
             OwnRecoveryRoute::AfterOtherReset => Start::Unpressed {
@@ -959,7 +959,7 @@ impl Service {
             },
             OwnRecoveryRoute::ByTime => Start::ByTime,
         };
-        self.route_for(row, cwd, env, start, Whose::AgentsOwn, codex)
+        self.route_answer(row, cwd, env, start, Whose::AgentsOwn, codex)
     }
 
     fn route(
@@ -1022,13 +1022,29 @@ impl Service {
         whose: Whose,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
+        self.route_answer(row, cwd, env, start, whose, codex)
+            .map(drop)
+    }
+
+    /// Whether the client named its subscription, after passing the billing-route checks.
+    fn route_answer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        start: Start,
+        whose: Whose,
+        codex: CodexBilling<'_>,
+    ) -> std::result::Result<bool, RouteFailure> {
         if row.account.client == AccountClient::Antigravity {
-            return self.antigravity_move_route(row, env, Some(self.accounts.vendor_timeout));
+            return self
+                .antigravity_move_route(row, env, Some(self.accounts.vendor_timeout))
+                .map(|()| false);
         }
         self.route_stands(row, cwd, env, whose, codex)?;
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
-                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                SignInState::SignedIn if live.method.as_deref() == Some(method) => return Ok(true),
                 _ if whose == Whose::AgentsOwn
                     && names_a_token(row, &live)
                     && self.token_in_settings(row, cwd, env) => {}
@@ -1040,7 +1056,7 @@ impl Service {
                 _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused

@@ -39,6 +39,7 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
 pub(super) struct LimitRead {
     pub(super) fresh: Option<String>,
     pub(super) floor_until: Option<i64>,
+    pub(super) waiting: Option<super::recovery_payer::Waiting>,
     /// Present only for a recovery that needs the charge answer.
     pub(super) charge_question: Option<Arc<AtomicBool>>,
 }
@@ -314,6 +315,18 @@ impl Service {
         let mut read = LimitRead::default();
         self.read_limits_with(id, Beside::Start, &mut read, None)?;
         Ok(read.fresh)
+    }
+
+    pub(crate) fn read_limits_for_recovery(
+        &self,
+        id: &str,
+        waiting: Option<super::recovery_payer::Waiting>,
+    ) -> Result<ReadLimitsResult> {
+        let mut read = LimitRead {
+            waiting,
+            ..LimitRead::default()
+        };
+        self.read_limits_with(id, Beside::Start, &mut read, None)
     }
 
     /// Share the reader's interval and report whether the question reached the program.
