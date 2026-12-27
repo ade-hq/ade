@@ -1,0 +1,42 @@
+name: ADE-1002 Antigravity loopback frames
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-terminal-screen-frames"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  capture:
+    name: Capture isolated Antigravity 1.6.4 streaming a Gemini answer
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the vendor binary and capture at 294 by 54
+        run: |
+          mkdir "$RUNNER_TEMP/ade-capture"
+          bundle="$RUNNER_TEMP/ade-capture/antigravity.tgz"
+          cd "$RUNNER_TEMP/ade-capture"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.4/agy_cli_linux_x64.tar.gz \
+            -o "$bundle"
+          printf '%s  %s\n' 67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0 "$bundle" |
+            sha256sum --check --strict
+          tar -xzf "$bundle" antigravity
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- "$@"' "$(id -un)" \
+            python3 "$GITHUB_WORKSPACE/.github/probe-ade-1002/capture.py" \
+            "$RUNNER_TEMP/ade-capture/antigravity" "$RUNNER_TEMP/ade-capture/raw" "$RUNNER_TEMP/ade-capture/scratch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: antigravity-loopback-frames
+          path: ${{ runner.temp }}/ade-capture/raw
+          if-no-files-found: error
