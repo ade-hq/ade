@@ -584,7 +584,7 @@ fn stored_sign_in(db: &Connection, account: &Account) -> String {
 /// signed in. `in_time`: once nobody in the core but the stop itself can wait for it, and without a wait
 /// of the stop the store is closed before that word, so no luck decides. Otherwise only when the window
 /// has heard that the store is closed. The core has ended then.
-async fn closes_beside_a_question(in_time: bool) -> (Core, Arc<Stays>, Pair) {
+async fn closes_beside_a_question(in_time: bool) -> (Core, Arc<Stays>, Pair, Connection) {
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
@@ -639,7 +639,7 @@ async fn closes_beside_a_question(in_time: bool) -> (Core, Arc<Stays>, Pair) {
     assert!(folders.wait_idle(BOUND), "a client goes on");
     drop(service);
     core.thread.take().unwrap().join().unwrap().unwrap();
-    (core, client, pair)
+    (core, client, pair, file)
 }
 
 /// Event: the word that nobody is signed in comes after every pass of the stopping core has ended.
@@ -651,15 +651,31 @@ async fn an_answer_after_the_passes_of_a_stop_is_stored_before_the_store_closes(
 }
 
 /// Event: that word comes only when the second of the stop is over. The store has closed whole without
-/// it. The next core asks before it starts anybody, hears the same, and starts nobody.
+/// it, and it keeps for the agent a wait of a minute for the client's word. The next core starts nobody
+/// in that minute. Then it asks before it starts anybody, hears the same, and starts nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_too_late_for_a_stop_is_asked_for_again_before_anybody_starts() {
     if !has_a_probe() {
         return;
     }
-    let (mut core, client, pair) = closes_beside_a_question(false).await;
+    let (mut core, client, pair, file) = closes_beside_a_question(false).await;
     assert_eq!(traced(&core, "store.close_failed"), 0);
     assert_no_launch(&core);
+    let waits = |db: &Connection| {
+        let open =
+            "SELECT state, wait_reason, due_at FROM recovery_episodes WHERE closed_at IS NULL";
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let (state, reason, due): (String, String, i64) = db.query_row(open, [], read).unwrap();
+        (state, reason, due - now())
+    };
+    let (state, reason, left) = waits(&file);
+    drop(file);
+    println!("the store keeps: {state}, {reason}, for {left} ms more");
+    assert_eq!(
+        (state.as_str(), reason.as_str()),
+        ("waiting", "sign_in_check")
+    );
+    assert!((30 * 1000..=MINUTE).contains(&left), "{left} ms");
 
     let (question, answer) = holds_a_question(&client, &pair.first);
     let bin = core.root.path().canonicalize().unwrap().join("bin");
@@ -674,6 +690,19 @@ async fn an_answer_too_late_for_a_stop_is_asked_for_again_before_anybody_starts(
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(whole, "ok");
+    let service = core.service();
+    let begun = service.recovery.passes_begun();
+    wait("a whole pass of the recovery", || {
+        (service.recovery.passes_begun() >= begun + 2).then_some(())
+    })
+    .await;
+    assert!(question.try_recv().is_err(), "the wait is not over");
+    assert_eq!(waits(&db).1, "sign_in_check");
+    assert_no_launch(&core);
+
+    // The minute is over.
+    let over = "UPDATE recovery_episodes SET due_at = ?1 WHERE closed_at IS NULL";
+    assert_eq!(db.execute(over, [now()]).unwrap(), 1);
     question
         .recv_timeout(BOUND)
         .expect("the client is asked again");
