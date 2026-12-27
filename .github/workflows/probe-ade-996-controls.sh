@@ -33,12 +33,13 @@ expect_red() {
 
 accounts=crates/ade-core/src/store/accounts.rs
 standing=crates/ade-core/src/agents/standing.rs
+waits=crates/ade-core/src/agents/waits.rs
 store=crates/ade-core/src/store/claude.rs
 roles=crates/ade-core/src/pty/lifecycle/roles.rs
 cadence=crates/ade-core/src/pty/standing/without_reset.rs
 
 restore() {
-  git restore -- "$accounts" "$standing" "$store" "$roles" "$cadence"
+  git restore -- "$accounts" "$standing" "$waits" "$store" "$roles" "$cadence"
 }
 trap restore EXIT
 
@@ -68,3 +69,25 @@ restore
 replace "$roles" 'service.read_limits_after_stop(&account.account_id, since)' 'service.read_limits_for_start(&account.account_id)'
 expect_red ask-at-press "$core::a_manual_codex_resume_asks_for_room_at_the_press" \
   'the answer asked at the press releases the queued letter'
+
+restore
+
+replace "$standing" '.or_else(|| used_up_reset(reading).filter(|reset| *reset > at))' ''
+expect_red full-answer-date "$core::a_manual_codex_resume_starts_without_mail_if_the_reply_is_full" \
+  'the full answer keeps its reset date'
+restore
+
+replace "$waits" 'if moves.running
+        || wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason != WaitReason::Limit)' 'if matches!(
+        &wait,
+        Some(Waits {
+            reason: WaitReason::Permission | WaitReason::Question | WaitReason::HooksQuestion,
+            ..
+        })
+    ) || moves.running'
+expect_red blocked-move-priority "$core::a_blocked_move_is_shown_and_notified_before_and_after_undated_handoff" \
+  'the blocked move must be shown immediately'
+expect_red unconfirmed-start-priority "$core::an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds" \
+  'the unconfirmed start must stay visible while letters wait'
