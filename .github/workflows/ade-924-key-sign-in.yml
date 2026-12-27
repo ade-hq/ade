@@ -1,0 +1,108 @@
+name: ADE-924 refused Claude key
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-sign-in]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and named core cases (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked web dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Clippy with all core test targets
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Refused Claude key core cases
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            'ipc::control::tests::account_plan::key_sign_in::' --nocapture | tee "$output"
+          grep -F 'test result: ok. 9 passed; 0 failed' "$output"
+
+      - name: Prove the named refused-key cases fail without their guards
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.clippy.outcome == 'success' }}
+        run: node .github/probe-924-key-sign-in/controls.mjs
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Whole roster spec (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked web dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the complete roster spec
+        run: bash scripts/browser-e2e.sh roster-start.spec.ts --project "$ENGINE" --workers 2
+      - name: Require all four refused-key frames
+        if: matrix.engine == 'webkit'
+        run: |
+          set -euo pipefail
+          for language in en ru; do
+            for width in 390 1200; do
+              frame="key-sign-in-wait.$language.$width.png"
+              test -n "$(find artifacts/browser -type f -name "$frame" -print -quit)"
+            done
+          done
+      - name: Upload the refused-key frames
+        if: always() && matrix.engine == 'webkit'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-924-key-sign-in-wait
+          path: artifacts/browser/**/key-sign-in-wait.*.png
+          if-no-files-found: error
+          retention-days: 7
