@@ -1,0 +1,12 @@
+import re, sys
+name, log = sys.argv[1], open(sys.argv[2], encoding="utf-8", errors="replace").read()
+line = next((l for l in log.splitlines() if "core.stopping at" in l), None)
+print(name, "|", line or "NO TEXT")
+if not line: print(log[-3000:]); sys.exit(1)
+closed, noted = len(re.findall(r"close_end of \d+", line)), len(re.findall(r"end noted of \d+", line))
+left = re.search(r"(\d+) without a noted end", line)
+print(f"  closed {closed}, noted {noted}, left {left and left[1]}")
+words = {"probe_a_restart_is_held": "right: Graceful" in log or "Graceful" in log, "probe_a_stop_that_is_not_held": "quiet stop: " in line}.get(name, "the core did not stop by itself: core" in line)
+want = {"probe_the_store_is_held": (14, 0), "probe_a_restart_is_held": (14, 0), "probe_a_stop_that_is_not_held": (14, 14)}.get(name)
+good = words and closed == 14 and left and int(left[1]) + noted == 14 and (want == (closed, noted) if want else 1 <= noted)
+print("  GOOD" if good else "  NOT GOOD"); sys.exit(0 if good else 1)

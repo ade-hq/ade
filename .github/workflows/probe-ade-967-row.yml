@@ -1,0 +1,107 @@
+name: probe ADE-967 the steps of a stop that is held
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-967-steps-b"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  cases:
+    name: ${{ matrix.part }}, ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["ubuntu-24.04"]
+        part: ["a held stop"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/s_row.patch .github/stop_cases.rs .github/stop_text.py "$RUNNER_TEMP/"
+          git checkout -q --detach e274624ffed52a3b91e61fbe6bb131de054308ea
+          echo "TREE UNDER TEST $(git rev-parse HEAD)"
+          git apply "$RUNNER_TEMP/s_row.patch"
+          git add -A crates && echo "WITH THE COMMITS, tree $(git write-tree)"
+          [ "$(git write-tree)" = 7500f1abedf3693958de2d58801fc9cb47905607 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The cases of the window's close, which stop cores in many ways
+        run: |
+          red=0
+          skip=()
+          # Red there on main too: scripts/ci/windows/known-failures.txt.
+          [ "$RUNNER_OS" != Windows ] || skip=(--skip a_client_that_hangs_does_not_keep_the_agents_from_stopping)
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::window_close::" "${skip[@]}" > group.log 2>&1 || red=1
+          { grep -aE '^test result|^error|panicked at|FAILED' group.log || true; } | cut -c1-400
+          [ "$red" = 0 ]
+      - name: Four stops, three of them held over the bound
+        if: ${{ always() }}
+        run: |
+          red=0
+          cat "$RUNNER_TEMP/stop_cases.rs" >> crates/ade-core/src/ipc/control/tests/account_plan/window_close.rs
+          for name in probe_the_store_is_held probe_the_ends_queue probe_a_restart_is_held probe_a_stop_that_is_not_held; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::window_close::$name" --nocapture > one.log 2>&1 || true
+            { grep -aE '^test result|^error' one.log || { red=1; tail -40 one.log; }; } | cut -c1-300
+            python "$RUNNER_TEMP/stop_text.py" "$name" one.log || red=1
+          done
+          [ "$red" = 0 ]
+  clippy:
+    name: format and Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/s_row.patch .github/stop_cases.rs .github/stop_text.py "$RUNNER_TEMP/"
+          git checkout -q --detach e274624ffed52a3b91e61fbe6bb131de054308ea
+          echo "TREE UNDER TEST $(git rev-parse HEAD)"
+          git apply "$RUNNER_TEMP/s_row.patch"
+          git add -A crates && echo "WITH THE COMMITS, tree $(git write-tree)"
+          [ "$(git write-tree)" = 7500f1abedf3693958de2d58801fc9cb47905607 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
