@@ -213,6 +213,61 @@ async fn a_payer_of_the_settings_and_one_of_the_client_do_not_hide_each_other() 
     }
 }
 
+/// Events: a key in the settings and a key that the client names and adehq stores, in both orders, for an
+/// agent in a terminal with its wait open. The client's key first: the one in the settings holds the next
+/// letter and is named. The one in the settings first: it stays seen, and the press for it covers the
+/// client that names a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_key_does_not_hide_the_key_of_the_settings() {
+    for client_first in [true, false] {
+        println!("the client first {client_first}");
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let mut open = waits(&core, &role, 20_000).await;
+        if client_first {
+            client_names(&vendor, &mut owner, &pair, "api_key").await;
+        } else {
+            Names::Key.written(&core, &pair.first);
+        }
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        some_looks().await;
+        assert!(still_open(&core, &role), "the first key holds nothing");
+        let first = held(&core, &role).await;
+        ok(&press(&core, &role, &first).await);
+        let answer = in_time(&mut open, "the letter after the press").await;
+        assert_eq!(ok(&answer)["state"], "met", "the first key: {answer}");
+        wait("the first letter to be delivered", || {
+            (queued(&core, &role) == 0).then_some(())
+        })
+        .await;
+
+        let mut open = waits(&core, &role, 20_000).await;
+        if !client_first {
+            client_names(&vendor, &mut owner, &pair, "api_key").await;
+            later(&core, 2 * MINUTE);
+            letter(&core, &pair, &role);
+            let answer = in_time(&mut open, "the letter that the press covers").await;
+            assert_eq!(ok(&answer)["state"], "met", "the covered key: {answer}");
+            continue;
+        }
+        let file = Names::Key.written(&core, &pair.first);
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        some_looks().await;
+        assert!(
+            still_open(&core, &role),
+            "the stored key hides the one in the settings"
+        );
+        assert_eq!(queued(&core, &role), 1, "the letter was handed over");
+        let next = held(&core, &role).await;
+        Names::Key.is_named(&next["paid_elsewhere"], &file);
+        ok(&press(&core, &role, &next).await);
+        let answer = in_time(&mut open, "the letter after the second press").await;
+        assert_eq!(ok(&answer)["state"], "met", "both keys: {answer}");
+    }
+}
+
 /// Events: the client does not say who pays, and the tab says so. Then somebody signs in with a key. The
 /// person was asked about the sign-in before that, so the button of that line lets nothing through and
 /// the line is gone. The client is asked about the new one, and names the key.
