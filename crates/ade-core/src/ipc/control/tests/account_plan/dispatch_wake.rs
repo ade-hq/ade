@@ -208,6 +208,23 @@ async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
     codex_turn(&core, &account, &latest, &next, "task_started").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dispatch_cannot_wake_a_role_on_an_owned_key_without_a_limit() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    super::key_without_limit::mark_key_without_limit(&core, &account);
+    let args = team.assignment(&idle, "Keep the task as mail").await;
+    let response = dispatch(&mut team.owner, args).await;
+    assert_unread_without_resume(&response);
+    assert!(response["result"]["queued_dispatch"].is_null());
+    assert_one_letter(&core, &idle);
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+}
+
 async fn billing_approval_keeps_the_source_running(kind: &str, reason: &str) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);

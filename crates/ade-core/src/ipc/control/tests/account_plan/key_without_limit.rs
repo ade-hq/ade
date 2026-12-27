@@ -9,7 +9,7 @@ use crate::wire::{
 
 // The lifecycle cases cover how the durable marker is created. These cases start from
 // that state without asking a vendor, so they exercise the ordinary managed launch routes.
-fn mark_key_without_limit(core: &Core, account: &Account) -> SecretKey {
+pub(super) fn mark_key_without_limit(core: &Core, account: &Account) -> SecretKey {
     let service = core.service();
     let slot = Uuid::now_v7();
     let name = SecretKey {
@@ -54,6 +54,37 @@ async fn a_plan_cannot_start_on_an_owned_key_without_a_limit() {
                         .is_some_and(|reasons| reasons.contains(&json!("key_spending_off")))
             })),
         "the plan must refuse an owned key without a limit"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_generation_cannot_resume_on_an_owned_key_without_a_limit() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let _peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    mark_key_without_limit(&core, &pair.first);
+    let mut resume = stop(&started);
+    resume["session"] = json!("resume");
+    let refused = owner
+        .mutation("agent.relaunch", resume, Uuid::now_v7())
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "key_spending_off",
+        "{refused}"
     );
     assert_no_launch(&core);
 }
