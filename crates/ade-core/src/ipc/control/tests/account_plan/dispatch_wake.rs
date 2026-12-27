@@ -1369,3 +1369,160 @@ async fn a_persons_queued_dispatch_does_not_resume_after_codex_credits_turn_on()
     assert_eq!(refused["error"]["code"], "metered_target", "{refused}");
     assert!(launches.recv_timeout(Duration::from_millis(100)).is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_paid_claude_account_does_not_restart_for_the_owners_queued_task() {
+    assert_owners_claude_queue_refused(100, "account_unusable").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extra_usage_enabled_after_queueing_keeps_the_idle_claude_agent_running() {
+    assert_owners_claude_queue_refused(20, "metered_target").await;
+}
+
+async fn assert_owners_claude_queue_refused(percent: u8, code: &str) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let account = Account::register(
+        &core,
+        &mut team.owner,
+        "worker-subscription",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let worker = super::choice::Working::start(
+        &core,
+        &mut team.owner,
+        &team.project,
+        Some(&account),
+        &account,
+    )
+    .await;
+    let args = team
+        .assignment(&worker.started, "Work queued on a Claude subscription")
+        .await;
+    let task = args["task_id"].clone();
+    let operations = core.service().pty.project_role_operations(&team.project);
+    let (release, released) = mpsc::channel::<()>();
+    let (held, holding) = mpsc::channel();
+    let keeper = thread::spawn(move || {
+        let _project = operations.lock().unwrap();
+        held.send(()).unwrap();
+        let _ = released.recv_timeout(BOUND);
+    });
+    holding.recv_timeout(BOUND).unwrap();
+    let queued = dispatch(&mut team.owner, args).await;
+    let dispatch_id = ok(&queued)["queued_dispatch"]["op_id"]
+        .as_str()
+        .expect("the owner's dispatch reached the idle queue");
+    super::all_accounts::can_charge(&mut team.owner, &account).await;
+    account.reading(&core, percent, now() + 3_600_000);
+    release.send(()).unwrap();
+    keeper.join().unwrap();
+
+    let refused = tokio::time::timeout(BOUND, async {
+        loop {
+            let detail = task_detail(&mut team.owner, &task).await;
+            let entry = &detail["queued_dispatches"][0];
+            assert_eq!(entry["op_id"], dispatch_id, "{detail}");
+            if entry["state"] != "queued" {
+                return entry.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the queued dispatch settled");
+    assert_eq!(
+        refused["state"], "refused",
+        "the owner's queued dispatch must refuse: {refused}"
+    );
+    assert_eq!(refused["error"]["code"], code, "{refused}");
+    if percent == 100 {
+        assert_eq!(
+            refused["error"]["details"]["reason"], "vendor_limit_reached",
+            "{refused}"
+        );
+        assert!(refused["error"]["details"]["confirm_full_limit"].is_null());
+    }
+    worker.assert_untouched(&core, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owners_billing_approval_starts_a_leads_queued_codex_task() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, resumed) = team.resume(&first, &launches).await;
+    super::all_accounts::can_charge(&mut team.owner, &account).await;
+    let args = team
+        .assignment(&idle, "Dispatch with billing approval")
+        .await;
+    let task = args["task_id"].clone();
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let queued = dispatch(&mut lead, args).await;
+    let dispatch_id = ok(&queued)["queued_dispatch"]["op_id"].as_str().unwrap();
+    let approval = tokio::time::timeout(BOUND, async {
+        loop {
+            let approvals = team
+                .owner
+                .req("control.approval.list", json!({"project_id":team.project}))
+                .await;
+            if let Some(card) = ok(&approvals)["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch")
+            {
+                return card.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the dispatch asks the owner about the extra usage");
+    assert_eq!(approval["subject"]["terms"]["account_id"], account.id);
+    assert!(
+        approval["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("overage_account"))
+    );
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+    let yes = json!({"approval_id":approval["id"], "decision":"approve"});
+    ok(&team.owner.req("control.approval.decide", yes).await);
+
+    let admitted = tokio::time::timeout(BOUND, async {
+        loop {
+            let detail = task_detail(&mut team.owner, &task).await;
+            let entry = &detail["queued_dispatches"][0];
+            if entry["state"] != "queued" {
+                return entry.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the approved dispatch settled");
+    assert_eq!(
+        admitted["state"], "admitted",
+        "an approved queued Codex dispatch must be admitted: {admitted}"
+    );
+    let launch = launched(
+        &launches,
+        &resumed.session,
+        "an approved queued Codex dispatch must start",
+    );
+    assert_ne!(launch.pid, resumed.pid);
+    let terminal = json!({"id":idle["terminal"]["id"],"generation":3});
+    prove_codex(&core, &terminal, &launch, true).await;
+    let detail = task_detail(&mut team.owner, &task).await;
+    assert_eq!(detail["queued_dispatches"][0]["op_id"], dispatch_id);
+    assert_eq!(
+        detail["holder"]["holder"]["role_id"], idle["role"]["id"],
+        "{detail}"
+    );
+}
