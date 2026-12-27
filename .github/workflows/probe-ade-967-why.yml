@@ -1,0 +1,189 @@
+name: probe ADE-967 the mends of the review
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-967-why-t"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  with:
+    name: the cases of the mends
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/t_head.patch
+      - name: Each new or changed case three times
+        run: |
+          red=0
+          : > cases.log
+          thrice() {
+            green=0
+            for n in 1 2 3; do
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox $1 -- --exact "$2" --nocapture > one.log 2>&1 || true
+              if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else
+                echo "##### red $n $2"
+                { grep -a -A8 'panicked at' one.log || true; } | cut -c1-1500
+                { grep -aE '^error' one.log || true; } | head -5
+              fi
+              cat one.log >> cases.log
+            done
+            echo "GREEN $green of 3: $2"
+            [ "$green" = 3 ] || red=1
+          }
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::no_codex_session_of_an_agent_goes_to_the_persons_choice_where_codex_says_nothing
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::each_answer_of_codex_about_another_account_has_its_own_refusal
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::a_codex_start_on_an_account_that_an_agent_names_asks_who_pays_there_now
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::a_start_that_is_asked_for_again_while_the_client_is_silent_starts_one_agent
+          [ "$red" = 0 ]
+      - name: The introduction and the moves of Codex, whole
+        if: ${{ always() }}
+        run: |
+          red=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance -- claude_introduction > whole.log 2>&1 || red=1
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter >> whole.log 2>&1 || red=1
+          { grep -aE '^test result|^test .*claude_introduction|FAILED|panicked at|live_chatgpt' whole.log || true; } | cut -c1-400
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why t with
+          path: "*.log"
+          retention-days: 7
+
+  without:
+    name: the red halves
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/t_head.patch
+      - run: git apply -R .github/t_one.patch && git apply -R .github/t_two.patch
+      - name: Without the mends of 1 and 2
+        run: |
+          red=0
+          : > cases.log
+          thrice() {
+            green=0
+            for n in 1 2 3; do
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox $1 -- --exact "$2" --nocapture > one.log 2>&1 || true
+              if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else
+                echo "##### red $n $2"
+                { grep -a -A8 'panicked at' one.log || true; } | cut -c1-1500
+                { grep -aE '^error' one.log || true; } | head -5
+              fi
+              cat one.log >> cases.log
+            done
+            echo "GREEN $green of 3: $2"
+            [ "$green" = 3 ] || red=1
+          }
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::no_codex_session_of_an_agent_goes_to_the_persons_choice_where_codex_says_nothing
+          thrice "--lib" ipc::control::tests::account_plan::paid_sign_in::unpressed::each_answer_of_codex_about_another_account_has_its_own_refusal
+          thrice "--test conformance" accounts_registry::claude_introduction::where_the_client_cannot_be_introduced_nobody_says_who_is_signed_in
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        run: git apply .github/t_one.patch && git apply .github/t_two.patch && git apply .github/t_four.patch
+      - name: A status that does not wait for the introduction
+        if: ${{ always() }}
+        run: |
+          red=0
+          : > cases.log
+          thrice() {
+            green=0
+            for n in 1 2 3; do
+              cargo test --locked -q -p ade-core --features test-loopback,sandbox $1 -- --exact "$2" --nocapture > one.log 2>&1 || true
+              if grep -aqE '^test result: ok. 1 passed;' one.log; then green=$((green + 1)); else
+                echo "##### red $n $2"
+                { grep -a -A8 'panicked at' one.log || true; } | cut -c1-1500
+                { grep -aE '^error' one.log || true; } | head -5
+              fi
+              cat one.log >> cases.log
+            done
+            echo "GREEN $green of 3: $2"
+            [ "$green" = 3 ] || red=1
+          }
+          thrice "--test conformance" accounts_registry::claude_introduction::a_question_who_is_signed_in_waits_for_a_slow_introduction
+          thrice "--test conformance" accounts_registry::claude_introduction::a_late_introduction_and_a_silent_status_share_the_time_of_one_question
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why t without
+          path: "*.log"
+          retention-days: 7
+
+  lint:
+    name: format and Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/t_head.patch
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings

@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/accounts/claude_introduction.rs b/crates/ade-core/src/accounts/claude_introduction.rs
+index 3c7043193..54bdbdc24 100644
+--- a/crates/ade-core/src/accounts/claude_introduction.rs
++++ b/crates/ade-core/src/accounts/claude_introduction.rs
+@@ -149,7 +149,7 @@ impl Service {
+             &spec,
+             Some(Input {
+                 frame: REQUEST,
+-                look: Box::new(|output, _| answered(output).then_some(After::CanRenew(None))),
++                look: Box::new(|output, _| (answered(output) || true).then_some(After::CanRenew(None))),
+                 introduces: true,
+                 follow: None,
+             }),

@@ -1,0 +1,131 @@
+diff --git a/crates/ade-core/src/accounts/codex.rs b/crates/ade-core/src/accounts/codex.rs
+index 07f0b97be..7db688998 100644
+--- a/crates/ade-core/src/accounts/codex.rs
++++ b/crates/ade-core/src/accounts/codex.rs
+@@ -97,26 +97,17 @@ pub(super) fn sign_in(
+     timeout: Duration,
+     at: i64,
+ ) -> Option<AccountSignIn> {
+-    status_at(platform, row, row.canonical.as_path(), timeout, at)
++    sign_in_at(platform, row, row.canonical.as_path(), timeout, at)
+ }
+ 
+-/// A move needs a definite sign-in or sign-out to go by.
++/// The same for a start in `cwd`. `None`: Codex said nothing. `Unknown` is an answer: another provider
++/// works there without an account.
+ pub(super) fn sign_in_at(
+     platform: &Platform,
+     row: &AccountRecord,
+     cwd: &Path,
+     timeout: Duration,
+     at: i64,
+-) -> Option<AccountSignIn> {
+-    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)
+-}
+-
+-fn status_at(
+-    platform: &Platform,
+-    row: &AccountRecord,
+-    cwd: &Path,
+-    timeout: Duration,
+-    at: i64,
+ ) -> Option<AccountSignIn> {
+     let status: AccountStatus =
+         serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
+diff --git a/crates/ade-core/src/accounts/moves.rs b/crates/ade-core/src/accounts/moves.rs
+index 5f1d8f871..1bf875b30 100644
+--- a/crates/ade-core/src/accounts/moves.rs
++++ b/crates/ade-core/src/accounts/moves.rs
+@@ -603,35 +603,33 @@ impl Service {
+                 Live::NoNumbers => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
+                 live @ (Live::NoAnswer | Live::Silent) => {
+                     let row = get(&handle.lock().expect("store poisoned"), id)?;
+-                    let reason = match self.target_verdict(&row) {
+-                        LimitVerdict::Full => MoveSkipReason::ReadingFull,
+-                        _ => MoveSkipReason::ReadingUnknown,
+-                    };
+-                    let mut refusal = skipped(id, reason);
+-                    // Read by the core itself, to ask such an account again (5.3), and by an agent's
+-                    // press, whose refusal then says that the client did not answer.
+-                    if reason == MoveSkipReason::ReadingUnknown {
+-                        if start == Start::Automatic || request.by_agent {
+-                            refusal.details.insert(UNANSWERED.into(), json!(true));
+-                        } else if asks == Asks::SignIn && matches!(live, Live::Silent) {
+-                            refusal.details.insert(ASKED_ALONE.into(), json!(true));
+-                        }
++                    let marked = start == Start::Automatic || request.by_agent;
++                    let (mut refusal, unread) = self.silent_target(&row, marked);
++                    let alone = asks == Asks::SignIn && matches!(live, Live::Silent);
++                    if unread && !marked && alone {
++                        refusal.details.insert(ASKED_ALONE.into(), json!(true));
+                     }
+                     return Err(refusal);
+                 }
+             }
+         }
+         if asks != Asks::Nothing && request.client == AccountClient::Codex {
+-            let live = self.live_codex_sign_in(&row, request.cwd);
+-            let live = live.filter(|live| live.state == SignInState::SignedIn);
+-            let method = live.as_ref().and_then(|live| live.method.as_deref());
+-            if method != Some("chatgpt") {
+-                let refusal = may_spend(id, request.confirm_spend);
+-                return Err(if method.is_some() {
+-                    by_key(refusal)
+-                } else {
+-                    refusal
+-                });
++            let refusal = may_spend(id, request.confirm_spend);
++            match self.live_codex_sign_in(&row, request.cwd) {
++                Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
++                    Some("chatgpt") => {}
++                    Some(_) => return Err(by_key(refusal)),
++                    None => return Err(refusal),
++                },
++                // Another provider works there, so no plan of OpenAI pays.
++                Some(live) if live.state == SignInState::Unknown => return Err(refusal),
++                Some(_) => return Err(skipped(id, MoveSkipReason::SignedOut)),
++                // A person's own press keeps its word.
++                None if request.by_hand => return Err(refusal),
++                None => {
++                    let row = get(&handle.lock().expect("store poisoned"), id)?;
++                    return Err(self.silent_target(&row, true).0);
++                }
+             }
+         }
+         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
+@@ -935,11 +933,34 @@ impl Service {
+         Ok(())
+     }
+ 
++    /// The refusal of a target whose client did not say who is signed in, and whether its limits are
++    /// unread too. `marked` by the core itself, to ask such an account again (5.3), and for an agent's
++    /// press, whose refusal then says that the client did not answer.
++    fn silent_target(
++        &self,
++        row: &AccountRecord,
++        marked: bool,
++    ) -> (crate::wire::common::Error<ErrorCode>, bool) {
++        let full = self.target_verdict(row) == LimitVerdict::Full;
++        let reason = if full {
++            MoveSkipReason::ReadingFull
++        } else {
++            MoveSkipReason::ReadingUnknown
++        };
++        let mut refusal = skipped(&row.account.id, reason);
++        if marked && !full {
++            refusal.details.insert(UNANSWERED.into(), json!(true));
++        }
++        (refusal, !full)
++    }
++
+     /// What Codex names now. A key is remembered as one of Claude Code is.
+     fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Option<AccountSignIn> {
+         let timeout = self.accounts.vendor_timeout;
+         let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
+-        self.client_told(row, &live);
++        if live.state != SignInState::Unknown {
++            self.client_told(row, &live);
++        }
+         Some(live)
+     }
+ 
