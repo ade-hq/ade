@@ -2151,6 +2151,24 @@ export const en = {
         reading_unknown: "Could not tell how much limit this account has left.",
         metered: "Work on this account can cost money.",
       } as Partial<Record<string, string>>,
+      moveSkipExplanation: {
+        paidKey: (program: string) =>
+          `${program} runs on an API key here, and the key would pay.`,
+        words: {
+          antigravity_adc:
+            "Google Cloud sign-in is enabled. Work may be billed there instead of to the subscription.",
+          possible_overage:
+            "Extra charges beyond the subscription are possible here.",
+          unchecked_overage:
+            "Nobody has checked whether this account can charge extra after the limit.",
+          antigravity_settings: "Could not read the Antigravity settings.",
+          antigravity_version:
+            "Update Antigravity to version 1.5.32 or later to verify subscription billing.",
+          model_paused: "The requested model is paused.",
+          model_unavailable:
+            "The requested model is not available on this account.",
+        } as Partial<Record<string, string>>,
+      },
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,

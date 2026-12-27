@@ -227,6 +227,40 @@ impl Store {
         )
     }
 
+    /// Keep display-only skips with the exact stopped generation, without creating a wait.
+    pub(crate) fn keep_move_skips(
+        &self,
+        terminal: &str,
+        generation: u64,
+        skipped: &[AccountMoveSkip],
+    ) -> Result<bool, StoreError> {
+        let skipped = to_json(skipped)?;
+        let changed = self.connection.execute(
+            "UPDATE generations SET launch = json_set(launch, '$.account_move_skips', json(?3))
+             WHERE terminal_id = ?1 AND n = ?2 AND launch IS NOT NULL
+               AND COALESCE(json_extract(launch, '$.account_move_skips'), '[]') IS NOT json(?3)",
+            params![terminal, sqlite_integer(generation)?, skipped],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub(crate) fn shown_move_skips(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<Vec<AccountMoveSkip>>, StoreError> {
+        let found = read_one(
+            &self.connection,
+            "SELECT json_extract(launch, '$.account_move_skips') AS skipped
+             FROM generations WHERE terminal_id = ?1 AND n = ?2",
+            params![terminal, sqlite_integer(generation)?],
+            |row| optional_json(row, "skipped"),
+        )?;
+        Ok(found
+            .flatten()
+            .filter(|skipped: &Vec<AccountMoveSkip>| !skipped.is_empty()))
+    }
+
     /// The decision the letter refers to, even if it is no longer the active wait.
     pub(crate) fn move_block_for_letter(
         &self,

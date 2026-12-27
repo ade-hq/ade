@@ -2152,6 +2152,22 @@ export const ru: typeof en = {
           "Не удалось узнать, сколько лимита осталось у этого аккаунта.",
         metered: "Работа на этом аккаунте может стоить денег.",
       } as Partial<Record<string, string>>,
+      moveSkipExplanation: {
+        paidKey: (program: string) =>
+          `${program} работает здесь через API-ключ. Оплата пойдёт с ключа.`,
+        words: {
+          antigravity_adc:
+            "Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
+          possible_overage: "На этом аккаунте возможна доплата после лимита.",
+          unchecked_overage:
+            "Никто не проверил, возможна ли на этом аккаунте доплата после лимита.",
+          antigravity_settings: "Не удалось прочитать настройки Antigravity.",
+          antigravity_version:
+            "Чтобы проверить оплату по подписке, обновите Antigravity до версии 1.5.32 или новее.",
+          model_paused: "Запрошенная модель на паузе.",
+          model_unavailable: "Запрошенная модель недоступна на этом аккаунте.",
+        } as Partial<Record<string, string>>,
+      },
       autoMoveSkipped: {
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,

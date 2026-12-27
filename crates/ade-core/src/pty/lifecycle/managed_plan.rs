@@ -454,6 +454,7 @@ struct AccountModels {
     models: Vec<ModelSupport>,
     blocker: Option<&'static str>,
     pending_version: bool,
+    observed_billing: Option<MoveSkipBilling>,
 }
 
 struct ModelSupport {
@@ -858,7 +859,13 @@ impl Pick {
             .map(|row| candidate_details(row, None))
             .collect();
         let mut skips = Vec::new();
-        skips_from_candidates(&candidates, &BTreeSet::new(), &BTreeSet::new(), &mut skips);
+        skips_from_candidates(
+            &candidates,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &MoveBilling::new(),
+            &mut skips,
+        );
         skips.into_iter().next()
     }
 
@@ -1290,6 +1297,7 @@ pub(super) fn move_skips(
     error: &super::Failure,
     excluded: &BTreeSet<String>,
     waited: &BTreeSet<String>,
+    billing: &MoveBilling,
     skipped: &mut Vec<AccountMoveSkip>,
 ) {
     let Some(items) = error
@@ -1299,13 +1307,14 @@ pub(super) fn move_skips(
     else {
         return;
     };
-    skips_from_candidates(items, excluded, waited, skipped);
+    skips_from_candidates(items, excluded, waited, billing, skipped);
 }
 
 fn skips_from_candidates(
     items: &[serde_json::Value],
     excluded: &BTreeSet<String>,
     waited: &BTreeSet<String>,
+    billing: &MoveBilling,
     skipped: &mut Vec<AccountMoveSkip>,
 ) {
     let mut seen = excluded.clone();
@@ -1316,6 +1325,8 @@ fn skips_from_candidates(
         else {
             continue;
         };
+        let shown = super::move_explanation::from_candidates(items, id, billing);
+        let explanation = |reason| super::move_explanation::distinct(shown, reason);
         // The hold is the reason where nothing else stands in the way of some model, or only its
         // overload does.
         if let Some(held) = items.iter().find(|item| {
@@ -1326,6 +1337,7 @@ fn skips_from_candidates(
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason: MoveSkipReason::AccountHeld,
+                explanation: explanation(MoveSkipReason::AccountHeld),
                 until: held["until"].as_str().map(str::to_owned),
                 unanswered: None,
                 asked: None,
@@ -1342,6 +1354,7 @@ fn skips_from_candidates(
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason,
+                explanation: explanation(reason),
                 until,
                 unanswered: None,
                 asked: None,
@@ -1356,6 +1369,7 @@ fn skips_from_candidates(
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason: MoveSkipReason::ReadingUnknown,
+                explanation: explanation(MoveSkipReason::ReadingUnknown),
                 until: Some(crate::supervisor::timestamp(next_try())),
                 unanswered: None,
                 asked: None,
@@ -1392,6 +1406,7 @@ fn skips_from_candidates(
         skipped.push(AccountMoveSkip {
             account_id: id.into(),
             reason,
+            explanation: explanation(reason),
             until: None,
             unanswered: None,
             asked: None,
@@ -1460,6 +1475,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
     Ok(hold.map(|hold| AccountMoveSkip {
         account_id: hold.account_id,
         reason: MoveSkipReason::AccountHeld,
+        explanation: None,
         until: Some(crate::supervisor::timestamp(hold.until)),
         unanswered: None,
         asked: None,
@@ -2179,7 +2195,7 @@ fn choose_with(
             };
             if !open {
                 if let Some(billing) = billing {
-                    record_move_billing(&store, decision, billing);
+                    record_move_billing(&store, decision, &criteria, billing);
                 }
                 history::refused(service, &mut store, &criteria, &made);
             }
@@ -2247,7 +2263,12 @@ fn find_charge_target<T>(
 }
 
 /// Save the billing facts under the same store lock that supplied the decision.
-fn record_move_billing(store: &Store, decision: &Decision, billing: &mut MoveBilling) {
+fn record_move_billing(
+    store: &Store,
+    decision: &Decision,
+    criteria: &Criteria,
+    billing: &mut MoveBilling,
+) {
     let accounts: BTreeSet<_> = decision
         .candidates
         .iter()
@@ -2261,7 +2282,13 @@ fn record_move_billing(store: &Store, decision: &Decision, billing: &mut MoveBil
         })
         .collect();
     for id in accounts {
-        if let Some(why) = move_skip_billing(store, id) {
+        let observed = criteria
+            .models
+            .iter()
+            .find(|model| model.id == id)
+            .and_then(|model| model.observed_billing)
+            .or_else(|| move_skip_billing(store, id));
+        if let Some(why) = observed {
             billing.insert(id.into(), why);
         }
     }
@@ -2553,6 +2580,7 @@ fn prepare(
             && scan.refresh
             && request.purpose == pick::Purpose::Move;
         let mut agy_blocker = None;
+        let mut observed_billing = None;
         if agy_move {
             use crate::accounts::moves::RouteFailure;
 
@@ -2563,6 +2591,9 @@ fn prepare(
                 Err(RouteFailure::Wait(reason)) => agy_blocker = Some(reason),
                 Err(RouteFailure::GiveUp(RecoveryEndReason::Metered)) => {
                     agy_blocker = Some("metered");
+                    if !row.account.is_metered() {
+                        observed_billing = Some(MoveSkipBilling::PossibleOverage);
+                    }
                 }
                 Err(RouteFailure::GiveUp(_)) => {}
             }
@@ -2671,6 +2702,7 @@ fn prepare(
             models: account_models,
             blocker: agy_blocker.or(unread),
             pending_version,
+            observed_billing,
         });
     }
     if directory.is_some()

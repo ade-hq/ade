@@ -1936,6 +1936,7 @@ export type Common_Terminal = {
     session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
+  account_move_skips?: Common_AccountMoveSkip[];
   limit_move?: {
     from_account_id: Common_Uuid7;
     resets_at: Common_Timestamp;
@@ -4505,6 +4506,20 @@ export type Common_AccountMoveBlocked = {
   evidence: Common_AccountMoveEvidence;
   skipped: Common_AccountMoveSkip[];
   created_at: Common_Timestamp;
+};
+
+export type Common_AccountMoveSkip = {
+  account_id: Common_Uuid7;
+  reason: Common_AccountMoveSkipReason;
+  explanation?: Common_MoveSkipExplanation;
+  until?: Common_Timestamp;
+  unanswered?: {
+    client: Common_AccountClient;
+    since: Common_Timestamp;
+  };
+  unread_since?: Common_Timestamp;
+  client_version?: "too_old" | "blocked";
+  asked?: "no_room" | "no_answer";
 };
 
 export type Common_AccountMoveSkipReason =
@@ -7309,18 +7324,32 @@ export type Common_AccountMoveEvidence = {
   reading: Common_AccountLimitReading | null;
 };
 
-export type Common_AccountMoveSkip = {
-  account_id: Common_Uuid7;
-  reason: Common_AccountMoveSkipReason;
-  until?: Common_Timestamp;
-  unanswered?: {
-    client: Common_AccountClient;
-    since: Common_Timestamp;
-  };
-  unread_since?: Common_Timestamp;
-  client_version?: "too_old" | "blocked";
-  asked?: "no_room" | "no_answer";
-};
+export type Common_MoveSkipExplanation =
+  | {
+      reason: "paid_key";
+      client: Common_AccountClient;
+    }
+  | {
+      reason:
+        | "home"
+        | "signed_out"
+        | "account_held"
+        | "antigravity_adc"
+        | "possible_overage"
+        | "unchecked_overage"
+        | "metered"
+        | "antigravity_settings"
+        | "antigravity_version"
+        | "billing_route_unknown"
+        | "codex_trust_pending"
+        | "left_on_limit"
+        | "reading_full"
+        | "reading_unknown"
+        | "slowed"
+        | "model_overloaded"
+        | "model_paused"
+        | "model_unavailable";
+    };
 
 export type Common_RestartObstacle =
   | "off"

@@ -6,6 +6,7 @@ mod codex_rights;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
+mod move_explanation;
 mod moves;
 mod past;
 pub(crate) use client_prompts::client_prompts;

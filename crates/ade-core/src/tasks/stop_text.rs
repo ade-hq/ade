@@ -9,7 +9,10 @@ use chrono::{DateTime, Local, TimeZone};
 use crate::{
     store::{Millis, MoveBilling, MoveSkipBilling, tasks::millis},
     wire::{
-        accounts::{AccountMoveSkip, ClientVersion, LimitGateKind, MoveAsked, MoveSkipReason},
+        accounts::{
+            AccountMoveSkip, ClientVersion, LimitGateKind, MoveAsked, MoveSkipExplanation as Shown,
+            MoveSkipReason,
+        },
         tasks::{
             TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
             TaskWorkerEndedReason,
@@ -25,9 +28,14 @@ pub(super) fn move_refusal(
     billing: &MoveBilling,
     mut label: impl FnMut(&str) -> Option<String>,
 ) -> String {
-    let full = |skip: &AccountMoveSkip| {
-        skip.reason == MoveSkipReason::ReadingFull
-            || skip.reason == MoveSkipReason::LeftOnLimit && skip.asked == Some(MoveAsked::NoRoom)
+    let full = |skip: &AccountMoveSkip| match skip.explanation {
+        Some(Shown::ReadingFull) => true,
+        Some(_) => false,
+        None => {
+            skip.reason == MoveSkipReason::ReadingFull
+                || skip.reason == MoveSkipReason::LeftOnLimit
+                    && skip.asked == Some(MoveAsked::NoRoom)
+        }
     };
     if skipped.iter().all(full) {
         return NO_ROOM.into();
@@ -41,7 +49,9 @@ pub(super) fn move_refusal(
                  and the key would pay. Only the person can start it there."
             );
         }
-        if let Some(sign_in) = &skip.unanswered {
+        if skip.explanation.is_none()
+            && let Some(sign_in) = &skip.unanswered
+        {
             return unanswered(crate::notifications::client_name(sign_in.client));
         }
         return skip_text(skip, billing);
@@ -60,6 +70,14 @@ pub(super) fn move_refusal(
 }
 
 fn skip_billing(skip: &AccountMoveSkip, billing: &MoveBilling) -> Option<MoveSkipBilling> {
+    if let Some(shown) = skip.explanation {
+        return match shown {
+            Shown::PaidKey { client } => Some(MoveSkipBilling::Key(client)),
+            Shown::PossibleOverage => Some(MoveSkipBilling::PossibleOverage),
+            Shown::UncheckedOverage => Some(MoveSkipBilling::UncheckedOverage),
+            _ => None,
+        };
+    }
     match (skip.reason, billing.get(&skip.account_id).copied()) {
         (MoveSkipReason::Metered, billing) => billing,
         (MoveSkipReason::BillingRouteUnknown, key @ Some(MoveSkipBilling::Key(_))) => key,
@@ -81,6 +99,28 @@ fn skip_text(skip: &AccountMoveSkip, billing: Option<MoveSkipBilling>) -> String
                 "Nobody has checked whether this account can charge extra after the limit.".into()
             }
         };
+    }
+    if let Some(shown) = skip.explanation {
+        return match shown {
+            Shown::Home => "This account's folder is not available.",
+            Shown::SignedOut => "This account is signed out.",
+            Shown::AccountHeld => "This account is on hold.",
+            Shown::AntigravityAdc => "Google Cloud sign-in is enabled. Work may be billed there instead of to the subscription.",
+            Shown::Metered => "Work on this account can cost money.",
+            Shown::AntigravitySettings => "Could not read the Antigravity settings.",
+            Shown::AntigravityVersion => "Update Antigravity to version 1.5.32 or later to verify subscription billing.",
+            Shown::BillingRouteUnknown => "Subscription billing could not be verified.",
+            Shown::CodexTrustPending => "Codex has not approved adehq's hooks in this account.",
+            Shown::LeftOnLimit => "The role left this account at its limit.",
+            Shown::ReadingFull => "There is no room on this account under the plan's limits.",
+            Shown::ReadingUnknown => "Could not tell how much limit this account has left.",
+            Shown::Slowed => "This account is close to its limit, and the rest is kept.",
+            Shown::ModelOverloaded => "The provider's model for this account is overloaded right now.",
+            Shown::ModelPaused => "The requested model is paused.",
+            Shown::ModelUnavailable => "The requested model is not available on this account.",
+            Shown::PaidKey { .. } | Shown::PossibleOverage | Shown::UncheckedOverage =>
+                unreachable!("billing copy was selected above"),
+        }.into();
     }
     if let Some(sign_in) = &skip.unanswered {
         let program = crate::notifications::client_name(sign_in.client);

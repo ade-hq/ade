@@ -740,10 +740,37 @@ pub struct AccountLimitMove {
     pub resets_at: Timestamp,
 }
 
+/// Display-only reason. The declaration order is the priority of known blockers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum MoveSkipExplanation {
+    Home,
+    SignedOut,
+    AccountHeld,
+    PaidKey { client: AccountClient },
+    AntigravityAdc,
+    PossibleOverage,
+    UncheckedOverage,
+    Metered,
+    AntigravitySettings,
+    AntigravityVersion,
+    BillingRouteUnknown,
+    CodexTrustPending,
+    LeftOnLimit,
+    ReadingFull,
+    ReadingUnknown,
+    Slowed,
+    ModelOverloaded,
+    ModelPaused,
+    ModelUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<MoveSkipExplanation>,
     /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
     /// the account stops keeping its reserve and the core tries the move again; absent once it has,
     /// while no reset is known, and where the project would not move the agent there. For

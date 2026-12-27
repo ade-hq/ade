@@ -15,17 +15,18 @@ fn the_letter_and_tab_name_the_same_charge_in_either_blocker_order() {
         ["model_unsupported", "metered", "billing_unverified"],
         ["billing_unverified", "metered", "model_unsupported"],
     ] {
+        let billing = MoveBilling::from([("spare".into(), MoveSkipBilling::PossibleOverage)]);
         let mut skipped = Vec::new();
         skips_from_candidates(
             &[json!({"account_id":"spare","client":"antigravity","reasons":reasons})],
             &Default::default(),
             &Default::default(),
+            &billing,
             &mut skipped,
         );
         assert_eq!(skipped.len(), 1, "{reasons:?}");
         assert!(waits_for(&skipped).is_none(), "{reasons:?}");
         assert!(skipped[0].until.is_none(), "{reasons:?}");
-        let billing = MoveBilling::from([("spare".into(), MoveSkipBilling::PossibleOverage)]);
         actual.push((
             test_move_refusal(&skipped, &billing),
             json!(skipped[0])["explanation"].clone(),
@@ -61,6 +62,7 @@ fn the_letter_and_tab_name_the_key_and_possible_charges_for_each_program() {
                 json!({"reason":"possible_overage"}),
             ),
         ] {
+            let billing = MoveBilling::from([("spare".into(), billing)]);
             let mut skipped = Vec::new();
             skips_from_candidates(
                 &[
@@ -68,10 +70,10 @@ fn the_letter_and_tab_name_the_key_and_possible_charges_for_each_program() {
                 ],
                 &Default::default(),
                 &Default::default(),
+                &billing,
                 &mut skipped,
             );
             assert_eq!(skipped.len(), 1, "{client:?}, {blocker}");
-            let billing = MoveBilling::from([("spare".into(), billing)]);
             actual.push((
                 client,
                 blocker,
@@ -87,6 +89,7 @@ fn the_letter_and_tab_name_the_key_and_possible_charges_for_each_program() {
 #[test]
 fn the_displayed_charge_reason_keeps_the_other_accounts_next_try() {
     let until = "2030-01-01T00:00:00.000Z";
+    let billing = MoveBilling::from([("charged".into(), MoveSkipBilling::PossibleOverage)]);
     let mut skipped = Vec::new();
     skips_from_candidates(
         &[
@@ -95,6 +98,7 @@ fn the_displayed_charge_reason_keeps_the_other_accounts_next_try() {
         ],
         &Default::default(),
         &Default::default(),
+        &billing,
         &mut skipped,
     );
     assert!(matches!(waits_for(&skipped), Some(MoveSignal::Slowed)));
@@ -105,7 +109,6 @@ fn the_displayed_charge_reason_keeps_the_other_accounts_next_try() {
         .collect();
     assert_eq!(tries, [("reserve", Some(until))]);
 
-    let billing = MoveBilling::from([("charged".into(), MoveSkipBilling::PossibleOverage)]);
     let shown: Value = json!(skipped[0]);
     assert_eq!(
         (
@@ -135,6 +138,7 @@ fn the_letter_and_tab_distinguish_unchecked_charges_from_a_generic_money_refusal
             &rows,
             &Default::default(),
             &Default::default(),
+            &billing,
             &mut skipped,
         );
         actual.push((
@@ -146,7 +150,8 @@ fn the_letter_and_tab_distinguish_unchecked_charges_from_a_generic_money_refusal
         actual,
         [
             (
-                "Nobody has checked whether this account can charge extra after the limit.".to_owned(),
+                "Nobody has checked whether this account can charge extra after the limit."
+                    .to_owned(),
                 json!({"reason":"unchecked_overage"}),
             ),
             (
@@ -154,5 +159,32 @@ fn the_letter_and_tab_distinguish_unchecked_charges_from_a_generic_money_refusal
                 json!({"reason":"metered"}),
             ),
         ],
+    );
+}
+
+#[test]
+fn a_hold_explains_a_refusal_before_its_charge_reason() {
+    let mut skipped = Vec::new();
+    let billing = MoveBilling::from([("spare".into(), MoveSkipBilling::PossibleOverage)]);
+    skips_from_candidates(
+        &[
+            json!({"account_id":"spare","client":"antigravity","reasons":["metered","account_held"]}),
+        ],
+        &Default::default(),
+        &Default::default(),
+        &billing,
+        &mut skipped,
+    );
+    assert!(waits_for(&skipped).is_none());
+    assert!(skipped[0].until.is_none());
+    assert_eq!(
+        (
+            test_move_refusal(&skipped, &billing),
+            &json!(skipped[0])["explanation"],
+        ),
+        (
+            "This account is on hold.".to_owned(),
+            &json!({"reason":"account_held"}),
+        ),
     );
 }

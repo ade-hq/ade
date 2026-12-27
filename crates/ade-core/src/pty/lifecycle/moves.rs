@@ -446,9 +446,59 @@ fn skip_for(
     {
         billing.insert(account_id.clone(), reason);
     }
+    let explanation = if error.code == ErrorCode::AccountUnusable {
+        let details = error
+            .details
+            .get("reason")
+            .and_then(serde_json::Value::as_str);
+        let facts = match details {
+            Some("paid_key") => managed_plan::move_skip_billing(store, &account_id)
+                .filter(|fact| matches!(fact, MoveSkipBilling::Key(_)))
+                .or(Some(MoveSkipBilling::Key(AccountClient::Antigravity))),
+            Some("metered")
+                if error
+                    .details
+                    .get("extra_charges_possible")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true) =>
+            {
+                Some(MoveSkipBilling::PossibleOverage)
+            }
+            Some("metered") => managed_plan::move_skip_billing(store, &account_id),
+            _ => None,
+        };
+        billing.extend(facts.map(|fact| (account_id.clone(), fact)));
+        let details = match details {
+            Some("antigravity_version")
+                if error
+                    .details
+                    .get("version_too_old")
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(true) =>
+            {
+                Some("antigravity_subscription_unverified")
+            }
+            reason => reason,
+        };
+        let shown = details.and_then(|reason| {
+            super::move_explanation::from_blocker(reason, billing.get(&account_id).copied())
+        });
+        super::move_explanation::distinct(shown, reason)
+    } else {
+        let shown = billing.get(&account_id).and_then(|fact| {
+            let blocker = match reason {
+                MoveSkipReason::Metered => "metered",
+                MoveSkipReason::BillingRouteUnknown => "billing_unverified",
+                _ => return None,
+            };
+            super::move_explanation::from_blocker(blocker, Some(*fact))
+        });
+        super::move_explanation::distinct(shown, reason)
+    };
     AccountMoveSkip {
         account_id,
         reason,
+        explanation,
         until,
         unanswered: None,
         asked: None,
@@ -478,6 +528,7 @@ fn unavailable_skip(account_id: String) -> AccountMoveSkip {
     AccountMoveSkip {
         account_id,
         reason: MoveSkipReason::Unavailable,
+        explanation: None,
         until: None,
         unanswered: None,
         asked: None,
@@ -864,7 +915,13 @@ impl Manager {
                 Err(cause) if at_limit && self.check_stopping().is_err() => return Err(cause),
                 Err(cause) => {
                     let mut skipped = Vec::new();
-                    managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
+                    managed_plan::move_skips(
+                        &cause,
+                        &excluded,
+                        &waited,
+                        &billing_reasons,
+                        &mut skipped,
+                    );
                     managed_plan::name_causes(
                         &store.lock().expect("store poisoned"),
                         &mut skipped,
@@ -904,6 +961,7 @@ impl Manager {
                             (&left_out, end_told, core.as_str()),
                             &mut skipped,
                         )?;
+                    super::move_explanation::apply_known_keys(&mut skipped, &keys);
                     if over {
                         managed_plan::silence::end(
                             service,
@@ -942,6 +1000,7 @@ impl Manager {
                                 } else {
                                     MoveSkipReason::Unavailable
                                 },
+                                explanation: None,
                                 until: None,
                                 unanswered: None,
                                 asked: None,
@@ -952,6 +1011,7 @@ impl Manager {
                         if let Some(spares) = &spares {
                             final_skips.retain(|skip| spares.contains(&skip.account_id));
                         }
+                        super::move_explanation::apply_known_keys(&mut final_skips, &keys);
                         final_skips
                     });
                     managed_plan::wait_for_account(
@@ -966,6 +1026,25 @@ impl Manager {
                     // Without a hold, an overloaded model or a kept reserve the stopped agent has
                     // no wait that could tell it.
                     if let Some(skipped) = &final_skips {
+                        let shown: Vec<_> = skipped.iter().take(64).cloned().collect();
+                        let show = || -> Result<()> {
+                            if db
+                                .keep_move_skips(terminal_id, generation, &shown)
+                                .map_err(store_failure)?
+                            {
+                                let view =
+                                    self.load_view(service, &db, terminal(&db, terminal_id)?)?;
+                                let project = view.project_id.clone();
+                                service.hub.publish(
+                                    SubscriptionData::TerminalUpdated { terminal: view },
+                                    project,
+                                );
+                            }
+                            Ok(())
+                        };
+                        if show().is_err() {
+                            service.trace("account.move_explanation_failed");
+                        }
                         let letter = MoveLetter {
                             coverage: Some(move_coverage(spares.as_deref(), skipped)),
                             billing: billing_reasons,
@@ -1700,6 +1779,7 @@ impl Manager {
                         skipped_targets.push(AccountMoveSkip {
                             account_id,
                             reason: MoveSkipReason::CodexTrustPending,
+                            explanation: None,
                             until: None,
                             unanswered: None,
                             asked: None,
@@ -1735,6 +1815,7 @@ impl Manager {
                                 &error,
                                 &excluded,
                                 &waited,
+                                &billing_reasons,
                                 &mut skipped_targets,
                             );
                             if let Some(spares) = &spares {
@@ -2082,6 +2163,7 @@ impl Manager {
                     keys.iter()
                         .map(|(id, client)| (id.clone(), MoveSkipBilling::Key(*client))),
                 );
+                super::move_explanation::apply_known_keys(&mut skipped_targets, &keys);
                 let tab = (row.id.as_str(), generation);
                 managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
@@ -3764,6 +3846,76 @@ mod tests {
     use super::*;
 
     const MOVED: &str = "018f0000-0000-7000-8000-000000000001";
+
+    #[test]
+    fn antigravity_refusals_explain_the_skip_without_changing_its_wait() {
+        use crate::{
+            accounts::billing_route::AntigravityRefusal::*, tasks::stop_text::test_move_refusal,
+            wire::accounts::MoveSkipExplanation as Shown,
+        };
+        use ade_platform::fake::{FakeConfig, platform};
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        for (refusal, shown, letter) in [
+            (
+                Key,
+                Shown::PaidKey {
+                    client: AccountClient::Antigravity,
+                },
+                "The agent did not move to another account: Antigravity runs on an API key there, and the key would pay. Only the person can start it there.",
+            ),
+            (
+                ExtraCharges,
+                Shown::PossibleOverage,
+                "Extra charges beyond the subscription are possible here.",
+            ),
+            (
+                GoogleCloud,
+                Shown::AntigravityAdc,
+                "Google Cloud sign-in is enabled. Work may be billed there instead of to the subscription.",
+            ),
+            (
+                Settings,
+                Shown::AntigravitySettings,
+                "Could not read the Antigravity settings.",
+            ),
+            (
+                VersionTooOld,
+                Shown::AntigravityVersion,
+                "Update Antigravity to version 1.5.32 or later to verify subscription billing.",
+            ),
+            (
+                Version,
+                Shown::BillingRouteUnknown,
+                "Subscription billing could not be verified.",
+            ),
+            (
+                SubscriptionUnverified,
+                Shown::BillingRouteUnknown,
+                "Subscription billing could not be verified.",
+            ),
+            (
+                Limit,
+                Shown::ReadingFull,
+                "Its limit is used up and no other account has room.",
+            ),
+            (
+                Ceiling,
+                Shown::ReadingFull,
+                "Its limit is used up and no other account has room.",
+            ),
+        ] {
+            let mut billing = MoveBilling::new();
+            let skip = skip_for(&store, MOVED.into(), &refusal.error(MOVED), &mut billing);
+            assert_eq!(skip.reason, MoveSkipReason::Unavailable, "{refusal:?}");
+            assert!(skip.until.is_none(), "{refusal:?}");
+            assert_eq!(skip.explanation, Some(shown), "{refusal:?}");
+            assert_eq!(test_move_refusal(&[skip], &billing), letter, "{refusal:?}");
+        }
+    }
 
     fn confirmed(source: StartSource, session_id: &str) -> Confirmation {
         Confirmation::Confirmed(crate::claude::SessionStartEvidence {
