@@ -331,6 +331,78 @@ async fn a_cold_antigravity_plan_reads_models_before_choosing_how_to_start() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_tries_claude_after_antigravity_gives_no_proof() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (antigravity, _, _) = agy(&core, &mut owner).await;
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "second",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    claude.reading(&core, 20, now() + 3_600_000);
+    plan(
+        &core,
+        &project,
+        &[(&antigravity, None), (&claude, None)],
+        &[],
+        false,
+    );
+    keep_model::policy(&core, |policy| {
+        policy["kinds"]["implementation"] = json!([
+            {"client":"antigravity", "model":"gemini-4-neon-high", "tier":3, "effort":null},
+            {"client":"claude_code", "model":"claude-sonnet-5-5", "tier":3, "effort":"high"}
+        ]);
+    });
+    let reads = Arc::new(AtomicUsize::new(0));
+    let usage_calls = reads.clone();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                usage_calls.fetch_add(1, Ordering::AcqRel);
+                ctx.exit(1);
+            } else if args == ["--output-format", "json", "models"] {
+                let answer = json!({"status":"SUCCESS","num_turns":0,"usage":{"total_tokens":0},
+                "command":{"name":"models","data":{"models":[
+                    {"id":"gemini-4-neon-high","label":"Gemini 4 Neon High"}
+                ]}}});
+                ctx.write_out(answer.to_string().as_bytes()).unwrap();
+            } else {
+                panic!("Antigravity started without a quota reply: {args:?}");
+            }
+        }),
+    );
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":"worker","title":"Worker"},
+                "by_plan":true, "cwd":{"kind":"project"}, "control":{"set":"worker"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+
+    assert_eq!(
+        started["ok"], true,
+        "the silent account preempted Claude: {started}"
+    );
+    assert_account(ok(&started), &claude);
+    assert_eq!(
+        reads.load(Ordering::Acquire),
+        1,
+        "the plan tried Antigravity first"
+    );
+}
+
 #[derive(Clone, Copy)]
 enum AgyRefused {
     Key,

@@ -572,7 +572,13 @@ impl Press {
     }
 
     /// The account this press starts on, or why it starts on none.
-    pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
+    pub fn route(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        rejected: &BTreeSet<String>,
+        pressed: &mut super::PressedCharges,
+    ) -> Result<Route> {
         if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
             let unchecked = self.unchecked(service, db)?.is_some();
             // The caller weighs it with the wait that this restart answers (`check_go_on`).
@@ -607,7 +613,7 @@ impl Press {
                 own_antigravity: None,
             });
         }
-        self.by_plan(service, db, false)
+        self.by_plan(service, db, false, rejected.clone(), pressed)
     }
 
     fn chosen(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Option<Chosen>> {
@@ -920,8 +926,14 @@ impl Press {
 
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
-    fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        let mut pressed = super::PressedCharges::default();
+    fn by_plan(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        preview: bool,
+        mut excluded: BTreeSet<String>,
+        pressed: &mut super::PressedCharges,
+    ) -> Result<Route> {
         if !preview {
             let bound = self
                 .source
@@ -978,11 +990,10 @@ impl Press {
             });
         }
         let mut walk = Walk::begins(service, self.unpressed && !preview);
-        let mut excluded = BTreeSet::new();
         let mut own = None;
         let mut own_charge_check = None;
         if let Some(source) = &self.source {
-            match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
+            match self.own_account_by_plan(service, db, source, preview, pressed) {
                 Ok(()) => {
                     return Ok(Route {
                         charge_read: pressed.read(&source.account_id),
@@ -1055,7 +1066,7 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
-                    (!preview).then_some(&mut pressed),
+                    (!preview).then_some(&mut *pressed),
                 ),
             ) {
                 Ok(pick) => pick,
@@ -1286,7 +1297,13 @@ pub(super) fn preview_launch(
     });
     let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
     let mut charge_check = None;
-    let (next, reason, retry_at) = match press.by_plan(service, db, true) {
+    let (next, reason, retry_at) = match press.by_plan(
+        service,
+        db,
+        true,
+        BTreeSet::new(),
+        &mut super::PressedCharges::default(),
+    ) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
             if press.source.is_none()

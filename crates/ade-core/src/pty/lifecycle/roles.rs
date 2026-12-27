@@ -120,6 +120,31 @@ pub(super) struct RoleLaunch {
     held_dispatch_for_reset: bool,
 }
 
+#[derive(Default)]
+struct StartAttempt {
+    pressed: super::managed_plan::PressedCharges,
+    excluded: std::collections::BTreeSet<String>,
+    first_refusal: Option<super::Failure>,
+}
+
+impl StartAttempt {
+    fn pin(
+        &mut self,
+        service: &Service,
+        pick: &super::managed_plan::Pick,
+        account: &crate::store::AccountRecord,
+        launch: &mut LaunchPlan,
+        can_choose_again: bool,
+    ) -> Result<()> {
+        pick.pin(service, account, launch).inspect_err(|cause| {
+            if can_choose_again && account.account.client == AccountClient::Antigravity {
+                self.excluded.insert(account.account.id.clone());
+                self.first_refusal.get_or_insert_with(|| cause.clone());
+            }
+        })
+    }
+}
+
 impl RoleLaunch {
     /// The owner's rules about models for a request, beside `check_pause`. The person may start
     /// past them, and the picker has asked them of the account it chose.
@@ -1134,9 +1159,21 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        let mut attempt = StartAttempt::default();
         loop {
-            let result =
-                self.start_role_once(service, store, receipt, caller, args, approval_id, choice);
+            let rejected = attempt.excluded.len();
+            let result = self.start_role_once(
+                service,
+                store,
+                receipt,
+                caller,
+                args,
+                approval_id,
+                (choice, &mut attempt),
+            );
+            if attempt.excluded.len() > rejected {
+                continue;
+            }
             // The chosen account was put on hold before the start was admitted: choose again.
             // Once admitted, the receipt has the outcome and a new start chooses.
             match result {
@@ -1146,6 +1183,9 @@ impl Manager {
                             receipt.check(&*store.lock().expect("store poisoned")),
                             Ok(None)
                         ) => {}
+                Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    return Err(attempt.first_refusal.unwrap_or(cause));
+                }
                 result => return result,
             }
         }
@@ -1160,7 +1200,7 @@ impl Manager {
         caller: &crate::ipc::Caller,
         args: &StartArgs,
         approval_id: Option<&str>,
-        choice: Choice,
+        (choice, attempt): (Choice, &mut StartAttempt),
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
@@ -1227,7 +1267,7 @@ impl Manager {
         let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
-        let mut pressed_charges = super::managed_plan::PressedCharges::default();
+        let pressed_charges = &mut attempt.pressed;
         let (managed_plan, chosen) = {
             let shared = store;
             let store = shared.lock().expect("store poisoned");
@@ -1817,7 +1857,7 @@ impl Manager {
                 super::managed_plan::Asker::of(&db, &receipt.request.principal)?
             };
             let cwd = location.cwd.as_path();
-            let mut excluded = std::collections::BTreeSet::new();
+            let mut excluded = attempt.excluded.clone();
             let mut unanswered = None;
             let mut token = false;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
@@ -1827,7 +1867,7 @@ impl Manager {
                     asker.clone(),
                     excluded.clone(),
                     asked.clone(),
-                    &mut pressed_charges,
+                    &mut *pressed_charges,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
@@ -2086,7 +2126,13 @@ impl Manager {
         launch.past = past;
         if let Some(pick) = account_pick {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
-            pick.pin(service, &account, &mut launch.plan)?;
+            attempt.pin(
+                service,
+                &pick,
+                &account,
+                &mut launch.plan,
+                args.expect_account_id.is_none(),
+            )?;
             launch.saves_account = false;
             launch.non_metered = true;
             launch.account_pick = Some(Arc::new(pick));
@@ -2147,6 +2193,41 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
+    ) -> Result<JsonObject> {
+        let mut attempt = StartAttempt::default();
+        loop {
+            let rejected = attempt.excluded.len();
+            let result = self.relaunch_role_once(
+                service,
+                store,
+                receipt,
+                args,
+                approval_id,
+                promotion.as_ref(),
+                &mut attempt,
+            );
+            if attempt.excluded.len() > rejected {
+                continue;
+            }
+            return match result {
+                Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    Err(attempt.first_refusal.unwrap_or(cause))
+                }
+                result => result,
+            };
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn relaunch_role_once(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+        approval_id: Option<&str>,
+        promotion: Option<&promotion::Promotion<'_>>,
+        attempt: &mut StartAttempt,
     ) -> Result<JsonObject> {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
@@ -2257,7 +2338,9 @@ impl Manager {
         let named = args.account_id.is_some();
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
-        let route = press.map(|press| press.route(service, store)).transpose()?;
+        let route = press
+            .map(|press| press.route(service, store, &attempt.excluded, &mut attempt.pressed))
+            .transpose()?;
         let routed;
         let args = if let Some(route) = &route {
             route::shown(args.expect_account_id.as_deref(), Some(&route.account_id))?;
@@ -2416,7 +2499,7 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
-        let (task_start, task_key) = if let Some(promotion) = &promotion {
+        let (task_start, task_key) = if let Some(promotion) = promotion {
             role.control.as_mut().ok_or_else(internal)?.set = ControlSet::Lead;
             promotion.prepare_task(service, store, &role, &row)?
         } else {
@@ -2534,7 +2617,13 @@ impl Manager {
         }
         if let Some(pick) = pick {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
-            pick.pin(service, &account, &mut launch.plan)?;
+            attempt.pin(
+                service,
+                &pick,
+                &account,
+                &mut launch.plan,
+                args.session == AdapterSessionMode::New && args.expect_account_id.is_none(),
+            )?;
             launch.account_pick = Some(pick);
         } else if launch.non_metered
             && !moved
