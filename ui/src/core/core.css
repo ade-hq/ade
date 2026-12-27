@@ -1156,7 +1156,7 @@
   --chip: var(--accent-text);
 }
 
-.role-tab-state[data-state="at_limit"] {
+.role-tab-state:is([data-state="at_limit"], [data-state="waiting_key"]) {
   --chip: var(--warn);
 }
 
