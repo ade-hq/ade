@@ -547,17 +547,25 @@ for (const language of ["en", "ru"] as const) {
     await page.clock.install({ time: new Date(showAt.valueOf() - 60_000) });
     await open(page, language, agentTab(workerTerminal), {
       returnDelay: {
-        account_id: claude.id,
+        account_id: next.id,
         show_at: showAt.toISOString(),
         reason: { kind: "no_reading" },
       },
     });
     const expected =
       language === "ru"
-        ? "Агент пока на запасном аккаунте: свежих данных о свободном лимите на «Claude Code 1» ещё нет."
-        : "Still on the spare account: no fresh reading of free limit on “Claude Code 1” yet.";
+        ? `Агент пока на запасном аккаунте: свежих данных о свободном лимите на «${next.label}» ещё нет.`
+        : `Still on the spare account: no fresh reading of free limit on “${next.label}” yet.`;
+    const switched = catalogs[language].accounts.plan.switchedShare(
+      active.label,
+      next.label,
+      30,
+    );
     const line = page.locator(".role-tab-notice").filter({ hasText: expected });
     await expect(page.locator(".account-plan-status:visible")).toBeVisible();
+    await expect(
+      page.locator(".role-tab-header").getByText(switched, { exact: true }),
+    ).toBeVisible();
     await expect(line).toHaveCount(0);
     await page.clock.fastForward(60_001);
     await expect(line).toBeVisible();
