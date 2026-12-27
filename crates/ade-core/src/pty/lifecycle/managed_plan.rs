@@ -39,6 +39,7 @@ use super::{
 };
 
 mod bans;
+mod charge_check;
 pub(super) mod history;
 pub(super) mod kept_off;
 mod other_model;
@@ -308,6 +309,7 @@ pub(super) fn charge_read_gates(
             .limit_probe
             .is_none()
         || service.accounts.proofs.names_a_key(row)
+        || service.signed_in_by_token(row)
         || account.extra_charges.as_ref().is_some_and(|answer| {
             account.overage == AccountOverage::Possible
                 && answer.source == Some(ExtraChargeSource::Person)
@@ -2002,31 +2004,46 @@ fn choose_with(
         let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
             break (store, policy, criteria, inputs, decision);
         };
-        let Some(target) = pressed_target(
+        let Some(target) = find_charge_target(
             service,
             &store,
             &criteria.request.project_id,
             &decision,
-            pressed,
+            Some(pressed),
+            |_, row: AccountRecord, unread| {
+                let should_ask =
+                    pressed.may_ask(&row.account.id) && (unread || stale_for_press(service, &row));
+                Ok(should_ask.then_some(row))
+            },
         )?
         else {
             break (store, policy, criteria, inputs, decision);
         };
         drop(store);
-        pressed.ask(service, target.account, cwd)?;
+        pressed.ask(service, target, cwd)?;
     };
-    let charge_check = if !scan.refresh && asker == Asker::Person {
-        pressed_target(
-            service,
-            &store,
-            &criteria.request.project_id,
-            &decision,
-            &PressedCharges::default(),
-        )?
-        .and_then(PressedTarget::charge_check)
-    } else {
-        None
-    };
+    let charge_check =
+        if (!scan.refresh && asker == Asker::Person) || matches!(asker, Asker::Agent(_)) {
+            find_charge_target(
+                service,
+                &store,
+                &criteria.request.project_id,
+                &decision,
+                None,
+                |candidate, row, unread| {
+                    charge_check::read_only_check(
+                        service,
+                        row,
+                        candidate,
+                        (cwd, inputs.at),
+                        matches!(asker, Asker::Agent(_)),
+                        unread,
+                    )
+                },
+            )?
+        } else {
+            None
+        };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
             |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
@@ -2077,10 +2094,8 @@ fn choose_with(
             }
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
-            if let Some(account) = charge_check {
-                failure
-                    .details
-                    .insert(CHARGE_CHECK.into(), charge_check_value(&account));
+            if let Some(check) = charge_check {
+                failure.details.insert(CHARGE_CHECK.into(), check);
             }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
@@ -2088,34 +2103,23 @@ fn choose_with(
     }
 }
 
-/// The ranking is the real picker's order. Only removable reading blockers may be ignored
-/// here, and only to choose which account to ask. The result never admits a launch.
-struct PressedTarget {
-    account: AccountRecord,
-    only_charge: bool,
-}
-
-impl PressedTarget {
-    fn charge_check(self) -> Option<String> {
-        self.only_charge.then_some(self.account.account.id)
-    }
-}
-
-fn pressed_target(
+/// Visit accounts in the picker's order whose blockers a reading might settle.
+fn find_charge_target<T>(
     service: &Service,
     store: &Store,
     project: &str,
     decision: &Decision,
-    pressed: &PressedCharges,
-) -> Result<Option<PressedTarget>> {
-    if matches!(decision.outcome, pick::Outcome::Selected(_)) {
+    pressed: Option<&PressedCharges>,
+    mut accept: impl FnMut(&Candidate, AccountRecord, bool) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    if !matches!(decision.outcome, pick::Outcome::Refused { code, .. } if code != PAUSED) {
         return Ok(None);
     }
     for candidate in &decision.candidates {
         let Some(id) = candidate
             .account_id
             .as_deref()
-            .filter(|id| pressed.may_ask(id))
+            .filter(|id| pressed.is_none_or(|pressed| pressed.may_ask(id)))
         else {
             continue;
         };
@@ -2134,16 +2138,9 @@ fn pressed_target(
             .iter()
             .any(|blocker| unread_gate(blocker.reason));
         if let Some(gate) = charge_read_gates(service, store, &row, project)?
-            && (gate || unknown || stale_for_press(service, &row))
+            && let Some(accepted) = accept(candidate, row, gate || unknown)?
         {
-            let only_charge = !gate
-                && !unknown
-                && !candidate.blockers.is_empty()
-                && service.extra_charges_need_reading(&row);
-            return Ok(Some(PressedTarget {
-                account: row,
-                only_charge,
-            }));
+            return Ok(Some(accepted));
         }
     }
     Ok(None)
@@ -3045,7 +3042,7 @@ pub(crate) fn preview(
         } => (project_id, None, plan.as_ref(), None),
     };
 
-    let (role, plan, active, chosen_by, came_from, outcome, cwd) = {
+    let (role, plan, active, adapter, chosen_by, came_from, outcome, cwd) = {
         let store = db.lock().expect("store poisoned");
         let role = role_id
             .map(|id| super::roles::live_role(&store, id))
@@ -3066,7 +3063,7 @@ pub(crate) fn preview(
             plan: store.with_accounts(draft).map_err(store_failure)?,
         };
         let terminal = stored_role_terminal(&store, role.as_ref())?;
-        let active = if let Some(row) = &terminal
+        let (active, adapter) = if let Some(row) = &terminal
             && row.state == State::Running
             && let Some(adapter) = store
                 .claude_generation(&row.id, row.generation)
@@ -3081,11 +3078,14 @@ pub(crate) fn preview(
                 .and_then(|session| session.running())
                 .is_some_and(|running| running.generation == row.generation)
         {
-            store
-                .claude_account(&row.id, row.generation)
-                .map_err(store_failure)?
+            (
+                store
+                    .claude_account(&row.id, row.generation)
+                    .map_err(store_failure)?,
+                Some(adapter),
+            )
         } else {
-            None
+            (None, None)
         };
         let cwd = stored_launch_cwd(
             service,
@@ -3112,7 +3112,9 @@ pub(crate) fn preview(
             }
             outcome = switch_outcome(&store, role, &row.id, &stay)?;
         }
-        (role, plan, active, chosen_by, came_from, outcome, cwd)
+        (
+            role, plan, active, adapter, chosen_by, came_from, outcome, cwd,
+        )
     };
     let active_id = active.as_ref().map(|row| row.account_id.as_str());
     let mut unchecked = None;
@@ -3173,6 +3175,14 @@ pub(crate) fn preview(
         None
     };
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
+    let move_preview = active_id.is_some() && criteria.plan.plan.auto_move;
+    let needs_person = if move_preview {
+        needing_person(service, db, &criteria.plan)?
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let store = db.lock().expect("store poisoned");
     let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
     let inputs = criteria.inputs_now(&store)?;
@@ -3181,15 +3191,42 @@ pub(crate) fn preview(
     let automatic_accounts = automatic
         .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
         .transpose()?;
-    let charge_check = if !automatic && active.is_none() && unchecked.is_none() && role.is_none() {
-        pressed_target(
+    let start_preview = active.is_none() && unchecked.is_none() && role.is_none();
+    let source = active_id
+        .filter(|_| move_preview)
+        .map(|id| store.account(id).map_err(store_failure))
+        .transpose()?
+        .flatten();
+    let can_move = |candidate: &Candidate, row: &AccountRecord| {
+        charge_check::can_move(
+            service,
+            candidate,
+            row,
+            source.as_ref().zip(adapter.as_ref()),
+            &needs_person,
+        )
+    };
+    let charge_check = if !automatic && (move_preview || start_preview) {
+        find_charge_target(
             service,
             &store,
             project_id,
             &decision,
-            &PressedCharges::default(),
+            None,
+            |candidate, row, unread| {
+                if move_preview && !unread && !can_move(candidate, &row) {
+                    return Ok(None);
+                }
+                charge_check::read_only_check(
+                    service,
+                    row,
+                    candidate,
+                    (cwd.as_path(), inputs.at),
+                    move_preview,
+                    unread,
+                )
+            },
         )?
-        .and_then(PressedTarget::charge_check)
     } else {
         None
     };
@@ -3247,13 +3284,38 @@ pub(crate) fn preview(
     };
     let mut seen = BTreeSet::new();
     let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
-    let skipped: Vec<_> = decision.candidates.iter().filter_map(|row| {
-        let id = row.account_id.as_deref()?;
-        let blocker = row.blockers.first()?;
-        (Some(id) != active_id && taken != Some(id) && seen.insert(id) &&
-            !matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id))
-            .then(|| json!({"account_id": id, "reason": blocker.reason}))
-    }).collect();
+    let mut skipped = Vec::new();
+    for row in &decision.candidates {
+        let (Some(id), Some(blocker)) = (row.account_id.as_deref(), row.blockers.first()) else {
+            continue;
+        };
+        if Some(id) == active_id
+            || taken == Some(id)
+            || !seen.insert(id)
+            || matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id)
+        {
+            continue;
+        }
+        let mut skip = json!({"account_id": id, "reason": blocker.reason});
+        if active_id.is_some()
+            && next.is_none()
+            && criteria.plan.plan.auto_move
+            && matches!(decision.outcome, pick::Outcome::Refused { code, .. } if code != PAUSED)
+            && blocker.reason == "metered"
+            && let Some(target) = store.account(id).map_err(store_failure)?
+            && can_move(row, &target)
+            && let Some(remaining) = charge_check::known_charge_remaining(
+                service,
+                cwd.as_path(),
+                row,
+                target,
+                inputs.at,
+            )?
+        {
+            skip["remaining_percent"] = json!(remaining);
+        }
+        skipped.push(skip);
+    }
 
     let active = active.map(|row| {
         let mut active = json!({"account_id": row.account_id, "client": row.client});
@@ -3277,9 +3339,9 @@ pub(crate) fn preview(
         answer.insert("automatic_accounts".into(), json!(rows));
     }
     if next.is_none()
-        && let Some(account) = charge_check
+        && let Some(check) = charge_check
     {
-        answer.insert(CHARGE_CHECK.into(), charge_check_value(&account));
+        answer.insert(CHARGE_CHECK.into(), check);
     }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)
@@ -3365,11 +3427,14 @@ fn automatic_rows(
                         .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
                 })
                 && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
-            if !may_count_after_recheck {
-                Some(reason)
-            } else if service.signed_in_by_token(&row)
-                || !charge_route_verified(service, row.clone(), cwd)?
+            if reason == "metered"
+                && account.overage == AccountOverage::Unknown
+                && service.signed_in_by_token(&row)
             {
+                Some("billing_unverified")
+            } else if !may_count_after_recheck {
+                Some(reason)
+            } else if !charge_route_verified(service, row.clone(), cwd)? {
                 Some("billing_unverified")
             } else if account.client == AccountClient::ClaudeCode && claude_usage::not_asked(&row) {
                 Some(

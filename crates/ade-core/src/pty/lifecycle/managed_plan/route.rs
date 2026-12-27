@@ -872,11 +872,7 @@ impl Press {
         let Some((from, to)) = from.zip(to) else {
             return Ok(false);
         };
-        Ok(to.account.client == source.client
-            && [&from, &to].into_iter().all(|row| {
-                !accounts::plain_home(&row.account) && service.check_codex_move_home(row).is_ok()
-            })
-            && moves::check_resume_history(service, adapter, &to, &source.id).is_ok())
+        Ok(carries_between(service, adapter, &source.id, &from, &to))
     }
 
     /// The account of a project on all accounts where no checked one can do this work
@@ -1050,6 +1046,14 @@ impl Press {
                 Err(mut cause) => {
                     if let Some(check) = own_charge_check {
                         cause.details.insert(CHARGE_CHECK.into(), check);
+                    } else if self.source.is_some()
+                        && let Some(target) = cause
+                            .details
+                            .get(CHARGE_CHECK)
+                            .and_then(|check| check["account_id"].as_str())
+                        && !self.carries(service, db, target)?
+                    {
+                        cause.details.remove(CHARGE_CHECK);
                     }
                     return Err(forbidden.unwrap_or(cause));
                 }
@@ -1241,6 +1245,21 @@ pub(in crate::pty::lifecycle) fn again(
         ),
     )
     .map(Some)
+}
+
+/// Whether the target home can continue the session in the source home.
+pub(super) fn carries_between(
+    service: &Service,
+    adapter: &crate::claude::Generation,
+    id: &str,
+    from: &AccountRecord,
+    to: &AccountRecord,
+) -> bool {
+    to.account.client == adapter.binding.client
+        && [from, to].into_iter().all(|row| {
+            !accounts::plain_home(&row.account) && service.check_codex_move_home(row).is_ok()
+        })
+        && moves::check_resume_history(service, adapter, to, id).is_ok()
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads

@@ -1006,7 +1006,7 @@ impl Manager {
                     continue;
                 }
             }
-            let admitted = (binding.resumable && client == binding.client).then(|| {
+            let admitted = can_resume_on(binding, client).then(|| {
                 service.admit_managed_move_target(&TargetRequest {
                     role_key: &role.id,
                     source: &source.account_id,
@@ -3700,6 +3700,11 @@ pub(super) fn prepare_recovery_resume(
         }
         _ => Err(unsupported("no_resume")),
     }
+}
+
+/// Whether a move can try the live session on the destination's client.
+pub(super) fn can_resume_on(session: &AdapterSession, client: AccountClient) -> bool {
+    session.resumable && session.client == client
 }
 
 pub(super) fn check_resume_history(

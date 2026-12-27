@@ -41,6 +41,30 @@ const recoveryText = ru.control.recovery;
 const id = (number: number) =>
   `01a254bc-f780-7887-8887-${String(number).padStart(12, "0")}`;
 
+function anyAccountCharge(format: (account: string) => string): RegExp {
+  const slot = "\uFFFC";
+  const parts = format(slot)
+    .split(slot)
+    .map((part) => part.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"));
+  return new RegExp("^" + parts.join(".+") + "$", "u");
+}
+
+function accountChargeLines(
+  words: Pick<
+    typeof en.core.launchAccount,
+    "overagePossible" | "overageUnknown"
+  >,
+  account: string,
+  warning?: string,
+) {
+  return [words.overagePossible, words.overageUnknown].map((format) => {
+    const exact = format(account);
+    return warning === exact
+      ? ([exact, 1] as const)
+      : ([anyAccountCharge(format), 0] as const);
+  });
+}
+
 function stopped(position: number, title: string, resumable = false) {
   const source = terminals[0]!;
   return {
@@ -252,6 +276,131 @@ test(
   },
 );
 
+for (const language of ["ru", "en"] as const) {
+  test(
+    `ADE-1021 roster Start and Check have separate hit targets (${language})`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Start and Check both need pointer targets in Chromium and in the WebKit window.",
+        },
+        {
+          type: "why-languages",
+          description: "The two charge warnings wrap differently.",
+        },
+        {
+          type: "why-widths",
+          description:
+            "The phone card, narrow desktop window and desktop roster place Start differently.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      const copy = language === "ru" ? ru : en;
+      const tab = stopped(1, language === "ru" ? "Разработчик" : "Developer");
+      const account: Common_Account = {
+        ...includedAccount,
+        overage: "unknown",
+        label:
+          language === "ru"
+            ? "Claude, подписка команды международных переводов"
+            : "Claude, subscription for the international payments team",
+      };
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(
+        page,
+        [tab],
+        {
+          accounts: [account, ...accounts.slice(1)],
+          planPreviews: { [tab.agent.role_id]: chosenPreview(account) },
+        },
+        "agents",
+        language,
+      );
+      const item = row(page, tab);
+      const launch = item.getByRole("button", {
+        name: copy.team.roster.live.start(tab.title),
+        exact: true,
+      });
+      const check = item.getByRole("button", {
+        name: copy.accounts.extraCharges.check,
+        exact: true,
+      });
+      const warning = item.getByText(
+        copy.core.launchAccount.overageUnknown(account.label),
+        { exact: true },
+      );
+      await expect(launch).toBeEnabled();
+      await expect(check).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      for (const [width, height] of [
+        [390, 844],
+        [800, 600],
+        [1200, 900],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await launch.scrollIntoViewIfNeeded();
+        await check.scrollIntoViewIfNeeded();
+        const buttons = [];
+        for (const button of [launch, check]) {
+          buttons.push(
+            await button.evaluate((element) => {
+              const { left, top, bottom, width, height } =
+                element.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                left + width / 2,
+                top + height / 2,
+              );
+              return {
+                box: { left, top, bottom, width, height },
+                hit: element.contains(hit),
+                target: hit?.closest("button")?.textContent?.trim(),
+              };
+            }),
+          );
+        }
+        await expect(warning).toBeVisible();
+        const warningBox = await warning.evaluate((element) => {
+          const { left, top, bottom, width, height } =
+            element.getBoundingClientRect();
+          return { left, top, bottom, width, height };
+        });
+        await info.attach(`roster-boxes-${language}-${width}.json`, {
+          body: JSON.stringify({
+            start: buttons[0],
+            check: buttons[1],
+            warningBox,
+          }),
+          contentType: "application/json",
+        });
+        expect(
+          buttons.map(({ hit }) => hit),
+          `both button centres are clickable at ${width}px`,
+        ).toEqual([true, true]);
+        expect(
+          warningBox.top,
+          `the warning is below Start at ${width}px`,
+        ).toBeGreaterThanOrEqual(buttons[0]!.box.bottom);
+        expect(
+          buttons[1]!.box.top,
+          `Check has its own row at ${width}px`,
+        ).toBeGreaterThanOrEqual(warningBox.bottom);
+        await expectWholeRowWords(warning);
+
+        if (width === 390 && language === "ru") {
+          await shot(page, {
+            path: info.outputPath("ade-1021-roster-ru-390-start-check.png"),
+            animations: "disabled",
+          });
+        }
+      }
+    },
+  );
+}
+
 for (const language of ["en", "ru"] as const) {
   test(
     `Start describes the cost of the preview account in the row and tab (${language})`,
@@ -266,12 +415,20 @@ for (const language of ["en", "ru"] as const) {
       const copy = language === "en" ? en : ru;
       const paid = copy.core.launchAccount.paidStart;
       const maybe = copy.core.launchAccount.maybePaidStart;
-      const extra = copy.core.launchAccount.overageStart;
+      const charge = copy.core.launchAccount;
       const cases = [
         { kind: "api_key", overage: "none", warning: paid },
         { kind: "prepaid", overage: "none", warning: paid },
-        { kind: "subscription", overage: "possible", warning: extra },
-        { kind: "subscription", overage: "unknown", warning: extra },
+        {
+          kind: "subscription",
+          overage: "possible",
+          warning: charge.overagePossible,
+        },
+        {
+          kind: "subscription",
+          overage: "unknown",
+          warning: charge.overageUnknown,
+        },
         { kind: "subscription", overage: "none", warning: undefined },
         {
           kind: "subscription",
@@ -288,7 +445,7 @@ for (const language of ["en", "ru"] as const) {
         {
           kind: "subscription",
           overage: "possible",
-          warning: extra,
+          warning: charge.overagePossible,
           method: "oauth_token",
         },
         {
@@ -350,7 +507,14 @@ for (const language of ["en", "ru"] as const) {
         row(page, tab).getByRole("button", {
           name: copy.team.roster.live.start(tab.title),
         });
-      for (const { tab, account, warning } of targets) {
+      for (const { tab, account, warning: expected } of targets) {
+        const warning =
+          typeof expected === "function" ? expected(account.label) : expected;
+        const lines = [
+          [paid, warning === paid ? 1 : 0] as const,
+          [maybe, warning === maybe ? 1 : 0] as const,
+          ...accountChargeLines(charge, account.label, warning),
+        ];
         await expect(startInRow(tab)).toHaveAccessibleDescription(
           new RegExp(account.label),
         );
@@ -358,20 +522,20 @@ for (const language of ["en", "ru"] as const) {
           await expect(startInRow(tab)).toHaveAccessibleDescription(
             new RegExp(warning),
           );
-        for (const words of [paid, maybe, extra])
+        for (const [words, count] of lines)
           await expect(
             row(page, tab).getByText(words, { exact: true }),
             `${account.sign_in.method}, ${account.kind}, overage ${account.overage}: the row names the chosen account's cost`,
-          ).toHaveCount(warning === words ? 1 : 0);
+          ).toHaveCount(count);
         await opener(page, tab).click();
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const words of [paid, maybe, extra])
+        for (const [words, count] of lines)
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
-          ).toHaveCount(warning === words ? 1 : 0);
+          ).toHaveCount(count);
         if (warning)
           await expect(startOnTab).toHaveAccessibleDescription(
             new RegExp(warning),
@@ -398,7 +562,10 @@ for (const language of ["en", "ru"] as const) {
         account: { ...updatedAccount, overage: "possible" },
       });
       await expect(
-        row(page, updated).getByText(extra, { exact: true }),
+        row(page, updated).getByText(
+          charge.overagePossible(updatedAccount.label),
+          { exact: true },
+        ),
       ).toBeVisible();
       await answerWith(
         page,
@@ -411,9 +578,14 @@ for (const language of ["en", "ru"] as const) {
       await expect(
         row(page, updated).getByText(paid, { exact: true }),
       ).toBeVisible();
-      await expect(
-        row(page, updated).getByText(extra, { exact: true }),
-      ).toHaveCount(0);
+      for (const [words, count] of accountChargeLines(
+        charge,
+        updatedAccount.label,
+      )) {
+        await expect(
+          row(page, updated).getByText(words, { exact: true }),
+        ).toHaveCount(count);
+      }
     },
   );
 }
@@ -445,6 +617,7 @@ test(
       client,
       label: "OpenCode по подписке",
     };
+    const subscriptionWarning = words.overageUnknown(subscription.label);
     const setups = [
       {
         title: "Подписка по плану без доплаты",
@@ -476,7 +649,7 @@ test(
         previewModel: local,
         roleModel: hosted,
         chosen: true,
-        warning: words.overageStart,
+        warning: subscriptionWarning,
       },
       {
         title: "Модель не указана",
@@ -484,7 +657,7 @@ test(
         previewModel: local,
         roleModel: null,
         chosen: true,
-        warning: words.overageStart,
+        warning: subscriptionWarning,
       },
     ];
     const targets = setups.map((setup, index) => {
@@ -534,21 +707,35 @@ test(
       await expect(start(page, tab)).toHaveAccessibleDescription(
         new RegExp(account.label),
       );
-      for (const line of [words.paidStart, words.overageStart]) {
+      const lines = [
+        [words.paidStart, warning === words.paidStart ? 1 : 0] as const,
+        ...accountChargeLines(words, account.label, warning),
+      ];
+      if (warning === subscriptionWarning) {
+        await expect(start(page, tab)).toHaveAccessibleDescription(
+          new RegExp(subscriptionWarning),
+        );
+      }
+      for (const [line, count] of lines) {
+        // Both starts can refer to the one visible warning for their shared subscription.
+        const scope =
+          line === subscriptionWarning
+            ? page.locator(".roster-start")
+            : row(page, tab);
         await expect(
-          row(page, tab).getByText(line, { exact: true }),
+          scope.getByText(line, { exact: true }),
           `${tab.title}: the row uses the model for the next launch`,
-        ).toHaveCount(line === warning ? 1 : 0);
+        ).toHaveCount(count);
       }
       await opener(page, tab).click();
       await expect(header.locator("[data-launch-account]")).toContainText(
         account.label,
       );
-      for (const line of [words.paidStart, words.overageStart]) {
+      for (const [line, count] of lines) {
         await expect(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
-        ).toHaveCount(line === warning ? 1 : 0);
+        ).toHaveCount(count);
       }
       await projectTab(page, ru.team.roster.title).click();
     }
@@ -657,7 +844,7 @@ for (const [width, height] of [
           });
           const extraItem = row(extraPage, tab);
           const extraCost = extraItem.getByText(
-            ru.core.launchAccount.overageStart,
+            ru.core.launchAccount.overagePossible(overage.label),
             { exact: true },
           );
           await expect(extraCost).toBeVisible();

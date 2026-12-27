@@ -27,7 +27,12 @@ import "./accounts.css";
 const text = strings.accounts;
 
 export type Start =
-  | { kind: "account"; label: string; by: Common_AccountBinding["resolved_by"] }
+  | {
+      kind: "account";
+      label: string;
+      by: Common_AccountBinding["resolved_by"];
+      accountId?: string;
+    }
   | { kind: "none" }
   | { kind: "notInstalled" }
   | { kind: "unusable"; label: string; reason: string }
@@ -79,7 +84,12 @@ async function resolve(
       client,
       project_id: projectId,
     });
-    return { kind: "account", label: account.label, by: binding.resolved_by };
+    return {
+      kind: "account",
+      label: account.label,
+      by: binding.resolved_by,
+      accountId: account.id,
+    };
   } catch (error) {
     return refusedStart(actions, error);
   }
