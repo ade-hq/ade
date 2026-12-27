@@ -211,6 +211,8 @@ async fn a_start_whose_time_is_over_puts_no_further_question() {
     for account in hang {
         fs::write(account.home.join("auth-method"), "open").unwrap();
     }
+    // The fixture counts the questions only where a method is named.
+    fs::write(third.home.join("auth-method"), "claude.ai").unwrap();
     stands(&core, &third, TOKEN);
     core.service().accounts.proofs.age(MINUTE);
     let asked = |account: &Account| {

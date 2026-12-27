@@ -113,6 +113,12 @@ fn the_token_of_a_subscription_leaves_an_agent_at_work_only_where_it_stands_alon
         (CLAUDE_ADDRESS, Kind::Address),
     ] {
         files.names(files.claude(beside(name), true), "settings.json", kind);
+        // For everybody else the token is one more way to pay, and that stands above the others.
+        files.names(
+            files.claude(beside(name), false),
+            "settings.json",
+            Kind::Way,
+        );
     }
     let command = json!({"env": {CLAUDE_TOKEN: VALUE}, "apiKeyHelper": VALUE}).to_string();
     files.names(
