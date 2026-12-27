@@ -1313,18 +1313,9 @@ impl Manager {
         {
             return replace(wait(SIGN_IN_CHECK, None, false));
         }
-        // The try that was kept for an account that was left goes here only because the announced
-        // time of that account has passed: it rests on the time too. Nor does the stored sign-in of
-        // an account that nobody can ask say who pays for a try: a key can have been signed in since.
-        let on_time = by_time
-            || left_silent
-            || duty::cannot_be_asked(&account)
-            || spare.is_some() && {
-                let db = store.lock().expect("store poisoned");
-                duty::left_proven_by_time(service, &db, episode)
-                    .map_err(store_failure)?
-                    .is_some()
-            };
+        // A reset proves only the account whose window reset. Where nobody can ask for usage,
+        // still ask who pays: a key can have been signed in since.
+        let on_time = by_time || duty::cannot_be_asked(&account);
         let told = match heard.told(&route, on_time) {
             // The person can have changed the settings since the question.
             Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
