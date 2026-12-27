@@ -65,6 +65,7 @@ import {
   limitDetails,
   previewAccountHint,
   accountsOf,
+  chargeCheckHint,
   changedOn,
   clientAtLimit,
   createClientPick,
@@ -246,7 +247,10 @@ export function CoreRoleForm(props: {
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
-  const chargeProgress = createChargeProgress(busy);
+  const chargeProgress = createChargeProgress(
+    busy,
+    props.controls.trackChargeCheck,
+  );
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
   const [asked, setAsked] = createSignal(0);
   const { mode: planMode, atLimit } = usePlanRead({
@@ -354,6 +358,10 @@ export function CoreRoleForm(props: {
   // The press sends the account the form showed; the core refuses a changed one.
   const shownAccounts = press.hold(accounts);
   const shownPlanAccount = press.hold(planAccount);
+  const chargeHint = () =>
+    planned() && !local() && !resume() && !selectedAccount() && !busy()
+      ? chargeCheckHint(launch.preview())
+      : undefined;
   const chargesToCheck = press.hold(() =>
     !local() && !resume() && planned() && !selectedAccount()
       ? pressChargeAccount(
@@ -1013,6 +1021,7 @@ export function CoreRoleForm(props: {
           </Show>
         </div>
       </RoleForm>
+      <Show when={chargeHint()}>{(line) => <p class="muted">{line()}</p>}</Show>
       <Show when={modelAsked()?.empty}>
         <p id={modelWhyId} class="muted">
           {strings.core.pickPolicy.chooseModel}
@@ -1077,6 +1086,7 @@ export function CoreRoleForm(props: {
         <Show
           when={
             props.controls.action.running() &&
+            !props.controls.checkingCharges() &&
             !props.controls.managedPreparing()
           }
         >

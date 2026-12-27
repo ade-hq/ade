@@ -2701,6 +2701,9 @@ export type Common_account_plan_preview_result = {
   automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
+  charge_check?: {
+    account_id: Common_Uuid7;
+  };
 };
 
 export type Accounts_profile_review_args = {

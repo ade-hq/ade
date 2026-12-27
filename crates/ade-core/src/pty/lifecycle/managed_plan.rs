@@ -21,9 +21,9 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, ExtraChargeSource,
-            LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState,
-            parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
+            ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs,
+            SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -218,15 +218,25 @@ pub(super) fn unchecked_account(
 }
 
 const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+const CHARGE_CHECK: &str = "charge_check";
+
+fn charge_check_value(account_id: &str) -> serde_json::Value {
+    json!({ "account_id": account_id })
+}
 
 /// The one charge-check budget for a person's start, including any fallback after a refusal.
 #[derive(Default)]
 pub(super) struct PressedCharges {
     until: Option<Instant>,
     seen: BTreeSet<String>,
+    read: BTreeSet<String>,
 }
 
 impl PressedCharges {
+    pub(super) fn read(&self, account: &str) -> bool {
+        self.read.contains(account)
+    }
+
     fn may_ask(&self, account: &str) -> bool {
         !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
     }
@@ -252,6 +262,7 @@ impl PressedCharges {
             let until = *self
                 .until
                 .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+            self.read.insert(id.clone());
             service.wait_for_pressed_charge_reading(id, until);
         }
         Ok(())
@@ -468,6 +479,8 @@ impl Proven {
 }
 
 pub(super) struct Pick {
+    /// The selected account was asked within the person's launch budget.
+    pub(super) charge_read: bool,
     pub(super) selected: Selection,
     criteria: Criteria,
     policy: pick::Revision,
@@ -1823,7 +1836,7 @@ fn choose_with(
         let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
             break (store, policy, criteria, inputs, decision);
         };
-        let Some(account) = pressed_target(
+        let Some(target) = pressed_target(
             service,
             &store,
             &criteria.request.project_id,
@@ -1834,7 +1847,19 @@ fn choose_with(
             break (store, policy, criteria, inputs, decision);
         };
         drop(store);
-        pressed.ask(service, account, cwd)?;
+        pressed.ask(service, target.account, cwd)?;
+    };
+    let charge_check = if !scan.refresh && asker == Asker::Person {
+        pressed_target(
+            service,
+            &store,
+            &criteria.request.project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
     };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
@@ -1863,6 +1888,9 @@ fn choose_with(
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
             Ok(Pick {
+                charge_read: pressed
+                    .as_ref()
+                    .is_some_and(|press| press.read(&selected.account_id)),
                 selected: selected.clone(),
                 policy: decision.policy.clone(),
                 criteria,
@@ -1873,6 +1901,11 @@ fn choose_with(
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
+            if let Some(account) = charge_check {
+                failure
+                    .details
+                    .insert(CHARGE_CHECK.into(), charge_check_value(&account));
+            }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
         }
@@ -1881,13 +1914,24 @@ fn choose_with(
 
 /// The ranking is the real picker's order. Only removable reading blockers may be ignored
 /// here, and only to choose which account to ask. The result never admits a launch.
+struct PressedTarget {
+    account: AccountRecord,
+    only_charge: bool,
+}
+
+impl PressedTarget {
+    fn charge_check(self) -> Option<String> {
+        self.only_charge.then_some(self.account.account.id)
+    }
+}
+
 fn pressed_target(
     service: &Service,
     store: &Store,
     project: &str,
     decision: &Decision,
     pressed: &PressedCharges,
-) -> Result<Option<AccountRecord>> {
+) -> Result<Option<PressedTarget>> {
     if matches!(decision.outcome, pick::Outcome::Selected(_)) {
         return Ok(None);
     }
@@ -1913,10 +1957,17 @@ fn pressed_target(
             .blockers
             .iter()
             .any(|blocker| unread_gate(blocker.reason));
-        if charge_read_gates(service, store, &row, project)?
-            .is_some_and(|gate| gate || unknown || stale_for_press(service, &row))
+        if let Some(gate) = charge_read_gates(service, store, &row, project)?
+            && (gate || unknown || stale_for_press(service, &row))
         {
-            return Ok(Some(row));
+            let only_charge = !gate
+                && !unknown
+                && !candidate.blockers.is_empty()
+                && service.extra_charges_need_reading(&row);
+            return Ok(Some(PressedTarget {
+                account: row,
+                only_charge,
+            }));
         }
     }
     Ok(None)
@@ -2253,6 +2304,10 @@ fn prepare(
                 && !renewed_charges
                 && client.definition().capabilities.limit_probe.is_some()
                 && Instant::now() < refresh_until
+                && {
+                    let store = db.lock().expect("store poisoned");
+                    gate::refuse_held(&store, &row.account.id).is_ok()
+                }
                 && (match request.purpose {
                     pick::Purpose::Start => service.start_verdict(&row),
                     pick::Purpose::Move => service.recovery_verdict(&row),
@@ -2912,6 +2967,18 @@ pub(crate) fn preview(
     let automatic_accounts = automatic
         .then(|| automatic_rows(&store, &criteria, &decision))
         .transpose()?;
+    let charge_check = if active.is_none() && unchecked.is_none() && role.is_none() {
+        pressed_target(
+            service,
+            &store,
+            project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
+    };
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
     if !automatic && active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
@@ -2994,6 +3061,11 @@ pub(crate) fn preview(
     }));
     if let Some(rows) = automatic_accounts {
         answer.insert("automatic_accounts".into(), json!(rows));
+    }
+    if next.is_none()
+        && let Some(account) = charge_check
+    {
+        answer.insert(CHARGE_CHECK.into(), charge_check_value(&account));
     }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)

@@ -111,7 +111,8 @@ const tokenCount = (count: number) =>
   });
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
-const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+const at = (iso: string, space = " ") =>
+  isToday(iso) ? `в${space}${moment(iso)}` : moment(iso);
 const weeklyQuotaLeft = (week: number) =>
   `осталось ${percentOf(Math.max(0, 100 - week))} недели`;
 
@@ -1143,6 +1144,7 @@ export const ru: typeof en = {
       checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `Автоматически: «${account}»`,
       byPlanNone: "Автоматически: сейчас нет аккаунта с запасом",
+      byPlanChargeCheck: "По плану проекта: доплату проверим при запуске",
       byPlanNoneUntil: (until: string) =>
         `В проекте сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -6554,11 +6556,11 @@ export const ru: typeof en = {
     },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
-      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso)}.`,
+      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso, "\u00a0")}.`,
       checkedEnabled: (iso: string) =>
-        `Доплата включена. Проверено ${at(iso)}.`,
+        `Доплата включена. Проверено ${at(iso, "\u00a0")}.`,
       creditsMayBeSpent: (iso: string) =>
-        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso)}.`,
+        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso, "\u00a0")}.`,
       byYourAnswer: "Доплаты нет, по вашему ответу.",
       checkFailed: "Сейчас проверить не удалось.",
       checkAgain: "Проверить ещё раз",
@@ -6584,7 +6586,8 @@ export const ru: typeof en = {
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",
-      lead: "Загляните в настройки каждого аккаунта.",
+      lead: "Проверить не удалось, ответьте сами. Загляните в настройки каждого аккаунта.",
+      noAutoMove: "Сам adehq сюда не перейдёт.",
       /** Not for a program that never shows who pays. */
       promise:
         "Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
@@ -6604,6 +6607,7 @@ export const ru: typeof en = {
       save: "Сохранить ответы",
       saving: "Сохраняю…",
       later: "Не сейчас",
+      close: "Закрыть",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {

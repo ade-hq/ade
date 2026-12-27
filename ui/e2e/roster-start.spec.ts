@@ -22,6 +22,7 @@ import {
   roles,
   teamId,
   terminals,
+  updateAccount,
   type ControlSetup,
 } from "./support/control-core";
 import {
@@ -1339,7 +1340,9 @@ for (const [width, height] of [
       const signedOut = stopped(4, "Дежурный разработчик");
       const automatic = stopped(5, "Разработчик интеграций");
       await open(page, [long, refused, failed, signedOut, automatic], {
-        accounts: signedOutAccounts(nightAccount),
+        accounts: signedOutAccounts(nightAccount).map((account) =>
+          account.id === includedAccount.id ? includedAccount : account,
+        ),
         launches: ["started"],
         holdRelaunch: true,
         planPreviews: {
@@ -1781,3 +1784,125 @@ for (const stale of [true, false]) {
     expect(await reads()).toEqual(stale ? [account.id] : []);
   });
 }
+
+test("@chromium @nightly-webkit a stopped roster row shows launch progress when its charge check confirms no extra charges", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await addLateAnswers(page);
+  const tab = stopped(1, "Проверяющий доплату");
+  const account: Common_Account = { ...includedAccount, overage: "unknown" };
+  const other = accounts.find(({ id }) => id === nightAccount)!;
+  await open(page, [tab], {
+    accounts: [account, other],
+    planPreviews: {
+      [tab.agent.role_id]: {
+        ...planned,
+        next: null,
+        reason: "metered",
+        skipped: [{ account_id: account.id, reason: "metered" }],
+        charge_check: { account_id: account.id },
+      },
+    },
+    launches: ["started"],
+    holdRelaunch: true,
+  });
+  const button = start(page, tab);
+  const progress = row(page, tab).getByRole("status");
+  await expect(button).toBeEnabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await button.dispatchEvent("click");
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(button).toContainText(ru.core.launchAccount.checkingCharges);
+  await expect(progress).toHaveCount(0);
+
+  const checkedAt = await page.evaluate(() => new Date().toISOString());
+  const confirmed = (item: Common_Account): Common_Account => ({
+    ...item,
+    overage: "none",
+    extra_charges: {
+      source: "claude_usage",
+      checked_at: checkedAt,
+      last_known: {
+        overage: "none",
+        source: "claude_usage",
+        checked_at: checkedAt,
+        check_failed: false,
+      },
+    },
+  });
+  await updateAccount(page, confirmed(other));
+  await page.clock.runFor(100);
+  await expect(button).toContainText(ru.core.launchAccount.checkingCharges);
+  await expect(progress).toHaveCount(0);
+
+  await answerWith(page, "account.plan.preview", planned);
+  await updateAccount(page, confirmed(account));
+  await page.clock.runFor(100);
+  await expect(
+    progress,
+    "the confirmed answer reveals launch progress",
+  ).toHaveText(ru.terminal.startingRole);
+  await expect(button).not.toContainText(ru.core.launchAccount.checkingCharges);
+  await expect(button).toBeDisabled();
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(button).toHaveCount(0);
+});
+
+test("@chromium @nightly-webkit a stopped tab names the charge check only when the plan says it alone is due", async ({
+  context,
+}) => {
+  for (const chargeOnly of [false, true]) {
+    const page = await context.newPage();
+    const tab = stopped(1, "Проверяющий доплату");
+    const account: Common_Account = {
+      ...includedAccount,
+      overage: "possible",
+      extra_charges: {
+        source: "claude_usage",
+        checked_at: ago(6),
+        last_known: {
+          overage: "possible",
+          source: "claude_usage",
+          checked_at: ago(6),
+        },
+      },
+    };
+    await open(page, [tab], {
+      accounts: [account],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          ...(chargeOnly ? { charge_check: { account_id: account.id } } : {}),
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+    });
+    await opener(page, tab).click();
+    const stoppedTab = page.locator(".stopped-role");
+    const button = stoppedTab.locator(".role-tab-action > button");
+    const hint = page.getByText(
+      "По плану проекта: доплату проверим при запуске",
+      { exact: true },
+    );
+    await expect(button).toBeEnabled();
+    if (!chargeOnly) {
+      await expect(hint).toHaveCount(0);
+      await page.close();
+      continue;
+    }
+    await expect(hint).toBeVisible();
+    await button.click();
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    await expect(button).toContainText(ru.core.launchAccount.checkingCharges);
+    await expect(
+      page.getByText(ru.terminal.startingRole, { exact: true }),
+    ).toHaveCount(0);
+    await heldRelaunches(page, true);
+    await page.close();
+  }
+});

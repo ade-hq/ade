@@ -78,10 +78,11 @@ impl LaunchAccount {
         env: &Environment,
         gates: Gates,
         managed: bool,
+        asked_account: Option<&str>,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_gated(args, gates, managed)
+            .resolve_account_after_read(args, gates, managed, asked_account)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)

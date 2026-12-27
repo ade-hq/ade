@@ -426,6 +426,16 @@ impl Service {
         gates: gate::Gates,
         managed_claude: bool,
     ) -> Result<ResolveResult> {
+        self.resolve_account_after_read(args, gates, managed_claude, None)
+    }
+
+    pub(crate) fn resolve_account_after_read(
+        &self,
+        args: &ResolveArgs,
+        gates: gate::Gates,
+        managed_claude: bool,
+        asked_account: Option<&str>,
+    ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let (id, resolved_by) = {
@@ -472,7 +482,8 @@ impl Service {
         // named the account, with no fall-through (accounts.md 4.4).
         if gates != gate::Gates::Skipped {
             let project = args.project_id.as_deref();
-            self.check_start_gates(&account.binding.account_id, project, gates)?;
+            let id = account.binding.account_id.as_str();
+            self.check_start_gates_with_read(id, project, gates, asked_account == Some(id))?;
         }
         Ok(account)
     }
