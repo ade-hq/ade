@@ -1734,6 +1734,38 @@ test("@chromium @nightly-webkit a spare account keeps its limit beside a dated c
   await expect(limit).toHaveCount(0);
 });
 
+test("@chromium @nightly-webkit ADE-1027 a saved spare keeps its limit when its last confirmed answer is no extra charges", async ({
+  page,
+}) => {
+  const spareAccount: Common_Account = {
+    ...home,
+    overage: "unknown",
+    extra_charges: {
+      last_known: {
+        overage: "none",
+        source: "claude_usage",
+        checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
+        check_failed: false,
+      },
+    },
+  };
+  const block = await open(page, {
+    accounts: [work, spareAccount],
+    plan: list([row(work)], spareOf(80)),
+  });
+  await expect(
+    block.locator(".account-choice-check").getByRole("button", {
+      name: ru.accounts.extraCharges.check,
+    }),
+  ).toBeVisible();
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  await expect(spare.getByText(/^Доплаты нет\. Проверено/u)).toBeVisible();
+  await expect(spare.getByText(words.unchecked, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(spare.getByText(words.spareIs(80, "неделя"))).toBeVisible();
+});
+
 const spareGate = (
   limit: number,
   state: "at" | "under",
