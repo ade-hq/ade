@@ -2093,6 +2093,33 @@ fn choose_with(
             row.gates.retain(|item| !gate::is_waived(item));
         }
         let decision = &made.decision;
+        #[cfg(test)]
+        {
+            eprintln!(
+                "ADE744 picker requested={:?} effective={:?} within={:?} pairs={:?}",
+                decision.requested_kind,
+                decision.kind,
+                criteria.request.chosen_client(),
+                criteria.request.pairs()
+            );
+            for candidate in &decision.candidates {
+                let reasons: Vec<_> = candidate
+                    .blockers
+                    .iter()
+                    .map(|blocker| blocker.reason)
+                    .collect();
+                eprintln!(
+                    "ADE744 picker row account={:?} kind={:?} pair={:?} tier={:?} blockers={reasons:?}",
+                    candidate.account_id, candidate.kind, candidate.tuple, candidate.tier
+                );
+            }
+            if let pick::Outcome::Selected(selected) = &decision.outcome {
+                eprintln!(
+                    "ADE744 picker selected account={} pair={:?} tier={:?}",
+                    selected.account_id, selected.tuple, selected.tier
+                );
+            }
+        }
         return match &decision.outcome {
             pick::Outcome::Selected(selected) => {
                 drop(store);

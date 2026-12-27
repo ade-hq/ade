@@ -1186,11 +1186,27 @@ impl Manager {
             }
             let switching = store.moves_by_itself(&project).unwrap_or(false);
             if adapter.binding.state != AdapterState::AtLimit || !switching {
+                #[cfg(test)]
+                if process.generation == 3 {
+                    eprintln!(
+                        "ADE744 restored prompt gate state={:?} verified={:?} automatic={switching}",
+                        adapter.binding.state, adapter.binding.session.verification
+                    );
+                }
                 return;
             }
             adapter
         };
         let Some(prompt) = prompt_key(&adapter, process, at) else {
+            #[cfg(test)]
+            if process.generation == 3 {
+                eprintln!(
+                    "ADE744 restored prompt key missing state={:?} verified={:?} stop_report={}",
+                    adapter.binding.state,
+                    adapter.binding.session.verification,
+                    adapter.limit_stop.is_some()
+                );
+            }
             return;
         };
         if !tries.due(prompt, at, service.accounts.limits.min_interval_ms)
@@ -2030,6 +2046,11 @@ impl Manager {
                             .saturating_add(*after)
                             .max(at.saturating_add(service.accounts.limits.min_interval_ms))
                     });
+                    #[cfg(test)]
+                    eprintln!(
+                        "ADE744 retry prompt_at={} looked_at={at} attempt={attempt} min_ms={} next={next:?}",
+                        prompt.at, service.accounts.limits.min_interval_ms
+                    );
                     for skip in &mut skipped_targets {
                         if skip.client_version.is_none()
                             && crate::accounts::moves::unanswered(&store, skip, None)?
@@ -2084,6 +2105,13 @@ impl Manager {
                     );
                 }
                 unanswered.store(silent || answered, std::sync::atomic::Ordering::Release);
+                #[cfg(test)]
+                for skip in &block.skipped {
+                    eprintln!(
+                        "ADE744 retry publish account={} until={:?} reason={:?} looked_at={at}",
+                        skip.account_id, skip.until, skip.reason
+                    );
+                }
                 // Its limit is told once, also when letters begin more turns that stop at it.
                 let mut told = if stays {
                     store.active_move_block(&row.id).map_err(store_failure)?

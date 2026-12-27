@@ -528,6 +528,11 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
     assert_eq!(skipped[0]["account_id"], pair.second.id);
     assert_eq!(skipped[0]["reason"], "reading_unknown");
     assert_eq!(skipped[0]["unanswered"]["client"], "claude_code");
+    eprintln!(
+        "ADE744 fixture retry stored_until={} now={}",
+        skipped[0]["until"],
+        now()
+    );
     assert!(
         skipped[0]["until"]
             .as_str()
