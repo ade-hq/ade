@@ -45,14 +45,16 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
 /// Gives each silent account its next question. `asked`: those whose client said nothing when it
 /// was asked who is signed in, `true` for one that is asked only once more. One whose old reading
 /// could not be renewed, since the client did not answer, is silent too. `keys`: those whose client
-/// named a key, which is an answer. Whether the last question has passed, and nothing else brings a
-/// try.
+/// named a key, which is an answer. `left_out`: those that the try did not look at, where nobody has
+/// been told of an end yet. An account that is only unread has times of its own (`unread::count`).
+/// Whether the last question or look has passed, and nothing else brings a try.
 pub(in crate::pty::lifecycle) fn mark(
     store: &Store,
     role: &str,
     (terminal, generation): (&str, u64),
     asked: BTreeMap<String, bool>,
     keys: &BTreeSet<String>,
+    (left_out, end_told): (&BTreeSet<String>, bool),
     skipped: &mut Vec<AccountMoveSkip>,
 ) -> Result<bool> {
     let ended = store
@@ -73,8 +75,9 @@ pub(in crate::pty::lifecycle) fn mark(
     let mut silent = asked;
     for skip in skipped.iter() {
         // The end of a kept reserve has times of its own.
-        let of_a_reserve = skip.until.is_some()
-            && before(&skip.account_id).is_none_or(|before| before.unanswered.is_none());
+        let of_a_reserve = before(&skip.account_id).map_or(skip.until.is_some(), |before| {
+            before.unanswered.is_none() && (skip.until.is_some() || before.unread_since.is_some())
+        });
         if !of_a_reserve && crate::accounts::moves::unanswered(store, skip, None)? {
             silent.entry(skip.account_id.clone()).or_insert(false);
         }
@@ -84,7 +87,10 @@ pub(in crate::pty::lifecycle) fn mark(
     let mut over = false;
     for known in standing.iter().flat_map(|block| &block.skipped) {
         let id = &known.account_id;
-        if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
+        // Its last question passed while another account's time was still to come.
+        let untold = known.unanswered.is_some() && known.until.is_none() && left_out.contains(id);
+        let waits = known.unanswered.is_some() && known.until.is_some();
+        if (waits || untold) && keys.contains(id) {
             over = true;
             skipped.retain(|skip| skip.account_id != *id);
             skipped.push(AccountMoveSkip {
@@ -94,7 +100,13 @@ pub(in crate::pty::lifecycle) fn mark(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
+            continue;
+        }
+        if untold {
+            over = true;
+            skipped.push(known.clone());
             continue;
         }
         let another_version =
@@ -103,12 +115,12 @@ pub(in crate::pty::lifecycle) fn mark(
             continue;
         }
         // An account without a reading gets a time too (`move_skips`), which brings no new one here.
-        let waits = |skip: &AccountMoveSkip| {
+        let of_its_own = |skip: &AccountMoveSkip| {
             skip.account_id == *id
                 && skip.until.is_some()
                 && skip.reason != MoveSkipReason::ReadingUnknown
         };
-        if known.unanswered.is_some() && known.until.is_some() && !skipped.iter().any(waits) {
+        if waits && !skipped.iter().any(of_its_own) {
             let account = store.account(id).map_err(store_failure)?;
             if account.is_some_and(|account| gets_no_numbers(&account)) {
                 silent.insert(id.clone(), true);
@@ -142,12 +154,14 @@ pub(in crate::pty::lifecycle) fn mark(
                 since: timestamp(first),
             }),
             client_version: None,
+            unread_since: None,
         });
     }
+    over |= super::unread::count(store, terminal, end_told, skipped)?;
     Ok(over && !brings_a_try(skipped))
 }
 
-fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
+pub(super) fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
     (skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some())
 }
 
@@ -276,8 +290,12 @@ pub(in crate::pty::lifecycle) fn end(
     let client = (skipped.iter())
         .find_map(|skip| skip.unanswered.as_ref())
         .map(|unanswered| unanswered.client);
+    let unread = (skipped.iter()).find(|skip| super::unread::over(skip));
+    let unread = unread.map(|skip| store.account(&skip.account_id).map_err(store_failure));
+    let unread = unread.transpose()?;
     let detail = match client {
         Some(_) => DETAIL,
+        None if unread.is_some() => super::unread::DETAIL,
         None => "The client of the account that could take this agent works on a key there",
     };
     let at = now();
@@ -305,16 +323,20 @@ pub(in crate::pty::lifecycle) fn end(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        true,
         at,
     )?;
     let project = store.project(&role.project_id).map_err(store_failure)?;
-    if let (Some(project), Some(client)) = (project, client) {
-        service.notifications.sign_in_unanswered(
-            service,
-            client,
-            (&project.name, &role.title),
-            (&row.id, &role.project_id),
-        );
+    if let Some(project) = project {
+        let agent = (project.name.as_str(), role.title.as_str());
+        let tab = (row.id.as_str(), role.project_id.as_str());
+        let notifications = &service.notifications;
+        if let Some(client) = client {
+            notifications.sign_in_unanswered(service, client, agent, tab);
+        } else if let Some(account) = unread {
+            let label = account.as_ref().map(|row| row.account.label.as_str());
+            notifications.limits_unknown(service, label, agent, tab);
+        }
     }
     service.hub.publish(
         SubscriptionData::AccountMoveBlocked { block },

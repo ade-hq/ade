@@ -180,17 +180,32 @@ fn a_codex_config_is_named_where_it_sets_another_payer() {
     ] {
         files.names(files.codex(&written), "config.toml", Kind::Way);
     }
-    // A move cannot follow a profile or another store, and neither says who pays.
-    for written in ["profile = \"work\"", "sqlite_home = \"elsewhere\""] {
-        assert_eq!(files.codex(written), Err(NoPlan::Unproven), "{written}");
-    }
+    let written = "profile = \"work\"";
+    assert_eq!(files.codex(written), Err(NoPlan::Unproven), "{written}");
     for written in [
         "",
         "model_provider = \"openai\"",
         "forced_login_method = \"chatgpt\"",
+        "sqlite_home = \"elsewhere\"",
     ] {
         assert_eq!(files.codex(written), Ok(()), "{written}");
     }
+}
+
+#[test]
+fn a_codex_move_cannot_use_another_sqlite_store() {
+    let files = Files::new();
+    fs::write(files.path("config.toml"), "sqlite_home = 'elsewhere'").unwrap();
+    assert_eq!(
+        check_codex_config(
+            &files.fs,
+            files.root.path(),
+            "config.toml",
+            &mut Vec::new(),
+            false,
+        ),
+        Err(NoPlan::Unproven),
+    );
 }
 
 #[test]
@@ -214,4 +229,54 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
     ] {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
     }
+}
+
+const AGY_QUOTA_AT: i64 = 1_000_000;
+
+fn antigravity_quota() -> Vec<AccountLimitWindow> {
+    [
+        "Gemini Models.weekly",
+        "Gemini Models.5h",
+        "Claude and GPT models.weekly",
+        "Claude and GPT models.5h",
+    ]
+    .into_iter()
+    .map(|name| AccountLimitWindow {
+        name: name.into(),
+        model: None,
+        used_percent: Some(10.into()),
+        resets_at: Some(crate::supervisor::timestamp(AGY_QUOTA_AT + 60_000)),
+        window_minutes: None,
+        reached: false,
+    })
+    .collect()
+}
+
+#[test]
+fn an_unused_antigravity_window_needs_no_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = None;
+    assert_eq!(antigravity_windows(&quota, None, AGY_QUOTA_AT), Ok(()));
+}
+
+#[test]
+fn a_used_antigravity_window_needs_a_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].resets_at = None;
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}
+
+#[test]
+fn an_antigravity_window_with_a_past_reset_does_not_prove_the_subscription() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = Some(crate::supervisor::timestamp(AGY_QUOTA_AT - 1));
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
 }

@@ -64,6 +64,10 @@ import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
 import { createPress, requireFreshEnter } from "../shell/press";
 import {
+  createChargeProgress,
+  pressChargeAccount,
+} from "./launch-charge-check";
+import {
   LaunchNotice,
   RoleCompactionForm,
   RoleControlLine,
@@ -313,9 +317,11 @@ export function ManagedLaunchNotice(props: {
           <Show
             when={refusal()}
             fallback={
-              <p class="core-progress" role="status">
-                {composer.preparing}
-              </p>
+              <Show when={!props.controls.checkingCharges()}>
+                <p class="core-progress" role="status">
+                  {composer.preparing}
+                </p>
+              </Show>
             }
           >
             {(failure) => (
@@ -555,7 +561,22 @@ export function RoleTabHeader(props: {
     account?: string;
     cost?: string;
     here?: () => boolean;
+    checksCharges?: () => boolean;
   }>();
+  const [confirmedCharge, setConfirmedCharge] = createSignal(false);
+  const chargeProgress = createChargeProgress(
+    props.controls.busy,
+    props.controls.trackChargeCheck,
+    props.controls.accounts,
+  );
+  createEffect(
+    () => confirmedCharge() && !props.controls.busy(),
+    (settled) => {
+      if (!settled) return;
+      setConfirmedCharge(false);
+      setPending(undefined);
+    },
+  );
   const consentRoute = useConsentRoute();
   createEffect(
     () => pending()?.here?.(),
@@ -573,6 +594,7 @@ export function RoleTabHeader(props: {
       warning?: string,
       account?: string,
       cost?: string,
+      checksCharges?: () => boolean,
     ) =>
     () => {
       setRestarted(false);
@@ -582,23 +604,38 @@ export function RoleTabHeader(props: {
         return;
       }
       const here = cost ? consentRoute() : undefined;
-      setPending({ label, target: shown, run, warning, account, cost, here });
+      setPending({
+        label,
+        target: shown,
+        run,
+        warning,
+        account,
+        cost,
+        here,
+        checksCharges,
+      });
       onSettled(() => {
         if (here?.() !== false)
           focusQuietly(cost ? cancelButton : confirmButton);
       });
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
-    setPending(undefined);
-    if (action.here?.() === false) return;
+    if (props.controls.busy()) return;
+    if (action.here?.() === false) {
+      setPending(undefined);
+      return;
+    }
     const now = target();
     if (
       now.role_id !== action.target.role_id ||
       now.expect_generation !== action.target.expect_generation
     ) {
+      setPending(undefined);
       setRestarted(true);
       return;
     }
+    if (action.checksCharges?.()) setConfirmedCharge(true);
+    else setPending(undefined);
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
@@ -809,7 +846,12 @@ export function RoleTabHeader(props: {
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () =>
     commandWaitLine(
-      roleGateLine(agent().gate_stop, gates(), clock()),
+      roleGateLine(
+        agent().gate_stop,
+        gates(),
+        clock(),
+        props.terminal.limit_goes_on,
+      ),
       props.terminal.gate_waits_until,
       clock(),
     );
@@ -1173,6 +1215,7 @@ export function RoleTabHeader(props: {
   const previewOf = (session: LaunchSession) =>
     createLaunchPreview({
       actions: props.controls.accounts,
+      checkCharges: () => menuOpen(),
       args: () =>
         !local() &&
         accountPlan.enabled() &&
@@ -1288,7 +1331,7 @@ export function RoleTabHeader(props: {
       legacyVisible = () => false,
     ) =>
     () => {
-      if (naming(session)) return;
+      if (props.controls.busy() || naming(session)) return;
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
@@ -1319,6 +1362,12 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
+      const chargeAccount = () =>
+        pressChargeAccount(
+          launchPreviews[session].preview(),
+          props.controls.accounts()?.list(),
+          session === "resume" ? agent().client : undefined,
+        );
       const account =
         accountPlan.mode() === "none" && !resolution
           ? undefined
@@ -1326,16 +1375,20 @@ export function RoleTabHeader(props: {
       then(
         guarded(
           label,
-          (at) =>
+          (at) => {
+            const checking = chargeAccount();
+            chargeProgress.begin(Boolean(checking), checking);
             props.controls.relaunch(
               { ...shown, ...at },
               props.rosterStart ? true : undefined,
               undefined,
               resolution,
-            ),
+            );
+          },
           undefined,
           account,
           sessionCost(session),
+          () => Boolean(chargeAccount()),
         ),
       );
     };
@@ -1856,11 +1909,13 @@ export function RoleTabHeader(props: {
   const startAction = () => (
     <RoleAction
       label={
-        props.startOnly && !props.rosterStart
-          ? startsResume()
-            ? text.resume
-            : text.newSession
-          : text.start
+        startProgress() && chargeProgress.active()
+          ? strings.core.launchAccount.checkingCharges
+          : props.startOnly && !props.rosterStart
+            ? startsResume()
+              ? text.resume
+              : text.newSession
+            : text.start
       }
       freshEnter
       accessibleName={props.rosterStart}
@@ -2210,7 +2265,9 @@ export function RoleTabHeader(props: {
             disabled={Boolean(busyReason())}
             onClick={() => confirm(action())}
           >
-            {text.confirmYes(action().label)}
+            {confirmedCharge() && chargeProgress.active()
+              ? strings.core.launchAccount.checkingCharges
+              : text.confirmYes(action().label)}
           </button>
           <button
             type="button"

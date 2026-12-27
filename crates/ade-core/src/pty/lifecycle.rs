@@ -17,7 +17,9 @@ mod worktree_sandbox;
 pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
-pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
+pub(crate) use roles::recovery::{
+    ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK,
+};
 pub(crate) use roles::window_close;
 
 pub(super) use gates::Returns;
@@ -760,7 +762,10 @@ impl Manager {
                     let store = store.lock().expect("store poisoned");
                     let account = pick.recheck_admitted(service, &store, admitted_at)?;
                     drop(store);
-                    pick.check_billing(service, &account, &spec)?;
+                    let previous = role
+                        .as_ref()
+                        .and_then(|plan| plan.generation.previous.as_ref());
+                    pick.check_billing(service, &account, &spec, previous)?;
                 }
                 let profile = if let Some(plan) = &role {
                     store

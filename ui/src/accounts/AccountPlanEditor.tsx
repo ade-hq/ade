@@ -28,6 +28,7 @@ import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { UsageSourceContext } from "../usage/usage-source";
 import {
   accountsOf,
+  automaticCount,
   changed,
   choiceOf,
   chosenIds,
@@ -41,13 +42,13 @@ import {
   samePlan,
   toggled,
   chargesLine,
-  uncheckedCharges,
   withAll,
   type AccountChoice,
 } from "./account-choice";
 import { AccountChoiceRow } from "./AccountChoiceRow";
 import {
   PLAN_RETRY_MS,
+  SLOW_CHECK_MS,
   planReadRefusal,
   usePlanPreview,
 } from "./AccountPlanStatus";
@@ -63,7 +64,6 @@ const words = strings.accounts.choice;
 /** More rows than this fold behind «Показать все» where the list is only to read. */
 const foldFrom = 4;
 const idleShown = 3;
-const SLOW_CHECK_MS = 500;
 
 export function PercentField(props: {
   label: string;
@@ -274,6 +274,21 @@ export function AccountPlanEditor(props: {
       props.core.terminalClient(),
     ],
   });
+  const automatic = usePlanPreview({
+    actions: () => (saved() && !now() && !nobody() ? props.actions : null),
+    projectId,
+    roleId: () => undefined,
+    automaticAccounts: true,
+    plan: sent,
+    version: () => [
+      saved(),
+      accounts(),
+      readings(),
+      props.actions.shownConnection(),
+      props.actions.catalogueVersions?.(),
+    ],
+  });
+  const automaticAccounts = () => automatic.result()?.automatic_accounts;
   const status = (id: string) =>
     (dirty() ? preview.result()?.limits : saved()?.limits)?.find(
       (row) => row.account_id === id,
@@ -654,19 +669,33 @@ export function AccountPlanEditor(props: {
       : undefined;
   };
 
-  const charges = createMemo(() =>
-    uncheckedCharges(accountsOf(choice(), accounts())),
-  );
-  const few = () =>
-    now() || !projectId()
-      ? null
-      : chargesLine(accountsOf(choice(), accounts()), strings.accounts);
+  const paused = () =>
+    automaticAccounts()?.some(({ reason }) => reason === "project_paused");
+  const few = () => {
+    const rows = automaticAccounts();
+    return rows && !paused()
+      ? chargesLine(accounts(), rows, strings.accounts)
+      : null;
+  };
+  const checkCharges = () =>
+    automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
-    const open = accountsOf(choice(), accounts()).filter(
-      (account) => pickable(account) && !heldUntil(account.id),
-    );
-    return open.length > 1 ? words.moveHint : words.nowhere;
+    if (paused()) return null;
+    if (!projectId()) {
+      const open = accountsOf(choice(), accounts()).filter(
+        (account) => pickable(account) && !heldUntil(account.id),
+      );
+      return open.length > 1 ? words.moveHint : words.nowhere;
+    }
+    const rows = automaticAccounts();
+    if (!rows) return null;
+    const open = automaticCount(rows);
+    if (open === null) return null;
+    if (open > 1) return words.moveHint;
+    return rows.some(({ reason }) => reason === "limits_unknown")
+      ? null
+      : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>
@@ -706,6 +735,9 @@ export function AccountPlanEditor(props: {
             heldUntil={heldUntil(row.id)}
             status={status(row.id)}
             known={known(row.id)}
+            automatic={automaticAccounts()?.find(
+              ({ account_id }) => account_id === row.id,
+            )}
             disabled={locked()}
             limitOpen={limitOpen() === row.id}
             onToggle={() => {
@@ -864,7 +896,9 @@ export function AccountPlanEditor(props: {
                   <Show when={dirty() && choice().autoMove && !movesNow()}>
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
-                  <span class="muted">{moveHint()}</span>
+                  <Show when={moveHint()}>
+                    {(hint) => <span class="muted">{hint()}</span>}
+                  </Show>
                   <Show when={choice().autoMove && staysWithClient()}>
                     <span class="muted">{text.staysWithClient}</span>
                   </Show>
@@ -880,22 +914,31 @@ export function AccountPlanEditor(props: {
                   }}
                 />
               </label>
-              <Show when={few()}>
-                {(line) => (
-                  <div class="account-choice-few">
-                    <p>{line()}</p>
-                    {/* An answer changes nothing for a token or where nothing shows who pays. */}
-                    <Show when={charges().unchecked > 0}>
-                      <button
-                        type="button"
-                        class="ov-button"
-                        onClick={() => setAsking(true)}
-                      >
-                        {strings.accounts.extraCharges.check}
-                      </button>
+              <Show when={few() || checkCharges()}>
+                <div
+                  class={
+                    checkCharges()
+                      ? "account-choice-few account-choice-check"
+                      : "account-choice-few"
+                  }
+                >
+                  <Show when={few()}>{(line) => <p>{line()}</p>}</Show>
+                  {/* An answer changes nothing for a token or where nothing shows who pays. */}
+                  <Show when={checkCharges()}>
+                    <Show when={!few()}>
+                      <span class="account-choice-check-title">
+                        {strings.accounts.extraCharges.title}
+                      </span>
                     </Show>
-                  </div>
-                )}
+                    <button
+                      type="button"
+                      class="ov-button"
+                      onClick={() => setAsking(true)}
+                    >
+                      {strings.accounts.extraCharges.check}
+                    </button>
+                  </Show>
+                </div>
               </Show>
             </Show>
             <Show when={projectId() || !choice().all}>

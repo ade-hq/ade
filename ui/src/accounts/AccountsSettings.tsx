@@ -39,7 +39,12 @@ import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
-import { askedAccounts } from "./extra-charges";
+import {
+  askedAccounts,
+  creditBalance,
+  programChargeLine,
+  programChecksCharges,
+} from "./extra-charges";
 import { ExtraChargesDialog } from "./ExtraCharges";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
@@ -540,6 +545,8 @@ function AccountItem(props: {
     missing: boolean;
     settings?: Result<"account.check_sign_in">["settings"];
   }>();
+  const antigravitySubscription = () =>
+    account().client === "antigravity" && account().kind === "subscription";
   const noNewAnswer = () => {
     const check = unanswered();
     return check?.at === account().sign_in.checked_at ? check : undefined;
@@ -720,8 +727,16 @@ function AccountItem(props: {
   );
   // ADE-946: asked once the account is connected. Any other press here passes it by.
   const [checkingCharges, setCheckingCharges] = createSignal(false);
+  const canCheckCharges = () => askedAccounts([account()]).length > 0;
+  const showChargeDetails = () =>
+    details() &&
+    canCheckCharges() &&
+    programChecksCharges(account()) &&
+    !refused();
   const chargesUnknown = () =>
-    account().overage === "unknown" && askedAccounts([account()]).length > 0;
+    account().overage === "unknown" &&
+    account().extra_charges?.codex_top_up !== "dont_know" &&
+    canCheckCharges();
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -1116,7 +1131,9 @@ function AccountItem(props: {
             )}
           </Show>
         </p>
-        <Show when={signInConfirmed() && chargesUnknown()}>
+        <Show
+          when={signInConfirmed() && chargesUnknown() && !showChargeDetails()}
+        >
           <p>{text.extraCharges.unchecked}</p>
           <button
             type="button"
@@ -1131,6 +1148,7 @@ function AccountItem(props: {
       <Show when={checkingCharges()}>
         <ExtraChargesDialog
           actions={props.actions}
+          accountId={account().id}
           onClose={() => {
             setCheckingCharges(false);
             accountRow?.focus({ preventScroll: true });
@@ -1148,6 +1166,19 @@ function AccountItem(props: {
             {unansweredText(check())}
           </p>
         )}
+      </Show>
+      <Show
+        when={
+          antigravitySubscription() &&
+          !account().antigravity_google_cloud &&
+          !activeSignIn(account().sign_in.state) &&
+          !refused() &&
+          !noNewAnswer()
+        }
+      >
+        <p class="accounts-note" role="status">
+          {strings.core.unusable.antigravity_subscription_unverified}
+        </p>
       </Show>
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}
@@ -1295,6 +1326,31 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
+        <Show when={showChargeDetails()}>
+          <div class="accounts-note">
+            <Show
+              when={
+                programChargeLine(account()) ??
+                (chargesUnknown() ? text.extraCharges.unchecked : null)
+              }
+            >
+              {(line) => <p aria-live="polite">{line()}</p>}
+            </Show>
+            <Show when={creditBalance(account())}>
+              {(balance) => <p>{balance()}</p>}
+            </Show>
+            <button
+              type="button"
+              class="ov-button"
+              aria-haspopup="dialog"
+              onClick={() => setCheckingCharges(true)}
+            >
+              {account().extra_charges?.last_known
+                ? text.extraCharges.checkAgain
+                : text.extraCharges.check}
+            </button>
+          </div>
+        </Show>
         <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}

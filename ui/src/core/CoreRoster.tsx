@@ -245,7 +245,10 @@ function RoleRow(props: {
   const managed = () =>
     requestedHere() && controls.managedLaunchFor(props.terminal, true);
   const showingProgress = () =>
-    running() && !managed() && !controls.awaitingFullLimit();
+    running() &&
+    !managed() &&
+    !controls.checkingCharges() &&
+    !controls.awaitingFullLimit();
   const answer = createAnswerView(
     () => refusal() ?? (managed() && controls.action.error()),
     running,

@@ -3,24 +3,32 @@
 use std::{
     ffi::OsStr,
     io::{self, ErrorKind},
-    path::Path,
+    path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
-use ade_platform::Environment;
+use ade_platform::{CanonicalPath, Environment, FileId, same_file_revision};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::{
+    agents::{antigravity, claude, claude::LaunchPlan},
     homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
+    store::AccountRecord,
     supervisor::Service,
-    wire::accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
+    wire::accounts::{
+        AccountClient, AccountLimitWindow, AccountOverage, AccountSignIn, PaidElsewhere,
+        PaidElsewhereKind as Kind, SignInState, parse_limit_timestamp,
+    },
 };
 
 #[cfg(test)]
 mod tests;
 
 use super::{
-    launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES},
+    agy_usage::{self, Answer},
+    detection,
+    launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
     moves::Whose,
 };
 
@@ -58,6 +66,308 @@ pub(crate) enum NoPlan {
 
 type Shown = Result<(), NoPlan>;
 
+#[derive(Clone, Copy)]
+pub(crate) enum CodexBilling<'a> {
+    New,
+    Resume {
+        id: &'a str,
+        store: CodexResumeStore,
+    },
+    Move {
+        openai: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CodexResumeStore {
+    /// The launch sets CODEX_SQLITE_HOME to ADE's shared directory.
+    Assigned,
+    /// In the absence of an explicit location, verify against the prior shared history.
+    Legacy,
+    /// ADE-969: for an adopted account, the sign-in is enough without an explicit location.
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AntigravityRefusal {
+    Key,
+    ExtraCharges,
+    Version,
+    Settings,
+    GoogleCloud,
+    Limit,
+    Ceiling,
+    SubscriptionUnverified,
+}
+
+impl AntigravityRefusal {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Key => "paid_key",
+            Self::ExtraCharges => "metered",
+            Self::Version => "antigravity_version",
+            Self::Settings => "antigravity_settings",
+            Self::GoogleCloud => "antigravity_adc",
+            Self::Limit => "vendor_limit_reached",
+            Self::Ceiling => "ceiling_reached",
+            Self::SubscriptionUnverified => "antigravity_subscription_unverified",
+        }
+    }
+
+    pub(crate) fn error(self, account: &str) -> super::Error<super::ErrorCode> {
+        super::error(
+            crate::wire::common::ErrorCode::AccountUnusable,
+            "Antigravity subscription billing could not be verified",
+            true,
+            serde_json::json!({"reason": self.reason(), "account_id": account}),
+        )
+    }
+}
+
+/// Refusals already known to the core. A stopped tab can consider a possible retry without
+/// opening settings files or asking the vendor under the store lock.
+pub(crate) fn antigravity_candidate(row: &AccountRecord) -> Result<(), AntigravityRefusal> {
+    antigravity_recorded_account(row)?;
+    if row.account.overage == AccountOverage::Possible {
+        return Err(AntigravityRefusal::ExtraCharges);
+    }
+    Ok(())
+}
+
+/// A fresh check can supersede the last program answer on extra charges, but never the person's.
+fn antigravity_recorded_account(row: &AccountRecord) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    if row.account.has_no_plan() {
+        return Err(Key);
+    }
+    if matches!(
+        row.account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    ) {
+        return Err(SubscriptionUnverified);
+    }
+    if row.charges.person(&row.account) == AccountOverage::Possible {
+        return Err(ExtraCharges);
+    }
+    Ok(())
+}
+
+/// Off is the client's answer on extra charges. This check alone says nothing about the
+/// signed-in subscription.
+pub(crate) fn antigravity_settings(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    antigravity_recorded_account(row)?;
+    service.require_account_home(row).map_err(|_| Settings)?;
+    if agy_usage::credits_at(row.canonical.as_path()).map_err(|_| Settings)? {
+        return Err(ExtraCharges);
+    }
+    if antigravity::adc_enabled(service.platform.paths.home()).map_err(|_| Settings)? {
+        return Err(GoogleCloud);
+    }
+    Ok(())
+}
+
+pub(crate) enum AntigravityReading {
+    FreshUntil(Instant),
+    FromPress {
+        proof: Box<agy_usage::Proof>,
+        until: Instant,
+    },
+    UnansweredPress,
+}
+
+/// Kept only until this launch commits. Checking it cannot ask the vendor or read the store.
+pub(crate) struct AntigravityPin {
+    account: String,
+    home: CanonicalPath,
+    home_file: FileId,
+    sign_in: AccountSignIn,
+    program_file: FileId,
+    program_revision: std::fs::Metadata,
+}
+
+impl AntigravityPin {
+    pub(crate) fn recheck(
+        &self,
+        service: &Service,
+        row: &AccountRecord,
+        program: &Path,
+    ) -> Result<(), AntigravityRefusal> {
+        use AntigravityRefusal::*;
+
+        if row.account.id != self.account
+            || row.canonical != self.home
+            || row.file_id != self.home_file
+            || !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in)
+        {
+            return Err(SubscriptionUnverified);
+        }
+        antigravity_settings(service, row)?;
+        if service.platform.paths.file_id(program).ok().as_ref() != Some(&self.program_file)
+            || !std::fs::metadata(program)
+                .is_ok_and(|current| same_file_revision(&self.program_revision, &current))
+        {
+            return Err(Version);
+        }
+        Ok(())
+    }
+}
+
+fn same_antigravity_sign_in(a: &AccountSignIn, b: &AccountSignIn) -> bool {
+    a.state == b.state && a.identity == b.identity && a.method == b.method
+}
+
+/// Prove the payer for the executable and environment of this launch. The client is asked with
+/// no store lock held. Recheck the files and home after it replies and pin credits off only then.
+pub(crate) fn pin_antigravity_subscription(
+    service: &Service,
+    row: &AccountRecord,
+    plan: &mut LaunchPlan,
+    reading: Option<&AntigravityReading>,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    antigravity_settings(service, row)?;
+    let settings = plan.settings.as_mut().ok_or(Version)?;
+    let platform = &service.platform;
+    let program = platform
+        .paths
+        .canonicalize(&plan.spec.program)
+        .map_err(|_| Version)?;
+    let file = platform
+        .paths
+        .file_id(program.as_path())
+        .map_err(|_| Version)?;
+    let revision = std::fs::metadata(program.as_path()).map_err(|_| Version)?;
+    let mut env = plan.spec.env.clone();
+    agy_usage::command_overrides(&mut env);
+    let fresh;
+    let windows = match reading {
+        Some(AntigravityReading::FromPress { proof, until }) => {
+            if Instant::now() >= *until {
+                return Err(SubscriptionUnverified);
+            }
+            proof
+                .windows_for(platform, row, &program, &env)
+                .ok_or(SubscriptionUnverified)?
+        }
+        Some(AntigravityReading::UnansweredPress) => return Err(SubscriptionUnverified),
+        other => {
+            let until = match other {
+                Some(AntigravityReading::FreshUntil(until)) => *until,
+                _ => Instant::now() + service.accounts.vendor_timeout,
+            };
+            let timeout = until
+                .checked_duration_since(Instant::now())
+                .ok_or(SubscriptionUnverified)?;
+            let version =
+                detection::version(platform, &env, program.as_path(), timeout).ok_or(Version)?;
+            if !antigravity::supported(Some(version.trim_start_matches('v'))) {
+                return Err(Version);
+            }
+            let Some(Answer::Windows(windows)) =
+                agy_usage::read_usage(platform, env, program.as_path().to_owned(), until)
+            else {
+                return Err(SubscriptionUnverified);
+            };
+            fresh = windows;
+            &fresh
+        }
+    };
+    let model = plan.generation.binding.model.as_deref();
+    let at = crate::supervisor::now();
+    antigravity_windows(windows, model, at)?;
+    let current = service
+        .store_handle()
+        .and_then(|store| store.lock().ok()?.account(&row.account.id).ok().flatten())
+        .filter(|current| {
+            current.account.client == row.account.client
+                && current.canonical == row.canonical
+                && current.file_id == row.file_id
+                && same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in)
+        })
+        .ok_or(SubscriptionUnverified)?;
+    antigravity_settings(service, &current)?;
+    if let Some(ceiling) = current.account.limit_ceiling_percent
+        && windows.iter().any(|window| {
+            window
+                .used_percent
+                .as_ref()
+                .and_then(serde_json::Number::as_f64)
+                .is_some_and(|used| used >= f64::from(ceiling))
+        })
+    {
+        return Err(Ceiling);
+    }
+    if platform
+        .paths
+        .canonicalize(&plan.spec.program)
+        .ok()
+        .as_ref()
+        != Some(&program)
+        || platform.paths.file_id(program.as_path()).ok().as_ref() != Some(&file)
+        || !std::fs::metadata(program.as_path())
+            .is_ok_and(|current| same_file_revision(&revision, &current))
+    {
+        return Err(Version);
+    }
+    plan.spec.program = program.as_path().to_owned();
+    settings["modelProvider"] = Value::String(String::new());
+    settings["useG1Credits"] = Value::Bool(false);
+    plan.antigravity_pin = Some(AntigravityPin {
+        account: current.account.id,
+        home: current.canonical,
+        home_file: current.file_id,
+        sign_in: current.account.sign_in,
+        program_file: file,
+        program_revision: revision,
+    });
+    Ok(())
+}
+
+/// Both groups must have current windows. The vendor limit itself binds only the selected model.
+fn antigravity_windows(
+    windows: &[AccountLimitWindow],
+    model: Option<&str>,
+    at: i64,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+    let used_up = |group: &str| {
+        ["weekly", "5h"]
+            .into_iter()
+            .map(|period| {
+                windows
+                    .iter()
+                    .find(|window| window.name.split_once('.') == Some((group, period)))
+                    .and_then(|window| {
+                        let used = window.used_percent.as_ref()?.as_f64()?;
+                        let current = match window.resets_at.as_deref() {
+                            Some(reset) => {
+                                parse_limit_timestamp(reset).is_some_and(|reset| reset > at)
+                            }
+                            None => used == 0.0 && !window.reached,
+                        };
+                        current.then_some(window.reached)
+                    })
+            })
+            .try_fold(false, |reached, window| Some(window? || reached))
+            .ok_or(SubscriptionUnverified)
+    };
+    let gemini = used_up("Gemini Models")?;
+    let hosted = used_up("Claude and GPT models")?;
+    let reached = match model {
+        Some(model) if model.starts_with("gemini-") => gemini,
+        Some(model) if model.starts_with("claude-") || model.starts_with("gpt-") => hosted,
+        _ => gemini || hosted,
+    };
+    if reached { Err(Limit) } else { Ok(()) }
+}
+
 fn in_file(kind: Kind, path: &Path) -> NoPlan {
     NoPlan::Named(PaidElsewhere {
         kind,
@@ -82,14 +392,14 @@ fn first_of(found: impl IntoIterator<Item = Shown>) -> Shown {
     found.min_by_key(rank).map_or(Ok(()), Err)
 }
 
-/// Codex resume prefers thread metadata in the shared state database. Also check the
-/// rollout so the file fallback uses the same provider.
+/// A move requires the ADE shared store on both sides. Check its rollout as well as the
+/// thread metadata so that the file fallback uses the same provider.
 pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
     codex_saved_by_openai(service, id) == Some(true)
 }
 
 /// `None` where the thread or its record cannot be read, or does not name a provider.
-pub(crate) fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
+fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
     let store = service.ensure_codex_store().ok()?;
     let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
         .ok()
@@ -102,23 +412,110 @@ pub(crate) fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool>
     let path = store.join("sqlite/state_5.sqlite");
     match std::fs::symlink_metadata(&path) {
         Err(error) => (error.kind() == ErrorKind::NotFound).then_some(true),
-        Ok(meta) if meta.is_file() => Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .and_then(|db| {
-            db.busy_timeout(std::time::Duration::ZERO)?;
-            db.query_row(
-                "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()
-        })
-        .ok()
-        .map(|openai| openai.unwrap_or(true)),
+        Ok(meta) if meta.is_file() => {
+            sqlite_provider(&path, id).map(|openai| openai.unwrap_or(true))
+        }
         Ok(_) => None,
     }
+}
+
+fn sqlite_provider(path: &Path, id: &str) -> Option<Option<bool>> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::ZERO).ok()?;
+    db.query_row(
+        "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )
+    .optional()
+    .ok()
+}
+
+fn sqlite_directory(value: &str, base: &Path, user_home: &Path) -> Option<PathBuf> {
+    let value = Path::new(value);
+    let path = match value.strip_prefix("~") {
+        Ok(suffix) => user_home.join(suffix),
+        Err(_) => base.join(value),
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    // Codex resolves AbsolutePathBuf lexically before the SQLite open.
+    let mut directory = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir if directory.file_name().is_some() => {
+                directory.pop();
+            }
+            Component::ParentDir | Component::CurDir => {}
+            part => directory.push(part),
+        }
+    }
+    Some(directory)
+}
+
+/// Use the same history location for plan admission and the approval shown on a named resume.
+/// An explicit location needs a readable thread record. Only the legacy shared-store check can
+/// return `Ok(None)` for an unknown provider.
+pub(super) fn resume_codex_provider(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    (id, store): (&str, CodexResumeStore),
+) -> Result<Option<bool>, NoPlan> {
+    let fs = StdFs::new(service.platform.paths.clone());
+    for (root, file) in codex_outer_configs(&fs, home, cwd) {
+        if read_codex_config(&fs, root, file)?
+            .is_some_and(|config| config.contains_key("sqlite_home"))
+        {
+            // This file may choose a different database from the account's settings.
+            return Err(NoPlan::Unproven);
+        }
+    }
+    let config = read_codex_config(&fs, home, "config.toml")?;
+    let configured = config.as_ref().and_then(|config| config.get("sqlite_home"));
+    let inherited = env
+        .get(OsStr::new(CODEX_SQLITE_VARIABLE))
+        .and_then(OsStr::to_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let user_home = service.platform.paths.home();
+    let user_home = if std::env::consts::OS == "windows" {
+        user_home
+    } else {
+        env.get(OsStr::new("HOME"))
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .unwrap_or(user_home)
+    };
+    let directory = if let Some(value) = configured {
+        sqlite_directory(value.as_str().ok_or(NoPlan::Unproven)?, home, user_home)
+    } else if let Some(value) = inherited.filter(|_| !matches!(store, CodexResumeStore::Assigned)) {
+        sqlite_directory(value, cwd, user_home)
+    } else {
+        return match store {
+            CodexResumeStore::Plain => Ok(Some(true)),
+            CodexResumeStore::Assigned | CodexResumeStore::Legacy => {
+                Ok(codex_saved_by_openai(service, id))
+            }
+        };
+    };
+    let directory = fs
+        .canonicalize(&directory.ok_or(NoPlan::Unproven)?)
+        .map_err(|_| NoPlan::Unproven)?;
+    let database = directory.join("state_5.sqlite");
+    sqlite_provider(&database, id)
+        .flatten()
+        .map(Some)
+        .ok_or(NoPlan::Unproven)
 }
 
 /// The subscription launch strips these shell overrides before applying the settings
@@ -141,7 +538,7 @@ pub(super) fn prepare(
     home: &Path,
     cwd: &Path,
     env: &mut Environment,
-    codex_openai_thread: bool,
+    codex: CodexBilling<'_>,
     whose: Whose,
 ) -> Shown {
     let fs = StdFs::new(service.platform.paths.clone());
@@ -149,8 +546,16 @@ pub(super) fn prepare(
     let claude_config = |root: &Path, file: &str| claude_config(&fs, root, file, token);
     match client {
         AccountClient::Codex => {
-            prepare_codex(&fs, home, cwd, env)?;
-            codex_openai_thread.then_some(()).ok_or(NoPlan::Unproven)
+            prepare_codex(&fs, home, cwd, env, codex)?;
+            match codex {
+                CodexBilling::New => Ok(()),
+                CodexBilling::Resume { id, store } => {
+                    (resume_codex_provider(service, home, cwd, env, (id, store))? == Some(true))
+                        .then_some(())
+                        .ok_or(NoPlan::Unproven)
+                }
+                CodexBilling::Move { openai } => openai.then_some(()).ok_or(NoPlan::Unproven),
+            }
         }
         AccountClient::ClaudeCode => {
             let mut found = claude_environment(env);
@@ -159,7 +564,10 @@ pub(super) fn prepare(
             found.push(claude_config(home, "remote-settings.json"));
             for root in project_ancestors(cwd) {
                 found.push(claude_config(root, ".claude/settings.json"));
-                found.push(claude_config(root, ".claude/settings.local.json"));
+                found.push(claude_config(root, claude::LOCAL_SETTINGS));
+            }
+            if let Some(root) = claude::local_settings_root(cwd, env) {
+                found.push(claude_config(&root, claude::LOCAL_SETTINGS));
             }
             found.extend(claude_managed(&fs, env, token));
             first_of(found)
@@ -213,30 +621,35 @@ fn claude_kind(name: &str) -> Kind {
     }
 }
 
-fn prepare_codex(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &mut Environment) -> Shown {
+fn prepare_codex(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &Path,
+    env: &mut Environment,
+    codex: CodexBilling<'_>,
+) -> Shown {
     let mut found: Vec<Shown> = CODEX_ROUTE
         .iter()
         .filter(|name| env.get(OsStr::new(name)).is_some())
         .map(|name| Err(in_environment(Kind::Way, name)))
         .collect();
     let mut names = Vec::new();
-    let canonical_home = fs.canonicalize(home).ok();
-    found.push(codex_config(fs, home, "config.toml", &mut names));
-    for root in project_ancestors(cwd) {
-        let dot_codex = root.join(".codex");
-        let of_account = dot_codex == home
-            || canonical_home.as_ref().is_some_and(|home| {
-                fs.canonicalize(&dot_codex)
-                    .as_ref()
-                    .is_ok_and(|dir| dir == home)
-            });
-        if !of_account {
-            found.push(codex_config(fs, root, ".codex/config.toml", &mut names));
+    let check = |root: &Path, file, names: &mut Vec<String>, allow_sqlite| {
+        if allow_sqlite {
+            codex_config(fs, root, file, names)
+        } else {
+            check_codex_config(fs, root, file, names, false)
         }
-    }
-    if std::env::consts::OS == "linux" {
-        let machine = Path::new("/etc/codex");
-        found.push(codex_config(fs, machine, "config.toml", &mut names));
+    };
+    found.push(check(
+        home,
+        "config.toml",
+        &mut names,
+        !matches!(codex, CodexBilling::Move { .. }),
+    ));
+    let allow_sqlite = !matches!(codex, CodexBilling::Move { .. });
+    for (root, file) in codex_outer_configs(fs, home, cwd) {
+        found.push(check(root, file, &mut names, allow_sqlite));
     }
     first_of(found)?;
     // Only the automatic target spawn uses this environment. Keep the verified
@@ -246,6 +659,31 @@ fn prepare_codex(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &mut Environment
         env.remove(OsStr::new(&name));
     }
     Ok(())
+}
+
+fn codex_outer_configs<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &'a Path,
+) -> Vec<(&'a Path, &'static str)> {
+    let canonical_home = fs.canonicalize(home).ok();
+    let mut files = Vec::new();
+    for root in project_ancestors(cwd) {
+        let dot_codex = root.join(".codex");
+        let of_account = dot_codex == home
+            || canonical_home.as_ref().is_some_and(|home| {
+                fs.canonicalize(&dot_codex)
+                    .as_ref()
+                    .is_ok_and(|dir| dir == home)
+            });
+        if !of_account {
+            files.push((root, ".codex/config.toml"));
+        }
+    }
+    if std::env::consts::OS == "linux" {
+        files.push((Path::new("/etc/codex"), "config.toml"));
+    }
+    files
 }
 
 /// Match the default vendor root search, including .git files in linked worktrees.
@@ -299,17 +737,50 @@ fn json_config(
 }
 
 fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String>) -> Shown {
+    check_codex_config(fs, root, file, names, true)
+}
+
+fn read_codex_config(
+    fs: &dyn HomeFs,
+    root: &Path,
+    file: &str,
+) -> Result<Option<toml::Table>, NoPlan> {
     let path = root.join(file);
     let config = match config_bytes(fs, root, Path::new(file)) {
-        Ok(None) => return Ok(()),
+        Ok(None) => return Ok(None),
         Ok(Some(bytes)) => std::str::from_utf8(&bytes)
             .ok()
             .and_then(|text| toml::from_str::<toml::Table>(text).ok()),
         Err(_) => None,
     };
-    let config = config.ok_or_else(|| in_file(Kind::Unreadable, &path))?;
-    if codex_plan(&config, names) {
+    config
+        .map(Some)
+        .ok_or_else(|| in_file(Kind::Unreadable, &path))
+}
+
+/// Either side of a move must use the shared store assigned by ADE.
+pub(super) fn codex_uses_shared_store(service: &Service, home: &Path) -> bool {
+    let fs = StdFs::new(service.platform.paths.clone());
+    read_codex_config(&fs, home, "config.toml")
+        .is_ok_and(|config| config.is_none_or(|config| !config.contains_key("sqlite_home")))
+}
+
+fn check_codex_config(
+    fs: &dyn HomeFs,
+    root: &Path,
+    file: &str,
+    names: &mut Vec<String>,
+    allow_sqlite: bool,
+) -> Shown {
+    let Some(config) = read_codex_config(fs, root, file)? else {
         return Ok(());
+    };
+    if codex_plan(&config, names) {
+        return if allow_sqlite || !config.contains_key("sqlite_home") {
+            Ok(())
+        } else {
+            Err(NoPlan::Unproven)
+        };
     }
     // The other keys are refused because a move cannot follow them, not because somebody else pays.
     let elsewhere = config
@@ -329,7 +800,7 @@ fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String
                 || profile.contains_key("chatgpt_base_url")
         });
     Err(match elsewhere {
-        true => in_file(Kind::Way, &path),
+        true => in_file(Kind::Way, &root.join(file)),
         false => NoPlan::Unproven,
     })
 }
@@ -347,14 +818,12 @@ fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {
         .get("model_provider")
         .is_none_or(|value| value.as_str() == Some("openai"));
     if !selected
-        || [
-            "profile",
-            "openai_base_url",
-            "chatgpt_base_url",
-            "sqlite_home",
-        ]
-        .iter()
-        .any(|key| config.contains_key(*key))
+        || ["profile", "openai_base_url", "chatgpt_base_url"]
+            .iter()
+            .any(|key| config.contains_key(*key))
+        || config
+            .get("sqlite_home")
+            .is_some_and(|value| !value.is_str())
         || config.get("project_root_markers").is_some_and(|value| {
             !value.as_array().is_some_and(
                 |markers| matches!(markers.as_slice(), [marker] if marker.as_str() == Some(".git")),

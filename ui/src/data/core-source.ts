@@ -843,6 +843,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     checkSignIn: (accountId) =>
       ask("account.check_sign_in", { account_id: accountId }),
+    readLimits: (accountId) =>
+      ask("account.read_limits", { account_id: accountId }),
     async sameAccount(accountId) {
       const { account } = await live().request("account.check_sign_in", {
         account_id: accountId,
@@ -903,6 +905,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return live().request("account.model_options_refresh", args);
     },
     shownConnection: shown,
+    catalogueVersions: store.clientVersions,
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     planAllAvailable: () =>
@@ -1156,8 +1159,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
       setCloseBehavior(result.behavior);
     },
-    async readCloseStatus() {
-      updateCloseStatus(await live().request("core.status", {}));
+    async readCloseStatus(background = false, signal) {
+      const status = await live().request("core.status", {}, undefined, {
+        background,
+        read: true,
+        signal,
+      });
+      if (!signal?.aborted) updateCloseStatus(status);
     },
     runningRoleCount: () =>
       store
@@ -1409,10 +1417,15 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     creation: () =>
       shown()?.welcome.features.includes(CREATE_FEATURE) ? creation : null,
     roleControl,
-    async listRoles(projectId) {
-      const { roles } = await live().request("role.list", {
-        project_id: projectId,
-      });
+    async listRoles(projectId, options) {
+      const { roles } = await live().request(
+        "role.list",
+        {
+          project_id: projectId,
+        },
+        undefined,
+        options,
+      );
       return roles.map((role) => ownerStandingMail(role, features()));
     },
   };

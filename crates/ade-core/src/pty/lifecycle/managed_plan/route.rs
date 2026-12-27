@@ -12,7 +12,7 @@ use super::*;
 use crate::{
     accounts::{
         self,
-        gate::{self, Gates},
+        gate::{self, Gates, StartLimitCheck},
         moves::TargetRequest,
     },
     pty::standing::by_core,
@@ -82,8 +82,12 @@ pub(in crate::pty::lifecycle) struct Route {
     pub non_metered: bool,
     /// The plan or a move has asked right now who pays there.
     pub asked: bool,
+    /// This press already asked for the selected account's charge and limit reading.
+    pub charge_read: bool,
+    pub charge_until: Option<std::time::Instant>,
     /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
     pub open: bool,
+    pub own_antigravity: Option<AntigravityReading>,
 }
 
 /// The session a relaunch goes on with, and the account it lives on.
@@ -132,6 +136,7 @@ struct Chosen {
     account_id: String,
     /// Whether this press can use it: a session cannot go to every account.
     applies: bool,
+    charge_read: bool,
     refusal: Option<super::super::Failure>,
 }
 
@@ -232,7 +237,25 @@ pub(super) fn startable(
     project: &str,
     (client, account): (AccountClient, &str),
     (preview, gates): (bool, Gates),
-) -> Result<()> {
+) -> Result<bool> {
+    startable_with_read(
+        service,
+        db,
+        project,
+        (client, account),
+        (preview, gates),
+        StartLimitCheck::default(),
+    )
+}
+
+fn startable_with_read(
+    service: &Service,
+    db: &SharedStore,
+    project: &str,
+    (client, account): (AccountClient, &str),
+    (preview, gates): (bool, Gates),
+    prior_read: StartLimitCheck<'_>,
+) -> Result<bool> {
     let unaskable = {
         let store = db.lock().expect("store poisoned");
         gate::refuse_held(&store, account)?;
@@ -249,14 +272,16 @@ pub(super) fn startable(
             role_id: None,
             project_id: Some(project.into()),
         },
-        if stored { Gates::Skipped } else { gates },
+        Gates::Skipped,
         // The launch looks for its own program.
         true,
     )?;
     if stored {
         service.plan_start_gates(account, Some(project))?;
+        Ok(false)
+    } else {
+        service.check_start_gates_with_read(account, Some(project), gates, prior_read)
     }
-    Ok(())
 }
 
 /// The same for a form, by the plan that it shows and that nobody has saved yet.
@@ -284,7 +309,7 @@ pub(in crate::pty::lifecycle) fn check_choice(
     (project, role): (&str, &str),
     (client, account): (AccountClient, &str),
     gates: Gates,
-) -> Result<()> {
+) -> Result<bool> {
     startable(service, db, project, (client, account), (false, gates)).map_err(|cause| {
         if stands_in_the_way(&cause) {
             refused_choice(cause, role, account)
@@ -574,18 +599,27 @@ impl Press {
                 pick: None,
                 non_metered: !unchecked,
                 asked: false,
+                charge_read: false,
+                charge_until: None,
                 open: false,
+                own_antigravity: None,
             });
         }
         if let Some(source) = confirmed {
-            self.own_account_by_plan(service, db, source, false)?;
+            let mut pressed = PressedCharges::default();
+            self.own_account_by_plan(service, db, source, false, &mut pressed)?;
             return Ok(Route {
                 account_id: source.account_id.clone(),
                 client: source.client,
                 pick: None,
                 non_metered: true,
                 asked: false,
+                charge_read: pressed.read(&source.account_id),
+                charge_until: pressed.until(),
                 open: false,
+                own_antigravity: (source.client == AccountClient::Antigravity
+                    && self.asker == Asker::Person)
+                    .then(|| pressed.antigravity_reading(&source.account_id)),
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -603,7 +637,10 @@ impl Press {
                 pick: None,
                 non_metered: false,
                 asked: moves,
+                charge_read: chosen.charge_read,
+                charge_until: None,
                 open: false,
+                own_antigravity: None,
             });
         }
         if matches!(self.gates, Gates::PressedAtFull(_)) {
@@ -618,19 +655,20 @@ impl Press {
         };
         let project = self.role.project_id.as_str();
         let (applies, checked) = match &self.source {
-            None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
+            None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(false)),
             None => {
                 let how = (preview, self.gates);
                 let checked = startable(service, db, project, (client, &account_id), how);
                 (true, checked)
             }
-            Some(source) if source.account_id == account_id => {
-                (true, self.own_account(service, db, source, preview))
-            }
+            Some(source) if source.account_id == account_id => (
+                true,
+                self.own_account(service, db, source, preview, StartLimitCheck::default()),
+            ),
             Some(source)
                 if source.client != client || !self.carries(service, db, &account_id)? =>
             {
-                (false, Ok(()))
+                (false, Ok(false))
             }
             Some(source) if preview => {
                 let how = (true, self.gates);
@@ -640,19 +678,20 @@ impl Press {
             Some(source) => {
                 let admitted = service
                     .admit_move_target(&self.target(source, &account_id))
-                    .map(|_| ());
+                    .map(|_| false);
                 (true, admitted)
             }
         };
-        let refusal = match checked {
-            Ok(()) => None,
-            Err(cause) if stands_in_the_way(&cause) => Some(cause),
+        let (charge_read, refusal) = match checked {
+            Ok(read) => (read, None),
+            Err(cause) if stands_in_the_way(&cause) => (false, Some(cause)),
             Err(cause) => return Err(cause),
         };
         Ok(Some(Chosen {
             client,
             account_id,
             applies,
+            charge_read,
             refusal,
         }))
     }
@@ -681,7 +720,8 @@ impl Press {
         db: &SharedStore,
         source: &Source,
         preview: bool,
-    ) -> Result<()> {
+        prior_read: StartLimitCheck<'_>,
+    ) -> Result<bool> {
         let restore_limit = window_close::check_pressed_resume_limit(
             service,
             &db.lock().expect("store poisoned"),
@@ -689,12 +729,13 @@ impl Press {
             self.gates,
         )?;
         let own = (source.client, source.account_id.as_str());
-        startable(
+        startable_with_read(
             service,
             db,
             &self.role.project_id,
             own,
             (preview, self.gates),
+            prior_read,
         )
         .map_err(|cause| window_close::keep_restore_reason(restore_limit, cause))
     }
@@ -705,73 +746,167 @@ impl Press {
         db: &SharedStore,
         source: &Source,
         preview: bool,
+        pressed: &mut PressedCharges,
     ) -> Result<()> {
         let id = source.account_id.as_str();
         if gate::managed::entry(&self.plan.plan, id).is_none() {
             return Err(unusable(id, "outside_plan"));
         }
-        let row = {
-            let store = db.lock().expect("store poisoned");
-            store.account(id).map_err(store_failure)?
-        };
-        let confirming = matches!(self.gates, Gates::PressedAtFull(_));
-        // An agent's press asks the client again below. Elsewhere what it named last counts.
         let asks = self.unpressed && !preview;
-        if row.as_ref().is_some_and(|row| {
+        let project = self.role.project_id.as_str();
+        let confirming = matches!(self.gates, Gates::PressedAtFull(_));
+        let key = |row: &AccountRecord| {
             row.account.payer() == Payer::Key
                 || if confirming {
                     gate::full_limit_key(service, row)
                 } else {
                     !asks && service.accounts.proofs.names_a_key(row)
                 }
-        }) {
+        };
+        let offers = |store: &Store, row: &AccountRecord| -> Result<bool> {
+            Ok(!preview
+                && self.gates == Gates::Pressed
+                && gate::can_offer_full_confirmation(service, store, row, Some(project), now())
+                    .map_err(store_failure)?)
+        };
+        let (row, read_due, refresh_full) = {
+            let store = db.lock().expect("store poisoned");
+            let row = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            if key(&row) {
+                return Err(unusable(id, "billing_unverified"));
+            }
+            window_close::check_pressed_resume_limit(service, &store, &source.row, self.gates)?;
+            let read_due = !preview
+                && !confirming
+                && charge_read_gates(service, &store, &row, project)?.is_some_and(|unknown| {
+                    unknown
+                        || service.start_verdict(&row) == LimitVerdict::Unknown
+                        || service.extra_charges_need_reading(&row)
+                });
+            let refresh_full = (confirming || offers(&store, &row)?)
+                && gate::refresh_full_before_press(service, &row, now());
+            (row, read_due, refresh_full)
+        };
+        let mut asked_by_agent = false;
+        if self.asker == Asker::Person && pressed.may_ask(id) {
+            if refresh_full {
+                pressed.read_limits(service, id.into());
+            } else if read_due {
+                pressed.ask(service, row, &self.cwd)?;
+            }
+        } else if read_due && asks {
+            let _ = service.read_limits_for_start(id);
+            asked_by_agent = true;
+        }
+        if self.asker == Asker::Person && !preview {
+            pressed.deadline();
+        }
+        let mut prior_read = pressed.gate_read(id);
+        if asked_by_agent {
+            prior_read.account = Some(id);
+        }
+        let (row, can_offer) = {
+            let store = db.lock().expect("store poisoned");
+            let row = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            let can_offer = offers(&store, &row)?;
+            (row, can_offer)
+        };
+        if key(&row) {
             return Err(unusable(id, "billing_unverified"));
         }
-        let can_offer = match &row {
-            Some(row) if self.gates == Gates::Pressed && !preview => {
-                let store = db.lock().expect("store poisoned");
-                gate::can_offer_full_confirmation(
-                    service,
-                    &store,
-                    row,
-                    Some(&self.role.project_id),
-                    now(),
-                )
-                .map_err(store_failure)?
-            }
-            _ => false,
-        };
+        if row.account.client == AccountClient::Antigravity {
+            billing_route::antigravity_settings(service, &row).map_err(|cause| cause.error(id))?;
+        }
+        let mut checked = false;
         if confirming || can_offer {
             // A still-full account reoffers both warnings when the charge terms changed.
-            self.own_account(service, db, source, preview)?;
+            checked = self.own_account(service, db, source, preview, prior_read)?;
         }
         let row = if confirming {
             let store = db.lock().expect("store poisoned");
-            let row = store.account(id).map_err(store_failure)?;
-            if row.as_ref().is_some_and(|row| {
-                gate::confirmed_full_at(service, row, now(), self.gates).is_some()
-            }) {
+            let current = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            if gate::confirmed_full_at(service, &current, now(), self.gates).is_some() {
+                if checked && !pressed.read(id) {
+                    pressed.note_gate_read(id);
+                }
                 return Ok(());
             }
-            row
+            current
         } else {
             row
         };
-        if row
-            .as_ref()
-            .is_none_or(|row| accounts::moves::metered_refusal(row).is_some())
-        {
-            return Err(unusable(id, "metered"));
+        if accounts::moves::metered_refusal(&row).is_some() {
+            let mut cause = unusable(id, "metered");
+            if preview && self.own_charge_only(service, db, source, &row)? {
+                cause
+                    .details
+                    .insert(CHARGE_CHECK.into(), charge_check_value(id));
+            }
+            return Err(cause);
         }
         if !confirming && !can_offer {
-            self.own_account(service, db, source, preview)?;
+            checked = self.own_account(service, db, source, preview, prior_read)?;
         }
-        self.own_room(service, db, source, preview)?;
+        self.own_room(
+            service,
+            db,
+            source,
+            preview || prior_read.account.is_some() || self.asker == Asker::Person,
+        )?;
+        if checked && self.asker == Asker::Person && !pressed.read(id) {
+            pressed.note_gate_read(id);
+        }
         if asks {
             // Last, so that nothing waits between the answer and the start.
             self.own_account_pays(service, db, source)?;
         }
+        if !preview {
+            let store = db.lock().expect("store poisoned");
+            let current = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            if key(&current) {
+                return Err(unusable(id, "billing_unverified"));
+            }
+            if accounts::moves::metered_refusal(&current).is_some() {
+                return Err(unusable(id, "metered"));
+            }
+        }
         Ok(())
+    }
+
+    fn own_charge_only(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        row: &AccountRecord,
+    ) -> Result<bool> {
+        if !service.extra_charges_need_reading(row)
+            || service.start_verdict(row) != LimitVerdict::Room
+        {
+            return Ok(false);
+        }
+        let gates = charge_read_gates(
+            service,
+            &db.lock().expect("store poisoned"),
+            row,
+            &self.role.project_id,
+        )?;
+        Ok(gates == Some(false)
+            && self
+                .own_account(service, db, source, true, StartLimitCheck::default())
+                .is_ok())
     }
 
     /// A key would pay for the session's own account: it does not go on there by the plan. A client
@@ -893,9 +1028,26 @@ impl Press {
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        if let Some((client, account_id)) = self.unchecked(service, db)? {
-            if let Some(source) = &self.source {
-                self.own_account(service, db, source, preview)?;
+        let mut pressed = super::PressedCharges::default();
+        let unchecked = loop {
+            let unchecked = self.unchecked(service, db)?;
+            if preview || self.asker != Asker::Person {
+                break unchecked;
+            }
+            let target = pressed.unchecked_target(
+                service,
+                &db.lock().expect("store poisoned"),
+                &self.role.project_id,
+                unchecked.as_ref(),
+            )?;
+            let Some(target) = target else {
+                break unchecked;
+            };
+            pressed.ask(service, target, &self.cwd)?;
+        };
+        if let Some((client, account_id)) = unchecked {
+            let charge_read = if let Some(source) = &self.source {
+                self.own_account(service, db, source, preview, pressed.gate_read(&account_id))?
             } else {
                 let to = (client, account_id.as_str());
                 if !preview && self.gates == Gates::Pressed {
@@ -910,37 +1062,48 @@ impl Press {
                         self.gates,
                     )?;
                 }
-                startable(
+                startable_with_read(
                     service,
                     db,
                     &self.role.project_id,
                     to,
                     (preview, self.gates),
-                )?;
-            }
+                    pressed.gate_read(&account_id),
+                )?
+            };
             return Ok(Route {
+                charge_read,
+                charge_until: pressed.until(),
                 account_id,
                 client,
                 pick: None,
                 non_metered: false,
                 asked: false,
                 open: self.source.is_none(),
+                own_antigravity: None,
             });
         }
         let mut walk = Walk::begins(service, self.unpressed && !preview);
         let mut excluded = BTreeSet::new();
         let mut own = None;
         let mut own_confirmation = None;
+        let mut own_charge_check = None;
         if let Some(source) = &self.source {
-            match self.own_account_by_plan(service, db, source, preview) {
+            match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
                 Ok(()) => {
                     return Ok(Route {
+                        charge_read: pressed.read(&source.account_id),
+                        charge_until: pressed.until(),
                         account_id: source.account_id.clone(),
                         client: source.client,
                         pick: None,
                         non_metered: true,
                         asked: self.unpressed && !preview,
                         open: false,
+                        own_antigravity: (source.client == AccountClient::Antigravity
+                            && self.asker == Asker::Person
+                            && !preview)
+                            .then(|| pressed.antigravity_reading(&source.account_id)),
                     });
                 }
                 Err(cause) if stands_in_the_way(&cause) => {
@@ -952,6 +1115,7 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
+                    own_charge_check = cause.details.get(CHARGE_CHECK).cloned();
                     own = no_room_there(&source.account_id, &cause);
                     if !preview && cause.details.contains_key("confirm_full_limit") {
                         own_confirmation = Some((source.client, cause));
@@ -994,6 +1158,7 @@ impl Press {
                     Scan {
                         excluded: excluded.clone(),
                         refresh: !preview,
+                        passive_catalogue: false,
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
@@ -1004,16 +1169,21 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
+                    (!preview).then_some(&mut pressed),
                 ),
             ) {
                 Ok(pick) => pick,
-                Err(mut cause) if cause.code == ErrorCode::NoAccount => {
-                    if let Some((client, offer)) = own_confirmation {
+                Err(mut cause) => {
+                    if let Some(check) = own_charge_check {
+                        cause.details.insert(CHARGE_CHECK.into(), check);
+                    }
+                    if cause.code == ErrorCode::NoAccount
+                        && let Some((client, offer)) = own_confirmation
+                    {
                         gate::copy_full_offer(&mut cause, client, &offer);
                     }
                     return Err(forbidden.unwrap_or(cause));
                 }
-                Err(cause) => return Err(forbidden.unwrap_or(cause)),
             };
             let id = pick.selected.account_id.clone();
             if walk.over() {
@@ -1055,12 +1225,15 @@ impl Press {
                 continue;
             }
             return Ok(Route {
+                charge_read: pick.charge_read,
+                charge_until: pressed.until(),
                 account_id: id,
                 client: pick.selected.tuple.client,
                 pick: Some(Arc::new(pick.only())),
                 non_metered: true,
                 asked: self.unpressed && !preview,
                 open: false,
+                own_antigravity: None,
             });
         }
     }
@@ -1171,6 +1344,7 @@ pub(in crate::pty::lifecycle) fn again(
     let scan = Scan {
         excluded,
         refresh: true,
+        passive_catalogue: false,
         own: None,
         proven: None,
         // Only a person replaces an agent so.
@@ -1179,8 +1353,18 @@ pub(in crate::pty::lifecycle) fn again(
         new_agent: false,
         new_project: false,
     };
-    // It goes on with the decision the replacement was admitted with.
-    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
+    // The person confirms the same account and model, with a new budget to check that route.
+    let mut pressed = super::PressedCharges::default();
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, None, asked.then_some(&mut pressed)),
+    )
+    .map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads
@@ -1222,6 +1406,7 @@ pub(super) fn preview_launch(
         })
     });
     let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
+    let mut charge_check = None;
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
@@ -1250,6 +1435,7 @@ pub(super) fn preview_launch(
         Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
             slowed = cause.details.get(SLOWED_FROM).cloned();
             skipped = passed_over(&cause);
+            charge_check = cause.details.get(CHARGE_CHECK).cloned();
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
@@ -1274,6 +1460,9 @@ pub(super) fn preview_launch(
         "choice": choice,
     }));
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
+    if !paused && let Some(check) = charge_check {
+        answer.insert(CHARGE_CHECK.into(), check);
+    }
     Ok(answer)
 }
 

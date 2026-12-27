@@ -1828,6 +1828,83 @@ function checkCaches(file, jobs) {
   );
 }
 
+function requireDesktopCoreGate(jobs) {
+  const job = jobs["desktop-core"];
+  assert.ok(job, "gate must define desktop-core");
+  assert.ok(
+    jobs.gate?.needs?.includes("desktop-core"),
+    "gate must need desktop-core",
+  );
+  assert.equal(
+    job["timeout-minutes"],
+    25,
+    "desktop-core must keep its 25-minute job limit",
+  );
+  assert.deepEqual(
+    job.strategy?.matrix,
+    {
+      include: [
+        { suite: "scenarios", artifact: "ade-desktop-core" },
+        { suite: "display", artifact: "ade-desktop-core-display" },
+      ],
+    },
+    "desktop-core must run both scenarios and display",
+  );
+  const env = { DESKTOP_E2E_SUITE: "${{ matrix.suite }}" };
+  const phases = [
+    {
+      name: "Check release build refuses desktop e2e",
+      if: "matrix.suite == 'display'",
+      "timeout-minutes": 3,
+      run: "bun run e2e:core display release-guard",
+    },
+    {
+      name: "Prepare desktop real-core e2e",
+      "timeout-minutes": 8,
+      env,
+      run: 'bun run e2e:core "$DESKTOP_E2E_SUITE" prepare',
+    },
+    {
+      name: "Run desktop real-core e2e",
+      "timeout-minutes": 8,
+      env,
+      run: 'bun run e2e:core "$DESKTOP_E2E_SUITE" run-prepared',
+    },
+  ];
+  const names = new Set(phases.map(({ name }) => name));
+  assert.deepEqual(
+    job.steps?.filter(({ name }) => names.has(name)),
+    phases,
+    "desktop-core must keep its display-only release guard and bounded build and run steps in order",
+  );
+}
+
+function checkDesktopCoreGate(file, jobs) {
+  try {
+    requireDesktopCoreGate(jobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  for (const { suite } of jobs["desktop-core"].strategy.matrix.include) {
+    const edited = structuredClone(jobs);
+    const matrix = edited["desktop-core"].strategy.matrix;
+    matrix.include = matrix.include.filter((row) => row.suite !== suite);
+    assert.throws(
+      () => requireDesktopCoreGate(edited),
+      /must run both scenarios and display/,
+    );
+  }
+  const unguarded = structuredClone(jobs);
+  unguarded["desktop-core"].steps = unguarded["desktop-core"].steps.filter(
+    (step) => step.run !== "bun run e2e:core display release-guard",
+  );
+  assert.throws(
+    () => requireDesktopCoreGate(unguarded),
+    /display-only release guard/,
+  );
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
   checkUnitSuites(file, jobs, quick ? "quick" : "gate");
@@ -1838,6 +1915,7 @@ function checkLanePolicy(file, workflow, jobs) {
   }
   if (!quick) {
     checkBrowserShardGate(file, jobs);
+    checkDesktopCoreGate(file, jobs);
     checkNativeJobs(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::gate::Gates,
+    accounts::gate::{Gates, StartLimitCheck},
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -78,10 +78,11 @@ impl LaunchAccount {
         env: &Environment,
         gates: Gates,
         managed: bool,
+        prior_read: Option<StartLimitCheck<'_>>,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_gated(args, gates, managed)
+            .resolve_account_after_read(args, gates, managed, prior_read)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)
@@ -277,6 +278,7 @@ pub struct LaunchPlan {
     pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,
+    pub(crate) antigravity_pin: Option<crate::accounts::billing_route::AntigravityPin>,
 }
 
 impl LaunchPlan {
@@ -596,6 +598,7 @@ impl LaunchPlan {
             texts: Vec::new(),
             recorded,
             managed_prompt: None,
+            antigravity_pin: None,
         })
     }
 
@@ -752,21 +755,28 @@ fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
     json!({ "hooks": hooks, "statusLine": line })
 }
 
-/// The settings files the person can write, the strongest first, and whether each lies in the
-/// project. A repository's own `settings.local.json` is the one at its main checkout's root, for a
-/// linked worktree too; one in the starting folder counts below it (Claude Code 2.1.211).
-fn owner_files(home: &Path, cwd: &Path, env: &Environment) -> Vec<(PathBuf, bool)> {
-    const LOCAL: &str = ".claude/settings.local.json";
+pub(crate) const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
+
+/// The main checkout whose `LOCAL_SETTINGS` Claude Code reads for a start in `cwd`, for one in a
+/// linked worktree too (2.1.211). `None` where `cwd` is that checkout.
+pub(crate) fn local_settings_root(cwd: &Path, env: &Environment) -> Option<PathBuf> {
     // Not on Windows, and not for a repository that is the home directory itself.
-    let root = main_checkout(cwd).filter(|root| {
+    main_checkout(cwd).filter(|root| {
         root != cwd
             && host_os() != HostOs::Windows
             && env.get(OsStr::new("HOME")).map(Path::new) != Some(root)
-    });
-    root.map(|root| (root.join(LOCAL), true))
+    })
+}
+
+/// The settings files the person can write, the strongest first, and whether each lies in the
+/// project. A repository's own `LOCAL_SETTINGS` is the one at its main checkout's root; one in the
+/// starting folder counts below it.
+fn owner_files(home: &Path, cwd: &Path, env: &Environment) -> Vec<(PathBuf, bool)> {
+    local_settings_root(cwd, env)
+        .map(|root| (root.join(LOCAL_SETTINGS), true))
         .into_iter()
         .chain([
-            (cwd.join(LOCAL), true),
+            (cwd.join(LOCAL_SETTINGS), true),
             (cwd.join(".claude/settings.json"), true),
             (home.join("settings.json"), false),
         ])

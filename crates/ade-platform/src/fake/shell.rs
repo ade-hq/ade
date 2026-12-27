@@ -49,7 +49,7 @@ impl Shells for FakeShells {
         if let Some(path) = std::env::var_os("PATH") {
             env.set("PATH", path);
         }
-        env.set("HOME", self.inst.root.join("home").into_os_string());
+        env.set("HOME", self.inst.home().into_os_string());
         // ADE-49: a Windows profile block names `ProgramFiles`, where Claude Code keeps its
         // managed settings, and the core refuses to verify a Claude billing route without it. On
         // a Windows host the fake names an empty folder of its own, as a real block would name

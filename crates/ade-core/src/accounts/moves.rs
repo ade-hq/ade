@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     Result,
-    billing_route::NoPlan,
+    billing_route::{CodexBilling, CodexResumeStore, NoPlan},
     claude_question::{Live, Start},
     claude_usage::gets_no_numbers,
     departure::By,
@@ -313,7 +313,9 @@ impl Service {
             row,
             cwd,
             &mut billing.env.clone(),
-            billing.codex_openai_thread,
+            CodexBilling::Move {
+                openai: billing.codex_openai_thread,
+            },
             whose,
         )
     }
@@ -323,39 +325,67 @@ impl Service {
     pub(crate) fn paid_elsewhere(
         &self,
         row: &AccountRecord,
+        session: Option<&str>,
         cwd: &Path,
         env: &Environment,
     ) -> Option<PaidElsewhere> {
         if row.account.has_no_plan() || self.accounts.proofs.names_a_key(row) {
             return Some(PaidElsewhere::by_key());
         }
-        let shown = self.route_shown(row, cwd, &mut env.clone(), true, Whose::AgentsOwn);
-        match shown.err()? {
-            NoPlan::Named(named) => Some(named),
-            // A move cannot be made there, and still nothing names another payer.
-            NoPlan::Unproven => None,
+        let shown = self.route_shown(
+            row,
+            cwd,
+            &mut env.clone(),
+            CodexBilling::New,
+            Whose::AgentsOwn,
+        );
+        if let Err(NoPlan::Named(named)) = shown {
+            return Some(named);
         }
+        if row.account.client != AccountClient::Codex {
+            return None;
+        }
+        let id = session?;
+        let home = self.account_home(row)?;
+        let Ok(store) = self.codex_resume_store(row, true) else {
+            return Some(PaidElsewhere::unnamed());
+        };
+        let provider =
+            super::billing_route::resume_codex_provider(self, &home, cwd, env, (id, store));
+        matches!(provider, Ok(Some(false)) | Err(_)).then(PaidElsewhere::unnamed)
     }
 
-    pub(crate) fn prepare_move_billing(
+    pub(crate) fn prepare_plan_billing(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         env: &mut Environment,
-        codex_openai_thread: bool,
+        codex: CodexBilling<'_>,
+        own: bool,
     ) -> bool {
-        self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::Any)
+        let whose = if own { Whose::AgentsOwn } else { Whose::Any };
+        self.prepare_billing(row, cwd, env, codex, whose)
     }
 
-    /// `prepare_move_billing` for a session that goes on under the account it is on.
-    pub(crate) fn prepare_own_billing(
+    pub(crate) fn codex_resume_billing<'a>(
         &self,
         row: &AccountRecord,
-        cwd: &Path,
-        env: &mut Environment,
-        codex_openai_thread: bool,
-    ) -> bool {
-        self.prepare_billing(row, cwd, env, codex_openai_thread, Whose::AgentsOwn)
+        id: &'a str,
+        own: bool,
+    ) -> Result<CodexBilling<'a>> {
+        let store = self.codex_resume_store(row, own)?;
+        Ok(CodexBilling::Resume { id, store })
+    }
+
+    fn codex_resume_store(&self, row: &AccountRecord, own: bool) -> Result<CodexResumeStore> {
+        let store = if self.codex_store_assigned(row)? {
+            CodexResumeStore::Assigned
+        } else if own && super::plain_home(&row.account) {
+            CodexResumeStore::Plain
+        } else {
+            CodexResumeStore::Legacy
+        };
+        Ok(store)
     }
 
     fn prepare_billing(
@@ -363,13 +393,10 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
         env: &mut Environment,
-        codex_openai_thread: bool,
+        codex: CodexBilling<'_>,
         whose: Whose,
     ) -> bool {
-        non_metered(row)
-            && self
-                .route_shown(row, cwd, env, codex_openai_thread, whose)
-                .is_ok()
+        non_metered(row) && self.route_shown(row, cwd, env, codex, whose).is_ok()
     }
 
     fn route_shown(
@@ -377,24 +404,23 @@ impl Service {
         row: &AccountRecord,
         cwd: &Path,
         env: &mut Environment,
-        codex_openai_thread: bool,
+        codex: CodexBilling<'_>,
         whose: Whose,
     ) -> std::result::Result<(), NoPlan> {
+        if row.account.client == AccountClient::Antigravity {
+            return super::billing_route::antigravity_settings(self, row)
+                .map_err(|_| NoPlan::Unproven);
+        }
         let home = self.account_home(row).ok_or(NoPlan::Unproven)?;
-        super::billing_route::prepare(
-            self,
-            row.account.client,
-            &home,
-            cwd,
-            env,
-            codex_openai_thread,
-            whose,
-        )
+        super::billing_route::prepare(self, row.account.client, &home, cwd, env, codex, whose)
     }
 
     /// The launch applies the shared SQLite directory only for enrolled, intact Codex homes.
     pub(crate) fn check_codex_move_home(&self, row: &AccountRecord) -> Result<()> {
-        if row.account.client == AccountClient::Codex && self.codex_sqlite(row)?.is_none() {
+        if row.account.client == AccountClient::Codex
+            && (self.codex_sqlite(row)?.is_none()
+                || !super::billing_route::codex_uses_shared_store(self, row.canonical.as_path()))
+        {
             return Err(plain_refusal());
         }
         Ok(())
@@ -426,7 +452,7 @@ impl Service {
     fn check_move_target(&self, request: &TargetRequest<'_>, asks: Asks) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
-        let (row, source, departure) = {
+        let (mut row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             super::gate::refuse_held(&store, id)?;
@@ -548,8 +574,15 @@ impl Service {
             }
             _ => {}
         }
-        // 4. Non-metered is a positive finding: a subscription whose owner
-        // said it has no overage, and the sign-in the client reports now.
+        if asks != Asks::Nothing
+            && !request.by_hand
+            && (request.client != AccountClient::ClaudeCode || !non_metered(&row))
+            && self.extra_charges_need_reading(&row)
+        {
+            let _ = self.read_limits_for_start(id);
+            row = get(&handle.lock().expect("store poisoned"), id)?;
+        }
+        // 4. The target has a subscription with no extra charges and a plan sign-in now.
         if !non_metered(&row) {
             return Err(metered(&row, request.confirm_spend));
         }
@@ -669,6 +702,10 @@ impl Service {
         } else {
             self.check_start_gates(id, request.project, Gates::Strict)?;
         }
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        if !non_metered(&row) {
+            return Err(metered(&row, request.confirm_spend));
+        }
         Ok(row)
     }
 
@@ -677,7 +714,8 @@ impl Service {
     pub(crate) fn account_home(&self, row: &AccountRecord) -> Option<PathBuf> {
         self.require_account_home(row).ok()?;
         if row.account.home.location == HomeLocation::ClientDefault {
-            Some(self.platform.paths.home().join(".claude"))
+            let client = row.account.client;
+            Some(self.platform.paths.home().join(client.plain_home()))
         } else {
             row.account
                 .home
@@ -765,8 +803,15 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> Result<()> {
-        self.route(row, cwd, billing, Start::Automatic, Whose::Any)
-            .map_err(|cause| left_out(row, cause))
+        self.route_for(
+            row,
+            cwd,
+            billing.env,
+            Start::Automatic,
+            Whose::Any,
+            CodexBilling::New,
+        )
+        .map_err(|cause| left_out(row, cause))
     }
 
     /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
@@ -792,6 +837,18 @@ impl Service {
         self.payer_checked(row, cwd, billing, Whose::AgentsOwn)
     }
 
+    pub(crate) fn check_own_codex_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        id: &str,
+    ) -> Result<()> {
+        let codex = self.codex_resume_billing(row, id, true)?;
+        self.route_for(row, cwd, env, Start::Unpressed, Whose::AgentsOwn, codex)
+            .map_err(|cause| left_out(row, cause))
+    }
+
     fn payer_checked(
         &self,
         row: &AccountRecord,
@@ -810,13 +867,29 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route(row, cwd, billing, Start::Automatic, Whose::Any)
+        self.route_for(
+            row,
+            cwd,
+            billing.env,
+            Start::Automatic,
+            Whose::Any,
+            CodexBilling::New,
+        )
     }
 
     /// The billing route and the sign-in an unattended launch on the saved
     /// account would use, by the checks a move applies to its target
     /// (accounts.md 5.3): a usable home, a subscription without overage, a
     /// verified billing route, and the sign-in the client reports now.
+    pub(crate) fn new_plan_route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.route_for(row, cwd, env, Start::Again, Whose::Any, CodexBilling::New)
+    }
+
     pub(crate) fn recovery_route(
         &self,
         row: &AccountRecord,
@@ -844,11 +917,12 @@ impl Service {
         &self,
         row: &AccountRecord,
         cwd: &Path,
-        billing: BillingCheck<'_>,
+        env: &Environment,
+        codex: CodexBilling<'_>,
         on_time: bool,
     ) -> std::result::Result<(), RouteFailure> {
         let start = if on_time { Start::ByTime } else { Start::Again };
-        self.route(row, cwd, billing, start, Whose::AgentsOwn)
+        self.route_for(row, cwd, env, start, Whose::AgentsOwn, codex)
     }
 
     fn route(
@@ -859,7 +933,28 @@ impl Service {
         start: Start,
         whose: Whose,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route_stands(row, cwd, billing, whose)?;
+        self.route_for(
+            row,
+            cwd,
+            billing.env,
+            start,
+            whose,
+            CodexBilling::Move {
+                openai: billing.codex_openai_thread,
+            },
+        )
+    }
+
+    fn route_for(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        start: Start,
+        whose: Whose,
+        codex: CodexBilling<'_>,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.route_stands(row, cwd, env, whose, codex)?;
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
@@ -889,7 +984,13 @@ impl Service {
         if row.account.has_no_plan() {
             return Ok(());
         }
-        let shown = self.route_shown(row, cwd, &mut env.clone(), true, Whose::AgentsOwn);
+        let shown = self.route_shown(
+            row,
+            cwd,
+            &mut env.clone(),
+            CodexBilling::New,
+            Whose::AgentsOwn,
+        );
         if matches!(shown, Err(NoPlan::Named(_))) {
             return Ok(());
         }
@@ -922,13 +1023,14 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
+        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         if current.file_id == row.file_id
             && current.account.sign_in == row.account.sign_in
             && store
                 .save_account_sign_in(&mut current, live, now())
                 .map_err(super::store_error)?
         {
-            self.publish_account(current, false);
+            self.publish_account_with_limit_answer(&store, current, limit_terms);
         }
         Ok(())
     }
@@ -1009,17 +1111,19 @@ impl Service {
         &self,
         row: &AccountRecord,
         cwd: &Path,
-        billing: BillingCheck<'_>,
+        env: &Environment,
+        codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route_stands(row, cwd, billing, Whose::AgentsOwn)
+        self.route_stands(row, cwd, env, Whose::AgentsOwn, codex)
     }
 
     fn route_stands(
         &self,
         row: &AccountRecord,
         cwd: &Path,
-        billing: BillingCheck<'_>,
+        env: &Environment,
         whose: Whose,
+        codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
         self.require_account_home(row)
             .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
@@ -1039,7 +1143,10 @@ impl Service {
         if !non_metered(row) {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
         }
-        if !self.billing_verified(row, cwd, billing, whose) {
+        if self
+            .route_shown(row, cwd, &mut env.clone(), codex, whose)
+            .is_err()
+        {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         Ok(())

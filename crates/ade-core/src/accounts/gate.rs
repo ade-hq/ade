@@ -66,6 +66,14 @@ pub(crate) struct FullLimitPress {
     pub(crate) confirm_extra_charge: bool,
 }
 
+/// The limit check already made for this press, or the time left to ask.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StartLimitCheck<'a> {
+    pub(crate) account: Option<&'a str>,
+    pub(crate) fresh: Option<&'a str>,
+    pub(crate) until: Option<std::time::Instant>,
+}
+
 impl Gates {
     /// By whoever asks. What adehq starts by itself passes strictly.
     pub(crate) fn of(principal: &Principal) -> Self {
@@ -1201,9 +1209,30 @@ impl Service {
         project: Option<&str>,
         gates: Gates,
     ) -> Result<()> {
+        self.check_start_gates_with_read(id, project, gates, StartLimitCheck::default())
+            .map(|_| ())
+    }
+
+    pub(crate) fn check_start_gates_with_read(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        gates: Gates,
+        prior: StartLimitCheck<'_>,
+    ) -> Result<bool> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let mut first = true;
-        let mut fresh_read_at = None;
+        let asked = prior.account == Some(id);
+        if gates == Gates::Skipped {
+            return Ok(asked);
+        }
+        let mut first = !asked;
+        let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
+        let ask = || match gates {
+            Gates::Pressed | Gates::PressedWithoutFull | Gates::PressedAtFull(_) => {
+                self.read_limits_for_press(id, prior.until)
+            }
+            _ => self.read_limits_for_start(id).ok().flatten(),
+        };
         loop {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
@@ -1221,7 +1250,7 @@ impl Service {
                 {
                     drop(store);
                     first = false;
-                    fresh_read_at = self.read_limits_for_start(id).ok().flatten();
+                    fresh_read_at = ask();
                     continue;
                 }
                 let checks = if gates.asked() {
@@ -1236,7 +1265,7 @@ impl Service {
                 }
                 .map_err(store_error)?;
                 let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
-                    return Ok(());
+                    return Ok(!first);
                 };
                 if first
                     && (check.gate.state == LimitGateState::Unknown
@@ -1256,20 +1285,26 @@ impl Service {
             }
             first = false;
             // The read stores what it finds; its own errors leave the gate unknown.
-            fresh_read_at = self.read_limits_for_start(id).ok().flatten();
+            fresh_read_at = ask();
         }
     }
 
     /// A launch that cannot ask for confirmation must refuse an account known as full.
-    pub(crate) fn check_full_limit_without_confirmation(&self, id: &str) -> Result<()> {
+    pub(crate) fn check_full_limit_without_confirmation(
+        &self,
+        id: &str,
+        prior: StartLimitCheck<'_>,
+    ) -> Result<bool> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let already_asked = prior.account == Some(id);
         let refresh = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             refresh_full_before_press(self, &row, now())
         };
-        if refresh {
-            let _ = self.read_limits_for_start(id);
+        let asks = refresh && !already_asked;
+        if asks {
+            self.read_limits_for_press(id, prior.until);
         }
         let store = handle.lock().expect("store poisoned");
         let row = get(&store, id)?;
@@ -1284,7 +1319,7 @@ impl Service {
         {
             return Err(refusal);
         }
-        Ok(())
+        Ok(already_asked || asks)
     }
 
     /// The hold and the gates of a start as the store has them, for the read-only plan (projects.md 2.1): a

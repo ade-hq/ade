@@ -193,6 +193,11 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
+    /// The person's home folder, for `Paths` and for the environment of a shell alike.
+    pub(crate) fn home(&self) -> PathBuf {
+        paths::home_below(&self.root)
+    }
+
     pub(crate) fn faults(&self) -> FakeFaults {
         self.faults
             .lock()

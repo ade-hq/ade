@@ -394,6 +394,49 @@ function coreBridge(setup: Setup) {
   });
 }
 
+test(
+  "an unconfirmed Antigravity subscription explains what to do in Accounts",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    const antigravity: Common_Account = {
+      ...account,
+      client: "antigravity",
+      label: "Google",
+      home: {
+        ...account.home,
+        path: "/home/user/.gemini/antigravity-cli",
+        canonical_path: "/home/user/.gemini/antigravity-cli",
+      },
+      overage: "unknown",
+      sign_in: {
+        ...account.sign_in,
+        state: "unknown",
+        source: "none",
+        checked_at: null,
+      },
+    };
+    await addCoreBridge(page, coreBridge, { account: antigravity, epoch });
+    await page.goto(
+      `/?section=settings&settings=accounts#account-${antigravity.id}`,
+    );
+    const row = page.locator(`li.account#account-${antigravity.id}`);
+    const note = row.getByText(
+      "Не удалось подтвердить подписку Antigravity. Откройте Antigravity и проверьте вход.",
+      { exact: true },
+    );
+    await expect(note).toBeVisible();
+    await expect(
+      row.getByText("adehq попробует снова сам.", { exact: true }),
+    ).toHaveCount(0);
+  },
+);
+
 for (const language of ["ru", "en"] as const)
   for (const width of [390, 1440]) {
     const text = labels[language];

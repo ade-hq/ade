@@ -347,6 +347,8 @@ export function createProjectTerminals(
       clearRosterAttempt();
     },
   };
+  const [chargeCheck, setChargeCheck] = createSignal<() => boolean>();
+  const checkingCharges = () => action.running() && Boolean(chargeCheck()?.());
   const client = () => core.terminalClient();
   createEffect(
     () => {
@@ -1067,6 +1069,8 @@ export function createProjectTerminals(
     /** The core's accounts, when it negotiated them (accounts.md 6.1). */
     accounts,
     action,
+    checkingCharges,
+    trackChargeCheck: (active: () => boolean) => setChargeCheck(() => active),
     operationError,
     pressedForm,
     setPressedForm,
@@ -1700,6 +1704,7 @@ export function ProjectTerminals(props: {
       <Show
         when={
           !props.controls.managedPreparing() &&
+          !props.controls.checkingCharges() &&
           !props.controls.awaitingFullLimit()
         }
       >

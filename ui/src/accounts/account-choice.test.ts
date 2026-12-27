@@ -3,6 +3,7 @@ import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
 import type {
   Common_Account,
+  Common_AccountPlanAutomaticAccount as AutomaticAccount,
   Common_AccountPlan as Plan,
 } from "../ipc/wire.generated";
 import {
@@ -287,6 +288,29 @@ test("only accounts that adehq could pick count as unchecked", () => {
   expect(antigravity("possible")).toEqual({ ...unseen, unseen: [], of: 1 });
 });
 
+function automaticRows(
+  accounts: readonly Common_Account[],
+): AutomaticAccount[] {
+  return accounts.flatMap((account) => {
+    if (account.kind !== "subscription" || account.sign_in.method === "api_key")
+      return [];
+    const charge_note =
+      account.client === "antigravity"
+        ? "payer_unseen"
+        : account.overage === "unknown"
+          ? "unchecked"
+          : account.overage === "possible"
+            ? "possible"
+            : null;
+    const reason = charge_note
+      ? charge_note === "payer_unseen"
+        ? "billing_unverified"
+        : "metered"
+      : null;
+    return [{ account_id: account.id, reason, charge_note }];
+  });
+}
+
 test("the line over the list counts every subscription but one with a paid key", () => {
   let id = 0;
   const some = (count: number, overage: Common_Account["overage"]) =>
@@ -298,7 +322,7 @@ test("the line over the list counts every subscription but one with a paid key",
     });
   const byKey = by("api_key");
   const says = (...accounts: Common_Account[]) =>
-    chargesLine(accounts, ru.accounts);
+    chargesLine(accounts, automaticRows(accounts), ru.accounts);
   const eight = [
     ...some(3, "none"),
     ...some(3, "unknown"),
@@ -308,7 +332,7 @@ test("the line over the list counts every subscription but one with a paid key",
     "adehq сам выбирает только 3 из 8 аккаунтов. Ещё на 3 не проверено, возможна ли доплата после лимита.";
   expect(says(...eight)).toBe(three);
   expect(says(...eight, byKey, key)).toBe(three);
-  expect(chargesLine(eight, en.accounts)).toBe(
+  expect(chargesLine(eight, automaticRows(eight), en.accounts)).toBe(
     "adehq picks only 3 of 8 accounts by itself. On 3 more it is not checked whether extra charges are possible after the limit.",
   );
   expect(
@@ -336,6 +360,42 @@ test("the line over the list counts every subscription but one with a paid key",
     `adehq сам выбирает только 1 из 3 аккаунтов. ${ru.accounts.choice.unseen("Antigravity")}`,
   );
   expect(says(...some(1, "none"), ...some(1, "possible"), byKey)).toBeNull();
+});
+
+test("a subscription with unverified billing is excluded from the core's automatic count", () => {
+  const unverified = account("unverified", {
+    client: "codex",
+    overage: "none",
+  });
+  const rows: AutomaticAccount[] = [
+    { account_id: one.id, reason: null, charge_note: null },
+    {
+      account_id: unverified.id,
+      reason: "billing_unverified",
+      charge_note: null,
+    },
+  ];
+  expect(chargesLine([one, unverified], rows, en.accounts)).toBe(
+    "adehq picks only 1 of 2 accounts by itself.",
+  );
+});
+
+test("the automatic count waits for the cold Codex catalogue", () => {
+  const rows: AutomaticAccount[] = [
+    { account_id: one.id, reason: null, charge_note: null },
+    {
+      account_id: two.id,
+      reason: null,
+      charge_note: null,
+      catalogue_pending: true,
+    },
+    { account_id: three.id, reason: "billing_unverified", charge_note: null },
+  ];
+  expect(chargesLine([one, two, three], rows, en.accounts)).toBeNull();
+  delete rows[1]!.catalogue_pending;
+  expect(chargesLine([one, two, three], rows, en.accounts)).toBe(
+    "adehq picks only 2 of 3 accounts by itself.",
+  );
 });
 
 test("an account on a token takes over no agent of another", () => {
@@ -397,8 +457,7 @@ test("the lines of the choice follow how many accounts and agents there are", ()
   expect(russian.few(1, 3, ["X"])).toBe(
     `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
   );
-  const unseen =
-    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  const unseen = "Не удалось подтвердить подписку Antigravity.";
   expect(russian.few(1, 2, [], ["Antigravity"])).toBe(
     `adehq сам выбирает только 1 из 2 аккаунтов. ${unseen}`,
   );
@@ -406,7 +465,7 @@ test("the lines of the choice follow how many accounts and agents there are", ()
     `Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token} ${unseen}`,
   );
   expect(english.few(1, 2, [], ["Antigravity"])).toBe(
-    "adehq picks only 1 of 2 accounts by itself. adehq does not pick the Antigravity account by itself: the program does not show who pays for the work.",
+    "adehq picks only 1 of 2 accounts by itself. Could not confirm the Antigravity subscription.",
   );
   expect(russian.few(0, 4, ["X", "Y"])).toBe(
     "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На 2 из них не проверено, возможна ли доплата после лимита. Аккаунты «X» и «Y» подключены по токену, и adehq не видит, чьи это подписки.",

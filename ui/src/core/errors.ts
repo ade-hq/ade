@@ -2,7 +2,7 @@
 // the error's code, and the core's own words below it for the details.
 import { refusedUnasked } from "../accounts/unmeasured";
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
-import { CoreBye, CoreError } from "../ipc/client";
+import { CoreBye, CoreError, CoreSilent } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { cutShort, neverSent } from "../data/start-reason";
 import { strings } from "../strings";
@@ -266,6 +266,11 @@ export function describeError(
     (plain ? text.unexpected : text.unknownError(code));
 
   // The core said nothing, so there are no words of its own to add.
+  if (error instanceof CoreSilent)
+    return {
+      text: text.noCore.desktop.no_answer[0] ?? text.unexpected,
+      detail: null,
+    };
   if (cutShort(error)) return { text: byCode("request_cut"), detail: null };
   if (neverSent(error)) return { text: byCode("not_connected"), detail: null };
   if (plain) {

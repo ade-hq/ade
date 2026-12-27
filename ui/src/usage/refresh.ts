@@ -34,40 +34,103 @@ export function delayUntil(asOf: string, at: string | null): number | null {
  * once. Demands that come meanwhile are one more run.
  */
 export function createPacer(minMs: number, ask: () => Promise<void>) {
+  type Reading = { done: Promise<void>; finish: () => void };
   let last = -Infinity;
-  let running = false;
-  let again = false;
+  let current: Reading | undefined;
+  let next: Reading | undefined;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function start() {
     timer = undefined;
-    running = true;
-    again = false;
+    const reading = next;
+    if (!reading) return;
+    current = reading;
+    next = undefined;
     last = performance.now();
-    void ask().finally(() => {
-      running = false;
-      if (again) poke();
-    });
+    const finish = () => {
+      current = undefined;
+      reading.finish();
+      schedule();
+    };
+    void ask().then(finish, finish);
   }
 
-  function poke() {
-    if (stopped || timer !== undefined) return;
-    if (running) {
-      again = true;
-      return;
-    }
+  function schedule() {
+    if (stopped || current || !next || timer !== undefined) return;
     const wait = last + minMs - performance.now();
     if (wait <= 0) start();
     else timer = setTimeout(start, wait);
   }
 
   return {
-    poke,
+    /** Resolves when the read requested by this demand settles or is stopped. */
+    poke() {
+      if (stopped) return Promise.resolve();
+      if (!next) {
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => (finish = resolve));
+        next = { done, finish };
+      }
+      const { done } = next;
+      schedule();
+      return done;
+    },
     stop() {
       stopped = true;
       clearTimeout(timer);
+      current?.finish();
+      next?.finish();
+      next = undefined;
     },
+  };
+}
+
+/** A person waiting for the coalesced read gets foreground admission. */
+export function createReadPacer(
+  minMs: number,
+  ask: (background: boolean) => Promise<void>,
+) {
+  let foreground = false;
+  const reads = createPacer(minMs, async () => {
+    const background = !foreground;
+    foreground = false;
+    await ask(background);
+  });
+  return {
+    poke(background: boolean) {
+      foreground ||= !background;
+      return reads.poke();
+    },
+    stop: reads.stop,
+  };
+}
+
+/** A clock tick only reads when the previous tick has settled. */
+export function pollRead(
+  ms: number,
+  read: (signal: AbortSignal, first: boolean) => Promise<unknown> | undefined,
+  immediately = false,
+) {
+  const visit = new AbortController();
+  let reading = false;
+  function tick(first = false) {
+    if (reading) return;
+    reading = true;
+    void Promise.resolve()
+      .then(() => {
+        if (!visit.signal.aborted) return read(visit.signal, first);
+      })
+      .then(
+        () => (reading = false),
+        () => (reading = false),
+      );
+  }
+  if (immediately) tick(true);
+  const timer = setInterval(tick, ms);
+  return () => {
+    clearInterval(timer);
+    visit.abort();
   };
 }
 

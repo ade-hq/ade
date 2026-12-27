@@ -307,6 +307,8 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
+    /// The quota read already made or the time left to ask on this press.
+    pub(super) limit_check: Option<gate::StartLimitCheck<'a>>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
     /// adehq starts by itself.
     pub(super) gates: Gates,
@@ -1201,8 +1203,10 @@ impl Manager {
         )?;
         let mut held_client = None;
         let mut unchecked = None;
+        let mut pressed_charges = super::managed_plan::PressedCharges::default();
         let (managed_plan, chosen) = {
-            let store = store.lock().expect("store poisoned");
+            let shared = store;
+            let store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
@@ -1249,15 +1253,49 @@ impl Manager {
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
                     let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
-                    unchecked = super::managed_plan::unchecked_account(
-                        service,
-                        &store,
-                        (&project.id, &all.plan),
-                        kind,
-                        (bound, args.client.or(usual)),
-                        None,
-                        &asker,
-                    )?;
+                    let unchecked_account = |db: &Store| {
+                        super::managed_plan::unchecked_account(
+                            service,
+                            db,
+                            (&project.id, &all.plan),
+                            kind,
+                            (bound, args.client.or(usual)),
+                            None,
+                            &asker,
+                        )
+                    };
+                    let mut store = store;
+                    loop {
+                        unchecked = unchecked_account(&store)?;
+                        if asker != super::managed_plan::Asker::Person {
+                            break;
+                        }
+                        let Some(target) = pressed_charges.unchecked_target(
+                            service,
+                            &store,
+                            &project.id,
+                            unchecked.as_ref(),
+                        )?
+                        else {
+                            break;
+                        };
+                        let cwd = match &args.cwd {
+                            Some(AdapterCwd::Worktree { worktree_id }) => Cwd::Worktree {
+                                worktree_id: worktree_id.clone(),
+                            },
+                            _ => project_cwd(&project.id),
+                        };
+                        let location = role_location(service, &store, &project.id, &cwd)?;
+                        drop(store);
+                        pressed_charges.ask(service, target, location.cwd.as_path())?;
+                        store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                    }
                     if let Some((_, account)) = &unchecked {
                         if !args.by_plan {
                             super::managed_plan::refuse_ambiguous_full(
@@ -1778,6 +1816,7 @@ impl Manager {
                     excluded.clone(),
                     asked.clone(),
                     !args.by_plan,
+                    &mut pressed_charges,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
@@ -1954,9 +1993,18 @@ impl Manager {
                 |prompt| format!("{}\n{prompt}", task.prompt),
             )
         });
+        let mut limit_check = account_id
+            .as_deref()
+            .map(|id| pressed_charges.gate_read(id))
+            .unwrap_or(gate::StartLimitCheck {
+                until: pressed_charges.until(),
+                ..gate::StartLimitCheck::default()
+            });
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
-            route::check_choice(service, store, role, (*client, account), gates)?;
+            if route::check_choice(service, store, role, (*client, account), gates)? {
+                limit_check.account = Some(account);
+            }
         }
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -2009,6 +2057,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
+                limit_check: Some(limit_check),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -2460,10 +2509,20 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+        let mut limit_check = route
+            .as_ref()
+            .map_or_else(gate::StartLimitCheck::default, |route| {
+                gate::StartLimitCheck {
+                    account: route.charge_read.then_some(route.account_id.as_str()),
+                    fresh: None,
+                    until: route.charge_until,
+                }
+            });
         if gates == Gates::Pressed
             && let Some(target) = &moved_to
+            && service.check_full_limit_without_confirmation(target, limit_check)?
         {
-            service.check_full_limit_without_confirmation(target)?;
+            limit_check.account = Some(target);
         }
         let gates =
             if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {
@@ -2486,6 +2545,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                limit_check: Some(limit_check),
                 gates,
                 codex_rights: None,
             },
@@ -2518,6 +2578,57 @@ impl Manager {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
+        } else if launch.non_metered
+            && !moved
+            && let Some(route) = route.as_ref().filter(|route| {
+                route.client == AccountClient::Antigravity
+                    && (route.asked || route.own_antigravity.is_some())
+            })
+        {
+            let id = &route.account_id;
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", id))?;
+            crate::accounts::billing_route::pin_antigravity_subscription(
+                service,
+                &account,
+                &mut launch.plan,
+                route.own_antigravity.as_ref(),
+            )
+            .map_err(|cause| cause.error(id))?;
+        } else if launch.non_metered
+            && !moved
+            && route.as_ref().is_some_and(|route| route.asked)
+            && let Some(binding) = launch
+                .account
+                .as_ref()
+                .filter(|binding| binding.client == AccountClient::Codex)
+            && let Some(resume) = &resume
+        {
+            let account_id = &binding.account_id;
+            let id = resume
+                .id
+                .as_deref()
+                .ok_or_else(|| managed_plan::billing_unverified(account_id))?;
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(account_id)
+                .map_err(store_failure)?;
+            let account = account.ok_or_else(|| not_found("account", account_id))?;
+            let codex = service.codex_resume_billing(&account, id, true)?;
+            if !super::moves::pin_plan_billing_route(
+                service,
+                &account,
+                &mut launch.plan,
+                codex,
+                true,
+            ) {
+                return Err(managed_plan::billing_unverified(account_id));
+            }
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
@@ -3224,6 +3335,22 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                service.require_account_home(&record)?;
+                if let Some(proof) = &plan.antigravity_pin {
+                    proof
+                        .recheck(service, &record, &plan.spec.program)
+                        .map_err(|cause| cause.error(&record.account.id))?;
+                } else if account.client == AccountClient::Antigravity
+                    && gated
+                    && non_metered
+                    && !by_person
+                    && !rollback
+                {
+                    return Err(
+                        crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                            .error(&record.account.id),
+                    );
+                }
                 let project = row.project_id.as_deref();
                 if gated && by_person && gates.asked() && !rollback && recovery.is_none() {
                     plan.generation.vendor_quota_confirmed_at = gate::check_person_start(
@@ -3235,7 +3362,6 @@ impl Manager {
                         non_metered,
                     )?;
                 } else {
-                    service.require_account_home(&record)?;
                     // A move's rollback returns to work that was already running there.
                     if gated && !rollback {
                         gate::refuse_held(&store, &account.account_id)?;
@@ -4121,7 +4247,15 @@ fn plan_launch(
         } else {
             Gates::Skipped
         };
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
+        let account = LaunchAccount::resolve(
+            service,
+            &resolve,
+            cwd,
+            &env,
+            gates,
+            managed,
+            options.limit_check,
+        )?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }

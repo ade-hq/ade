@@ -250,6 +250,23 @@ impl Store {
         )
     }
 
+    pub(crate) fn stopped_terminals(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Vec<TerminalRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.* FROM terminals t JOIN generations g
+             ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
+               AND (?1 IS NULL OR t.project_id = ?1)
+               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit'
+             ORDER BY t.id",
+            [project],
+            terminal,
+        )
+    }
+
     /// Read one generation (§4.5.10).
     pub fn generation(
         &self,
@@ -714,7 +731,7 @@ pub(super) fn read_one<T>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
-    decode: fn(&Row<'_>) -> Result<T, StoreError>,
+    decode: impl FnOnce(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Option<T>, StoreError> {
     let mut statement = connection.prepare(sql)?;
     statement.query(params)?.next()?.map(decode).transpose()

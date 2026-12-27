@@ -18,6 +18,7 @@ import { onReturn } from "../wizard/plan-check";
 import { isFullReason } from "./holds";
 import {
   accountName,
+  chargeCheckHint,
   createLaunchPreview,
   createUnnamedPress,
   isPaused,
@@ -255,7 +256,11 @@ export function createWaitingLaunch(
   const naming = () => mode() === "loading" || loading();
   const account = () => shownAccount(preview());
   /** No account is named. The press of a paused project goes to the core, which weighs it. */
-  const unseen = () => mode() !== "none" && !account() && !isPaused(preview());
+  const unseen = () =>
+    mode() !== "none" &&
+    !account() &&
+    !isPaused(preview()) &&
+    !chargeCheckHint(preview());
   const unnamed = createUnnamedPress(unseen);
   /**
    * The client and the model that start. A model of the role's own keeps its client; without one

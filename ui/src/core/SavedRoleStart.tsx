@@ -9,6 +9,7 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
+import { SLOW_CHECK_MS } from "../accounts/AccountPlanStatus";
 import {
   labelsOf,
   leftAccounts,
@@ -32,7 +33,7 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { canAskAboutFullLimit } from "./FullLimitConfirmation";
-import { accountName, isSlowed } from "./launch-account";
+import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -53,6 +54,12 @@ import {
   watchPanel,
   type WaitingLaunch,
 } from "./waiting-launch";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -70,6 +77,7 @@ export function SavedRoleStart(props: {
   const core = useCore();
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
+  const [slowCheck, setSlowCheck] = createSignal(false);
   const [result, setResult] = createSignal<
     | { id: string; label: string; shown?: ShownResolution; atFull?: true }
     | { error: unknown }
@@ -79,18 +87,60 @@ export function SavedRoleStart(props: {
   const [checking, setChecking] = createSignal(false);
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
+  const chargeProgress = createChargeProgress(
+    controls.busy,
+    controls.trackChargeCheck,
+  );
+  createEarlyChargeCheck(controls.accounts, () => {
+    if (!props.open || props.role.local) return;
+    const picked = accountChoice();
+    if (picked) return [picked];
+    const preview = launch.preview();
+    return preview ? previewChargeAccounts(preview) : [];
+  });
+  const checksCharges = () =>
+    !accountChoice() &&
+    Boolean(
+      pressChargeAccount(
+        launch.preview(),
+        controls.accounts()?.list(),
+        props.role.client,
+      ),
+    );
   let button: HTMLButtonElement | undefined;
+  let pendingRetryButton: HTMLButtonElement | undefined;
   let checkButton: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
+  let restoreActionFocus = false;
+  const restoreFocus = () => {
+    if (!restoreActionFocus) return;
+    onSettled(() => {
+      if (document.activeElement !== card) {
+        restoreActionFocus = false;
+        return;
+      }
+      if (!button?.isConnected || button.disabled) return;
+      restoreActionFocus = false;
+      button.focus({ preventScroll: true });
+    });
+  };
+  const keepActionFocus = () => {
+    restoreActionFocus = true;
+    card?.focus({ preventScroll: true });
+  };
   const actionRef = (element: HTMLButtonElement) => {
     requireFreshEnter(element);
     button = element;
+    restoreFocus();
     onCleanup(() => {
-      if (document.activeElement === element)
-        onSettled(() => {
-          if (button?.isConnected) button.focus({ preventScroll: true });
-        });
+      if (document.activeElement !== element) return;
+      keepActionFocus();
+      restoreFocus();
     });
+  };
+  const clearSlowCheck = () => {
+    if (document.activeElement === pendingRetryButton) keepActionFocus();
+    setSlowCheck(false);
   };
   createEffect(
     () => setup() || checking() || !!accountChoice(),
@@ -142,6 +192,7 @@ export function SavedRoleStart(props: {
       );
     },
     (input) => {
+      clearSlowCheck();
       setResult((held) =>
         input &&
         input.connected &&
@@ -197,9 +248,18 @@ export function SavedRoleStart(props: {
         return;
       }
       let live = true;
+      const slowTimer = input.planned
+        ? undefined
+        : setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS);
+      const answered = () => {
+        if (!live) return false;
+        clearTimeout(slowTimer);
+        clearSlowCheck();
+        return true;
+      };
       void accounts.resolve(request).then(
         (resolution) => {
-          if (!live) return;
+          if (!answered()) return;
           const { account } = resolution;
           if (!account) {
             setResult(null);
@@ -215,11 +275,12 @@ export function SavedRoleStart(props: {
           if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
-          if (live) refused(error);
+          if (answered()) refused(error);
         },
       );
       return () => {
         live = false;
+        clearTimeout(slowTimer);
       };
     },
   );
@@ -312,7 +373,10 @@ export function SavedRoleStart(props: {
   });
   askAtReset(launch, () => (props.open ? full()?.until : undefined));
   /** Accounts that adehq leaves to the person. */
+  const chargeHint = () =>
+    accountChoice() ? undefined : chargeCheckHint(launch.preview());
   const charged = props.hold(() => {
+    if (chargeHint()) return;
     const preview = launch.refusal();
     const left = leftToPerson(
       preview?.skipped ?? [],
@@ -417,6 +481,9 @@ export function SavedRoleStart(props: {
       ref={(element) => (card = element)}
       class="saved-role-start"
       data-waiting-start=""
+      data-legacy-account-check={
+        props.open && !props.role.local && !launch.planned() ? "" : undefined
+      }
       data-settling={result() || props.role.local ? undefined : ""}
       tabindex="-1"
     >
@@ -431,7 +498,7 @@ export function SavedRoleStart(props: {
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
           options={[
-            charged() || plansNobody(launch.preview())
+            charged() || (plansNobody(launch.preview()) && !chargeHint())
               ? {
                   value: "",
                   label: strings.wizard.core.pickAccount,
@@ -458,21 +525,26 @@ export function SavedRoleStart(props: {
       </Show>
       <Switch
         fallback={
-          <>
+          <div class="saved-role-account-check">
             <p class="muted" role="status">
               {strings.accounts.plan.checking}
             </p>
             <Show when={props.open && !launch.planned()}>
               <button
-                ref={actionRef}
+                ref={(element) => {
+                  pendingRetryButton = element;
+                  actionRef(element);
+                }}
                 type="button"
                 class="ov-button"
+                data-check-wait={slowCheck() ? undefined : ""}
+                disabled={!slowCheck()}
                 onClick={review}
               >
                 {strings.wizard.agents.retry}
               </button>
             </Show>
-          </>
+          </div>
         }
       >
         <Match when={props.role.local}>
@@ -579,7 +651,7 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={ready()}>
+        <Match when={ready() || chargeHint()}>
           <>
             <Show
               when={legacy()}
@@ -629,13 +701,18 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
+                  chargeHint() && !chargeProgress.active()
+                    ? accountHintId
+                    : undefined,
                   empty() ? whyId : undefined,
                 ]
                   .filter(Boolean)
                   .join(" ") || undefined
               }
               onClick={() => {
+                if (controls.busy()) return;
                 const resolved = ready();
+                chargeProgress.begin(checksCharges());
                 launch.start(
                   resolved?.atFull ? resolved.id : accountChoice(),
                   needsModel() ? model().trim() : undefined,
@@ -643,8 +720,15 @@ export function SavedRoleStart(props: {
                 );
               }}
             >
-              {strings.team.roster.live.startShort}
+              {chargeProgress.active()
+                ? strings.core.launchAccount.checkingCharges
+                : strings.team.roster.live.startShort}
             </button>
+            <Show when={!chargeProgress.active() && chargeHint()}>
+              <p id={accountHintId} class="muted">
+                {chargeHint()}
+              </p>
+            </Show>
             <Show when={empty()}>
               <p id={whyId} class="muted">
                 {strings.core.pickPolicy.chooseModel}
@@ -654,7 +738,7 @@ export function SavedRoleStart(props: {
         </Match>
         <Match when={failure()}>
           {(failed) => (
-            <>
+            <div class="saved-role-account-check">
               <ErrorMessage error={failed().error} lineOnly />
               <button
                 ref={actionRef}
@@ -664,7 +748,7 @@ export function SavedRoleStart(props: {
               >
                 {strings.wizard.agents.retry}
               </button>
-            </>
+            </div>
           )}
         </Match>
         <Match when={result()}>

@@ -50,7 +50,7 @@ const labels = {
     introduction:
       "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
     notChosen:
-      "План сам не выбирает OpenCode 2: adehq не знает его расхода и остатка",
+      "adehq сам не выбирает OpenCode 2: не знает его расхода и остатка",
   },
   en: {
     locale: "en-US",
@@ -74,7 +74,7 @@ const labels = {
     introduction:
       "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
     notChosen:
-      "The plan does not choose OpenCode 2 by itself: adehq does not know its cost or what is left",
+      "adehq does not choose OpenCode 2 by itself: it does not know its cost or what is left",
   },
 } as const;
 

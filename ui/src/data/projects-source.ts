@@ -455,7 +455,7 @@ export interface CoreActions {
   setProjectsRoot(path: string): Promise<void>;
   closeBehavior(): Session_CloseBehavior | undefined;
   setCloseBehavior(behavior: Session_CloseBehavior): Promise<void>;
-  readCloseStatus(): Promise<void>;
+  readCloseStatus(background?: boolean, signal?: AbortSignal): Promise<void>;
   runningRoleCount(): number;
   prepareWindowClose(): Promise<Result<"core.prepare_window_close">>;
   cancelWindowClose(): Promise<void>;
@@ -573,7 +573,10 @@ export interface CoreActions {
   /** The same answer as `CreationActions.roleControl`, on every core. */
   roleControl(): boolean;
   /** The project's roles (adapters.md 8), the waiting ones included. */
-  listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
+  listRoles(
+    projectId: string,
+    options?: { background?: boolean; signal?: AbortSignal },
+  ): Promise<readonly Common_AdapterRole[]>;
   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
 }
 
@@ -689,6 +692,7 @@ export interface AccountActions {
    * `settings` nobody was asked because of that file.
    */
   checkSignIn(accountId: string): Promise<Result<"account.check_sign_in">>;
+  readLimits(accountId: string): Promise<Result<"account.read_limits">>;
   /** Takes the replaced folder as the account's own, after its sign-in check (accounts.md 1.3). */
   sameAccount(accountId: string): Promise<Common_Account>;
   /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */
@@ -719,6 +723,8 @@ export interface AccountActions {
   ): Promise<Result<"account.model_options_refresh">>;
   /** Changes when the window shows a new connection, even if the account list is the same. */
   shownConnection(): unknown;
+  /** Changes when the core observes a client version. */
+  catalogueVersions?(): unknown;
   planAvailable(): boolean;
   /** Whether the core knows a project on all connected subscriptions. */
   planAllAvailable(): boolean;

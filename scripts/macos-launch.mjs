@@ -49,7 +49,8 @@
 //   again     ⌘Q twice and «Quit» in the Dock before the answer ask once and
 //             end nothing; after Escape the red button still closes the window
 //             and the Dock brings back one window; with «stop» chosen, ⌘Q twice
-//             ends the app only after its core;
+//             ends the app once the core is ready to finish or has ended;
+//             if its record is already gone, the core must log a clean stop;
 //   stop      the app and its core end, and no process of the run is left.
 //
 // The output directory gets launch.log, the app's own output, the core's logs
@@ -91,6 +92,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { checkCoreAfterAppExit } from "./ci/macos-launch-exit.mjs";
 import { readPng } from "./ci/png.mjs";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "darwin") {
@@ -1923,11 +1925,16 @@ try {
       throw new Error(`the Dock brought back ${windows} windows`);
     await core.request("core.set_close_behavior", { behavior: "stop" });
     await sleep(PAGE_READY);
+    const quitStarted = Date.now();
     await pressQuit(pid, 2);
     await ended(windowProgram, STOP_BOUND);
-    // With «stop» chosen, the app ends only after its core.
-    if ((await processes(coreProgram)).length)
-      throw new Error("the app ended before its core");
+    await checkCoreAfterAppExit({
+      listCore: () => processes(coreProgram),
+      instanceFile: join(support, "run/core.instance"),
+      coreLog: join(logs, "core.log"),
+      quitStarted,
+      until,
+    });
     core.close();
   });
 } catch (error) {

@@ -5,7 +5,9 @@ type LateAnswers = {
   hold: (op: string) => void;
   waiting: () => number;
   answer: () => void;
+  answerNext: () => void;
   sent: string[];
+  received: string[];
   results: Record<string, object>;
   /** Operations that the core refuses; without it, none. */
   refused?: string[];
@@ -29,6 +31,7 @@ export async function addLateAnswers(page: Page, first?: string) {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const sent: string[] = [];
+    const received: string[] = [];
     const asked = new Map<number, string>();
     const results: Record<string, object> = {};
     let held: string | undefined = name;
@@ -45,7 +48,13 @@ export async function addLateAnswers(page: Page, first?: string) {
         waiting = [];
         for (const send of requests) send();
       },
+      answerNext: () => {
+        const send = waiting.shift();
+        if (!send) throw new Error("No request is held");
+        send();
+      },
       sent,
+      received,
       results,
       publish: () => {
         throw new Error("The core has not answered yet");
@@ -76,6 +85,7 @@ export async function addLateAnswers(page: Page, first?: string) {
               })
             : undefined;
         const op = frame?.t === "res" ? asked.get(frame.id) : undefined;
+        if (op) received.push(op);
         if (frame && op && late.refused?.includes(op))
           write({
             ...frame,
@@ -180,6 +190,21 @@ export const answerIsLate = (page: Page) =>
 export const releaseAnswers = (page: Page) =>
   page.evaluate(() =>
     (window as unknown as LateWindow).ADE_LATE_ANSWERS.answer(),
+  );
+
+/** Answers the oldest held request and keeps the others held. */
+export const releaseNextAnswer = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as LateWindow).ADE_LATE_ANSWERS.answerNext(),
+  );
+
+export const receivedTimes = (page: Page, op: string) =>
+  page.evaluate(
+    (name) =>
+      (window as unknown as LateWindow).ADE_LATE_ANSWERS.received.filter(
+        (each) => each === name,
+      ).length,
+    op,
   );
 
 export const sentTimes = (page: Page, op: string) =>

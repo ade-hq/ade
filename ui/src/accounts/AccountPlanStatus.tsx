@@ -38,6 +38,7 @@ import "./account-plan.css";
 
 const text = strings.accounts.plan;
 export const PLAN_RETRY_MS = 1_500;
+export const SLOW_CHECK_MS = 500;
 
 export function planReadRefusal(
   code: string,
@@ -67,6 +68,10 @@ export function roleTitle(title: string) {
 
 /** `client`: whose account it is, for a reason that names the client. */
 export function planReason(reason: string, client?: Common_AccountClient) {
+  return commonPlanReason(reason, client) ?? text.noCandidate;
+}
+
+function commonPlanReason(reason: string, client?: Common_AccountClient) {
   switch (reason) {
     case "primary_available":
       return text.primaryAvailable;
@@ -111,7 +116,13 @@ export function planReason(reason: string, client?: Common_AccountClient) {
     case "client_not_chosen":
       return client
         ? text.clientNotChosen(strings.accounts.clients[client])
-        : text.noCandidate;
+        : null;
+    case "antigravity_adc":
+    case "antigravity_settings":
+    case "antigravity_version":
+      return strings.core.unusable[reason] ?? text.billing;
+    case "antigravity_subscription_unverified":
+      return strings.accounts.antigravity.proof.missing;
     case "billing_unverified":
       return text.billing;
     case "account_held":
@@ -121,7 +132,33 @@ export function planReason(reason: string, client?: Common_AccountClient) {
     case "project_paused":
       return text.paused;
     default:
-      return text.noCandidate;
+      return null;
+  }
+}
+
+export function accountPlanReason(
+  reason: string,
+  client: Common_AccountClient,
+) {
+  switch (reason) {
+    case "limits_unknown":
+      return text.limitsUnknown;
+    case "no_room":
+      return text.noRoom;
+    case "reserve_reached":
+      return text.reserveReached;
+    case "new_worker_room":
+      return text.newWorkerRoom;
+    case "burst_cap":
+      return text.burstCap;
+    case "home_missing":
+      return text.homeMissing;
+    case "home_changed":
+      return text.homeChanged;
+    case "no_eligible_option":
+      return text.noEligibleOption;
+    default:
+      return commonPlanReason(reason, client);
   }
 }
 
@@ -141,6 +178,7 @@ export function usePlanPreview(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   roleId: () => string | undefined;
+  automaticAccounts?: boolean;
   plan?: () => Plan | undefined;
   version: () => readonly unknown[];
 }) {
@@ -183,15 +221,17 @@ export function usePlanPreview(input: {
     const asked = untrack(inputs);
     const [about] = asked;
     const [actions, project_id, role_id, plan] = about;
-    if (!actions || !project_id || !role_id) return;
+    if (!actions || !project_id || (!role_id && !input.automaticAccounts))
+      return;
     const stillWanted = () => active && untrack(subject) === about;
     setLoading(true);
     try {
-      const reply = await actions.previewPlan({
-        project_id,
-        role_id,
-        ...(plan ? { plan } : {}),
-      });
+      const draft = plan ? { plan } : {};
+      const reply = await actions.previewPlan(
+        role_id
+          ? { project_id, role_id, ...draft }
+          : { project_id, target: "automatic_accounts", ...draft },
+      );
       const latest = untrack(inputs);
       if (!stillWanted()) return;
       // A single change can wait for its own reply. During a stream of changes,
@@ -227,7 +267,9 @@ export function usePlanPreview(input: {
       retry = undefined;
     }
     if (retry === undefined) {
-      setLoading(!!actions && !!project && !!role);
+      setLoading(
+        !!actions && !!project && (!!role || !!input.automaticAccounts),
+      );
       pacer.poke();
     }
   });
