@@ -1,0 +1,24 @@
+name: Separate terminal agent core probe
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-1003-agent-core
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run the separate client cases through core IPC
+        run: cargo test --locked -p ade-core --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture
