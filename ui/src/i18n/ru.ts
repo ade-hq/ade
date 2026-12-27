@@ -6534,10 +6534,10 @@ export const ru: typeof en = {
       inUseTerminal: (tab: string, others: number) =>
         others
           ? `Ключ открыт в терминале ${tab} и ещё в ${counted(others, {
-              one: "сеансе",
-              few: "сеансах",
-              many: "сеансах",
-              other: "сеансах",
+              one: "сессии",
+              few: "сессиях",
+              many: "сессиях",
+              other: "сессиях",
             })}. Остановите агентов или закройте терминалы и повторите.`
           : `Ключ открыт в терминале ${tab}. Закройте терминал и повторите.`,
       unavailable: {
