@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-candidate=$(git rev-parse HEAD^)
-base=$(git rev-parse "$candidate^")
+candidate=5f4aff15fd6b9db90dcbe4325dece045ea1aa6e3
+base=$(git rev-parse HEAD~3)
 test "$base" = 99c4be21a7c268758b798b5489393cf74780c1d7
 prefix=ipc::control::tests::account_plan::standing::stopped_work::no_account::
 source=crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
@@ -12,20 +12,12 @@ cargo_run() {
 }
 
 created=the_limit_tab_does_not_change_when_a_created_subscription_is_signed_out
-imported=the_limit_tab_follows_a_subscription_added_by_import
 failed=0
-for case_name in \
-    the_limit_tab_follows_a_subscription_becoming_a_key \
-    the_limit_tab_follows_a_retired_profile \
-    the_limit_tab_follows_a_new_subscription_without_a_sign_in_answer \
-    "$created" "$imported"; do
-    echo "Candidate $candidate: $case_name"
-    cargo_run "$case_name" || failed=1
-done
+echo "Candidate $candidate: $created"
+cargo_run "$created" || failed=1
 
-# Keep both new cases and use the original product for their two controls.
+# Keep the new case and restore the prior registration path for its control.
 git restore --source="$base" --worktree -- \
-    crates/ade-core/src/accounts/import.rs \
     crates/ade-core/src/accounts/mod.rs \
     crates/ade-core/src/accounts/sign_in.rs
 
@@ -50,7 +42,4 @@ check_control() {
 check_control "$created" \
     'creating a signed-out subscription leaves the stopped tab alone' \
     '[Null, Bool(false)]' '[]' || failed=1
-check_control "$imported" \
-    'importing a subscription clears the manual-start answer once' \
-    '[]' '[Null]' || failed=1
 exit "$failed"

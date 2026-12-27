@@ -744,11 +744,16 @@ async fn the_limit_tab_does_not_change_when_a_created_subscription_is_signed_out
     );
 
     core.machine.register_program(
-        core.root.path().join("bin/claude"),
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(|ctx: ProcCtx, args| {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
-            } else if args == ["auth", "status"] {
+            } else if args == ["mcp", "serve"] {
+                claude_answers::answer(&ctx);
+            } else if claude_answers::asked(&args) {
+                // Registration asks about quota first. The signed-out reply leads to auth status.
+                claude_answers::nobody(&ctx);
+            } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
                 let env = ctx.environment();
                 let home = env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap();
                 let answer = json!({"configDirectory": Path::new(home), "authMethod": "none"});
