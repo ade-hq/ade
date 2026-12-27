@@ -72,4 +72,6 @@ jobs:
         run: node scripts/ci/ade-744-compare.mjs
       - name: Run the complete standing group
         if: ${{ !cancelled() && (steps.restart.outcome == 'success' || steps.restart.outcome == 'failure') }}
-        run: cargo test --locked -p ade-core --features sandbox --lib ipc::control::tests::account_plan::standing:: -- --test-threads=4
+        run: >-
+          cargo test --locked -p ade-core --features sandbox --lib
+          ipc::control::tests::account_plan::standing:: -- --test-threads=4
