@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  ADE_1000_HEAD: b6c4f1c1913790e5ce0dbd63b572a972c4e3e54a
+  ADE_1000_HEAD: 9a3c736ef35184a5ba7c049ab8e82ad44c133e5b
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: b6c4f1c1913790e5ce0dbd63b572a972c4e3e54a
+          ref: 9a3c736ef35184a5ba7c049ab8e82ad44c133e5b
           persist-credentials: false
       - name: Verify the delivery source
         run: |
@@ -62,7 +62,7 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: b6c4f1c1913790e5ce0dbd63b572a972c4e3e54a
+          ref: 9a3c736ef35184a5ba7c049ab8e82ad44c133e5b
           persist-credentials: false
       - name: Verify the delivery source
         run: |
@@ -86,4 +86,4 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib "announced_reset::vendor_window::" -- --show-output > vendor-window.log 2>&1 || result=$?
           cat vendor-window.log
           test "$result" = 0
-          grep -q '^test result: ok. 4 passed;' vendor-window.log
+          grep -q '^test result: ok. 6 passed;' vendor-window.log
