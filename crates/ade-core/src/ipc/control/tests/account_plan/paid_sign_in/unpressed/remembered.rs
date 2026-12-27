@@ -82,9 +82,17 @@ async fn the_plan_counts_a_remembered_key_before_a_press_and_at_it() {
         case.hears(&case.own, now_stands).await;
         let shown = role.preview(&case.core, &case.project, "resume").await;
         println!("{now_stands:?}: {shown}");
-        let answer = role
-            .relaunch(&mut case.owner, 1, json!({"session": "resume"}))
-            .await;
+        let mut presser = case.core.owner().await;
+        let args = role.args(1, json!({"session": "resume"}));
+        let pressed = tokio::spawn(async move {
+            presser
+                .mutation("agent.relaunch", args, Uuid::now_v7())
+                .await
+        });
+        let launch = case.launched();
+        // A press that takes the session to another account is answered once it is proven there.
+        let _proof = case.proves(&role, &launch).await;
+        let answer = pressed.await.unwrap();
         println!("the press: {answer}");
         let goes_to = match now_stands {
             Now::Key => &case.other,
