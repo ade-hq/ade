@@ -8,12 +8,13 @@ use crate::{
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
-        accounts::{LimitVerdict, parse_limit_timestamp},
+        accounts::{Account, AccountKind, AccountOverage, LimitVerdict, parse_limit_timestamp},
         agents::{AdapterBinding, AdapterLimit, AdapterState},
         session::RestoreOutcome,
     },
 };
 
+use super::super::moves::{check_own_account_pays, paid_elsewhere};
 use super::*;
 
 const REST_WAIT_MS: u32 = 5_000;
@@ -25,6 +26,37 @@ pub(crate) fn active_limit(binding: &AdapterBinding) -> Option<AdapterLimit> {
     (binding.state == AdapterState::AtLimit)
         .then(|| binding.limit.clone())
         .flatten()
+}
+
+/// What adehq knows of who pays for an agent that comes back with the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Payer {
+    /// The close was cancelled, and the agent worked a moment ago.
+    Same,
+    /// The client has not been asked since the window was opened.
+    Unasked,
+    /// The client has just said that the plan pays.
+    Plan,
+}
+
+/// What became of one agent of the list.
+pub(crate) enum Returned {
+    Told(RestoreOutcome),
+    /// The close has changed nothing for it, or the person has started it since.
+    Untouched,
+    /// Its client has to say first who pays.
+    Waits,
+}
+
+/// Whether the client of this account can name another payer than the plan that the person gave the
+/// account. Where the person themself has said that the account can cost money, nothing changes for
+/// them. A key that only the client has named is not their word.
+fn can_name_a_payer(account: &Account) -> bool {
+    matches!(
+        account.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && account.kind == AccountKind::Subscription
+        && account.overage == AccountOverage::None
 }
 
 struct CloseInterrupt {
@@ -139,7 +171,16 @@ pub(crate) fn capture(
             stopped,
             escape_sent: false,
             problem: None,
+            waits: false,
         });
+    }
+    // Those that still wait since the last opening come back at the next one.
+    if let Some(earlier) = store.restore_list()?.filter(|list| list.committed) {
+        for role in earlier.roles.into_iter().filter(|role| role.waits) {
+            if !list.roles.iter().any(|one| one.role_id == role.role_id) {
+                list.roles.push(role);
+            }
+        }
     }
     Ok(list)
 }
@@ -385,7 +426,9 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         entry: &RestoreRole,
-    ) -> Result<Option<RestoreOutcome>> {
+        payer: Payer,
+    ) -> Result<Returned> {
+        let told = |outcome| Ok(Returned::Told(outcome));
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 service,
@@ -403,49 +446,66 @@ impl Manager {
                 .map_err(store_failure)?
                 .filter(|role| role.removed_at.is_none())
             else {
-                return Ok(Some(RestoreOutcome::Removed));
+                return told(RestoreOutcome::Removed);
             };
             if role.local.is_some() {
-                return Ok(None);
+                return Ok(Returned::Untouched);
             }
             let Some(project) = store
                 .project(&entry.project_id)
                 .map_err(store_failure)?
                 .filter(|project| project.removed_at.is_none())
             else {
-                return Ok(Some(RestoreOutcome::Removed));
+                return told(RestoreOutcome::Removed);
             };
             let row = role_terminal(&store, &role)?;
             if row.id == entry.terminal_id
                 && row.generation > entry.generation
                 && matches!(row.state, State::Running | State::Starting)
             {
-                return Ok(None);
+                return Ok(Returned::Untouched);
+            }
+            // The person has started it by hand meanwhile, whatever has come of that.
+            if entry.waits && row.id == entry.terminal_id && row.generation > entry.generation {
+                return Ok(Returned::Untouched);
             }
             if row.id != entry.terminal_id
                 || row.generation != entry.generation
                 || row.cwd != entry.cwd
                 || row.worktree_id != entry.worktree_id
             {
-                return Ok(Some(RestoreOutcome::Unavailable));
+                return told(RestoreOutcome::Unavailable);
             }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
-                return Ok(Some(RestoreOutcome::Unavailable));
+                return told(RestoreOutcome::Unavailable);
             }
             if let Some(reset) = waiting_limit(service, &store, entry)? {
-                return Ok(Some(RestoreOutcome::WaitingLimit { resets_at: reset }));
+                return told(RestoreOutcome::WaitingLimit { resets_at: reset });
             }
             let resume = if entry.can_resume {
                 let binding = verified_binding(&role)?;
                 if binding.client != entry.session.client || binding.id != entry.session.id {
-                    return Ok(Some(RestoreOutcome::Unavailable));
+                    return told(RestoreOutcome::Unavailable);
                 }
                 check_lease(&store, &role, &row, binding, false)?;
                 Some(binding.clone())
             } else {
                 None
             };
+            if payer != Payer::Same
+                && let Some(id) = &entry.account_id
+                && let Some(account) = store.account(id).map_err(store_failure)?
+                && can_name_a_payer(&account.account)
+            {
+                let (session, cwd) = (entry.session.id.as_deref(), row.cwd_canonical.as_path());
+                if paid_elsewhere(service, &account, session, cwd).is_some() {
+                    return told(RestoreOutcome::Unavailable);
+                }
+                if payer == Payer::Unasked {
+                    return Ok(Returned::Waits);
+                }
+            }
             select_client(
                 &mut role,
                 entry.client,
@@ -485,13 +545,32 @@ impl Manager {
         // Nobody has asked this agent for anything yet.
         launch.plan.generation.brought_back = true;
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
-        Ok(Some(if resume.is_none() {
+        told(if resume.is_none() {
             RestoreOutcome::StartedNew
         } else if entry.stopped == Some(StopState::AtRest) {
             RestoreOutcome::Continued
         } else {
             RestoreOutcome::Interrupted
-        }))
+        })
+    }
+
+    /// Asks the client of this agent's account who pays, for all the agents of the account that wait.
+    /// `Err` with `no_answer`: the client said nothing. Called with no store lock held.
+    pub(crate) fn ask_who_pays(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        entry: &RestoreRole,
+    ) -> Result<()> {
+        let (account, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let id = entry.account_id.as_deref().unwrap_or_default();
+            let account = (store.account(id).map_err(store_failure)?)
+                .ok_or_else(|| not_found("account", id))?;
+            (account, terminal(&store, &entry.terminal_id)?.cwd_canonical)
+        };
+        let session = entry.session.id.as_deref().unwrap_or_default();
+        check_own_account_pays(service, &account, session, cwd.as_path())
     }
 }
 

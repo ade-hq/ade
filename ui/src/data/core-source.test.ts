@@ -438,6 +438,61 @@ describe("core-backed projects source", () => {
     source.stop();
   });
 
+  // An update of adehq: the page is there before the client has said who pays.
+  it("shows what became of an agent that comes back after the page has opened", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    const projects = source.listProjects();
+    source.start();
+    await projects;
+    flush();
+    expect(source.core.restoreSummary()).toEqual([]);
+
+    const line = {
+      role_id: "01a254bc-f780-7001-8001-000000000003",
+      project_id: alpha.id,
+      terminal_id: "01a254bc-f780-7001-8001-000000000004",
+      generation: 1,
+      title: "Worker",
+      client: "claude_code" as const,
+      account_label: "Work",
+      state: "continued" as const,
+    };
+    const now = status("ready");
+    core.onRequest = (request: Request) => {
+      if (request.op === "core.status")
+        core.reply(request, { ...now, restore_summary: [line] });
+    };
+    core.frame({
+      t: "evt",
+      sub: 1,
+      ev: 6,
+      name: "core.updated",
+      data: {
+        core: { ...now.core, state: "ready" },
+        store: {
+          state: "ok",
+          schema_version: 1,
+          path: `${root}/store`,
+          last_backup: null,
+          last_backup_missing: false,
+        },
+        git: { available: true, version: null },
+        environment: { source: "inherited", warning: null, read_at: at },
+      },
+    });
+    await vi.waitFor(() => {
+      flush();
+      expect(source.core.restoreSummary()).toEqual([line]);
+    });
+    source.stop();
+  });
+
   it("reads roles again after a lag expires the subscription cursor", async () => {
     const core = new CoreHarness();
     const pm: Common_AdapterRole = {

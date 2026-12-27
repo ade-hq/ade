@@ -207,6 +207,8 @@ pub(crate) struct Service {
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     /// The native recovery writer (recovery.md).
     pub(crate) recovery: duty::Duty,
+    /// The agents of a reopened window whose client has to say first who pays (core-ipc 4.10).
+    reopened: Mutex<window_close::Reopened>,
     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
     cleanup: Arc<cleanup::Cleanup>,
     environment_reload: Mutex<()>,
@@ -376,6 +378,7 @@ impl Service {
             codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             recovery: duty::Duty::default(),
+            reopened: Mutex::default(),
             cleanup: Arc::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -1311,7 +1314,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
-    let [mail, limits, blocks, duties] = std::array::from_fn(|_| Timer::default());
+    let [mail, limits, blocks, duties, reopened] = std::array::from_fn(|_| Timer::default());
     let accept_pause = ACCEPT_PAUSE;
     #[cfg(test)]
     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
@@ -1408,6 +1411,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                     crate::pty::lifecycle::managed_plan::follow_ends(service);
                 });
                 duties.pass(&mut clients, &service, duty::tick);
+                reopened.pass(&mut clients, &service, Service::reopened_tick);
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

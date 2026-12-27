@@ -392,11 +392,18 @@ fn scan(
     drains: &HashMap<(String, u64), bool>,
 ) -> Result<Vec<(String, String)>> {
     let mut opened = Vec::new();
+    // The person opened the window with these agents in it: they come back on that road.
+    let waits = store
+        .restore_list()?
+        .map_or_else(Vec::new, |list| list.roles);
     for policy in store.recovery_policies()? {
         if policy.writer().is_none() || !(policy.on_reboot || policy.on_reset || policy.on_crash) {
             continue;
         }
         if store.open_episode(&policy.role_id)?.is_some() {
+            continue;
+        }
+        if (waits.iter()).any(|entry| entry.waits && entry.role_id == policy.role_id) {
             continue;
         }
         let Some(role) = store.role(&policy.role_id)? else {

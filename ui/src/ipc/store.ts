@@ -66,8 +66,13 @@ export function createCoreStore(
   /**
    * Add the `accounts` topic on a connection whose core negotiated it, and
    * the `control` and `roles` topics on one that negotiated `control`.
+   * `coreUpdated` is called after each event of the core's own state.
    */
-  options: { accounts?: boolean; control?: boolean } = {},
+  options: {
+    accounts?: boolean;
+    control?: boolean;
+    coreUpdated?: (core: Snapshot["core"]) => void;
+  } = {},
 ) {
   const [core, setCore] = createSignal<Snapshot["core"]>();
   const [machineLoad, setMachineLoad] =
@@ -193,6 +198,7 @@ export function createCoreStore(
     switch (event.name) {
       case "core.updated":
         setCore(event.data);
+        options.coreUpdated?.(event.data);
         break;
       case "machine.load_updated":
         setMachineLoad(event.data);

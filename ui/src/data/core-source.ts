@@ -285,7 +285,22 @@ function delay(ms: number, cancel: Promise<void>): Promise<void> {
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const store = createCoreStore(
     { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
-    { accounts: true, control: true },
+    {
+      accounts: true,
+      control: true,
+      // An agent of a reopened window can come back after the page is there, once its client has said
+      // who pays, and only the status tells what became of it.
+      coreUpdated: (state) => {
+        const connected = client;
+        if (state?.core.state !== "ready" || !connected) return;
+        connected.request("core.status", {}).then(
+          (status) => {
+            if (client === connected) updateCloseStatus(status);
+          },
+          () => undefined,
+        );
+      },
+    },
   );
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
