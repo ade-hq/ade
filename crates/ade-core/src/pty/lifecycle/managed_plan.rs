@@ -3147,7 +3147,7 @@ fn automatic_rows(
                         .blockers
                         .iter()
                         .filter(|blocker| blocks_admission(blocker))
-                        .all(|blocker| blocker.reason == "metered")
+                        .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
                 })
                 && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
             (!counts_after_recheck).then_some(reason)

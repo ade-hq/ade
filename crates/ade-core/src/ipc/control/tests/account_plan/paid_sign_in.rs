@@ -10,6 +10,7 @@ use crate::{
     },
 };
 
+mod aged_charge_summary;
 mod in_settings;
 mod other_folders;
 mod unpressed;
