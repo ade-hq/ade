@@ -1,5 +1,6 @@
 // Settings that hide who pays (docs/contracts/accounts.md 1.7): the row of an agent that adehq does
 // not start itself, the card of a start that an agent asks for, and a kept letter.
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { approvalWhy } from "../core/approvals";
 import type {
@@ -25,10 +26,12 @@ function inEach(says: (told: (ru: string, en: string) => string) => void) {
   try {
     for (const now of ["ru", "en"] as const) {
       setLanguage(now);
+      flush();
       says((ru, en) => (now === "ru" ? ru : en));
     }
   } finally {
     setLanguage(before);
+    flush();
   }
 }
 
@@ -142,11 +145,11 @@ test("the card says the first half alone, for the person is about to press", () 
 test("the card says it in short where nothing can be named", () => {
   inEach((told) => {
     const short = told(
-      "неизвестно, кто оплачивает работу",
-      "it is not known who pays for the work",
+      "Неизвестно, кто оплачивает работу",
+      "It is not known who pays for the work",
     );
     for (const named of [undefined, { kind: "way" } as const])
-      expect(approvalWhy(card(["payer_unknown"], named))).toContain(short);
+      expect(approvalWhy(card(["payer_unknown"], named))).toBe(short);
   });
 });
 
