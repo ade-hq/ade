@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, onCleanup } from "solid-js";
 import { CoreError } from "../ipc/client";
 import type {
   Common_Sprint,
@@ -12,6 +12,7 @@ import type {
 import { strings } from "../strings";
 import { columns } from "./board";
 import type { SprintActions, Task } from "./team-source";
+import { createReadPacer } from "../usage/refresh";
 
 const order = { active: 0, planned: 1, completed: 2 };
 
@@ -22,10 +23,11 @@ export function createSprints(actions: SprintActions) {
   const [changes, setChanges] = createSignal(0);
   let revision = 0;
 
-  const refresh = async () => {
-    const request = ++revision;
+  const visit = new AbortController();
+  const reads = createReadPacer(0, async (background) => {
+    const request = revision;
     try {
-      const result = await actions.list();
+      const result = await actions.list(background, visit.signal);
       if (request !== revision) return;
       setItems(result);
       setAvailable(true);
@@ -39,7 +41,16 @@ export function createSprints(actions: SprintActions) {
       if (unsupported) setAvailable(false);
       setLoadFailed(!unsupported);
     }
+  });
+  const refresh = (background = false) => {
+    if (!background) revision++;
+    return reads.poke(background);
   };
+  onCleanup(() => {
+    revision++;
+    reads.stop();
+    visit.abort();
+  });
 
   const list = createMemo(() =>
     [...items()].sort(

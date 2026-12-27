@@ -455,7 +455,7 @@ export interface CoreActions {
   setProjectsRoot(path: string): Promise<void>;
   closeBehavior(): Session_CloseBehavior | undefined;
   setCloseBehavior(behavior: Session_CloseBehavior): Promise<void>;
-  readCloseStatus(): Promise<void>;
+  readCloseStatus(background?: boolean, signal?: AbortSignal): Promise<void>;
   runningRoleCount(): number;
   prepareWindowClose(): Promise<Result<"core.prepare_window_close">>;
   cancelWindowClose(): Promise<void>;
@@ -573,7 +573,10 @@ export interface CoreActions {
   /** The same answer as `CreationActions.roleControl`, on every core. */
   roleControl(): boolean;
   /** The project's roles (adapters.md 8), the waiting ones included. */
-  listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
+  listRoles(
+    projectId: string,
+    options?: { background?: boolean; signal?: AbortSignal },
+  ): Promise<readonly Common_AdapterRole[]>;
   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
 }
 

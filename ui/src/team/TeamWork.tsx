@@ -195,12 +195,12 @@ function TabArea(props: {
   createEffect(
     () => (watchSprints() ? sprints?.changes() : undefined),
     (changes) => {
-      if (changes !== undefined) void sprints?.refresh();
+      if (changes !== undefined) void sprints?.refresh(true);
     },
   );
   createEffect(watchSprints, (open) => {
     if (!open || !sprints) return;
-    const refresh = () => void sprints.refresh();
+    const refresh = () => void sprints.refresh(true);
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   });
