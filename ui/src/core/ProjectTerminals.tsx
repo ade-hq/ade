@@ -712,7 +712,9 @@ export function createProjectTerminals(
           ...sent,
           ...(!resume &&
           accountClient &&
-          (refusal.kind !== "full" || !keepFullAccountUnpinned)
+          (refusal.kind !== "full" ||
+            !keepFullAccountUnpinned ||
+            (error instanceof CoreError && error.code === "no_account"))
             ? { account_id: refusal.accountId, client: accountClient }
             : {}),
           expect_account_id: refusal.accountId,

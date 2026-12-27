@@ -719,6 +719,7 @@ export type ControlSetup = {
     legacy?: true;
     reason?: "restore_limit";
     refusesResolve?: true;
+    noDefault?: true;
   };
   unknownLimit?: {
     account: string;
@@ -1744,6 +1745,13 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.resolve":
         if (!setup.fullLimit?.refusesResolve) break;
+        if (setup.fullLimit.noDefault)
+          return refuse(id, "no_account", {
+            client: args.client,
+            reason: "no_default",
+            account_id: setup.fullLimit.account,
+            confirm_full_limit: { read_at: setup.fullLimit.readAt },
+          });
         return refuse(id, "account_unusable", {
           account_id: setup.fullLimit.account,
           reason: "vendor_limit_reached",
@@ -1911,6 +1919,21 @@ function controlBridge(setup: BridgeSetup) {
             setup.fullLimit;
           const confirmation = args.confirm_full_limit as
             Common_ConfirmFullLimit | undefined;
+          if (
+            op === "agent.start" &&
+            setup.fullLimit.noDefault &&
+            !args.account_id
+          )
+            return refuse(id, "no_account", {
+              client: args.client,
+              reason: "no_default",
+              ...(confirmation
+                ? {}
+                : {
+                    account_id: account,
+                    confirm_full_limit: { read_at: readAt },
+                  }),
+            });
           const mayChargeExtra =
             setup.fullLimit.mayChargeExtra ||
             (chargeAfterFirstYes && confirmation?.read_at === readAt);
