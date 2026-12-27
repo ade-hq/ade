@@ -200,6 +200,10 @@ impl vt100::Callbacks for Callbacks {
             return;
         }
         let response = match (prefix, intermediate, params, command) {
+            (Some(b'!'), None, _, 'p') => {
+                self.autowrap = true;
+                return;
+            }
             (None, None, [[5]], 'n') => b"\x1b[0n".to_vec(),
             (None, None, [[6]], 'n') => {
                 let (row, col) = screen.cursor_position();
@@ -502,7 +506,7 @@ impl Screen {
                     self.feed(&bytes[done..end]);
                     done = end;
                 }
-                (Boundary::Csi, b'h' | b'l') => {
+                (Boundary::Csi, b'h' | b'l' | b'p') => {
                     self.feed(&bytes[done..end]);
                     done = end;
                     autowrap = self.parser.callbacks().autowrap;
@@ -521,19 +525,33 @@ impl Screen {
                     let (row, column) = screen.cursor_position();
                     let cols = screen.size().1.get();
                     let erase_line = self.parameter == 2 && byte == b'K';
-                    let erased_pending_wrap = erase_line
-                        && column >= cols
-                        && screen.cell(row, cols - 1).is_some_and(|cell| {
-                            !cell.has_contents() && !cell.is_wide_continuation()
-                        });
-                    if self.parameter == 0 && column == 0 || erase_line {
-                        self.end_line(1);
-                    }
-                    if erased_pending_wrap {
-                        // An erase leaves pending wrap in place. Restore it
-                        // after end_line moves the cursor to the row above.
-                        self.move_to_column(cols - 1);
-                        self.parser.process(links::GAP.as_bytes());
+                    let erased = screen
+                        .cell(row, cols - 1)
+                        .filter(|cell| {
+                            erase_line
+                                && column >= cols
+                                && !cell.has_contents()
+                                && !cell.is_wide_continuation()
+                        })
+                        .map(Style::of);
+                    let moved =
+                        (self.parameter == 0 && column == 0 || erase_line) && self.end_line(1);
+                    if let Some(erased) = erased {
+                        let style = Style::erased(erased.background);
+                        if moved || erased != style {
+                            // EL2 leaves pending wrap and keeps only the background.
+                            // Re-enter pending wrap only if end_line moved the cursor.
+                            if moved {
+                                self.move_to_column(cols - 1);
+                                self.parser.process(b" ");
+                            }
+                            let mut command = String::new();
+                            style.erase_row(
+                                &mut command,
+                                &self.parser.screen().attributes_formatted(),
+                            );
+                            self.parser.process(command.as_bytes());
+                        }
                     }
                 }
                 _ => {}
@@ -646,7 +664,7 @@ impl Screen {
     /// when a program that draws in place moves up and writes other lines.
     /// xterm takes it off at a line feed into the lower row and when that row
     /// is erased from its start.
-    fn end_line(&mut self, above: u16) {
+    fn end_line(&mut self, above: u16) -> bool {
         let screen = self.parser.screen();
         let (at, column) = screen.cursor_position();
         let (_, cols) = screen.size();
@@ -654,7 +672,7 @@ impl Screen {
             // A full-screen program's lines never wrap again.
             screen.row_wrapped(row) && !screen.alternate_screen()
         }) else {
-            return;
+            return false;
         };
         let mut text = String::new();
         // Deleting characters behind the last column takes only the mark. The
@@ -683,6 +701,7 @@ impl Screen {
             text.push_str("\x1b[P");
         }
         self.parser.process(text.as_bytes());
+        true
     }
 
     pub fn take_replies(&mut self) -> VecDeque<Vec<u8>> {
@@ -748,6 +767,19 @@ impl Screen {
         } else {
             active_state
         };
+        let (row, column) = active.cursor_position();
+        if column >= cols.get()
+            && let Some(last) = active.cell(row, cols.get() - 1)
+            && !last.has_contents()
+            && !last.is_wide_continuation()
+            && (0..cols.get()).all(|col| active.cell(row, col) == Some(last))
+        {
+            // Re-enter pending wrap on a blank row, then erase the space.
+            // The library can lose this position by backspacing during replay.
+            write!(drawn, "\x1b[{};{}H ", row + 1, cols.get())
+                .expect("writing to a String cannot fail");
+            Style::erased(last.bgcolor()).erase_row(&mut drawn, &active.attributes_formatted());
+        }
         if !self.parser.callbacks().autowrap {
             drawn.push_str("\x1b[?7l");
         }
@@ -1015,6 +1047,21 @@ pub(super) struct Style {
 }
 
 impl Style {
+    fn erased(background: vt100::Color) -> Self {
+        Self {
+            background,
+            ..Self::default()
+        }
+    }
+
+    fn erase_row(self, text: &mut String, restore: &str) {
+        text.push_str("\x1b[m");
+        self.follow(&mut Self::default(), text);
+        text.push_str("\x1b[2K");
+        text.push_str("\x1b[m");
+        text.push_str(restore);
+    }
+
     pub fn of(cell: &vt100::Cell) -> Self {
         Self {
             foreground: cell.fgcolor(),
@@ -1515,10 +1562,70 @@ mod tests {
 
     fn check_cursor_edge_case(name: &str) {
         #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Row {
+            Ascii(String),
+            Glyphs(Vec<String>),
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Step {
             output: String,
             cursor: (u16, u16),
-            rows: Vec<Vec<String>>,
+            rows: Vec<Row>,
+            #[serde(default)]
+            erased_rows: Vec<u16>,
+            #[serde(default)]
+            alternate: bool,
+            #[serde(default = "enabled")]
+            autowrap: bool,
+            plain: Option<Vec<String>>,
+            inverse: Option<(u16, u16)>,
+            next: Option<Box<Step>>,
+        }
+
+        fn enabled() -> bool {
+            true
+        }
+
+        fn check(screen: &mut Screen, step: &Step, context: &str) {
+            let native = screen.parser.screen();
+            let (rows, cols) = native.size();
+            for row in 0..rows.get() {
+                for col in 0..cols.get() {
+                    let cell = native.cell(row, col).unwrap();
+                    let text = links::bare(cell.contents().to_owned());
+                    let col_index = usize::from(col);
+                    let expected = match step.rows.get(usize::from(row)) {
+                        Some(Row::Ascii(line)) => line.get(col_index..=col_index).unwrap_or(""),
+                        Some(Row::Glyphs(line)) => line.get(col_index).map_or("", String::as_str),
+                        None => "",
+                    };
+                    assert_eq!(text, expected, "{context} cell ({row}, {col})");
+                    if step.erased_rows.contains(&row) {
+                        assert_eq!(cell.contents(), "", "{context} erased cell ({row}, {col})");
+                        assert!(!cell.inverse(), "{context} inverse erase ({row}, {col})");
+                    }
+                }
+            }
+            assert_eq!(native.cursor_position(), step.cursor, "{context}");
+            assert_eq!(native.alternate_screen(), step.alternate, "{context}");
+            assert_eq!(
+                screen.parser.callbacks().autowrap,
+                step.autowrap,
+                "{context}"
+            );
+            if let Some((row, col)) = step.inverse {
+                assert!(native.cell(row, col).unwrap().inverse(), "{context}");
+            }
+            if let Some(expected) = &step.plain {
+                assert_eq!(
+                    &screen.plain_lines(MAX_HISTORY).1,
+                    expected,
+                    "{context} plain text"
+                );
+            }
         }
 
         let fixture = include_str!("../../tests/fixtures/terminal/cursor-edges.json");
@@ -1531,38 +1638,68 @@ mod tests {
             for bytes in step.output.as_bytes().chunks(2) {
                 replies(&mut screen, bytes);
             }
-            let native = screen.parser.screen();
-            for row in 0..size.rows {
-                for col in 0..size.cols {
-                    let text = links::bare(native.cell(row, col).unwrap().contents().to_owned());
-                    let expected = step
-                        .rows
-                        .get(usize::from(row))
-                        .and_then(|line| line.get(usize::from(col)))
-                        .map_or("", String::as_str);
-                    assert_eq!(text, expected, "{name} step {index} cell ({row}, {col})");
-                }
+            check(&mut screen, step, &format!("{name} live step {index}"));
+            let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+            assert!(!snapshot.contains(links::VS16_MARK));
+            if name == "linked_variation_selector_keeps_the_base_width" {
+                assert!(snapshot.contains("\x1b]8;;https://example.com/report\x1b\\"));
             }
-            assert_eq!(native.cursor_position(), step.cursor, "{name} step {index}");
+            let mut returned = printed(size, &snapshot);
+            check(&mut returned, step, &format!("{name} replay step {index}"));
+            if let Some(next) = &step.next {
+                replies(&mut returned, next.output.as_bytes());
+                check(
+                    &mut returned,
+                    next,
+                    &format!("{name} after replay step {index}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answers_the_question_for_autowrap_across_changes_and_reset() {
+        let mut screen = Screen::new(SIZE, 0);
+        let enabled = b"\x1b[?7;1$y";
+        let disabled = b"\x1b[?7;2$y";
+        assert_eq!(replies(&mut screen, b"\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1b[?7$p"), disabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7h\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1b[!p\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1bc\x1b[?7$p"), enabled);
+        replies(&mut screen, b"\x1b[?7l");
+        screen.new_generation(screen.scan(), SIZE);
+        assert_eq!(replies(&mut screen, b"\x1b[?7$p"), enabled);
+    }
+
+    #[test]
+    fn dense_backward_tabs_from_the_right_edge() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            size: Size,
+            output_lines: Vec<String>,
+            expected_lines: Vec<String>,
         }
 
-        let glyphs_with_selector = cases[name]
-            .last()
-            .unwrap()
-            .rows
-            .iter()
-            .flatten()
-            .filter(|glyph| glyph.contains(links::VS16));
+        let Fixture {
+            size,
+            output_lines,
+            expected_lines,
+        } = serde_json::from_str(include_str!(
+            "../../tests/fixtures/terminal/cursor-dense-tabs.json"
+        ))
+        .unwrap();
+        let mut screen = Screen::new(size, MAX_HISTORY);
+        for output in output_lines {
+            replies(&mut screen, output.as_bytes());
+        }
+        assert_eq!(screen.parser.screen().cursor_position(), (53, 0));
+        assert_eq!(screen.plain_lines(MAX_HISTORY).1, expected_lines);
         let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
-        let (_, lines, _) = screen.plain_lines(MAX_HISTORY);
-        assert!(!snapshot.contains(links::VS16_MARK));
-        for glyph in glyphs_with_selector {
-            assert!(snapshot.contains(glyph));
-            assert!(lines.iter().any(|line| line.contains(glyph)));
-        }
-        if name == "linked_variation_selector_keeps_the_base_width" {
-            assert!(snapshot.contains("\x1b]8;;https://example.com/report\x1b\\"));
-        }
+        let mut returned = printed(size, &snapshot);
+        assert_eq!(returned.parser.screen().cursor_position(), (53, 0));
+        assert_eq!(returned.plain_lines(MAX_HISTORY).1, expected_lines);
     }
 
     #[test]
@@ -1578,6 +1715,31 @@ mod tests {
     #[test]
     fn erase_preserves_pending_wrap() {
         check_cursor_edge_case("erase_preserves_pending_wrap");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_on_first_row() {
+        check_cursor_edge_case("erase_at_pending_wrap_on_first_row");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_in_alternate_screen() {
+        check_cursor_edge_case("erase_at_pending_wrap_in_alternate_screen");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_with_inverse() {
+        check_cursor_edge_case("erase_at_pending_wrap_with_inverse");
+    }
+
+    #[test]
+    fn disabled_autowrap_discards_a_wide_glyph_at_the_edge() {
+        check_cursor_edge_case("disabled_autowrap_discards_a_wide_glyph_at_the_edge");
+    }
+
+    #[test]
+    fn soft_reset_reenables_autowrap() {
+        check_cursor_edge_case("soft_reset_reenables_autowrap");
     }
 
     #[test]
