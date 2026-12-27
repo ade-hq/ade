@@ -1316,10 +1316,10 @@ index 1ddaee2ca..d8d7b972c 100644
  const ENDED: &str = "Its process ended and the task is not handed in.";
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/failed_press.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/failed_press.rs
 new file mode 100644
-index 000000000..fe1b8f739
+index 000000000..eb1139865
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/failed_press.rs
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,182 @@
 +//! A person presses start on another account for an agent that adehq has stopped, and it starts
 +//! nowhere (docs/contracts/tasks.md 2.4). The stop from before the press is still why it is down.
 +use super::*;
@@ -1344,6 +1344,11 @@ index 000000000..fe1b8f739
 +    wait("the word about the stop", || {
 +        let ended = work.ended(&team.core);
 +        (ended["goes_on"] == true && !work.told(&team.core).is_empty()).then_some(())
++    })
++    .await;
++    // The person hears of a stop right after the letter.
++    wait("the person's notice", || {
++        (!shown(&team).is_empty()).then_some(())
 +    })
 +    .await;
 +    let record = work.ended(&team.core);
@@ -1396,6 +1401,7 @@ index 000000000..fe1b8f739
 +async fn a_press_that_starts_nobody_keeps_the_reason_and_sends_one_letter() {
 +    let (team, role, work) = waits_for_the_reserve().await;
 +    let (before, shown_before) = (work.ended(&team.core), shown(&team));
++    assert_eq!(shown_before.len(), 1, "{shown_before:?}");
 +    presses_in_vain(&team, &role).await;
 +    let after = work.ended(&team.core);
 +    let told = work.told(&team.core);
