@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::DateTime;
@@ -30,6 +33,13 @@ pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 /// and the managed settings files (usage.md 2.2).
 pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     claude_usage::unavailable(row)
+}
+
+#[derive(Default)]
+pub(super) struct LimitRead {
+    pub(super) floor_until: Option<i64>,
+    /// Present only for a recovery that needs the charge answer.
+    pub(super) charge_question: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) struct Policy {
@@ -292,23 +302,26 @@ impl Service {
         self.read_limits(id, Beside::Start)
     }
 
-    /// Recoveries share the reader's interval. A suppressed look returns the time at which it
-    /// can run, so it does not consume a retry on the recovery schedule.
-    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> Option<i64> {
-        let mut floor_until = None;
-        let _ = self.read_limits_with_floor(id, Beside::Start, &mut floor_until);
-        floor_until
+    /// Share the reader's interval and report whether the question reached the program.
+    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> (bool, Option<i64>) {
+        let sent = Arc::new(AtomicBool::new(false));
+        let mut read = LimitRead {
+            charge_question: Some(Arc::clone(&sent)),
+            ..LimitRead::default()
+        };
+        let _ = self.read_limits_with(id, Beside::Start, &mut read);
+        (sent.load(Ordering::Relaxed), read.floor_until)
     }
 
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
-        self.read_limits_with_floor(id, beside, &mut None)
+        self.read_limits_with(id, beside, &mut LimitRead::default())
     }
 
-    fn read_limits_with_floor(
+    fn read_limits_with(
         &self,
         id: &str,
         beside: Beside,
-        floor_until: &mut Option<i64>,
+        read: &mut LimitRead,
     ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
@@ -323,11 +336,9 @@ impl Service {
                 }
                 drop(store);
                 return match beside {
-                    Beside::Standing => self.ask_beside_session(id, beside, floor_until),
-                    Beside::Start if live => self.ask_beside_session(id, beside, floor_until),
-                    Beside::Start | Beside::Never => {
-                        self.read_claude_limits(id, false, floor_until)
-                    }
+                    Beside::Standing => self.ask_beside_session(id, beside, read),
+                    Beside::Start if live => self.ask_beside_session(id, beside, read),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, read),
                 };
             }
         }
@@ -363,7 +374,7 @@ impl Service {
                 .and_then(|reading| reading.age_ms(at));
             let interval = self.accounts.limits.min_interval_ms;
             if let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval) {
-                *floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
+                read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             (row, source)
@@ -382,17 +393,22 @@ impl Service {
         let mut reset_grants = None;
         self.require_account_home(&row)?;
         let asked_at = now();
-        let windows = codex::read_report(&self.platform, &row, self.accounts.vendor_timeout)
-            .and_then(|reading| {
-                let windows = reading.windows;
-                credits = reading.credits;
-                reset_grants = reading.reset_grants;
-                (windows.len() <= 32
-                    && windows.iter().all(|window| {
-                        window.name.chars().count() <= 64 && window.window_minutes != Some(0)
-                    }))
-                .then_some(windows)
-            });
+        let windows = codex::read_report(
+            &self.platform,
+            &row,
+            self.accounts.vendor_timeout,
+            read.charge_question.as_deref(),
+        )
+        .and_then(|reading| {
+            let windows = reading.windows;
+            credits = reading.credits;
+            reset_grants = reading.reset_grants;
+            (windows.len() <= 32
+                && windows.iter().all(|window| {
+                    window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+                }))
+            .then_some(windows)
+        });
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, id)?;
         self.require_account_home(&row)?;
@@ -440,7 +456,7 @@ impl Service {
         &self,
         id: &str,
         beside: Beside,
-        floor_until: &mut Option<i64>,
+        read: &mut LimitRead,
     ) -> Result<ReadLimitsResult> {
         let limits = &self.accounts.limits;
         let interval = limits.min_interval_ms;
@@ -453,7 +469,7 @@ impl Service {
             // Whether the stored reading is enough is for the caller to say: one that shows room can
             // lack the window that a share needs.
             if let Some(until) = limits.beside_floor(id, at, interval) {
-                *floor_until = Some(until);
+                read.floor_until = Some(until);
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             true
@@ -467,7 +483,7 @@ impl Service {
         if counts {
             limits.note_beside(id, at);
         }
-        self.read_claude_limits(id, true, floor_until)
+        self.read_claude_limits(id, true, read)
     }
 
     pub(super) fn limit_result(

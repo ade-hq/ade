@@ -488,3 +488,58 @@ async fn a_newer_status_line_does_not_skip_the_waiting_roles_charge_question() {
     );
     assert_eq!(waiting_role(&core, &stopped).id, waiting.id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_claude_folder_does_not_consume_the_charge_retry() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\nvendor_command_timeout_ms = 6000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (mut core, vendor, mut owner, pair) = with_pair(core).await;
+    recovery_repo(&core);
+    vendor.updated.store(true, Ordering::SeqCst);
+    vendor.says(30, now() + 60 * MINUTE);
+    let account = &pair.first;
+    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
+    know_charges(&mut owner, account, "unknown").await;
+    restart_and_look(&mut core).await;
+    let waiting = waiting_role(&core, &started);
+    let (previous_question, _) = next_look(&core, account);
+    assert!(previous_question > 0);
+
+    let service = core.service();
+    let id = account.id.clone();
+    let before = vendor.asked_of(account);
+    vendor.silent.store(true, Ordering::SeqCst);
+    let read = tokio::task::spawn_blocking(move || service.read_account_limits(&id));
+    wait(
+        "the ordinary reader reaches the stand-in and holds the home",
+        || (vendor.asked_of(account) == before + 1).then_some(()),
+    )
+    .await;
+    read.await.unwrap().unwrap();
+    let finished = now();
+    wait("the ordinary reader's one-millisecond floor passes", || {
+        (now() > finished + 1).then_some(())
+    })
+    .await;
+
+    move_due_look_into_the_past(&core, account, 1);
+    let began = now();
+    look(&core);
+    let ended = now();
+    vendor.silent.store(false, Ordering::SeqCst);
+    assert!(core.service().accounts.folders.wait_idle(BOUND));
+    assert_eq!(vendor.asked_of(account), before + 1);
+    let (asked_at, next_at) = next_look(&core, account);
+    assert_eq!(
+        asked_at, previous_question,
+        "the busy home sent no charge question"
+    );
+    assert!((began + MINUTE..=ended + MINUTE).contains(&next_at));
+    assert_eq!(waiting_role(&core, &started).id, waiting.id);
+}
