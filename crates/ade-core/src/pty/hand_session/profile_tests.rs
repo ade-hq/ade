@@ -97,6 +97,8 @@ pub(crate) fn synthetic_account(
             kind: AccountKind::Subscription,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: home.to_str().unwrap().into(),
                 canonical_path: Some(canonical.as_str().into()),
@@ -118,6 +120,7 @@ pub(crate) fn synthetic_account(
         canonical,
         file_id: paths.file_id(home).unwrap(),
         limit_failure: None,
+        charges: Default::default(),
         sole_writer_confirmed_at: None,
         created_at: at,
         updated_at: at,

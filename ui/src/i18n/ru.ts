@@ -111,7 +111,8 @@ const tokenCount = (count: number) =>
   });
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
-const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+const at = (iso: string, space = " ") =>
+  isToday(iso) ? `в${space}${moment(iso)}` : moment(iso);
 const weeklyQuotaLeft = (week: number) =>
   `осталось ${percentOf(Math.max(0, 100 - week))} недели`;
 
@@ -163,8 +164,15 @@ const onToken = (accounts: readonly string[]) =>
     ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка`
     : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки`;
 /** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const antigravityProof = {
+  missing: "Не удалось подтвердить подписку Antigravity.",
+  checkSignIn: "Откройте Antigravity и проверьте вход.",
+  retry: "adehq попробует снова сам.",
+};
 const unseenPayer = (program: string) =>
-  `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
+  program === "Antigravity"
+    ? antigravityProof.missing
+    : `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, поэтому не выбирает ${accounts.length === 1 ? "его" : "их"} сам`;
@@ -1053,6 +1061,8 @@ export const ru: typeof en = {
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
+      warning:
+        "Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
       provider: (version: string) =>
         `Агент не запущен: в этой версии Antigravity ваша настройка modelProvider перевела бы его с подписки на оплату по ключу API. Обновите Antigravity до ${version} или новее либо уберите modelProvider.`,
       cloud: (version: string) =>
@@ -1077,6 +1087,12 @@ export const ru: typeof en = {
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
+      antigravity_version:
+        "Для автозапуска обновите Antigravity до версии 1.5.32 или новее.",
+      antigravity_settings: "Не удалось прочитать настройки Antigravity.",
+      antigravity_adc:
+        "Для запуска по подписке выключите вход через Google Cloud в настройках Antigravity (enableAdc).",
+      antigravity_subscription_unverified: `${antigravityProof.missing} ${antigravityProof.checkSignIn}`,
       home_missing:
         "Папки аккаунта нет: её удалили, переместили или это не папка",
       home_changed:
@@ -1130,8 +1146,10 @@ export const ru: typeof en = {
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `Автоматически: «${account}»`,
       byPlanNone: "Автоматически: сейчас нет аккаунта с запасом",
+      byPlanChargeCheck: "Автоматически: доплату проверим при запуске",
       byPlanNoneUntil: (until: string) =>
         `В проекте сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -6425,6 +6443,20 @@ export const ru: typeof en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso, "\u00a0")}.`,
+      checkedEnabled: (iso: string) =>
+        `Доплата включена. Проверено ${at(iso, "\u00a0")}.`,
+      creditsMayBeSpent: (iso: string) =>
+        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso, "\u00a0")}.`,
+      byYourAnswer: "Доплаты нет, по вашему ответу.",
+      checkFailed: "Сейчас проверить не удалось.",
+      checkAgain: "Проверить ещё раз",
+      enabled: "Доплата включена: после лимита тратятся деньги",
+      credits: (balance: string) => `Кредитов на балансе: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Включено ли автопополнение у «${name}»? Кредитов сейчас ноль, но с автопополнением OpenAI может купить их сам.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Выключено", on: "Включено", dont_know: "Не знаю" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */
@@ -6441,7 +6473,8 @@ export const ru: typeof en = {
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",
-      lead: "Загляните в настройки каждого аккаунта.",
+      lead: "Проверить не удалось, ответьте сами. Загляните в настройки каждого аккаунта.",
+      noAutoMove: "Сам adehq сюда не перейдёт.",
       /** Not for a program that never shows who pays. */
       promise:
         "Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
@@ -6461,6 +6494,7 @@ export const ru: typeof en = {
       save: "Сохранить ответы",
       saving: "Сохраняю…",
       later: "Не сейчас",
+      close: "Закрыть",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {
@@ -6531,7 +6565,9 @@ export const ru: typeof en = {
       byToken:
         "adehq не берёт его сам: он подключён по токену, и adehq не видит, чья это подписка.",
       payerUnseen: (program: string) =>
-        `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
+        program === "Antigravity"
+          ? antigravityProof.missing
+          : `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
       signedByKey: "adehq не берёт его сам: вход выполнен по платному ключу.",
       held: (until: string) =>
         `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
@@ -7660,6 +7696,7 @@ export const ru: typeof en = {
       vendor: "Инструкция поставщика",
     },
     antigravity: {
+      proof: antigravityProof,
       fixed:
         "У Antigravity одна папка на пользователя системы, ~/.gemini/antigravity-cli, и adehq не может создать для него другую.",
       install: "Установите Antigravity CLI по инструкции Google.",

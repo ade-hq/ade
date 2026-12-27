@@ -186,6 +186,37 @@ impl RoleLaunch {
         route::ask_payer(service, store, asks, on, self.row.cwd_canonical.as_path())
     }
 
+    pub(super) fn pin_antigravity_resume(
+        &mut self,
+        service: &Service,
+        shared: &SharedStore,
+    ) -> Result<()> {
+        let Some(binding) = self.account.as_ref().filter(|binding| {
+            binding.client == AccountClient::Antigravity && self.plan.antigravity_pin.is_none()
+        }) else {
+            return Ok(());
+        };
+        let id = &binding.account_id;
+        let account = shared
+            .lock()
+            .expect("store poisoned")
+            .account(id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", id))?;
+        if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
+            return Err(refusal);
+        }
+        crate::accounts::billing_route::pin_antigravity_subscription(
+            service,
+            &account,
+            &mut self.plan,
+            None,
+        )
+        .map_err(|cause| cause.error(id))?;
+        self.non_metered = true;
+        Ok(())
+    }
+
     fn refuse_metered(&self, store: &Store) -> Result<()> {
         let Some(binding) = &self.account else {
             return Ok(());
@@ -283,6 +314,37 @@ impl RoleLaunch {
     }
 }
 
+// An explicit start can use an approval the person already gave for this role or
+// named account. Resuming automatically needs a fresh proof even on the same account.
+fn antigravity_start_was_chosen(
+    store: &Store,
+    role: &AdapterRole,
+    binding: &AccountBinding,
+    mode: AdapterSessionMode,
+    approval: Option<&LaunchApproval>,
+) -> Result<bool> {
+    if mode != AdapterSessionMode::New {
+        return Ok(false);
+    }
+    if store
+        .role_choice(&role.id)
+        .map_err(store_failure)?
+        .is_some_and(|(client, id)| client == binding.client && id == binding.account_id)
+    {
+        return Ok(true);
+    }
+    let named = approval
+        .and_then(|approval| approval.selection.as_ref())
+        .and_then(|selection| selection.account_id.as_deref())
+        == Some(binding.account_id.as_str());
+    Ok(named
+        && store
+            .control_consents(&role.project_id)
+            .map_err(store_failure)?
+            .iter()
+            .any(|consent| consent.account_id == binding.account_id && consent.in_force))
+}
+
 pub(super) struct TaskStart {
     pub(super) caller: crate::ipc::Caller,
     pub(super) args: crate::wire::tasks::TaskAssignArgs,
@@ -306,6 +368,8 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
+    /// The account already asked within this press. Its gates still use the current stored answer.
+    pub(super) asked_account: Option<&'a str>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
     /// adehq starts by itself.
     pub(super) gates: Gates,
@@ -1163,8 +1227,10 @@ impl Manager {
         let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
+        let mut pressed_charges = super::managed_plan::PressedCharges::default();
         let (managed_plan, chosen) = {
-            let store = store.lock().expect("store poisoned");
+            let shared = store;
+            let store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
@@ -1211,15 +1277,63 @@ impl Manager {
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
                     let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
-                    unchecked = super::managed_plan::unchecked_account(
-                        service,
-                        &store,
-                        (&project.id, &all.plan),
-                        kind,
-                        (bound, args.client.or(usual)),
-                        None,
-                        &asker,
+                    let unchecked_account = |db: &Store| {
+                        super::managed_plan::unchecked_account(
+                            service,
+                            db,
+                            (&project.id, &all.plan),
+                            kind,
+                            (bound, args.client.or(usual)),
+                            None,
+                            &asker,
+                        )
+                    };
+                    let mut store = store;
+                    let cold = super::managed_plan::PressedCharges::cold_antigravity(
+                        service, &store, &all.plan, bound,
                     )?;
+                    if !cold.is_empty() {
+                        drop(store);
+                        pressed_charges.refresh_antigravity(service, &cold);
+                        store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                    }
+                    loop {
+                        unchecked = unchecked_account(&store)?;
+                        if asker != super::managed_plan::Asker::Person {
+                            break;
+                        }
+                        let Some(target) = pressed_charges.unchecked_target(
+                            service,
+                            &store,
+                            &project.id,
+                            unchecked.as_ref(),
+                        )?
+                        else {
+                            break;
+                        };
+                        let cwd = match &args.cwd {
+                            Some(AdapterCwd::Worktree { worktree_id }) => Cwd::Worktree {
+                                worktree_id: worktree_id.clone(),
+                            },
+                            _ => project_cwd(&project.id),
+                        };
+                        let location = role_location(service, &store, &project.id, &cwd)?;
+                        drop(store);
+                        pressed_charges.ask(service, target, location.cwd.as_path())?;
+                        store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                    }
                     if unchecked.is_some() {
                         plan = None;
                     }
@@ -1709,7 +1823,12 @@ impl Manager {
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
-                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let choice = (
+                    asker.clone(),
+                    excluded.clone(),
+                    asked.clone(),
+                    &mut pressed_charges,
+                );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,
@@ -1940,6 +2059,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
+                asked_account: account_id.as_deref().filter(|id| pressed_charges.read(id)),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -2381,6 +2501,10 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                asked_account: route
+                    .as_ref()
+                    .filter(|route| route.charge_read)
+                    .map(|route| route.account_id.as_str()),
                 gates,
                 codex_rights: None,
             },
@@ -2414,6 +2538,27 @@ impl Manager {
             launch.account_pick = Some(pick);
         } else if launch.non_metered
             && !moved
+            && let Some(route) = route.as_ref().filter(|route| {
+                route.client == AccountClient::Antigravity
+                    && (route.asked || route.own_antigravity.is_some())
+            })
+        {
+            let id = &route.account_id;
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", id))?;
+            crate::accounts::billing_route::pin_antigravity_subscription(
+                service,
+                &account,
+                &mut launch.plan,
+                route.own_antigravity.as_ref(),
+            )
+            .map_err(|cause| cause.error(id))?;
+        } else if launch.non_metered
+            && !moved
             && route.as_ref().is_some_and(|route| route.asked)
             && let Some(binding) = launch
                 .account
@@ -2442,6 +2587,9 @@ impl Manager {
             ) {
                 return Err(managed_plan::billing_unverified(account_id));
             }
+        }
+        if resume.is_some() && approval_id.is_none() && !is_person(&receipt.request.principal) {
+            launch.pin_antigravity_resume(service, store)?;
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
@@ -3149,6 +3297,11 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
+                if let Some(proof) = &plan.antigravity_pin {
+                    proof
+                        .recheck(service, &record, &plan.spec.program)
+                        .map_err(|cause| cause.error(&record.account.id))?;
+                }
                 // A move's rollback returns to work that was already running there.
                 if gated && !rollback {
                     crate::accounts::gate::refuse_held(&store, &account.account_id)?;
@@ -3157,7 +3310,7 @@ impl Manager {
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
                 if gated
-                    && (non_metered || paused_since_stop)
+                    && (non_metered || plan.antigravity_pin.is_some() || paused_since_stop)
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
@@ -3217,17 +3370,6 @@ impl Manager {
                 plan.generation.binding.client,
                 account.as_ref().map(|binding| binding.account_id.as_str()),
             )?;
-            // Recheck the episode, policy, authority and room where the spawn is
-            // committed; any other start supersedes a pending episode.
-            let recovery = match &recovery {
-                Some(admission) => Some(admission.admit(service, &store, &row)?),
-                None => crate::supervisor::duty::supersede(&store, &role.id, now())
-                    .map_err(store_failure)?
-                    .map(|(episode, row)| (episode, vec![row])),
-            };
-            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
-                selection.copy_history(&plan.generation.home)?;
-            }
             let checked = if let Some(approval) = &approval {
                 if admitted {
                     approval.recheck(service, &store, &role, &row)?;
@@ -3246,6 +3388,49 @@ impl Manager {
             } else {
                 None
             };
+            if let Some(binding) = account.as_ref().filter(|binding| {
+                binding.client == AccountClient::Antigravity
+                    && plan.antigravity_pin.is_none()
+                    && !rollback
+                    && (!by_person
+                        || task_start
+                            .as_ref()
+                            .is_some_and(|start| start.queued.is_some()))
+            }) {
+                let approved = checked
+                    .as_ref()
+                    .or_else(|| {
+                        approval
+                            .as_ref()
+                            .and_then(|approval| approval.checked.as_ref())
+                    })
+                    .is_some_and(crate::control::approvals::Checked::approved);
+                if !approved
+                    && !antigravity_start_was_chosen(
+                        &store,
+                        &role,
+                        binding,
+                        session_mode,
+                        approval.as_ref(),
+                    )?
+                {
+                    return Err(
+                        crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                            .error(&binding.account_id),
+                    );
+                }
+            }
+            // Recheck the episode, policy, authority and room where the spawn is
+            // committed; any other start supersedes a pending episode.
+            let recovery = match &recovery {
+                Some(admission) => Some(admission.admit(service, &store, &row)?),
+                None => crate::supervisor::duty::supersede(&store, &role.id, now())
+                    .map_err(store_failure)?
+                    .map(|(episode, row)| (episode, vec![row])),
+            };
+            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
+                selection.copy_history(&plan.generation.home)?;
+            }
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
             // The newest generation still is the one that this launch follows.
@@ -4036,7 +4221,15 @@ fn plan_launch(
         } else {
             Gates::Skipped
         };
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
+        let account = LaunchAccount::resolve(
+            service,
+            &resolve,
+            cwd,
+            &env,
+            gates,
+            managed,
+            options.asked_account,
+        )?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }

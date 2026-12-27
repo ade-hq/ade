@@ -31,9 +31,8 @@ use std::{
 };
 use uuid::Uuid;
 
-/// How often a task that waits in the queue is tried while Codex does not answer (adapters.md
-/// 2.1.2), or the client does not say who is signed in (accounts.md 4.4). Then the one who gave the
-/// task is told, as after any other refusal.
+/// How often a queued task is tried while a client has not answered a sign-in or billing
+/// check. Then the one who gave the task is told, as after any other refusal.
 const ASKED_AT_MOST: u32 = 10;
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
@@ -130,7 +129,10 @@ impl Manager {
             if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
                 let times = asked.map_or(1, |asked| asked.times + 1);
                 let silent = codex_rights::unanswered(&error)
-                    || super::managed_plan::is_payer_unanswered(&error);
+                    || super::managed_plan::is_payer_unanswered(&error)
+                    || error.details["reason"]
+                        == crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                            .reason();
                 if silent && times < ASKED_AT_MOST {
                     let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
                     let pause = Duration::from_millis(pause.unsigned_abs());
@@ -341,6 +343,7 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
+                asked_account: None,
                 gates: if entry.idle_input.is_some() {
                     Gates::of(&entry.principal)
                 } else {
@@ -351,6 +354,9 @@ impl Manager {
             None,
             Some(&args),
         )?;
+        if proof.is_none() {
+            launch.pin_antigravity_resume(service, shared)?;
+        }
         launch.task_start = Some(TaskStart {
             caller,
             args,

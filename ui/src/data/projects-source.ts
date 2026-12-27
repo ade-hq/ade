@@ -692,6 +692,7 @@ export interface AccountActions {
    * `settings` nobody was asked because of that file.
    */
   checkSignIn(accountId: string): Promise<Result<"account.check_sign_in">>;
+  readLimits(accountId: string): Promise<Result<"account.read_limits">>;
   /** Takes the replaced folder as the account's own, after its sign-in check (accounts.md 1.3). */
   sameAccount(accountId: string): Promise<Common_Account>;
   /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */
