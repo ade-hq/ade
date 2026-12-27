@@ -1,0 +1,87 @@
+name: ADE-1023 queued review payer control
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1023-queued-payer-half]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  ADE_1023_PRODUCT: e5d995092eb6ce98480b86d955070022b0bb8534
+
+jobs:
+  case:
+    name: Queued review case (ubuntu-24.04)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Check the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts docs ui/src
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Queued review asks for the payer after strictness approval
+        run: |
+          case=ipc::control::tests::account_plan::failed_answers::launch_roads::a_queued_review_with_approved_strictness_still_asks_the_antigravity_payer
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$case" --exact --nocapture | tee candidate.log
+          grep -F "test $case ... ok" candidate.log
+          grep -F '1 passed; 0 failed;' candidate.log
+      - name: Control skips the payer question for a silent queued start
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("crates/ade-core/src/pty/lifecycle/roles.rs")
+          source = path.read_text()
+          anchor = "            Err(_)\n                if matches!(approval, PayerApproval::NamedStart)"
+          skip_question = """            Err(_)
+                          if self.answer.unanswered
+                              && matches!(approval, PayerApproval::SilentDispatch) =>
+                      {
+                          Ok(PayerAsked::ELSEWHERE)
+                      }
+          """
+          if source.count(anchor) != 1:
+              raise SystemExit("Expected one Antigravity payer branch")
+          path.write_text(source.replace(anchor, skip_question + anchor, 1))
+          PY
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates/ade-core/src/ipc/control/tests
+          case=ipc::control::tests::account_plan::failed_answers::launch_roads::a_queued_review_with_approved_strictness_still_asks_the_antigravity_payer
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$case" --exact --nocapture > control.log 2>&1; then
+            cat control.log
+            echo "The case passed without the payer question"
+            exit 1
+          fi
+          cat control.log
+          grep -F "test $case ... FAILED" control.log
+          grep -F 'test result: FAILED. 0 passed; 1 failed;' control.log
+          grep -E "thread '$case' .*panicked at .*launch_roads.rs:831:" control.log
+          grep -F 'waiting for payer_unknown:' control.log
