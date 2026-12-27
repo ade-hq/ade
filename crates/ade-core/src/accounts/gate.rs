@@ -712,6 +712,21 @@ pub(crate) fn refuse_held(store: &Store, account: &str) -> Result<()> {
 /// Every reached or unknown gate of a start, each with its reason and the
 /// reset it names, for a wait that has to see all of its blockers
 /// (recovery.md, account eligibility).
+/// The lowest share of the account that the project may use, where one is set.
+pub(crate) fn share_percent(
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<u8>, StoreError> {
+    Ok(checks(store, row, project, at, fresh_ms)?
+        .into_iter()
+        .filter(|check| matches!(check.kind, GateKind::ProjectShare | GateKind::FiveHourShare))
+        .map(|check| check.limit)
+        .min())
+}
+
 pub(crate) fn start_blockers(
     store: &Store,
     row: &AccountRecord,

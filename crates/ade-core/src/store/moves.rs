@@ -308,6 +308,37 @@ impl Store {
         )
     }
 
+    /// Every account the role has a departure from, held or not.
+    pub fn departures(&self, role_key: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT account_id FROM account_departures WHERE role_key = ?1",
+            [role_key],
+            |row| Ok(row.get("account_id")?),
+        )
+    }
+
+    /// When the role left `account`: its last move from there, else the end of its last
+    /// generation on it, as after a recovery or a handover. `None` when neither is kept.
+    pub fn left_at(&self, role_key: &str, account: &str) -> Result<Option<Millis>, StoreError> {
+        let moved: Option<Millis> = self.connection.query_row(
+            "SELECT MAX(finished_at) FROM account_moves
+             WHERE role_key = ?1 AND from_account_id = ?2 AND outcome = 'moved'",
+            [role_key, account],
+            |row| row.get(0),
+        )?;
+        if moved.is_some() {
+            return Ok(moved);
+        }
+        Ok(self.connection.query_row(
+            "SELECT MAX(g.ended_at) FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             WHERE (t.role_id = ?1 OR t.id = ?1)
+             AND json_extract(g.launch, '$.account_id') = ?2",
+            [role_key, account],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Qwen Code: a successful subscription turn on `account` ends every departure from it that
     /// has no end, for any role (accounts.md 5.3 check 2). Returns how many it ended.
     pub fn clear_open_departures(&mut self, account: &str) -> Result<usize, StoreError> {
