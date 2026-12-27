@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
 } from "solid-js";
 import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -69,6 +70,8 @@ export function ManagedComposer(props: {
     !props.starting &&
     (props.terminal.state === "exited" || props.terminal.state === "lost");
   let serial = 0;
+  const visit = new AbortController();
+  onCleanup(() => visit.abort());
 
   const keep = (next: Draft) => {
     setDraft(next);
@@ -106,12 +109,18 @@ export function ManagedComposer(props: {
     action: Action,
     connected: CoreClient,
     generation: number,
+    signal = visit.signal,
   ) {
-    return connected.request("dialogue.turn", {
-      terminal_id: props.terminalId,
-      expect_generation: generation,
-      action,
-    });
+    return connected.request(
+      "dialogue.turn",
+      {
+        terminal_id: props.terminalId,
+        expect_generation: generation,
+        action,
+      },
+      undefined,
+      { background: action.kind === "status", signal },
+    );
   }
 
   let read: number | undefined;
@@ -125,6 +134,7 @@ export function ManagedComposer(props: {
       }
       read = generation;
       if (!connected) return;
+      const polling = new AbortController();
       let disposed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const refresh = async () => {
@@ -149,6 +159,7 @@ export function ManagedComposer(props: {
             },
             connected,
             generation,
+            polling.signal,
           );
           if (!disposed && requested === serial && !sending())
             observe(result, readScope, pending?.id);
@@ -169,6 +180,7 @@ export function ManagedComposer(props: {
       void refresh();
       return () => {
         disposed = true;
+        polling.abort();
         clearTimeout(timer);
       };
     },

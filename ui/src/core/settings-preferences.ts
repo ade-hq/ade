@@ -44,7 +44,9 @@ function missingOnOlderCore(id: Preference, error: unknown): boolean {
 /** The core's answer for one preference; none from a core that lacks it. */
 export async function readPreference(client: CoreClient, id: Preference) {
   try {
-    return await client.request("settings.get", { id });
+    return await client.request("settings.get", { id }, undefined, {
+      background: true,
+    });
   } catch (error) {
     if (missingOnOlderCore(id, error)) return undefined;
     throw error;

@@ -1409,10 +1409,15 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     creation: () =>
       shown()?.welcome.features.includes(CREATE_FEATURE) ? creation : null,
     roleControl,
-    async listRoles(projectId) {
-      const { roles } = await live().request("role.list", {
-        project_id: projectId,
-      });
+    async listRoles(projectId, options) {
+      const { roles } = await live().request(
+        "role.list",
+        {
+          project_id: projectId,
+        },
+        undefined,
+        options,
+      );
       return roles.map((role) => ownerStandingMail(role, features()));
     },
   };

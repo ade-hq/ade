@@ -687,6 +687,8 @@ export interface SprintActions {
   complete(preview: Common_sprint_preview_result): Promise<Common_Sprint>;
 }
 
+export type TaskLookupRead = { signal?: AbortSignal; slow?: () => void };
+
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once
  * the core took it, and its effect comes back as a change.
@@ -713,7 +715,7 @@ export interface TeamLink {
    * drops is made again on the next one, and a refusal on a connection
    * still open rejects, the core's or the client's own (review B21).
    */
-  find(taskId: string): Promise<boolean>;
+  find(taskId: string, read?: TaskLookupRead): Promise<boolean>;
   /** The text of a report, to read on tap. */
   report(reportId: string): Promise<string | null>;
   answer(

@@ -80,9 +80,14 @@ export function createProjectRun(
     setConnection(client);
     const reads = createPacer(200, async () => {
       try {
-        const result = await client.request("project.run.show", {
-          project_id: projectId,
-        });
+        const result = await client.request(
+          "project.run.show",
+          {
+            project_id: projectId,
+          },
+          undefined,
+          { background: true },
+        );
         if (runReads !== reads) return;
         const previous = state()?.run;
         const run = result.run;
