@@ -10,13 +10,14 @@ use std::io::Write as _;
 const MODEL: &str = "gpt-6.2-sol";
 
 async fn setup(core: &Core, owner: &mut Client) -> (Pair, Role, Account, Arc<AtomicUsize>) {
-    setup_with_codex(core, owner, false).await
+    setup_with_codex(core, owner, false, None).await
 }
 
 async fn setup_with_codex(
     core: &Core,
     owner: &mut Client,
     shared_history: bool,
+    model: Option<&str>,
 ) -> (Pair, Role, Account, Arc<AtomicUsize>) {
     let packs = pack_git(core, true);
     core.service().pty.test_queue_turn_gates();
@@ -30,7 +31,24 @@ async fn setup_with_codex(
     } else {
         successor(core, owner, "codex").await
     };
-    let role = worker(core, owner, &pair, "worker").await;
+    let role = if let Some(model) = model {
+        let args = json!({"project_id":pair.project,"role":{"key":"worker","title":"worker"},
+            "client":"claude_code","model":model,"effort":"high","account_id":pair.first.id,
+            "cwd":{"kind":"project"},"control":{"set":"worker"}});
+        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        let started = ok(&response);
+        let launch = last_launch(core);
+        let terminal = started["terminal"].clone();
+        let peer = verified_claude(core, &terminal, &launch, false).await;
+        Role {
+            id: started["role"]["id"].clone(),
+            terminal,
+            launch,
+            peer,
+        }
+    } else {
+        worker(core, owner, &pair, "worker").await
+    };
     pair.second.reading(core, 100, in_an_hour());
     plan(
         core,
@@ -185,10 +203,40 @@ async fn a_cut_turn_return_after_restart_waits_for_the_resumed_codex_turn() {
     pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::Interrupted)).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_return_goes_back_once_after_a_silent_codex_restart() {
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::Ordinary)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_codex_restart_waits_for_the_claude_reset_before_returning() {
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::BeforeReset)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_the_plan_holds_a_return_after_a_silent_codex_restart() {
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::PlanOff)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_input_holds_a_return_after_a_silent_codex_restart() {
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::Typed)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_stop_holds_a_return_after_a_silent_codex_restart() {
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::Stopped)).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RebootTurn {
     Finished,
     Interrupted,
+    Ordinary,
+    BeforeReset,
+    PlanOff,
+    Typed,
+    Stopped,
 }
 
 fn record_codex_turn(rollout: &Path, turn: &str, prompt: &str, reply: Option<&str>) {
@@ -208,6 +256,14 @@ fn record_codex_turn(rollout: &Path, turn: &str, prompt: &str, reply: Option<&st
             "payload":{"type":"task_complete","turn_id":turn}});
         writeln!(rows, "{ended}").unwrap();
     }
+}
+
+async fn look_for_return(core: &Core, project: &str) {
+    let service = core.service();
+    let scope = GateScope::Project(project.into());
+    tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope))
+        .await
+        .unwrap();
 }
 
 async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
@@ -245,7 +301,14 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
         }
     });
     let mut owner = core.owner().await;
-    let (pair, mut role, target, _) = setup_with_codex(&core, &mut owner, restart.is_some()).await;
+    let ordinary = restart == Some(RebootTurn::Ordinary);
+    let (pair, mut role, target, _) = setup_with_codex(
+        &core,
+        &mut owner,
+        restart.is_some(),
+        observed.filter(|_| ordinary),
+    )
+    .await;
     if let Some(model) = observed {
         status_line(&mut role, json!({"model":{"id":model}})).await;
         wait("the original Claude model from the status line", || {
@@ -274,7 +337,13 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
 
     let reset = in_an_hour();
     pair.first.reading(&core, 20, reset);
-    play(&mut role, "menu_open", reset).await;
+    if ordinary {
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+        under_lock(&core, || pair.first.reading(&core, 100, reset));
+        check_gates(&core, &pair.project);
+    } else {
+        play(&mut role, "menu_open", reset).await;
+    }
     let launched = received(&launches);
     assert_eq!(
         launched.env.get(OsStr::new("CODEX_HOME")),
@@ -294,7 +363,10 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
         .unwrap();
     let pack = PathBuf::from(pack);
     let brief = fs::read_to_string(pack.join("handover.md")).unwrap();
-    assert!(brief.contains("The usage limit cut this turn short."));
+    assert_eq!(
+        brief.contains("The usage limit cut this turn short."),
+        !ordinary
+    );
     assert!(
         fs::read_to_string(pack.join("worktree.md"))
             .unwrap()
@@ -320,7 +392,9 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
         prove_codex(&core, &terminal, &launched, false).await;
     }
     let started = json!({"role":{"id":role.id},"terminal":role.terminal});
-    assert_eq!(finished_handover(&core, &started), None);
+    if !ordinary {
+        assert_eq!(finished_handover(&core, &started), None);
+    }
     let began_at = now() + 1;
     let dir = target.home.join("sessions/2026/12/18");
     fs::create_dir_all(&dir).unwrap();
@@ -386,8 +460,14 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
         });
     }
     store_program_no(&core, &pair.first, now());
-    window_ends(&core, &pair.first, &started, 1);
-    if observed.is_some() {
+    let refused_before_reboot = matches!(
+        restart,
+        None | Some(RebootTurn::Finished | RebootTurn::Interrupted)
+    );
+    if refused_before_reboot {
+        window_ends(&core, &pair.first, &started, 1);
+    }
+    if refused_before_reboot && observed.is_some() {
         let refused = wait(
             "a refused return while the original model is paused",
             || {
@@ -444,10 +524,8 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
             Some(target.home.as_os_str())
         );
         let line = restart_line(&core);
-        let expected = match turn {
-            RebootTurn::Finished => None,
-            RebootTurn::Interrupted => Some(line.as_str()),
-        };
+        let interrupted = turn == RebootTurn::Interrupted;
+        let expected = interrupted.then_some(line.as_str());
         assert_eq!(first_message(&resumed), expected);
         let terminal = json!({"id":terminal["id"],"generation":3});
         wait("the resumed Codex generation", || {
@@ -467,22 +545,66 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
         let resumed_adapter = adapter(&core, &terminal).unwrap();
         assert_eq!(
             resumed_adapter["continuation"],
-            match turn {
-                RebootTurn::Finished => "nothing_open",
-                RebootTurn::Interrupted => "sent",
-            }
+            if interrupted { "sent" } else { "nothing_open" }
         );
-        if turn == RebootTurn::Finished {
+        if !interrupted {
             wait("the resumed Codex at rest", || {
                 (adapter(&core, &terminal)?["binding"]["state"] == "waiting_input").then_some(())
             })
             .await;
         }
         assert_no_launch(&core);
-        window_ends(&core, &pair.first, &started, 1);
-        if turn == RebootTurn::Interrupted {
-            policy(&core, |_| {});
-            check_gates(&core, &pair.project);
+        match turn {
+            RebootTurn::PlanOff => plan(
+                &core,
+                &pair.project,
+                &[(&pair.first, None), (&target, None), (&pair.second, None)],
+                &[],
+                false,
+            ),
+            RebootTurn::Typed => {
+                let id = terminal["id"].as_str().unwrap();
+                let service = core.service();
+                assert_eq!(service.pty.test_prompt_last_write(id), None);
+                service.pty.test_type(id, b"unsent text");
+                wait("the unsent input reaching Codex", || {
+                    service.pty.test_prompt_last_write(id)
+                })
+                .await;
+            }
+            RebootTurn::Stopped => {
+                let args = json!({"role_id":role.id,"expect_generation":3,"grace_ms":0});
+                let response = owner.mutation("agent.stop", args, Uuid::now_v7()).await;
+                assert_eq!(ok(&response)["terminal"]["state"], "exited", "{response}");
+            }
+            _ => {}
+        }
+        policy(&core, |_| {});
+        if turn == RebootTurn::BeforeReset {
+            assert!(parse_limit_timestamp(stop["resets_at"].as_str().unwrap()).unwrap() > now());
+            look_for_return(&core, &pair.project).await;
+            assert!(pending_failback(&core, &started));
+            assert_no_launch(&core);
+            assert!(launches.try_recv().is_err());
+            assert!(terminal_generation(&core, &terminal, 3).is_some());
+        }
+        under_lock(&core, || window_ends(&core, &pair.first, &started, 1));
+        if matches!(
+            turn,
+            RebootTurn::PlanOff | RebootTurn::Typed | RebootTurn::Stopped
+        ) {
+            look_for_return(&core, &pair.project).await;
+            assert!(launches.try_recv().is_err());
+            assert_no_launch(&core);
+            assert_eq!(
+                terminal_generation(&core, &terminal, 3).is_some(),
+                turn != RebootTurn::Stopped
+            );
+            assert!(terminal_generation(&core, &terminal, 4).is_none());
+            return;
+        }
+        if interrupted {
+            look_for_return(&core, &pair.project).await;
             assert_no_launch(&core);
             assert!(pending_failback(&core, &started));
             record_codex_turn(
@@ -505,10 +627,15 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
     } else {
         3
     };
-    if observed.is_some() && restart != Some(RebootTurn::Interrupted) {
+    if observed.is_some() && restart.is_none() {
         policy(&core, |_| {});
     }
-    let returned = wait("the single return from the cut-turn handover", || {
+    let return_condition = if ordinary {
+        "the single return from the ordinary handover"
+    } else {
+        "the single return from the cut-turn handover"
+    };
+    let returned = wait(return_condition, || {
         check_gates(&core, &pair.project);
         core.launches.try_recv().ok()
     })
@@ -521,7 +648,11 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
     let returned_tab = json!({"id":terminal["id"],"generation":return_generation});
     let mut peer = verified_claude(&core, &returned_tab, &returned, false).await;
     idle(&core, &mut peer, &returned_tab, &returned).await;
-    check_gates(&core, &pair.project);
+    if restart.is_some() {
+        look_for_return(&core, &pair.project).await;
+    } else {
+        check_gates(&core, &pair.project);
+    }
     assert_no_launch(&core);
     assert!(launches.try_recv().is_err());
 }

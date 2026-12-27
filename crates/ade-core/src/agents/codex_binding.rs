@@ -337,6 +337,14 @@ pub(crate) fn last_turn_done(state: &Generation) -> Option<bool> {
     }))
 }
 
+/// A silent recovery did not begin another turn after the completed turn it resumed.
+pub(crate) fn recovered_at_turn_boundary(state: &Generation) -> bool {
+    state.continuation == Some(super::continuation::Choice::NothingOpen)
+        && state.binding.session_mode == AdapterSessionMode::Resume
+        && state.binding.state == AdapterState::WaitingInput
+        && bound_rollout(state).is_some_and(|rollout| rollout.done)
+}
+
 pub(crate) fn running_now(state: &Generation) -> bool {
     bound_rollout(state).is_some_and(|rollout| rollout.shown == AdapterState::Running)
 }
