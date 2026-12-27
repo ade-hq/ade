@@ -1,13 +1,13 @@
 """Select the runner for one optional page side run."""
 
 from datetime import datetime
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import time
-from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -23,7 +23,7 @@ BRANCH = re.compile(
 RUNNER = re.compile(r"ci-probe-a-[12]-[0-9]{19}")
 DEADLINE = 180
 GRANT_GRACE = 60
-READ_ERRORS = (URLError, TimeoutError, ValueError, KeyError, TypeError)
+READ_ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError)
 OWNED_JOB = "Page side companion / Page suite on the dedicated runner"
 
 

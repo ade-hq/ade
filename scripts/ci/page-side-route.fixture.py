@@ -1,6 +1,7 @@
 """Exercise the actual pre-checkout grant step using synthetic GitHub receipts."""
 
 from datetime import datetime, timezone
+from http.client import RemoteDisconnected
 import io
 import json
 import os
@@ -115,3 +116,66 @@ for setting in ({}, {"PAGE_SIDE_OWNED_ENABLED": "false"}):
     publish.assert_called_once()
     assert publish.call_args.args[:3] == ("hosted", 41, None)
 print("An unset or false switch selects GitHub immediately.")
+
+
+def dropped_read_routes(first_read):
+    route = runpy.run_path("scripts/ci/page-side-route.py")
+    select = route["select"]
+    created = 1800000000
+    now = created + 160
+    branch = "real/page-side/webkit-3/fixture"
+    sha = "a" * 40
+    repo = {"full_name": "ade-hq/ade"}
+    run = {
+        "event": "push",
+        "path": ".github/workflows/page-side.yml",
+        "head_branch": branch,
+        "head_sha": sha,
+        "run_attempt": 1,
+        "repository": repo,
+        "head_repository": repo,
+        "created_at": iso(created),
+    }
+    reads = []
+
+    def urlopen(request, **_):
+        path = urlsplit(request.full_url).path
+        reads.append(path)
+        if len(reads) == (1 if first_read else 2):
+            raise RemoteDisconnected("fixture dropped the connection")
+        receipt = run if path.endswith("/runs/41") else {
+            "workflow_runs": [], "total_count": 0,
+        }
+        return io.StringIO(json.dumps(receipt))
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    publish = Mock()
+    with (
+        patch.dict(os.environ, {
+            "PAGE_SIDE_OWNED_ENABLED": "true",
+            "PAGE_OWNED_WORKFLOW_SHA": "b" * 40,
+            "GH_TOKEN": "fixture",
+        }, clear=True),
+        patch.dict(select.__globals__, {"urlopen": urlopen, "publish": publish}),
+        patch("time.time", side_effect=lambda: now),
+        patch("time.sleep", side_effect=sleep) as wait,
+    ):
+        select(41, branch, sha)
+    publish.assert_called_once_with(
+        "hosted", 41, None, branch, sha, created + (160 if first_read else 180),
+    )
+    assert reads[0] == "/repos/ade-hq/ade/actions/runs/41"
+    if first_read:
+        wait.assert_not_called()
+        assert len(reads) == 1
+    else:
+        assert reads[1:] == ["/repos/ade-hq/ade/actions/workflows/page-side-companion.yml/runs"] * 3
+        assert [call.args[0] for call in wait.call_args_list] == [8, 8, 4]
+
+
+dropped_read_routes(first_read=True)
+dropped_read_routes(first_read=False)
+print("Dropped first read selects GitHub immediately. A dropped poll retries until the cutoff.")
