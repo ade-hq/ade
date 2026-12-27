@@ -1012,7 +1012,7 @@ impl Manager {
     }
 
     /// The same, or the core looks for an account for its stopped agent.
-    fn on_its_way(&self, terminal: &str) -> bool {
+    pub(crate) fn on_its_way(&self, terminal: &str) -> bool {
         self.gate_moves(terminal) || self.moves(terminal)
     }
 

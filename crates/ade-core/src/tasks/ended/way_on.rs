@@ -303,9 +303,10 @@ fn follow_account(
             unanswered: way.unanswered,
             ..previous.clone()
         };
-        // Nobody is told that the agent stays down while a move has it. A move that fails looks again.
+        // Nobody is told that the agent stays down while a move has it or a try of the core asks for
+        // an account. Each looks again once it is over.
         let ends = previous.goes_on == Some(true) && ended.goes_on.is_none();
-        if ends && service.pty.moves(terminal) {
+        if ends && service.pty.on_its_way(terminal) {
             continue;
         }
         if ended != *previous {

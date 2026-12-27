@@ -16,6 +16,15 @@ const ENDED: &str = "Its process ended and the task is not handed in.";
 /// The recovery looks twenty times a second and watches an agent for ten minutes.
 const WATCHES: &str = "recovery_confirm_ms = 5000\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";
 
+/// The copy of the conversation that the move under way has made.
+fn carried_copy(core: &Core, terminal: &str) -> String {
+    let copy =
+        "SELECT json_extract(carried, '$[0].path') FROM account_moves WHERE terminal_id = ?1";
+    (core.db())
+        .query_row(copy, [terminal], |row| row.get(0))
+        .unwrap()
+}
+
 struct Team {
     lead: Lead,
     seat: Value,
