@@ -1,11 +1,14 @@
 import { expect, test } from "@playwright/test";
+import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import {
   accounts,
   addControlCore,
   controlRequests,
   heldRelaunches,
+  planQuestions,
   roles,
+  singleProject,
   terminals,
 } from "./support/control-core";
 import { openFullLimit } from "./support/full-limit";
@@ -81,11 +84,11 @@ test(
   async ({ page }) => {
     const { dialog, press, text, show, snapshot } = await openFullLimit(
       page,
-      390,
+      1200,
       "en",
       false,
       undefined,
-      "global",
+      "terminals",
       "keyboard",
     );
     const lastView = page.url();
@@ -110,6 +113,8 @@ test(
     await dialog
       .getByRole("button", { name: text.resume, exact: true })
       .click();
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
     await expect
       .poll(async () => {
         const requests = (await controlRequests(page)).filter(
@@ -225,6 +230,206 @@ test(
           role: { key: "pm" },
           confirm_full_limit: { read_at: readAt },
         },
+      ]);
+  },
+);
+
+test(
+  "phone Back cancels the full-limit question even if the project stays mounted",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog } = await openFullLimit(
+      page,
+      390,
+      "en",
+      true,
+      undefined,
+      "agents",
+    );
+    await page.evaluate(() => {
+      const project = location.href;
+      history.replaceState(null, "", "/");
+      history.pushState(null, "", project);
+    });
+    await page.goBack();
+    await expect(page).toHaveURL(new URL("/", page.url()).href);
+    await expect(dialog).toHaveCount(0);
+    await page.goForward();
+    await expect(page.locator("#project-title")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    expect(
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.relaunch")
+        .map(({ args }) => args.confirm_full_limit),
+    ).toEqual([undefined]);
+  },
+);
+
+test(
+  "opening another project cancels the full-limit question",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, press } = await openFullLimit(
+      page,
+      1200,
+      "en",
+      true,
+      undefined,
+      "agents",
+    );
+    const address = `/?project=${singleProject.id}`;
+    // Navigate within the app so the previous project and its draft stay mounted.
+    await page.evaluate((address) => {
+      history.pushState(null, "", address);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, address);
+    await expect(page.locator("#project-title")).toHaveText(singleProject.name);
+    await expect(dialog).toHaveCount(0);
+    await expect(press).not.toBeFocused();
+    expect(
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.relaunch")
+        .map(({ args }) => args.confirm_full_limit),
+    ).toEqual([undefined]);
+  },
+);
+
+test(
+  "a new session asks about the full Claude choice of a stopped Codex role",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const account = { ...accounts[0]!, overage: "none" as const };
+    const previous = terminals[0]!;
+    const role = { ...roles[1]!, client: "codex" as const, model: "gpt-5.6" };
+    const readAt = "2026-12-27T07:00:00.000Z";
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [account, accounts[2]!],
+      roles: [role],
+      terminals: [
+        {
+          ...previous,
+          state: "exited",
+          accounts: [
+            {
+              client: "codex",
+              account_id: accounts[2]!.id,
+              resolved_by: "role",
+            },
+          ],
+          agent: {
+            ...previous.agent!,
+            client: "codex",
+            model: "gpt-5.6",
+            session: {
+              ...previous.agent!.session,
+              client: "codex",
+              resumable: false,
+            },
+          },
+        },
+      ],
+      launches: ["started"],
+      fullLimit: { account: account.id, readAt },
+      planPreviews: {
+        [role.id]: {
+          active: null,
+          next: null,
+          outcome: null,
+          retry_at: null,
+          reason: "vendor_limit_reached",
+          limits: [],
+          auto_move: false,
+          skipped: [],
+          choice: {
+            account_id: account.id,
+            client: "claude_code",
+            applies: true,
+            reason: "vendor_limit_reached",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    await page.goto(
+      `/?project=${role.project_id}&tab=terminals&terminal=${previous.id}`,
+    );
+    await expect
+      .poll(() => planQuestions(page))
+      .toContainEqual(
+        expect.objectContaining({ role_id: role.id, session: "new" }),
+      );
+    await page
+      .locator(".project-terminals")
+      .getByRole("button", {
+        name: en.terminal.role.start,
+        exact: true,
+      })
+      .click();
+    const text = en.core.launchAccount.fullLimit;
+    const dialog = page.getByRole("dialog", { name: text.full(account.label) });
+    await expect(
+      dialog.getByText(text.startQuestion, { exact: true }),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: text.start, exact: true }).click();
+    await expect
+      .poll(async () =>
+        (await controlRequests(page))
+          .filter(({ op }) => op === "agent.relaunch")
+          .map(({ args }) => args),
+      )
+      .toMatchObject([
+        { session: "new", expect_account_id: account.id },
+        {
+          session: "new",
+          expect_account_id: account.id,
+          confirm_full_limit: { read_at: readAt },
+        },
+      ]);
+  },
+);
+
+test(
+  "a second question names changed charges and waits for a new yes",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, text, snapshot } = await openFullLimit(
+      page,
+      390,
+      "en",
+      false,
+      undefined,
+      "global",
+      "changing-terms",
+    );
+    const yes = dialog.getByRole("button", { name: text.resume, exact: true });
+    await yes.click();
+    await expect(
+      dialog.getByText(en.core.launchAccount.overageStart, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: text.cancel }),
+    ).toBeFocused();
+    const attempts = async () =>
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.relaunch")
+        .map(({ args }) => args.confirm_full_limit);
+    expect(await attempts()).toEqual([undefined, { read_at: snapshot.readAt }]);
+    await yes.click();
+    await expect(dialog).toHaveCount(0);
+    await expect
+      .poll(attempts)
+      .toEqual([
+        undefined,
+        { read_at: snapshot.readAt },
+        { read_at: snapshot.readAt, confirm_extra_charge: true },
       ]);
   },
 );

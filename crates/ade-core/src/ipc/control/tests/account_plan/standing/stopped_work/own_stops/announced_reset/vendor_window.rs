@@ -744,13 +744,13 @@ async fn an_unnamed_or_plan_start_cannot_confirm_a_full_account() {
         .mutation("agent.start", args.clone(), Uuid::now_v7())
         .await;
     assert_eq!(
-        unnamed["error"]["details"]["pointer"], "/args/confirm_full_limit",
+        unnamed["error"]["details"]["at"], "/args/confirm_full_limit",
         "{unnamed}"
     );
     args["by_plan"] = json!(true);
     let planned = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     assert_eq!(
-        planned["error"]["details"]["pointer"], "/args/confirm_full_limit",
+        planned["error"]["details"]["at"], "/args/confirm_full_limit",
         "{planned}"
     );
     crate::ipc::control::tests::account_plan::all_accounts::works_on_all(&core, &pair.project);
@@ -787,7 +787,7 @@ async fn a_confirmation_cannot_move_a_session_or_pay_by_key() {
     args["confirm_full_limit"] = json!({"read_at":timestamp(read),"confirm_extra_charge":true});
     let moved = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(
-        moved["error"]["details"]["pointer"], "/args/confirm_full_limit",
+        moved["error"]["details"]["at"], "/args/confirm_full_limit",
         "{moved}"
     );
 
@@ -803,7 +803,7 @@ async fn a_confirmation_cannot_move_a_session_or_pay_by_key() {
     let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     assert_eq!(
         refused["error"]["details"]["reason"], "billing_unverified",
-        "{refused}"
+        "confirmed full-limit consent cannot pay by key: {refused}"
     );
     assert!(
         refused["error"]["details"]["confirm_full_limit"].is_null(),
@@ -901,12 +901,13 @@ async fn a_native_vendor_stop_keeps_its_time_after_the_generation_ends() {
     stopped(&core, &role.terminal).await;
     let service = core.service();
     let store = service.store_handle().unwrap();
+    let cutoff = store
+        .lock()
+        .unwrap()
+        .claude_vendor_stop_since(&pair.first.id, sample)
+        .unwrap();
     assert_eq!(
-        store
-            .lock()
-            .unwrap()
-            .claude_vendor_stop_since(&pair.first.id, sample)
-            .unwrap(),
+        cutoff,
         Some(stopped_at),
         "finishing the generation must keep the native vendor stop's cutoff"
     );
@@ -1049,4 +1050,78 @@ async fn a_neighbours_repeat_cannot_discard_a_question_asked_after_the_stop() {
         "a neighbour's cached full line must not displace the answer asked after the vendor stop"
     );
     assert_eq!(reading.source, LimitSource::ClaudeUsageControl);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_full_reading_still_allows_a_confirmed_start_on_all_accounts() {
+    for overage in ["unknown", "possible"] {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        of_an_organisation(&pair.first, true);
+        crate::ipc::control::tests::account_plan::all_accounts::works_on_all(&core, &pair.project);
+        let read = store_stale_full_with_charge(&core, &mut owner, &pair.first, overage).await;
+        let args = json!({
+            "project_id": pair.project, "role": {"key":"worker","title":"Worker"},
+            "client":"claude_code", "account_id": pair.first.id,
+            "cwd":{"kind":"project"}, "control":{"set":"worker"}
+        });
+        let started = start_after_stale_full_offer(&mut owner, "agent.start", args, read).await;
+        assert_account(&started, &pair.first);
+        assert_home(&last_launch(&core), &pair.first);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_full_reading_still_allows_a_confirmed_resume_on_all_accounts() {
+    for overage in ["unknown", "possible"] {
+        let (core, pair, worker, _) = stopped_with_nowhere_to_go(true).await;
+        let mut owner = core.owner().await;
+        crate::ipc::control::tests::account_plan::all_accounts::works_on_all(&core, &pair.project);
+        let read = store_stale_full_with_charge(&core, &mut owner, &pair.first, overage).await;
+        let mut args = resume_worker(&worker);
+        args["account_id"] = json!(pair.first.id);
+        let resumed = start_after_stale_full_offer(&mut owner, "agent.relaunch", args, read).await;
+        assert_account(&resumed, &pair.first);
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    }
+}
+
+async fn store_stale_full_with_charge(
+    core: &Core,
+    owner: &mut Client,
+    account: &Account,
+    overage: &str,
+) -> i64 {
+    let read = now() - 6 * MINUTE;
+    five_hour(core, account, (100, far_reset()), read);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":overage}),
+        )
+        .await);
+    read
+}
+
+async fn start_after_stale_full_offer(
+    owner: &mut Client,
+    op: &str,
+    mut args: Value,
+    read: i64,
+) -> Value {
+    let offered = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
+    let read_at = timestamp(read);
+    assert_eq!(
+        offered["error"]["details"]["confirm_full_limit"],
+        json!({"read_at":read_at,"may_charge_extra":true}),
+        "{offered}"
+    );
+    args["confirm_full_limit"] = json!({"read_at":read_at,"confirm_extra_charge":true});
+    let started = owner.mutation(op, args, Uuid::now_v7()).await;
+    assert_eq!(
+        started["ok"], true,
+        "the confirmed stale window can start: {started}"
+    );
+    ok(&started).clone()
 }

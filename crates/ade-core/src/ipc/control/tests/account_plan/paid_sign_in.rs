@@ -988,3 +988,41 @@ async fn the_pool_of_reviewers_takes_no_paid_account_without_the_persons_word() 
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_key_report_cannot_be_overridden_by_full_limit_consent() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
+    *case.answer.lock().unwrap() = Some("api_key");
+    let check = json!({"account_id":case.own.id});
+    let observed = case.owner.req("account.check_sign_in", check).await;
+    assert_eq!(ok(&observed)["account"]["sign_in"]["method"], "api_key");
+    // The row still says subscription. The live report is independently kept in memory.
+    let plan = ("subscription", "none", Some("claude.ai"));
+    stands(&case.core, &case.own, plan);
+    assert_said(&case.core, &case.own, plan);
+    let read = now();
+    case.own.reading_at(&case.core, 100, read + HOUR, read);
+    let refused = case
+        .owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":case.project, "role":{"key":"worker","title":"Worker"},
+                "client":"claude_code", "account_id":case.own.id,
+                "cwd":{"kind":"project"}, "control":{"set":"worker"},
+                "confirm_full_limit":{"read_at":timestamp(read),"confirm_extra_charge":true}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "billing_unverified",
+        "a client-reported key cannot use full-limit consent: {refused}"
+    );
+    assert!(
+        refused["error"]["details"]["confirm_full_limit"].is_null(),
+        "{refused}"
+    );
+    case.nobody_launched();
+}

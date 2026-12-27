@@ -1291,12 +1291,10 @@ export function RoleTabHeader(props: {
         session,
         ...shownNow(session, resolution),
       });
-      const refusal = refusedBeforePress(
-        launchPreviews[session].preview(),
-        agent().role_id,
-      );
+      const preview = launchPreviews[session].preview();
+      const refusal = refusedBeforePress(preview, agent().role_id);
       const mayConfirmFull =
-        agent().client === "claude_code" &&
+        (preview?.choice?.client ?? agent().client) === "claude_code" &&
         refusal?.payload.details.reason === "vendor_limit_reached" &&
         supportsFullLimit(props.controls.client());
       if (refusal && !mayConfirmFull) {

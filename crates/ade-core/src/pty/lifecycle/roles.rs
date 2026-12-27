@@ -2387,7 +2387,9 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
-        let gates = if route.as_ref().is_some_and(|route| route.open)
+        let gates = if route
+            .as_ref()
+            .is_some_and(|route| route.open || route.pick.is_some())
             || (route.is_none() && relaunch_account.is_none() && resume.is_none())
         {
             gates.without_full_confirmation()

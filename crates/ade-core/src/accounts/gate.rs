@@ -12,7 +12,7 @@ use crate::{
     ipc::error,
     pick::Hold,
     store::{
-        AccountRecord, Store, StoreError,
+        AccountRecord, ProjectRecord, Store, StoreError,
         account_plan::{AccountPlan, AccountPlanSource},
     },
     supervisor::{Service, duty, now, timestamp},
@@ -557,21 +557,8 @@ fn checks_by(
     {
         return Ok(checks);
     }
-    let managed = match project.filter(|_| {
-        saved_project
-            .as_ref()
-            .is_some_and(|row| row.removed_at.is_none())
-    }) {
-        Some(project) => match draft {
-            Some(draft) => Some((project, draft.clone())),
-            None => {
-                let saved = store.effective_account_plan(project)?;
-                (saved.source == AccountPlanSource::Project).then_some((project, saved.plan))
-            }
-        },
-        _ => None,
-    };
-    if let Some((project, plan)) = &managed
+    let managed = project_plan(store, saved_project.as_ref(), draft)?;
+    if let (Some(project), Some(plan)) = (project, &managed)
         && let Some(entry) = managed::entry(plan, &row.account.id)
     {
         // On all accounts, one that nobody has checked for extra charges starts as in a project
@@ -604,6 +591,24 @@ fn checks_by(
         });
     }
     Ok(checks)
+}
+
+/// The live project's plan, including any unsaved choices used for a preview.
+fn project_plan(
+    store: &Store,
+    project: Option<&ProjectRecord>,
+    draft: Option<&AccountPlan>,
+) -> std::result::Result<Option<AccountPlan>, StoreError> {
+    let Some(project) =
+        project.filter(|row| row.removed_at.is_none() && row.origin != ProjectOrigin::Sandbox)
+    else {
+        return Ok(None);
+    };
+    if let Some(draft) = draft {
+        return Ok(Some(draft.clone()));
+    }
+    let saved = store.effective_account_plan(&project.id)?;
+    Ok((saved.source == AccountPlanSource::Project).then_some(saved.plan))
 }
 
 /// The gates of an account by its entry of a plan.
@@ -843,9 +848,17 @@ fn full_press_refusal(
     };
     let reason = if full_limit_key(service, row) {
         "billing_unverified"
-    } else if !checks(store, row, project, at, service.accounts.limits.fresh_ms)?
-        .iter()
-        .any(|check| check.kind == GateKind::VendorLimit)
+    } else if row.account.kind != AccountKind::Subscription
+        || project_plan(
+            store,
+            project
+                .map(|id| store.project(id))
+                .transpose()?
+                .flatten()
+                .as_ref(),
+            None,
+        )?
+        .is_none_or(|plan| managed::entry(&plan, &row.account.id).is_none())
     {
         "outside_plan"
     } else if row.account.is_metered() && !press.confirm_extra_charge && used_up(row, at).is_none()

@@ -709,6 +709,7 @@ export type ControlSetup = {
     readAt: string;
     resetsAt?: string;
     mayChargeExtra?: boolean;
+    chargeAfterFirstYes?: true;
     legacy?: true;
   };
   /** Hold the role snapshot until the case lets the core answer. */
@@ -1865,9 +1866,13 @@ function controlBridge(setup: BridgeSetup) {
         if (!setup.launches) break;
         requests.push({ op, args });
         if (setup.fullLimit) {
-          const { account, readAt, resetsAt, mayChargeExtra } = setup.fullLimit;
+          const { account, readAt, resetsAt, chargeAfterFirstYes } =
+            setup.fullLimit;
           const confirmation = args.confirm_full_limit as
             Common_ConfirmFullLimit | undefined;
+          const mayChargeExtra =
+            setup.fullLimit.mayChargeExtra ||
+            (chargeAfterFirstYes && confirmation?.read_at === readAt);
           if (
             confirmation?.read_at !== readAt ||
             (mayChargeExtra && !confirmation.confirm_extra_charge)

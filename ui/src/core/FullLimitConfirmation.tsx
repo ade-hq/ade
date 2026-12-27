@@ -25,7 +25,8 @@ interface Offer extends Refusal {
 }
 
 interface Question extends Offer {
-  answer: (yes: boolean) => void;
+  here: () => boolean;
+  answer: (yes: boolean | undefined) => void;
 }
 
 export const fullLimitFeature = "confirm_full_limit";
@@ -74,7 +75,13 @@ export function fullLimitRefusal(
 }
 
 const Context =
-  createContext<(offer: Offer, signal: AbortSignal) => Promise<boolean>>();
+  createContext<
+    (
+      offer: Offer,
+      signal: AbortSignal,
+      here: () => boolean,
+    ) => Promise<boolean | undefined>
+  >();
 
 export const useFullLimitConfirmation = () => useContext(Context);
 
@@ -83,32 +90,41 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   const heading = createUniqueId();
   const details = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
-  const ask = (offer: Offer, signal: AbortSignal) =>
-    new Promise<boolean>((answer) => {
-      if (pending() || signal.aborted) {
-        answer(false);
+  const ask = (offer: Offer, signal: AbortSignal, here: () => boolean) =>
+    new Promise<boolean | undefined>((answer) => {
+      if (pending() || signal.aborted || !here()) {
+        answer(undefined);
         return;
       }
-      const dismiss = () => finish(false);
+      const dismiss = () => finish(undefined);
       signal.addEventListener("abort", dismiss, { once: true });
       setPending({
         ...offer,
+        here,
         answer: (yes) => {
           signal.removeEventListener("abort", dismiss);
           answer(yes);
         },
       });
     });
-  const finish = (yes: boolean) => {
+  const finish = (yes: boolean | undefined) => {
     const question = pending();
     setPending(undefined);
     if (dialog?.open) dialog.close();
-    question?.answer(yes);
+    question?.answer(question.here() ? yes : undefined);
   };
-  createEffect(pending, (question) => {
-    if (question && dialog?.isConnected && !dialog.open) dialog.showModal();
-  });
-  onCleanup(() => pending()?.answer(false));
+  createEffect(
+    () => {
+      const question = pending();
+      return question && { question, here: question.here() };
+    },
+    (current) => {
+      if (!current) return;
+      if (!current.here) finish(undefined);
+      else if (dialog?.isConnected && !dialog.open) dialog.showModal();
+    },
+  );
+  onCleanup(() => pending()?.answer(undefined));
   const text = strings.core.launchAccount.fullLimit;
   const reset = (when?: string) => {
     return when && Number.isFinite(Date.parse(when))
@@ -120,7 +136,18 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
       {props.children}
       <dialog
         class="team-dialog full-limit-dialog"
-        ref={(element) => (dialog = element)}
+        ref={(element) => {
+          dialog = element;
+          element.addEventListener(
+            "keydown",
+            (event) => {
+              if (event.key !== "Enter" || !event.repeat) return;
+              event.preventDefault();
+              event.stopPropagation();
+            },
+            true,
+          );
+        }}
         aria-labelledby={heading}
         aria-describedby={details}
         onCancel={(event) => {

@@ -20,8 +20,8 @@ export async function openFullLimit(
   language: keyof typeof catalog,
   mayPay: boolean,
   shown?: { name: string; resetAt: string; formattedReset: string },
-  place: "global" | "agents" | "overview" = "global",
-  access: "click" | "keyboard" | "legacy" = "click",
+  place: "global" | "agents" | "overview" | "terminals" = "global",
+  access: "click" | "keyboard" | "legacy" | "changing-terms" = "click",
 ) {
   const account = {
     ...accounts[0]!,
@@ -72,22 +72,24 @@ export async function openFullLimit(
       resetsAt: resetAt,
       mayChargeExtra: mayPay,
       ...(access === "legacy" ? { legacy: true } : {}),
+      ...(access === "changing-terms" ? { chargeAfterFirstYes: true } : {}),
     },
   });
   await page.goto(
     place === "global"
       ? "/?section=agents"
-      : `/?project=${tab.project_id}&tab=${place}`,
+      : `/?project=${tab.project_id}&tab=${place}${place === "terminals" ? `&terminal=${tab.id}` : ""}`,
   );
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   const words = catalog[language].core.launchAccount;
   const text = words.fullLimit;
   const panel = page.locator(
-    place === "global"
-      ? ".global-roster-relaunch"
-      : place === "agents"
-        ? `.roster-item:has([data-opener="roster:${tab.id}"])`
-        : ".project-panel-overview",
+    {
+      global: ".global-roster-relaunch",
+      agents: `.roster-item:has([data-opener="roster:${tab.id}"])`,
+      overview: ".project-panel-overview",
+      terminals: ".project-terminals",
+    }[place],
   );
   const press = panel.getByRole("button", {
     name:
@@ -111,6 +113,10 @@ export async function openFullLimit(
     }
     if (place !== "global") {
       await expect.poll(() => heldRelaunches(page)).toBe(1);
+      if (place === "terminals") {
+        await expect(press).toBeDisabled();
+        await expect(press).not.toBeFocused();
+      }
       expect(await heldRelaunches(page, true)).toBe(1);
     }
     await expect(dialog).toBeVisible();
