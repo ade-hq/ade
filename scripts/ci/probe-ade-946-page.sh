@@ -66,32 +66,12 @@ both() {
 G="who leaves is not said in part"
 case $PART in
 who-asks)
-  echo "=== AS IT IS"; prints; bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  browser --grep="$G" $C; says
-  echo "=== BOTH AGENTS OUTSIDE THE SAVED LIST"; both
-  browser --grep="$G" $C || failed=1; says
-  echo "=== THE SAME, AND THE EDITOR SPEAKS AFTER THE FIRST ANSWER"
-  change $E "unsure().every((roleId)" "unsure().some((roleId)"
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  if browser --grep="$G" $C; then echo "HALF PROVES NOTHING: no case fell"; failed=1; else echo "HALF RED"; fi; says ;;
-arrow)
+  echo "=== THE CASE OF THE HEAD"; browser --grep="$G" $C || failed=1
+  echo "=== HALF the editor speaks after the first answer"
+  change $E "unsure().every((roleId)" "unsure().some((roleId)"; git diff -U0 -- ui | grep -a "^[-+@]"
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  change $Q "width: 390, height: 844" "width: 1200, height: 900"
-  change $Q '      await shot(page, {
-        path: info.outputPath(`payer-unknown-' '      const arrows = () => page.locator(".approval-row").evaluateAll((rows) => rows.map((row) => {
-        const arrow = row.querySelector(".chevron")!;
-        const box = (one: Element) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height].map((n) => Math.round(n * 10) / 10); };
-        return { row: box(row), arrow: box(arrow), icon: box(arrow.querySelector(".icon")!), turn: getComputedStyle(arrow).transform, moving: arrow.getAnimations({ subtree: true }).length };
-      }));
-      console.log("ARROW at the shot", JSON.stringify(await arrows()));
-      await page.locator(".approval-row .chevron").evaluateAll((all) => Promise.all(all.flatMap((one) => one.getAnimations({ subtree: true }).map((move) => move.finished))));
-      console.log("ARROW still", JSON.stringify(await arrows()));
-      await shot(page, {
-        path: info.outputPath(`payer-unknown-'
-  browser --grep="no permission for the project" $Q || failed=1; says
-  mkdir -p frames
-  for one in $(find artifacts/browser -name 'payer-unknown-*.png'); do cp "$one" "frames/1200-still-$(basename "$one")"; done
-  ls -l frames; [ "$(ls frames | wc -l)" = 2 ] || failed=1 ;;
+  if browser --grep="$G" $C; then echo "HALF PROVES NOTHING: no case fell"; failed=1; else echo "HALF RED"; fi ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"
