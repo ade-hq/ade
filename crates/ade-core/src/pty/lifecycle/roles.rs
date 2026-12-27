@@ -2579,7 +2579,7 @@ impl Manager {
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
         } else if launch.non_metered
-            && !moved
+            && moved_to.is_none()
             && let Some(route) = route.as_ref().filter(|route| {
                 route.client == AccountClient::Antigravity
                     && (route.asked || route.own_antigravity.is_some())
@@ -2600,7 +2600,7 @@ impl Manager {
             )
             .map_err(|cause| cause.error(id))?;
         } else if launch.non_metered
-            && !moved
+            && moved_to.is_none()
             && route.as_ref().is_some_and(|route| route.asked)
             && let Some(binding) = launch
                 .account
