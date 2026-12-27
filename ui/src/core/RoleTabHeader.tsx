@@ -90,6 +90,7 @@ import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
   heldDispatchWait,
+  undatedTabLine,
   refusedAgain,
   restartObstacle,
   undatedLimitWait,
@@ -1140,17 +1141,13 @@ export function RoleTabHeader(props: {
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
-    if (
-      undatedLimitWait(props.terminal.waits) ||
-      heldDispatchWait(props.terminal.waits)
-    ) {
+    const wait = props.terminal.waits;
+    if (wait && (undatedLimitWait(wait) || heldDispatchWait(wait))) {
       const reset = props.terminal.agent?.limit?.resets_at;
       return {
         line: reset
           ? `${text.limitLine(currentAccountLabel(), reset)} ${strings.waiting.undatedLimit.lettersWaiting}`
-          : strings.waiting.undatedLimit.tab(
-              strings.accounts.clients[props.terminal.agent?.client ?? "codex"],
-            ),
+          : undatedTabLine(wait, props.terminal.agent?.client ?? "codex"),
         restore: false,
         limit: true,
         describes: false,

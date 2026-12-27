@@ -20,16 +20,16 @@ impl Notifications {
         let program = client_name(client);
         let text = match (language, reader) {
             (Language::English, true) => format!(
-                "The {program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier."
+                "The {program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab."
             ),
             (Language::Russian, true) => format!(
-                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно запустить агента и раньше."
+                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента."
             ),
             (Language::English, false) => format!(
-                "The {program} limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself."
+                "The {program} limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab."
             ),
             (Language::Russian, false) => format!(
-                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут. Вы можете запустить агента сами."
+                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента."
             ),
         };
         self.recovery_waiting_for_account(service, (language, text), count, single, target);

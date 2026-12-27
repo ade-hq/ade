@@ -24,6 +24,20 @@ export const heldDispatchWait = (wait: Common_Waits | undefined) =>
 export const undatedLimitWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
 
+const noLimitReader = (wait: Common_Waits) =>
+  wait.id.startsWith("limit_undated:manual:");
+
+export function undatedTabLine(
+  wait: Common_Waits,
+  client: Common_AccountClient,
+) {
+  const text = strings.waiting.undatedLimit;
+  const program = strings.accounts.clients[client];
+  return noLimitReader(wait)
+    ? text.tabWithoutReader(program)
+    : text.tab(program);
+}
+
 const titles: Record<
   Exclude<Common_Waits["reason"], "move_blocked">,
   (role: string, letters: number) => string
@@ -89,7 +103,7 @@ export function waitReason(
 ): string | undefined {
   if (undatedLimitWait(wait)) {
     const program = strings.accounts.clients[client ?? "codex"];
-    return wait.id.startsWith("limit_undated:manual:")
+    return noLimitReader(wait)
       ? strings.waiting.undatedLimit.adviceWithoutReader(program)
       : strings.waiting.undatedLimit.advice(program);
   }
@@ -103,9 +117,7 @@ export function waitReason(
 /** The title where no small line stands under it: a kept letter says why there too. */
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   if (undatedLimitWait(wait))
-    return strings.waiting.undatedLimit.tab(
-      strings.accounts.clients[terminal.agent?.client ?? "codex"],
-    );
+    return undatedTabLine(wait, terminal.agent?.client ?? "codex");
   const title = waitTitle(terminal, wait);
   return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
 }

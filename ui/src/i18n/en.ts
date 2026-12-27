@@ -2885,11 +2885,13 @@ export const en = {
       lettersWaiting: "Letters are waiting.",
       many: (count: number) => `Agents waiting: ${count}`,
       advice: (program: string) =>
-        `The ${program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier.`,
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab.`,
       adviceWithoutReader: (program: string) =>
-        `The ${program} limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself.`,
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab.`,
       tab: (program: string) =>
-        `It is unknown when the ${program} limit resets. Letters are waiting.`,
+        `It is unknown when the ${program} limit resets. Letters are waiting, and adehq keeps checking.`,
+      tabWithoutReader: (program: string) =>
+        `It is unknown when the ${program} limit resets. Letters are waiting; go on yourself.`,
       sender: (program: string, reset?: string | null) =>
         reset
           ? `The letter is waiting: the agent is at its ${program} limit. It ${accountLimitReset(reset, Date.now())}.`

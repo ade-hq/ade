@@ -819,16 +819,20 @@ for (const width of [390, 1200] as const)
 
       const tabLine =
         language === "ru"
-          ? "Когда сбросится лимит Claude Code, неизвестно. Письма ждут."
-          : "It is unknown when the Claude Code limit resets. Letters are waiting.";
+          ? "Когда сбросится лимит Claude Code, неизвестно. Письма ждут, adehq проверяет сам."
+          : "It is unknown when the Claude Code limit resets. Letters are waiting, and adehq keeps checking.";
+      const readerlessTabLine =
+        language === "ru"
+          ? "Когда сбросится лимит Claude Code, неизвестно. Письма ждут, продолжите сами."
+          : "It is unknown when the Claude Code limit resets. Letters are waiting; go on yourself.";
       const rowLine =
         language === "ru"
-          ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно запустить агента и раньше."
-          : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier.";
+          ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента."
+          : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab.";
       const readerlessLine =
         language === "ru"
-          ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут. Вы можете запустить агента сами."
-          : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself.";
+          ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента."
+          : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab.";
       const senderLine =
         language === "ru"
           ? "Письмо ждёт: агент на лимите Claude Code, время сброса неизвестно."
@@ -874,7 +878,9 @@ for (const width of [390, 1200] as const)
       ).toBeVisible();
       await frame("readerless-row");
       await pressAddress(page, address);
-      await expect(undatedNote).toBeVisible();
+      await expect(
+        terminalPanel.getByText(readerlessTabLine, { exact: true }),
+      ).toBeVisible();
       await frame("tab-without-reader");
 
       await page.goBack();
@@ -883,6 +889,9 @@ for (const width of [390, 1200] as const)
       const many = language === "ru" ? "Агенты ждут: 2" : "Agents waiting: 2";
       await expect(page.getByText(many, { exact: true })).toHaveCount(1);
       await expect(page.getByText(many, { exact: true })).toBeVisible();
+      await expect(
+        page.getByText(`${rowLine} · ${action}`, { exact: true }),
+      ).toBeVisible();
       await frame("account-group");
 
       await expect(opener(page, readyTask)).toBeVisible();

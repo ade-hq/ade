@@ -1690,7 +1690,7 @@ async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart()
     assert_eq!(
         service.notifications.test_shown(),
         [
-            "The Codex limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier."
+            "The Codex limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab."
         ],
     );
     assert!(launches.try_recv().is_err());
