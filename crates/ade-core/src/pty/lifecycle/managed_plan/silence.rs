@@ -45,14 +45,15 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
 /// Gives each silent account its next question. `asked`: those whose client said nothing when it
 /// was asked who is signed in, `true` for one that is asked only once more. One whose old reading
 /// could not be renewed, since the client did not answer, is silent too. `keys`: those whose client
-/// named a key, which is an answer. Whether the last question has passed, and nothing else brings a
-/// try.
+/// named a key, which is an answer. `left_out`: those that the try did not look at, where nobody has
+/// been told of an end yet. Whether the last question has passed, and nothing else brings a try.
 pub(in crate::pty::lifecycle) fn mark(
     store: &Store,
     role: &str,
     (terminal, generation): (&str, u64),
     asked: BTreeMap<String, bool>,
     keys: &BTreeSet<String>,
+    left_out: &BTreeSet<String>,
     skipped: &mut Vec<AccountMoveSkip>,
 ) -> Result<bool> {
     let ended = store
@@ -84,6 +85,12 @@ pub(in crate::pty::lifecycle) fn mark(
     let mut over = false;
     for known in standing.iter().flat_map(|block| &block.skipped) {
         let id = &known.account_id;
+        // Its last question passed while another account's time was still to come.
+        if known.unanswered.is_some() && known.until.is_none() && left_out.contains(id) {
+            over = true;
+            skipped.push(known.clone());
+            continue;
+        }
         if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
             over = true;
             skipped.retain(|skip| skip.account_id != *id);
@@ -147,7 +154,7 @@ pub(in crate::pty::lifecycle) fn mark(
     Ok(over && !brings_a_try(skipped))
 }
 
-fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
+pub(super) fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
     (skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some())
 }
 
