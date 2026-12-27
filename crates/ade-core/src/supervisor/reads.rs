@@ -33,25 +33,33 @@ impl Service {
         read: impl FnOnce(&Store) -> Result<T, Error<ErrorCode>>,
     ) -> Result<T, Error<ErrorCode>> {
         let before = self.hub.head();
-        {
-            let reader = self.reads.0.lock().expect("reader poisoned");
-            if let Some(store) = reader.as_ref() {
-                match store.view() {
-                    Ok(view) => {
-                        let result = read(store);
-                        drop(view);
-                        *at = Some(before);
-                        drop(reader);
-                        #[cfg(test)]
-                        self.pty.pass_read();
-                        return result;
-                    }
-                    Err(_) => self.trace("store.reader_unavailable"),
-                }
+        match self.over_reader(read) {
+            Ok(result) => {
+                *at = Some(before);
+                #[cfg(test)]
+                self.pty.pass_read();
+                result
+            }
+            Err(read) => {
+                let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
+                let store = store.lock().expect("store poisoned");
+                read(&store)
             }
         }
-        let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let store = store.lock().expect("store poisoned");
-        read(&store)
+    }
+
+    /// `Err` gives the read back: there is no reader, or it gets no view.
+    fn over_reader<T, R: FnOnce(&Store) -> T>(&self, read: R) -> Result<T, R> {
+        let reader = self.reads.0.lock().expect("reader poisoned");
+        let Some(store) = reader.as_ref() else {
+            return Err(read);
+        };
+        let Ok(view) = store.view() else {
+            self.trace("store.reader_unavailable");
+            return Err(read);
+        };
+        let result = read(store);
+        drop(view);
+        Ok(result)
     }
 }

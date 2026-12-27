@@ -20,7 +20,7 @@ pub(super) fn get(
     store: &Store,
     caller: &Caller,
     op: &str,
-    args: &SprintGetArgs,
+    args: &SprintIdArgs,
 ) -> Result<JsonObject, TaskFault> {
     tasks::project(store, caller, op, &args.project_id)?;
     let sprint = sprints::find(store, caller, op, &args.project_id, &args.sprint_id)?;
