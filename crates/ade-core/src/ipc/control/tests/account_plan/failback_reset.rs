@@ -1,25 +1,23 @@
 use super::*;
 
-async fn returns_after_reading(new_window_end: impl FnOnce(i64) -> Option<i64>) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_returns_after_an_idle_claude_reading_without_a_reset_time() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let (started, spare, mut peer) = move_at_gate(&core, &mut owner, &pair, now() + 60_000).await;
     keep_model::window_ends(&core, &pair.first, &started, 1);
     let read_at = now();
-    let end = new_window_end(read_at);
     pair.first
-        .reading_at(&core, 0, end.unwrap_or(read_at + FIVE_HOURS), read_at);
-    if end.is_none() {
-        core.db()
-            .execute(
-                "UPDATE account_readings
+        .reading_at(&core, 0, read_at + FIVE_HOURS, read_at);
+    core.db()
+        .execute(
+            "UPDATE account_readings
                  SET reading = json_set(reading, '$.windows[0].resets_at', NULL)
                  WHERE account_id = ?1",
-                [&pair.first.id],
-            )
-            .unwrap();
-    }
+            [&pair.first.id],
+        )
+        .unwrap();
     let current = json!({"id":started["terminal"]["id"],"generation":2});
     idle(&core, &mut peer, &current, &spare).await;
     check_gates(&core, &pair.project);
@@ -34,11 +32,83 @@ async fn returns_after_reading(new_window_end: impl FnOnce(i64) -> Option<i64>) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_agent_returns_after_an_idle_claude_reading_without_a_reset_time() {
-    returns_after_reading(|_| None).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_agent_returns_when_claudes_next_window_started_after_the_old_reset() {
-    returns_after_reading(|at| Some(at + FIVE_HOURS)).await;
+async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let tab = &started["terminal"];
+    let mut peer = verified_claude(&core, tab, &launch, false).await;
+    hook(
+        &mut peer,
+        tab,
+        "UserPromptSubmit",
+        json!({"prompt": "Continue"}),
+    )
+    .await;
+    hook(&mut peer, tab, "StopFailure", json!({"error":"rate_limit"})).await;
+    let reset = now() / 1_000 * 1_000 + 60 * 60_000;
+    let line = json!({
+        "session_id": launch.session,
+        "prompt_id": "another",
+        "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": reset / 1_000}},
+    });
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":tab["id"], "generation":tab["generation"],
+        "source":"claude_statusline", "event":null, "payload":line,
+        "truncated":false, "payload_bytes":line.to_string().len(),
+    }}))
+    .await;
+    wait("the prompt's whole-second reset", || {
+        let reset_at = adapter(&core, tab)?["binding"]["limit"]["resets_at"].clone();
+        (parse_limit_timestamp(reset_at.as_str()?) == Some(reset)).then_some(())
+    })
+    .await;
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    {
+        let _db = handle.lock().unwrap();
+        pair.first.reading(&core, 20, reset + 400);
+    }
+    idle(&core, &mut peer, tab, &launch).await;
+    let spare = last_launch(&core);
+    assert_resume(&spare, &pair.second, &launch);
+    let current = json!({"id":tab["id"],"generation":2});
+    let mut peer = verified_claude(&core, &current, &spare, true).await;
+    wait("the departure at the limit", || {
+        (move_states(&core, tab) == ["done"]).then_some(())
+    })
+    .await;
+    let stop = adapter(&core, tab).unwrap()["binding"]["gate_stop"].clone();
+    assert_eq!(
+        stop["window"], "five_hour",
+        "the prompt's fractional window"
+    );
+    assert_eq!(
+        parse_limit_timestamp(stop["resets_at"].as_str().unwrap()),
+        Some(reset)
+    );
+    {
+        let _db = handle.lock().unwrap();
+        keep_model::window_ends(&core, &pair.first, &started, 1);
+        let read_at = now();
+        pair.first
+            .reading_at(&core, 20, read_at + FIVE_HOURS, read_at);
+    }
+    idle(&core, &mut peer, &current, &spare).await;
+    check_gates(&core, &pair.project);
+    let restored = last_launch(&core);
+    assert_resume(&restored, &pair.first, &spare);
 }

@@ -43,7 +43,10 @@ fn the_prompt_reset_matches_the_nearest_claude_window_within_a_minute() {
     sample.windows[0].resets_at = Some(crate::supervisor::timestamp(RESET));
     assert_eq!(name(&sample), Some("five_hour"), "the exact main window");
     sample.windows[0].resets_at = Some(crate::supervisor::timestamp(RESET - 12_000));
-    assert_eq!(name(&sample), None, "equally near windows are ambiguous");
+    assert!(
+        matches!(name(&sample), Some("five_hour" | "seven_day")),
+        "either of the two equally near main windows"
+    );
     sample.windows[0].resets_at = Some(crate::supervisor::timestamp(RESET + 60_000));
     sample.windows[1].resets_at = None;
     assert_eq!(name(&sample), None, "an entire minute is outside the match");

@@ -512,19 +512,12 @@ pub(super) fn prompt_reset_window(
     if client != AccountClient::ClaudeCode {
         return None;
     }
-    // The Claude limit prompt can report only the main five-hour or weekly window. A scoped,
-    // spending or equally close second window does not identify the one that stopped the turn.
-    let mut closest = None;
-    for (name, difference) in windows.filter(|(_, difference)| {
-        *difference < super::gates::RESET_WINDOW_TOLERANCE_MS.unsigned_abs()
-    }) {
-        match closest {
-            Some((_, best)) if best < difference => {}
-            Some((_, best)) if best == difference => closest = Some((None, best)),
-            _ => closest = Some((Some(name), difference)),
-        }
-    }
-    closest.and_then(|(name, _)| name)
+    windows
+        .filter(|(_, difference)| {
+            *difference < super::gates::RESET_WINDOW_TOLERANCE_MS.unsigned_abs()
+        })
+        .min_by_key(|(_, difference)| *difference)
+        .map(|(name, _)| name)
 }
 
 /// A Qwen Code session idle at the limit (accounts.md 5.2): the subscription's 402 stopped it
