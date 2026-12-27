@@ -1,0 +1,127 @@
+name: ADE-1081 undated limit probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1081-wait]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1081_RED: 288be40a4880c91a53c7ac10cb7e05a070a43683
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  console:
+    name: Console (${{ matrix.os }}, ${{ matrix.half }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        half: [fixed, baseline]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the console without the product fix
+        if: matrix.half == 'baseline'
+        run: |
+          git fetch --depth=1 origin "$ADE_1081_RED"
+          git restore --source="$ADE_1081_RED" -- crates/ade-core/src/cli/terminals.rs
+      - name: Install the Ubuntu build libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check the three reset states and Linux command output
+        run: |
+          mkdir -p ui/dist artifacts
+          status=0
+          for case in past_and_equal future_today_and_other_dates unknown; do
+            cargo test --locked -p ade-core --lib "cli::terminals::tests::limit_reset_line_${case}" -- --exact --nocapture \
+              2>&1 | tee "artifacts/console-${case}.log" || status=1
+          done
+          if [[ $RUNNER_OS == Linux ]]; then
+            cargo test --locked -p ade-core --features test-loopback --test ade_cli \
+              waiting::terminal_wait_cli_limit_reset_output -- --exact --nocapture \
+              2>&1 | tee artifacts/console-command.log || status=1
+          fi
+          for log in artifacts/console-*.log; do
+            if ! grep -Eq '^running 1 test[[:space:]]*$' "$log"; then
+              echo "The named case did not run in $log"
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Upload complete console logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1081-console-${{ matrix.os }}-${{ matrix.half }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser:
+    name: Browser (${{ matrix.half }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [fixed, baseline]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the page without the product fix
+        if: matrix.half == 'baseline'
+        run: |
+          git fetch --depth=1 origin "$ADE_1081_RED"
+          git restore --source="$ADE_1081_RED" -- ui/src/overview/WaitingCard.tsx ui/src/core/SingleAgent.tsx ui/src/waiting/waiting.ts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the page
+        run: bun run build
+      - name: Pull the pinned browser image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check both browsers and capture the Russian phone frames
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          bun run e2e:browser ui/e2e/undated-limit.spec.ts --project=chromium --project=webkit --workers=2 \
+            2>&1 | tee artifacts/browser.log
+      - name: Upload browser logs and frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1081-browser-${{ matrix.half }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
