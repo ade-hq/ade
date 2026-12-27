@@ -852,14 +852,12 @@ export function RoleTabHeader(props: {
   /** ADE-1034: why the last look did not start the agent. */
   const heldWords = () =>
     heldByKey(props.terminal, accountOf(agent().key_account_id));
-  /** A key in the place of the plan, unless the row or the recovery says it already. */
+  /** A key in the place of the plan, unless the row says it already. */
   const keyWords = () => {
     if (local() || props.sandbox) return undefined;
     if (reportsKey(props.terminal, readingAccount()))
       return text.keyReported(clientNames[agent().client]);
-    if (restored()?.reason === "key" || back()?.kind === "failed")
-      return undefined;
-    return heldWords();
+    return restored()?.reason === "key" ? undefined : heldWords();
   };
   /** The resets of the limits the session and the account's reading report. */
   const limitResets = () => [
@@ -2073,13 +2071,11 @@ export function RoleTabHeader(props: {
     if (mark)
       lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
     const recovery = backNote();
-    if (recovery)
-      lines.push({
-        words: recovery,
-        tone: back()?.kind === "failed" ? "danger" : "warn",
-      });
+    const tone = back()?.kind === "failed" ? "danger" : "warn";
+    // The narrow header shows one line: the key, and not the recovery that ended by it.
     const key = keyWords();
-    if (key) lines.push({ words: key, tone: "warn", whole: true });
+    if (key) lines.push({ words: key, tone, whole: true });
+    if (recovery) lines.push({ words: recovery, tone });
     const advice = deafAdvice();
     if (advice) lines.push({ words: advice, tone: "notice" });
     const gate = gateReason();

@@ -5,6 +5,7 @@ import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type {
   Common_Account,
+  Common_RoleRecovery,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
@@ -57,6 +58,29 @@ const held: Common_Terminal = {
   },
 };
 
+/** The recovery after a reset that met the key. */
+const gaveUp: Common_RoleRecovery = {
+  on_reboot: true,
+  on_reset: true,
+  on_crash: true,
+  pm_role_id: null,
+  authority: "ade",
+  revision: 1,
+  duty_role_id: null,
+  state: "idle",
+  cause: null,
+  attempts: 1,
+  waiting: null,
+  next_check_at: null,
+  deadline_at: null,
+  last: {
+    outcome: "failed",
+    cause: "reset",
+    reason: "billing_route",
+    at: ago(5),
+  },
+};
+
 const own = accounts.find((item) => item.id === mainAccount)!;
 const other = accounts.find(
   (item) => item.id !== mainAccount && item.client === own.client,
@@ -78,6 +102,7 @@ async function opensTheTab(
   view: { width: number; height: number; language: Language },
   terminal: Common_Terminal,
   shown: Common_Account,
+  recovery?: Common_RoleRecovery,
 ) {
   await page.setViewportSize({ width: view.width, height: view.height });
   await page.addInitScript(
@@ -100,6 +125,7 @@ async function opensTheTab(
           }
         : role,
     ),
+    ...(recovery ? { recovery: { [workerRole]: recovery } } : {}),
     ...setup,
   });
   await page.goto(
@@ -203,6 +229,57 @@ for (const [width, height] of [
           page,
           info.outputPath(`ade-1034-again-${language}-${size}.png`),
         );
+      },
+    );
+  }
+
+// A phone has both lines. A short window has room for one, and that is the line on the key.
+for (const [width, height] of [
+  [390, 844],
+  [800, 640],
+] as const)
+  for (const language of ["ru", "en"] as const) {
+    const size = `${String(width)}x${String(height)}`;
+    test(
+      `an agent whose recovery ended by the key says both, ${language}, ${size}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const words = catalogs[language];
+        const text = words.terminal.role;
+        const { comesBack, reasons } = words.control.recovery;
+        const then = text.heldByKey(NAMED);
+        const tab = await opensTheTab(
+          page,
+          { width, height, language },
+          held,
+          account("api_key", NAMED),
+          gaveUp,
+        );
+        const ended = tab
+          .locator("[data-comes-back-note]")
+          .filter({ visible: true });
+        const both = async (line: string) => {
+          await stands(tab, line);
+          if (width === 800) return;
+          await expect(ended).toHaveText(
+            `${comesBack.because(reasons.billing_route!)} ${comesBack.press(text.start)}`,
+          );
+          await expect(ended).toBeInViewport({ ratio: 1 });
+        };
+        await both(then);
+        await shot(page, {
+          path: info.outputPath(`ade-1034-recovery-${language}-${size}.png`),
+          animations: "disabled",
+        });
+
+        await changeAccount(page, account("claude.ai", ago(1)));
+        await both(`${then} ${text.planAgain}`);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-1034-recovery-again-${language}-${size}.png`,
+          ),
+          animations: "disabled",
+        });
       },
     );
   }
