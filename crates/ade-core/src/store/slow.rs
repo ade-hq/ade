@@ -204,40 +204,36 @@ mod tests {
         std::fs::read_to_string(file.path()).unwrap()
     }
 
+    fn write(store: &Store, value: &str) {
+        let update = "UPDATE window_close SET restore_list = ?1
+                      WHERE singleton = 1 AND behavior <> 'slow-key'";
+        store.connection.execute(update, [value]).unwrap();
+    }
+
+    /// The next write waits a little more than a second for another program.
+    fn hold(store: &mut Store) {
+        let held = Connection::open(store.status().unwrap().path).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let mut held = Some(held);
+        let waits = move |_: i32| {
+            std::thread::sleep(SLOW + Duration::from_millis(50));
+            held.take().is_some()
+        };
+        store.connection.busy_handler(Some(waits)).unwrap();
+    }
+
     /// Event: the disk, or another program at the file, holds a write up. SQLite asks whether to
     /// wait, and gets its answer after more than a second.
     #[test]
     fn a_slow_write_is_told_once_a_minute_by_its_name_and_without_a_value() {
         let fixture = Fixture::new();
         let shared = fixture.service.store_handle().unwrap();
-        let store = shared.lock().unwrap();
-        let write = |value: &str| {
-            store
-                .connection
-                .execute(
-                    "UPDATE window_close SET restore_list = ?1
-                     WHERE singleton = 1 AND behavior <> 'slow-key'",
-                    [value],
-                )
-                .unwrap();
-        };
-        let quick = log_of(|| write("quick-value"));
+        let mut store = shared.lock().unwrap();
+        let quick = log_of(|| write(&store, "quick-value"));
         assert_eq!(quick, "");
 
-        let hold = || {
-            let held = Connection::open(store.status().unwrap().path).unwrap();
-            held.execute_batch("BEGIN IMMEDIATE;").unwrap();
-            let mut held = Some(held);
-            store
-                .connection
-                .busy_handler(Some(move |_| {
-                    std::thread::sleep(SLOW + Duration::from_millis(50));
-                    held.take().is_some()
-                }))
-                .unwrap();
-        };
-        hold();
-        let log = log_of(|| write("slow-value"));
+        hold(&mut store);
+        let log = log_of(|| write(&store, "slow-value"));
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.contains("store write slow"), "{log}");
         assert!(log.contains("op=update window_close ms="), "{log}");
@@ -247,10 +243,10 @@ mod tests {
         }
 
         // In the same minute: no second line, also in a transaction.
-        hold();
+        hold(&mut store);
         let log = log_of(|| {
             let transaction = store.connection.unchecked_transaction().unwrap();
-            write("again");
+            write(&store, "again");
             transaction.commit().unwrap();
         });
         assert_eq!(log, "");
@@ -261,7 +257,8 @@ mod tests {
     #[test]
     fn a_long_wait_for_the_store_is_told_with_what_ran_before_it() {
         let fixture = Fixture::new();
-        let shared = fixture.service.store_handle().unwrap();
+        let service = Arc::new(fixture.service);
+        let shared = service.store_handle().unwrap();
         let (holds, held) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             let store = shared.lock().unwrap();
@@ -274,13 +271,13 @@ mod tests {
             std::thread::sleep(2 * SLOW);
         });
         held.recv().unwrap();
-        let log = log_of(|| fixture.service.mail_tick());
+        let log = log_of(|| service.mail_tick());
         holder.join().unwrap();
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.contains("store wait slow"), "{log}");
         assert!(log.contains("op=read projects ms="), "{log}");
         assert!(!log.contains("hidden-name"), "{log}");
-        assert_eq!(log_of(|| fixture.service.mail_tick()), "");
+        assert_eq!(log_of(|| service.mail_tick()), "");
     }
 
     #[test]
