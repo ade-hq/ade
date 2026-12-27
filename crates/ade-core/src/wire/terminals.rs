@@ -219,6 +219,9 @@ pub struct Terminal {
     /// The settings source that prevented this generation from getting its linked key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_route_refusal: Option<KeyRouteRefusal>,
+    /// This generation's linked Claude key needs checking or replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_sign_in_refusal: Option<KeySignInRefusal>,
 
     /// Another payer than the plan came during the agent's work, or its client does not say who pays,
     /// so adehq hands over no letter and no event there (accounts.md 1.7).
@@ -259,6 +262,11 @@ pub struct KeyRouteRefusal {
     pub vendor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeySignInRefusal {
+    pub account_id: Uuid7,
 }
 
 impl Terminal {

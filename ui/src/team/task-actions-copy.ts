@@ -218,12 +218,15 @@ export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
   const words = taskActionCopy();
   // It still goes by itself where the plan pays.
   if (unread.kept === "asking") return words.dispatchKept.asking;
-  const next = unread.kept
-    ? words.dispatchKept[unread.kept]
-    : unread.resume
-      ? words.dispatchRestart(strings.terminal.role.restartSession)
-      : unread.resume_by_owner
-        ? words.dispatchOwner
-        : words.dispatchInspect;
+  const next =
+    unread.kept === "key_sign_in"
+      ? words.dispatchInspect
+      : unread.kept
+        ? words.dispatchKept[unread.kept]
+        : unread.resume
+          ? words.dispatchRestart(strings.terminal.role.restartSession)
+          : unread.resume_by_owner
+            ? words.dispatchOwner
+            : words.dispatchInspect;
   return `${words.dispatchUnread(unread.title)} ${next}`;
 }

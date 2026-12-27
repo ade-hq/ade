@@ -334,6 +334,15 @@ impl Manager {
         else {
             return Ok(DispatchReadiness::Mail);
         };
+        if super::key_sign_in::held(store, &adapter) {
+            return Ok(DispatchReadiness::Unread(TaskUnreadDispatch {
+                role: role.key.clone(),
+                title: role.shown_title().into(),
+                resume: false,
+                resume_by_owner: false,
+                kept: Some(TaskMailKept::KeySignIn),
+            }));
+        }
         let state = adapter.binding.state;
         if state == AdapterState::Running {
             return Ok(DispatchReadiness::Mail);
@@ -456,10 +465,16 @@ impl Manager {
     fn way_now(&self, service: &Service, store: &Store, role: &str) -> Option<LetterWay> {
         let (terminal, generation) = store.live_generation(role).ok().flatten()?;
         let process = self.get(&terminal)?.running()?;
-        if process.generation != generation || self.turn_runs(store, (&terminal, generation)) {
+        if process.generation != generation {
             return None;
         }
         let adapter = store.claude_generation(&terminal, generation).ok()??;
+        if super::key_sign_in::held(store, &adapter) {
+            return Some(LetterWay::Kept(TaskMailKept::KeySignIn));
+        }
+        if self.turn_runs(store, (&terminal, generation)) {
+            return None;
+        }
         if let Some(kept) = brought_back::kept(service, store, &terminal, &process, &adapter) {
             return Some(LetterWay::Kept(kept));
         }

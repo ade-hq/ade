@@ -3213,6 +3213,17 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                if !by_person
+                    && crate::pty::key_sign_in::unattended_refused(
+                        &store,
+                        &row.id,
+                        row.generation.saturating_sub(1),
+                        &record.account.id,
+                    )
+                    .map_err(store_failure)?
+                {
+                    return Err(crate::pty::key_sign_in::refusal(&record.account.id));
+                }
                 service.require_start_key(&record)?;
                 service.require_account_home(&record)?;
                 // A move's rollback returns to work that was already running there.
@@ -4349,6 +4360,7 @@ fn plan_launch(
                 plan.install_codex_account_key_helper(&forwarder)
             }
             .map_err(|cause| not_launched(role.client, &cause))?;
+            plan.generation.uses_owned_key = role.client == AccountClient::ClaudeCode;
             owned_key = Some(crate::pty::account_key::Route::checked(
                 service,
                 role.client,

@@ -9,6 +9,7 @@ mod hand_session;
 #[cfg(test)]
 pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};
 mod input;
+pub(crate) mod key_sign_in;
 mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
@@ -779,6 +780,9 @@ impl Manager {
         }
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        if accepted && verified {
+            key_sign_in::observe(store, &mut state, report, at)?;
+        }
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
@@ -812,6 +816,9 @@ impl Manager {
                 return Ok(ClaudeReport::DisplayOnly);
             }
             store.save_claude(&report.terminal_id, &state)?;
+            if before.key_sign_in_refusal != state.key_sign_in_refusal {
+                key_sign_in::changed(service, store, process, &state);
+            }
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
                 || state.observed_model != before.observed_model
@@ -1279,7 +1286,11 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
-            terminal.letters_held = self.letters_held(service, store, &terminal, unread > 0)?;
+            terminal.key_sign_in_refusal =
+                key_sign_in::shown(store, &terminal.id, &adapter, terminal.state)?;
+            if terminal.key_sign_in_refusal.is_none() {
+                terminal.letters_held = self.letters_held(service, store, &terminal, unread > 0)?;
+            }
             let at = now();
             let reading = crate::agents::waits::read_with_mail(
                 store,

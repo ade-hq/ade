@@ -1,0 +1,193 @@
+//! The linked Claude key a current generation reported as refused.
+
+use super::{Manager, Running, brought_back::publish_letters};
+use crate::{
+    claude::{Generation, KeySignInRefusal},
+    store::{Store, StoreError},
+    supervisor::Service,
+    wire::{
+        accounts::AccountClient,
+        agents::{AdapterReportSource, ReportArgs},
+        common::{Error, ErrorCode},
+        terminals::{KeySignInRefusal as Shown, State},
+    },
+};
+use serde_json::json;
+
+pub(crate) const REASON: &str = "key_sign_in";
+
+pub(super) fn observe(
+    store: &Store,
+    adapter: &mut Generation,
+    report: &ReportArgs,
+    at: i64,
+) -> Result<(), StoreError> {
+    if !adapter.uses_owned_key
+        || report.source != AdapterReportSource::ClaudeHook
+        || report.truncated
+    {
+        return Ok(());
+    }
+    match report.event.as_deref() {
+        Some("StopFailure")
+            if report
+                .payload
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                == Some("authentication_failed") =>
+        {
+            if let Some(account) = store.claude_account(&report.terminal_id, report.generation)? {
+                adapter.key_sign_in_refusal = Some(KeySignInRefusal {
+                    account_id: account.account_id,
+                    at,
+                });
+                adapter.owned_key_succeeded = false;
+            }
+        }
+        Some("Stop") => {
+            adapter.owned_key_succeeded = true;
+            adapter.key_sign_in_refusal = None;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn still_refused(store: &Store, refusal: &KeySignInRefusal) -> Result<bool, StoreError> {
+    let account = store.account(&refusal.account_id)?;
+    let repaired = account.and_then(|row| row.account.key).is_some_and(|key| {
+        key.replaced_at.is_some_and(|at| at > refusal.at)
+            || key.check_accepted_at.is_some()
+                && key.check_requested_at.is_some_and(|at| at > refusal.at)
+    });
+    Ok(!repaired)
+}
+
+pub(super) fn held(store: &Store, adapter: &Generation) -> bool {
+    adapter
+        .key_sign_in_refusal
+        .as_ref()
+        .is_some_and(|refusal| still_refused(store, refusal).unwrap_or(true))
+}
+
+/// The last unresolved refusal in the same account's continuation. An unproven manual retry
+/// can end without another hook. A successful turn or a different account ends that history.
+fn previous(
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+    account_id: &str,
+) -> Result<bool, StoreError> {
+    for n in (1..=generation).rev() {
+        let Some(binding) = store.claude_account(terminal, n)? else {
+            break;
+        };
+        if binding.account_id != account_id || binding.client != AccountClient::ClaudeCode {
+            break;
+        }
+        let Some(adapter) = store.claude_generation(terminal, n)? else {
+            break;
+        };
+        if let Some(refusal) = adapter.key_sign_in_refusal {
+            return still_refused(store, &refusal);
+        }
+        if adapter.owned_key_succeeded || !adapter.uses_owned_key {
+            break;
+        }
+    }
+    Ok(false)
+}
+
+pub(in crate::pty) fn unattended_refused(
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+    account_id: &str,
+) -> Result<bool, StoreError> {
+    previous(store, terminal, generation, account_id)
+}
+
+pub(super) fn shown(
+    store: &Store,
+    terminal: &str,
+    adapter: &Generation,
+    state: State,
+) -> Result<Option<Shown>, StoreError> {
+    let account_id = match state {
+        State::Running if held(store, adapter) => adapter
+            .key_sign_in_refusal
+            .as_ref()
+            .map(|reason| reason.account_id.clone()),
+        State::Exited | State::Lost => {
+            if let Some(binding) = store.claude_account(terminal, adapter.generation)?
+                && binding.client == AccountClient::ClaudeCode
+                && previous(store, terminal, adapter.generation, &binding.account_id)?
+            {
+                Some(binding.account_id)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    Ok(account_id.map(|account_id| Shown { account_id }))
+}
+
+pub(in crate::pty) fn refusal(account_id: &str) -> Error<ErrorCode> {
+    super::error(
+        ErrorCode::AccountUnusable,
+        "Claude Code could not sign in with the API key",
+        false,
+        json!({"account_id": account_id, "reason": REASON}),
+    )
+}
+
+pub(super) fn changed(service: &Service, store: &Store, process: &Running, adapter: &Generation) {
+    process.adapter_dirty.store(true, super::Ordering::Release);
+    publish_letters(service, store, &adapter.binding.role_id);
+    service.mail.waits.changed.notify_waiters();
+}
+
+impl Manager {
+    pub(crate) fn linked_key_holds(&self, store: &Store, tab: (&str, u64)) -> bool {
+        match store.claude_generation(tab.0, tab.1) {
+            Ok(Some(adapter)) => held(store, &adapter),
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// Publish the tab and mail changes and reconsider unattended recovery after commit.
+    pub(crate) fn owned_key_repaired(&self, service: &Service, store: &mut Store, id: &str) {
+        if crate::supervisor::duty::look_again_waiting(store, |_, episode| {
+            episode.wait_reason.as_deref() == Some(REASON)
+                && episode.account_id.as_deref() == Some(id)
+        })
+        .is_err()
+        {
+            service.trace("key_sign_in.recovery_update_failed");
+        }
+        for session in self.all() {
+            let Ok(Some(row)) = store.terminal(&session.id) else {
+                continue;
+            };
+            let binding = store.claude_account(&row.id, row.generation);
+            if !binding.is_ok_and(|binding| binding.is_some_and(|binding| binding.account_id == id))
+            {
+                continue;
+            }
+            if let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation)
+                && adapter.key_sign_in_refusal.is_some()
+                && !held(store, &adapter)
+            {
+                let was_live = row.state == State::Running;
+                let _ = self.publish_updated(service, store, row);
+                if was_live {
+                    publish_letters(service, store, &adapter.binding.role_id);
+                }
+            }
+        }
+        self.wait_changed.notify_waiters();
+        service.mail.waits.changed.notify_waiters();
+    }
+}

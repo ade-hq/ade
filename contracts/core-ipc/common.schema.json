@@ -1388,6 +1388,7 @@
                       "key_missing",
                       "key_locked",
                       "key_rejected",
+                      "key_sign_in",
                       "key_spending_off",
                       "key_route",
                       "key_removing",
@@ -2323,6 +2324,13 @@
             "vendor": { "enum": ["Anthropic", "OpenAI"] },
             "host": { "type": "string", "minLength": 1 }
           }
+        },
+        "key_sign_in_refusal": {
+          "description": "The linked Claude Code key refused during this generation. Only the account ID is public.",
+          "type": "object",
+          "required": ["account_id"],
+          "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+          "additionalProperties": false
         },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
@@ -6236,7 +6244,7 @@
       "nudge": { "oneOf": [{ "type": "object", "required": ["at", "result"], "properties": { "at": { "$ref": "#/$defs/Timestamp" }, "result": { "enum": ["confirmed", "unconfirmed", "no_source", "pending"] } } }, { "type": "null" }] },
       "failed": { "enum": ["role_removed", "not_acknowledged", null] },
       "kept": { "$ref": "#/$defs/TaskMailKept" } } },
-    "TaskMailKept": { "description": "Why a queued letter waits for its agent though nothing else holds it (accounts.md 1.7): key, the work may be billed to an API key; unknown, it is not known who pays. It comes once the plan pays again or a person lets the agent go on. asking: the client was asked who pays 3 seconds ago or earlier and has not answered; the letter goes or gets its reason after that. Absent otherwise, also before those 3 seconds are over.", "enum": ["key", "unknown", "asking"] },
+    "TaskMailKept": { "description": "Why a queued letter waits for its agent though nothing else holds it (accounts.md 1.7): key, the work may be billed to an API key; unknown, it is not known who pays. It comes once the plan pays again or a person lets the agent go on. asking: the client was asked who pays 3 seconds ago or earlier and has not answered; the letter goes or gets its reason after that. key_sign_in: the linked Claude Code key needs repair under accounts.md 1.9. Absent otherwise, also before those 3 seconds are over.", "enum": ["key", "unknown", "asking", "key_sign_in"] },
     "TaskMail": { "type": "object", "required": ["id", "project_id", "task_id", "origin", "from", "to", "kind", "notice", "text", "reply_to", "sent_at", "delivery"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "origin": { "description": "core-ipc 7: the installation the message was written on, kept when another forwards it.", "type": "object", "required": ["installation_id"], "properties": { "installation_id": { "$ref": "#/$defs/Uuid7" } } },

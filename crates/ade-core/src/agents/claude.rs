@@ -228,6 +228,14 @@ fn default_move_confirm_ms() -> u64 {
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
+    /// This launch installed adehq's linked-key helper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) uses_owned_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_sign_in_refusal: Option<KeySignInRefusal>,
+    /// A proven turn of a manual retry ends the earlier refusal on the same account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) owned_key_succeeded: bool,
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
@@ -392,6 +400,12 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeySignInRefusal {
+    pub(crate) account_id: String,
+    pub(crate) at: i64,
+}
+
 impl Generation {
     /// The check of the project's plan stopped this generation at the end of a turn.
     pub(crate) fn stopped_by_plan(&self) -> bool {
@@ -402,6 +416,9 @@ impl Generation {
         Self {
             binding,
             generation,
+            uses_owned_key: false,
+            key_sign_in_refusal: None,
+            owned_key_succeeded: false,
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,

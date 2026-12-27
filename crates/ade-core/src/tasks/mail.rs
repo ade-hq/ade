@@ -487,7 +487,10 @@ fn reach(
         .mail
         .waits
         .takes(&message.project_id, &holder, message)
-        && !matches!(kept, Some(TaskMailKept::Key | TaskMailKept::Unknown))
+        && !matches!(
+            kept,
+            Some(TaskMailKept::Key | TaskMailKept::KeySignIn | TaskMailKept::Unknown)
+        )
     {
         Reach::Waiting
     } else {
@@ -1165,9 +1168,19 @@ pub(crate) fn inbox(
         .claims
         .confirmed(store, reader.inbox(None))
         .map_err(|_| internal())?;
-    let found = store
-        .mail_open(inbox, false, args.limit.unwrap_or(PAGE), &confirmed)
-        .map_err(|_| internal())?;
+    let held = reader
+        .generation
+        .as_ref()
+        .is_some_and(|(terminal, generation)| {
+            service.pty.linked_key_holds(store, (terminal, *generation))
+        });
+    let found = if held {
+        Vec::new()
+    } else {
+        store
+            .mail_open(inbox, false, args.limit.unwrap_or(PAGE), &confirmed)
+            .map_err(|_| internal())?
+    };
     let total = store
         .mail_open_count(inbox, &confirmed)
         .map_err(|_| internal())?;

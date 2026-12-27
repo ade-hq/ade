@@ -1,5 +1,7 @@
 import { Show, createSignal } from "solid-js";
 import { dropRepeatedEnter } from "../actions/keys";
+import { accountSettingsId } from "../accounts/AccountPlanStatus";
+import { followInApp, settingsHref } from "../shell/section-list";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -16,7 +18,10 @@ export function LettersHeldLine(props: {
   busy: string | undefined;
   stop: { label: string; reason: string | undefined; run: () => void };
 }) {
-  const held = () => props.terminal.letters_held;
+  const refusal = () => props.terminal.key_sign_in_refusal;
+  const held = () => (refusal() ? undefined : props.terminal.letters_held);
+  const href = (id: string) =>
+    `${settingsHref("accounts")}#${accountSettingsId(id)}`;
   /** adehq cannot hold the turn that the end of the agent's own background work begins. */
   const ownWork = () => {
     if (!waitsForDecision(props.terminal)) return undefined;
@@ -59,7 +64,7 @@ export function LettersHeldLine(props: {
     }
   }
 
-  return (
+  const payer = (
     <Show when={held()}>
       {(now) => (
         <div
@@ -91,6 +96,23 @@ export function LettersHeldLine(props: {
             run={props.stop.run}
             compact
           />
+        </div>
+      )}
+    </Show>
+  );
+  return (
+    <Show when={refusal()} fallback={payer}>
+      {(reason) => (
+        <div class="role-tab-limit" data-key-sign-in-refusal="">
+          <p role="status">
+            {strings.terminal.role.keySignInRefused}{" "}
+            <a
+              href={href(reason().account_id)}
+              onClick={(event) => followInApp(event, href(reason().account_id))}
+            >
+              {strings.terminal.role.keySignInRepair}
+            </a>
+          </p>
         </div>
       )}
     </Show>

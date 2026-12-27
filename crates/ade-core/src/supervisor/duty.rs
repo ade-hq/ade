@@ -1192,7 +1192,7 @@ fn schedule_wait(
     // The end of a hold has no time of its own, and the tab has other words after it.
     let was_held = matches!(
         episode.wait_reason.as_deref(),
-        Some("account_held" | KEY_LOCKED)
+        Some("account_held" | KEY_LOCKED | crate::pty::key_sign_in::REASON)
     );
     let changed =
         episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
@@ -1200,7 +1200,7 @@ fn schedule_wait(
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
-    let due = if reason == KEY_LOCKED {
+    let due = if matches!(reason, KEY_LOCKED | crate::pty::key_sign_in::REASON) {
         episode.wait_started_at = None;
         at.saturating_add(next_step(&mut episode))
     } else if evidence && let Some(until) = until {
@@ -1268,7 +1268,9 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     leave_the_start_for_later(service, store, &episode)?;
-    if timed || changed && (was_held || reason == KEY_LOCKED) {
+    if timed
+        || changed && (was_held || matches!(reason, KEY_LOCKED | crate::pty::key_sign_in::REASON))
+    {
         publish_tab(service, store, &episode.terminal_id);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would

@@ -122,6 +122,25 @@ impl Manager {
         )
     }
 
+    fn dispatch_waits_for_key(&self, store: &Store, row: &TerminalRecord) -> Result<bool> {
+        if row.state == State::Running {
+            return Ok(self.linked_key_holds(store, (&row.id, row.generation)));
+        }
+        let Some(binding) = store
+            .claude_account(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(false);
+        };
+        crate::pty::key_sign_in::unattended_refused(
+            store,
+            &row.id,
+            row.generation,
+            &binding.account_id,
+        )
+        .map_err(store_failure)
+    }
+
     fn advance_dispatches(&self, service: &Arc<Service>) {
         if self.check_stopping().is_err() || service.window_close_pending() {
             return;
@@ -185,6 +204,9 @@ impl Manager {
             if !(ended || can_stop) {
                 return Ok(());
             }
+            if self.dispatch_waits_for_key(&store, &row)? {
+                return Ok(());
+            }
             let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
                 && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
             (role.project_id, managed)
@@ -213,6 +235,9 @@ impl Manager {
                 && entry.idle_input.is_some()
                 && matches!(row.state, State::Starting | State::Running);
             if !(ended || stopping) {
+                return Ok(());
+            }
+            if self.dispatch_waits_for_key(&store, &row)? {
                 return Ok(());
             }
             let caller = dispatch_queue::caller(&store, entry, &project_id)?;
@@ -399,6 +424,9 @@ impl Manager {
                 let current = roles::role_terminal(&store, &launch.role)?;
                 if current.generation != source.generation {
                     return Err(chain::conflict("changed"));
+                }
+                if self.dispatch_waits_for_key(&store, &current)? {
+                    return Ok(());
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;

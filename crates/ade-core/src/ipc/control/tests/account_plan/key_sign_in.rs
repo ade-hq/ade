@@ -53,6 +53,12 @@ impl Session {
     async fn fails(&mut self, core: &Core, error: &str) -> i64 {
         self.reports("UserPromptSubmit", json!({"prompt":"Fix the build"}))
             .await;
+        wait("the next prompt", || {
+            adapter(core, self.terminal())?["turn"]["end"]
+                .is_null()
+                .then_some(())
+        })
+        .await;
         self.reports("StopFailure", json!({"error":error})).await;
         wait("the admitted failure hook", || {
             let end = &adapter(core, self.terminal())?["turn"]["end"];
@@ -108,13 +114,13 @@ async fn only_the_linked_claude_key_waits_after_the_authentication_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_linked_key_stays_with_its_generation_after_a_core_restart() {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+async fn a_refused_linked_key_stays_with_the_live_generation_on_window_reconnect() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut session = Session::start(&core, &mut owner, &pair, true).await;
     let at = session.fails(&core, "authentication_failed").await;
-    core.restart();
+    drop(owner);
 
     let mut owner = core.owner().await;
     let view = session.tab(&mut owner).await;
@@ -138,8 +144,8 @@ async fn a_refused_linked_key_stays_with_its_generation_after_a_core_restart() {
             &handle.lock().unwrap(),
             session.started["role"]["id"].as_str().unwrap(),
         ),
-        Some(TaskMailKept::Key),
-        "the sender sees the same wait after restart"
+        Some(TaskMailKept::KeySignIn),
+        "the sender sees the same wait after the window reconnects"
     );
 }
 
@@ -231,4 +237,107 @@ async fn stopping_the_generation_keeps_the_linked_key_refusal_in_the_tab() {
         view["key_sign_in_refusal"],
         json!({"account_id":pair.first.id})
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_letter_and_the_task_stay_queued_and_are_available_once_after_key_repair() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    let refused = session.fails(&core, "authentication_failed").await;
+    let to = json!({"kind":"role","role_id":session.started["role"]["id"]});
+    let letter = owner
+        .mutation(
+            "mail.send",
+            json!({"project_id":pair.project,"to":to,"text":"Review the change"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let message = &ok(&letter)["message"];
+    assert_eq!(message["delivery"]["state"], "queued");
+    assert_eq!(message["delivery"]["kept"], "key_sign_in");
+    let task = owner
+        .mutation(
+            "task.create",
+            json!({"project_id":pair.project,"title":"Check the build","kind":"routine"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task_id = &ok(&task)["task"]["id"];
+    let dispatch = owner
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":task_id,"to":to,"purpose":"work","note":"Build and report"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let dispatched = ok(&dispatch);
+    assert_eq!(dispatched["unread_dispatch"]["kept"], "key_sign_in");
+    assert_eq!(dispatched["queued_dispatch"], Value::Null);
+    assert_no_launch(&core);
+
+    let (mut worker, _) = core.capability(&session.launch).await;
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]), "during the wait");
+
+    repaired(&core, &pair.first, None, Some((refused + 1, refused + 2)));
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|item| item["id"] == message["id"])
+            .count(),
+        1
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|item| item["task_id"] == *task_id)
+            .count(),
+        1
+    );
+    let message_ids: Vec<_> = messages.iter().map(|item| item["id"].clone()).collect();
+    ok(&worker
+        .req("mail.ack", json!({"message_ids":message_ids}))
+        .await);
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]), "already acknowledged");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_after_a_core_restart_waits_for_repair_of_the_refused_linked_key() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    reboot_policy(&mut owner, &session.started).await;
+    let at = session.fails(&core, "authentication_failed").await;
+    drop(owner);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    let view = session.tab(&mut owner).await;
+    assert_eq!(view["state"], "lost");
+    assert_eq!(view["generation"], session.terminal()["generation"]);
+    assert_eq!(
+        view["key_sign_in_refusal"],
+        json!({"account_id":pair.first.id})
+    );
+    assert_eq!(
+        adapter(&core, session.terminal()).unwrap()["key_sign_in_refusal"],
+        json!({"account_id":pair.first.id,"at":at})
+    );
+    wait("recovery waiting on this key", || {
+        let handle = core.service().store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let episode = store
+            .open_episode(session.started["role"]["id"].as_str()?)
+            .ok()??;
+        (episode.wait_reason.as_deref() == Some("key_sign_in") && episode.attempts == 0)
+            .then_some(())
+    })
+    .await;
+    assert_no_launch(&core);
 }

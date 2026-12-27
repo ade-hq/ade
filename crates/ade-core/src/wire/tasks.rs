@@ -869,6 +869,7 @@ wire_enum!(TaskMailDeliveryNudgeResult {
 // file, variable or account.
 wire_enum!(TaskMailKept {
     Key,
+    KeySignIn,
     Unknown,
     Asking
 });

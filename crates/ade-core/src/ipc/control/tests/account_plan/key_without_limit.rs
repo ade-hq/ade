@@ -32,6 +32,9 @@ pub(super) fn mark_key_without_limit(core: &Core, account: &Account) -> SecretKe
         cleanup_pending: false,
         cleanup_op_id: None,
         slot: Some(slot),
+        replaced_at: None,
+        check_requested_at: None,
+        check_accepted_at: None,
     });
     store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
     name

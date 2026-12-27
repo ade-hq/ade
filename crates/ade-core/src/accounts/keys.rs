@@ -426,18 +426,23 @@ impl Service {
         id: &str,
         expected_slot: Option<Uuid>,
     ) -> Result<KeyChecked> {
+        let requested_at = now();
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let admitted_slot = {
+            let store = handle.lock().expect("store poisoned");
+            key_metadata(&get_key_account(&store, id)?)?.slot
+        };
         let _mutation = self
             .accounts
             .key_mutation
             .lock()
             .expect("key mutation lock");
-        let handle = self.store_handle().ok_or_else(internal)?;
         let row = {
             let store = handle.lock().expect("store poisoned");
             get_key_account(&store, id)?
         };
         let slot = key_metadata(&row)?.slot;
-        if expected_slot.is_some() && expected_slot != slot {
+        if slot != admitted_slot || expected_slot.is_some() && expected_slot != slot {
             return Err(unusable(id, "key_missing"));
         }
         let secret = self.read_owned_key(id, slot, Interaction::Allowed);
@@ -493,6 +498,18 @@ impl Service {
         let mut row = get_key_account(&store, id)?;
         let at = now();
         let mut key = key_metadata(&row)?.clone();
+        if key.slot != slot {
+            return Err(unusable(id, "key_missing"));
+        }
+        let proven = checked.is_ok();
+        if proven
+            && key
+                .check_requested_at
+                .is_none_or(|prior| requested_at > prior)
+        {
+            key.check_requested_at = Some(requested_at);
+            key.check_accepted_at = Some(at);
+        }
         key.checked_at = timestamp(at);
         key.state = state;
         row.account.key = Some(key.clone());
@@ -513,6 +530,9 @@ impl Service {
             self.forget_key_models(id);
         }
         self.publish_account(row.clone(), false);
+        if proven {
+            self.pty.owned_key_repaired(self, &mut store, id);
+        }
         drop(store);
         drop(pass);
         // The new key's check has its own result. A held retirement remains in its receipt.
@@ -604,7 +624,9 @@ impl Service {
         let mut store = handle.lock().expect("store poisoned");
         let mut row = get_key_account(&store, id)?;
         let at = now();
-        row.account.key = Some(stored_key(at, slot_id, Some(previous.added_at)));
+        let mut key = stored_key(at, slot_id, Some(previous.added_at));
+        key.replaced_at = Some(at);
+        row.account.key = Some(key);
         row.account.payer_ref = checked.payer_ref.take();
         row.touch(at);
         let result = object(KeyAdded {
@@ -633,6 +655,7 @@ impl Service {
         self.remember_key_access(id, slot_id, AccountKeyState::Stored);
         self.remember_key_models(&row, &checked);
         self.publish_account(row, false);
+        self.pty.owned_key_repaired(self, &mut store, id);
         let pending = store
             .operation_row(receipt.request.op_id)
             .map_err(store_error)?
@@ -1262,6 +1285,9 @@ fn stored_key(at: i64, slot: Uuid, added_at: Option<String>) -> AccountKey {
         cleanup_pending: false,
         cleanup_op_id: None,
         slot: Some(slot),
+        replaced_at: None,
+        check_requested_at: None,
+        check_accepted_at: None,
     }
 }
 

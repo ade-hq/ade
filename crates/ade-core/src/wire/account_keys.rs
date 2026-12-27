@@ -111,6 +111,13 @@ pub struct AccountKey {
     /// Private system-store entry selected by the committed account row.
     #[serde(skip)]
     pub(crate) slot: Option<uuid::Uuid>,
+    /// Local evidence of a repair, private to the key binding.
+    #[serde(skip)]
+    pub(crate) replaced_at: Option<i64>,
+    #[serde(skip)]
+    pub(crate) check_requested_at: Option<i64>,
+    #[serde(skip)]
+    pub(crate) check_accepted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

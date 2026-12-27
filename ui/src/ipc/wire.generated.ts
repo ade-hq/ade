@@ -2005,6 +2005,9 @@ export type Common_Terminal = {
     vendor: "Anthropic" | "OpenAI";
     host?: string;
   };
+  key_sign_in_refusal?: {
+    account_id: Common_Uuid7;
+  };
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };
@@ -8642,7 +8645,7 @@ export type Common_ErrorV1 = Common_Error & {
   Common_TaskDetailsByCode &
   unknown;
 
-export type Common_TaskMailKept = "key" | "unknown" | "asking";
+export type Common_TaskMailKept = "key" | "unknown" | "asking" | "key_sign_in";
 
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;

@@ -996,6 +996,9 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
     let binding: Option<StoredAccountKey> = optional_json(row, "key_binding")?;
     let (key, payer_ref) = binding.map_or((None, None), |mut binding| {
         binding.key.slot = binding.slot;
+        binding.key.replaced_at = binding.replaced_at;
+        binding.key.check_requested_at = binding.check_requested_at;
+        binding.key.check_accepted_at = binding.check_accepted_at;
         (Some(binding.key), binding.payer_ref)
     });
     let person = from_text(row, "overage")?;
@@ -1059,6 +1062,12 @@ struct StoredAccountKey {
     payer_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_requested_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check_accepted_at: Option<i64>,
 }
 
 pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
@@ -1075,6 +1084,9 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
                 },
                 payer_ref: account.payer_ref.clone(),
                 slot: key.slot,
+                replaced_at: key.replaced_at,
+                check_requested_at: key.check_requested_at,
+                check_accepted_at: key.check_accepted_at,
             })
         })
         .transpose()?;

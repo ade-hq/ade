@@ -7,5 +7,6 @@ import type { Common_Terminal } from "../ipc/wire.generated";
  */
 export const waitsForDecision = (terminal: Common_Terminal): boolean =>
   terminal.state === "running" &&
-  terminal.agent?.state === "waiting_input" &&
-  !!terminal.letters_held?.paid_elsewhere;
+  (!!terminal.key_sign_in_refusal ||
+    (terminal.agent?.state === "waiting_input" &&
+      !!terminal.letters_held?.paid_elsewhere));

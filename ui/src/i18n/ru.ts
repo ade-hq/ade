@@ -1140,6 +1140,8 @@ export const ru: typeof en = {
       signed_out: "В аккаунте не выполнен вход",
       expired: "Вход в аккаунт истёк",
       key_missing: "На этом устройстве нет ключа.",
+      key_sign_in:
+        "Claude Code не смог войти по ключу API. Проверьте или замените ключ в настройках аккаунта.",
       key_locked: "Ключ не прочитан: хранилище ключей закрыто.",
       key_removing: "Дождитесь удаления ключа.",
       key_rejected: "Поставщик отклонил этот ключ.",
@@ -2261,6 +2263,8 @@ export const ru: typeof en = {
         unknown: "Состояние неизвестно",
       },
       keyRouteWaiting: "Ждёт",
+      keySignInRefused: "Claude Code не смог войти по ключу API.",
+      keySignInRepair: "Проверьте или замените ключ в настройках аккаунта.",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Ждёт",
     },

@@ -207,6 +207,10 @@ export function roleStateLabel(
   recovery?: Common_RoleRecovery,
   now?: number,
 ): string {
+  if (terminal.key_sign_in_refusal)
+    return waitsForDecision(terminal)
+      ? text.waitsForDecision
+      : text.state.ended;
   if (waitsForKey(terminal)) return text.keyRouteWaiting;
   const agent = terminal.agent;
   const back = comesBack(terminal, recovery);
@@ -2444,9 +2448,11 @@ export function RoleTabHeader(props: {
     <span
       class="role-tab-state"
       data-state={
-        waitsForKey(props.terminal) || waitsForDecision(props.terminal)
-          ? "waiting_decision"
-          : agent().state
+        waitsForKey(props.terminal)
+          ? "waiting_key"
+          : waitsForDecision(props.terminal)
+            ? "waiting_decision"
+            : agent().state
       }
       data-comes-back={back()?.kind}
       data-blocked={blocked() ? "" : undefined}
@@ -2892,7 +2898,12 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
-      <Show when={props.terminal.key_route_refusal}>
+      <Show
+        when={
+          !props.terminal.key_sign_in_refusal &&
+          props.terminal.key_route_refusal
+        }
+      >
         {(reason) => (
           <p class="role-tab-gate" role="status" data-key-route-refusal="">
             {strings.core.keyRouteRefusal(

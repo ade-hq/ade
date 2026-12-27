@@ -287,6 +287,83 @@ test(
   },
 );
 
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1200]) {
+    test(
+      `a refused Claude API key gives the wait and its account link (${language}, ${width})`,
+      { tag: "@nightly-webkit" },
+      async ({ page }, info) => {
+        const copy = {
+          ru: {
+            waiting: "Ждёт",
+            stopped: "Остановлен",
+            reason: "Claude Code не смог войти по ключу API.",
+            repair: "Проверьте или замените ключ в настройках аккаунта.",
+          },
+          en: {
+            waiting: "Waiting",
+            stopped: "Stopped",
+            reason: "Claude Code could not sign in with the API key.",
+            repair: "Check or replace the key in the account settings.",
+          },
+        }[language];
+        await page.setViewportSize({ width, height: 844 });
+        const tab = {
+          ...terminals[0]!,
+          id: id(96),
+          title: language === "ru" ? "Разработчик" : "Developer",
+          agent: { ...terminals[0]!.agent!, role_id: id(97) },
+        } satisfies Common_Terminal;
+        await open(page, [tab], {}, "agents", language);
+        await opener(page, tab).click();
+        const header = page.locator(".role-tab-header:visible");
+        const row = header.locator("[data-key-sign-in-refusal]");
+        const badge = header.locator(".role-tab-state:visible").first();
+        const refused = {
+          ...tab,
+          key_sign_in_refusal: { account_id: mainAccount },
+        };
+        await publishTerminal(page, refused);
+        await expect(row.getByRole("status")).toHaveText(
+          `${copy.reason} ${copy.repair}`,
+        );
+        await expect(badge).toHaveText(copy.waiting);
+        await expect(badge).toHaveAttribute("data-state", "waiting_decision");
+        const account = row.getByRole("link", {
+          name: copy.repair,
+          exact: true,
+        });
+        await expect(account).toHaveAttribute(
+          "href",
+          new RegExp(`[?&]settings=accounts.*#account-${mainAccount}$`),
+        );
+        await shot(page, {
+          path: info.outputPath(`key-sign-in-wait.${language}.${width}.png`),
+        });
+
+        await publishTerminal(page, tab);
+        await expect(row).toHaveCount(0);
+        await publishTerminal(page, {
+          ...refused,
+          state: "exited",
+          process: null,
+          exit: {
+            status: { kind: "unix_code", code: 1 },
+            reason: "exited",
+            forced: false,
+            at: ago(0),
+          },
+          agent: { ...tab.agent, state: "ended" },
+        });
+        await expect(row).toBeVisible();
+        await expect(badge).toHaveText(copy.stopped);
+        await account.click();
+        await expect(page).toHaveURL(new RegExp(`#account-${mainAccount}$`));
+      },
+    );
+  }
+}
+
 test(
   "a stopped agent starts from its roster row and the page stays on Agents",
   {

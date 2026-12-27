@@ -102,6 +102,9 @@ async fn a_linked_key_without_a_limit_does_not_block_the_reviewer() {
             cleanup_pending: false,
             cleanup_op_id: None,
             slot: Some(slot),
+            replaced_at: None,
+            check_requested_at: None,
+            check_accepted_at: None,
         });
         store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
     }
