@@ -167,13 +167,10 @@ fn changed_settings_refuse_the_helper(
         !read.get(),
         "a refused helper request never reads the secret store"
     );
-    let refusal = refused
-        .err()
-        .expect("the helper must refuse the changed route");
-    let start = fixture
-        .launch(client)
-        .err()
-        .expect("the launch must refuse the same file");
+    let refusal = refused.expect_err("the helper must refuse the changed route");
+    let Err(start) = fixture.launch(client) else {
+        panic!("the launch must refuse the same file");
+    };
     assert_eq!(refusal.code, ErrorCode::AccountUnusable);
     assert_eq!(refusal.details, start.details);
     assert_eq!(refusal.details["reason"], "key_route");
@@ -249,8 +246,7 @@ fn the_helper_refuses_an_unreadable_file_and_names_it_without_a_host() {
         .hand_out(&fixture.service, || {
             panic!("the helper must refuse before reading the key")
         })
-        .err()
-        .unwrap();
+        .expect_err("the helper must refuse the unreadable file");
     assert_eq!(refusal.details["reason"], "key_route");
     assert!(refusal.details.get("host").is_none());
     let named = refusal.details["path"].as_str().unwrap();
@@ -321,8 +317,7 @@ fn three_refusals_for_the_same_file_and_host_send_one_notice() {
     let refuse = || {
         let failure = route
             .hand_out(service, || panic!("the settings must prevent the read"))
-            .err()
-            .unwrap();
+            .expect_err("the helper must refuse the changed file");
         route.publish(
             service,
             &fixture.store,
