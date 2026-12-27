@@ -2434,26 +2434,6 @@ impl Walk {
     }
 }
 
-/// Whether the client named a token just now on the asking agent's own account, which was chosen as
-/// one of the plan. The next choice then leaves it for last (`Criteria::own_token`).
-pub(super) fn token_named(
-    service: &Service,
-    db: &SharedStore,
-    pick: &Pick,
-    asker: &Asker,
-) -> Result<bool> {
-    if pick.on_own_token()
-        || pick.plan().plan.accounts.is_none()
-        || !asker.may_take_unread(&pick.selected.account_id)
-    {
-        return Ok(false);
-    }
-    let store = db.lock().expect("store poisoned");
-    let row = store.account(&pick.selected.account_id);
-    let row = row.map_err(store_failure)?;
-    Ok(row.is_some_and(|row| service.token_named(&row)))
-}
-
 /// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
 pub(super) fn payer_unanswered(account: &str) -> super::Failure {
     error(
