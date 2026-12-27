@@ -1,4 +1,5 @@
 name: real qwen
+# ADE-1000: run the existing Qwen suite on the corrected group 80 join.
 
 # ADE-712: the official Qwen Code, started by ADE's own adapter: a letter to a lead that has ended
 # its turn begins the next one, by the wait that the lead keeps open. The model is a stand-in inside
