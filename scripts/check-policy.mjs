@@ -407,21 +407,28 @@ function checkE2e() {
   }
 }
 
-// Workflows run in ade-hq/ade on GitHub-hosted runners only. No job names a
-// runner of ours, a runner group or a secret; tokens are read-only; actions are
-// GitHub's own, pinned by commit, and container images by digest. Each job's
+// Workflows run in ade-hq/ade. Only the branch-push Linux probe can name the
+// dedicated runner group. Tokens are read-only, actions are GitHub's own and
+// pinned by commit, and container images are pinned by digest. Each job's
 // `if` is evaluated for events in other repositories (a fork's pushes, a
 // private copy of this tree) and must come out false there, so a copy runs
 // nothing and spends nothing.
 //
 // A fork's pull request can edit these files, so these rules alone do not keep
-// it away from a machine or a secret: the repository's settings do. No
-// self-hosted runner is available to the repository, an outside contributor's
-// run waits for a maintainer's approval, and GitHub gives a fork's pull request
-// a read-only token and no secrets. `pull_request_target`, `workflow_run` and
+// it away from a machine: the runner checks the job before loading workflow
+// steps. An outside contributor's run waits for a maintainer's approval, and
+// GitHub gives a fork's pull request a read-only token and no secrets.
+// `pull_request_target`, `workflow_run` and
 // comment triggers, which would run with this repository's rights, are refused.
 const ownRepository = "ade-hq/ade";
 const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "macos-15"]);
+const linuxProbeWorkflow = ".github/workflows/ci-linux-probe.yml";
+const linuxProbeBranch = "real/ci-linux-probe";
+const workerProbeBranch = /^real\/ci-linux-probe-(?:0[1-9]|10)$/;
+const linuxProbeLabels = new Map([
+  ["owned-a", "ci-linux-probe-a"],
+  ["owned-b", "ci-linux-probe-b"],
+]);
 const allowedTriggers = new Set([
   "push",
   "pull_request",
@@ -720,9 +727,100 @@ function checkGuard(file, name, condition) {
   }
 }
 
-// A literal GitHub-hosted label, or `${{ matrix.os }}` over such labels.
-function checkRunner(file, name, job) {
+function ownRunnerIssue(file, name, job, on) {
+  const target = job["runs-on"];
+  if (file !== linuxProbeWorkflow || !linuxProbeLabels.has(name))
+    return "only the Linux probe jobs may name the dedicated runner group";
+  if (
+    target.group !== "ci-linux" ||
+    target.labels !== linuxProbeLabels.get(name) ||
+    Object.keys(target).length !== 2
+  )
+    return "the Linux probe must use its dedicated runner group and label";
+  if (
+    !on ||
+    Object.keys(on).length !== 1 ||
+    !Array.isArray(on.push?.branches) ||
+    on.push.branches.length !== 1 ||
+    !(
+      on.push.branches[0] === linuxProbeBranch ||
+      (name === "owned-a" && workerProbeBranch.test(on.push.branches[0]))
+    ) ||
+    Object.keys(on.push).length !== 1
+  )
+    return "the Linux probe runner requires a push to the probe branch";
+  const required = [
+    `github.repository=='${ownRepository}'`,
+    "github.event_name=='push'",
+    `github.event.repository.full_name=='${ownRepository}'`,
+  ];
+  if (!required.every((part) => conjuncts(job.if).includes(part)))
+    return "the Linux probe runner requires the push event and both repository checks";
+  return null;
+}
+
+function checkOwnRunnerFixtures() {
+  const on = { push: { branches: [linuxProbeBranch] } };
+  const job = {
+    "runs-on": { group: "ci-linux", labels: "ci-linux-probe-a" },
+    if: `github.repository == '${ownRepository}' &&
+      github.event_name == 'push' &&
+      github.event.repository.full_name == '${ownRepository}'`,
+  };
+  assert.equal(ownRunnerIssue(linuxProbeWorkflow, "owned-a", job, on), null);
+  for (const branch of ["real/ci-linux-probe-01", "real/ci-linux-probe-10"]) {
+    const workerPush = { push: { branches: [branch] } };
+    assert.equal(
+      ownRunnerIssue(linuxProbeWorkflow, "owned-a", job, workerPush),
+      null,
+    );
+    assert.match(
+      ownRunnerIssue(
+        linuxProbeWorkflow,
+        "owned-b",
+        {
+          ...job,
+          "runs-on": { group: "ci-linux", labels: "ci-linux-probe-b" },
+        },
+        workerPush,
+      ),
+      /requires a push/,
+    );
+  }
+  for (const branch of [
+    "main",
+    "full/probe",
+    "real/ci-linux-probe-*",
+    "real/ci-linux-probe-11",
+  ]) {
+    assert.match(
+      ownRunnerIssue(linuxProbeWorkflow, "owned-a", job, {
+        push: { branches: [branch] },
+      }),
+      /requires a push/,
+    );
+  }
+  for (const [file, candidate, triggers, message] of [
+    [linuxProbeWorkflow, job, { ...on, pull_request: {} }, /requires a push/],
+    [
+      linuxProbeWorkflow,
+      { ...job, if: job.if.split("&&").slice(1).join("&&") },
+      on,
+      /requires the push event and both repository checks/,
+    ],
+    [".github/workflows/gate.yml", job, on, /only the Linux probe jobs/],
+  ])
+    assert.match(ownRunnerIssue(file, "owned-a", candidate, triggers), message);
+}
+
+// A dedicated probe target, a literal hosted label, or a hosted OS matrix.
+function checkRunner(file, name, job, on) {
   const runsOn = job?.["runs-on"];
+  if (runsOn && typeof runsOn === "object" && !Array.isArray(runsOn)) {
+    const issue = ownRunnerIssue(file, name, job, on);
+    if (issue) fail(file, `job ${name}: ${issue}`);
+    return;
+  }
   if (
     typeof runsOn === "string" &&
     /^\$\{\{\s*matrix\.os\s*\}\}$/.test(runsOn)
@@ -749,13 +847,13 @@ function checkRunner(file, name, job) {
 const pinnedImage = /^[a-z0-9][\w./-]*(?::[\w.-]+)?@sha256:[0-9a-f]{64}$/;
 const pinnedAction = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
 
-function checkJob(file, name, job) {
+function checkJob(file, name, job, on) {
   if (!job || typeof job !== "object") {
     fail(file, `job ${name} is not a mapping`);
     return;
   }
   checkGuard(file, name, job.if);
-  checkRunner(file, name, job);
+  checkRunner(file, name, job, on);
   checkPermissions(file, `job ${name}`, job.permissions, false);
   if ("uses" in job) fail(file, `job ${name} calls another workflow`);
   for (const [kind, value] of [
@@ -2257,6 +2355,7 @@ function checkFullReuseFixtures() {
 
 function checkWorkflows() {
   checkGuardFixtures();
+  checkOwnRunnerFixtures();
   checkPrivateCheckFixtures();
   checkFullReuseFixtures();
   for (const file of files.filter((path) =>
@@ -2264,8 +2363,6 @@ function checkWorkflows() {
   )) {
     const contents = read(file);
     if (!contents.trim()) continue;
-    if (/self-hosted/i.test(contents))
-      fail(file, "a workflow here never names a self-hosted runner");
     if (/\bsecrets[ \t]*[.:[]/.test(contents))
       fail(file, "a workflow here reads no secrets");
     const workflow = parse(contents);
@@ -2276,7 +2373,8 @@ function checkWorkflows() {
       fail(file, "workflow must declare its jobs");
       continue;
     }
-    for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
+    for (const [name, job] of Object.entries(jobs))
+      checkJob(file, name, job, workflow.on);
     checkGateName(file, workflow, jobs);
     checkCaches(file, jobs);
     if (
