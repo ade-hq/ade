@@ -806,10 +806,6 @@
     flex-wrap: nowrap;
   }
 
-  .usage-account-identity > .usage-open > .client-mark {
-    margin-inline-end: var(--space-1);
-  }
-
   .usage-account-spend {
     display: flex;
     flex-wrap: wrap;
@@ -933,6 +929,10 @@
   border-radius: 0.5rem;
   background: transparent;
   text-align: start;
+}
+
+[data-usage="limits"] .usage-open > .client-mark {
+  margin-inline-end: var(--space-1);
 }
 
 .usage-window-cell {

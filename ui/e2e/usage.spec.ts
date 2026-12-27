@@ -5493,47 +5493,66 @@ async function openPhoneLimitsWithWindows(page: Page, windowCount: 2 | 3) {
 test.describe("ADE-947 first phone screen with quota windows", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("shows two accounts and the next account's first window @webkit", async ({
-    context,
-  }) => {
-    for (const windowCount of [3, 2] as const) {
-      const page = await context.newPage();
-      await openPhoneLimitsWithWindows(page, windowCount);
-      const rows = page.locator(".usage-account-summary");
-      await expect(rows).toHaveCount(5);
-      await expect(fold(page, "accounts")).toBeVisible();
-      await expectLimitsCoreReady(page);
-      for (const i of [0, 1, 2])
-        await expect(rows.nth(i).locator(".usage-window-cell")).toHaveCount(
-          windowCount,
-        );
-      await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
-      await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
-      await expect(rows.nth(2).locator(".usage-name")).toBeInViewport({
-        ratio: 1,
-      });
-      await expect(
-        rows.nth(2).locator(".usage-window-cell").first(),
-        "the next account's first window fits",
-      ).toBeInViewport({ ratio: 1 });
-      if (windowCount === 2)
-        await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBeLessThanOrEqual(390);
-      const first = rows.first();
-      const signedOut = rows.filter({
-        has: page.getByRole("link", { name: "Войти" }),
-      });
-      const nameLeft = (row: Locator) =>
-        row
-          .locator(".usage-name")
-          .evaluate((element) => element.getBoundingClientRect().left);
-      expect(await nameLeft(signedOut)).toBe(await nameLeft(first));
-      const fullName = await first.locator(".usage-name").textContent();
-      await opener(first).click();
-      await expect(first.locator(".usage-detail-name")).toHaveText(fullName!);
-      await page.close();
-    }
-  });
+  test(
+    "shows two accounts and the next account's first window @webkit",
+    {
+      annotation: {
+        type: "why-widths",
+        description:
+          "The account name alignment also applies to the desktop table at 1200.",
+      },
+    },
+    async ({ context }) => {
+      for (const windowCount of [3, 2] as const) {
+        const page = await context.newPage();
+        await openPhoneLimitsWithWindows(page, windowCount);
+        const rows = page.locator(".usage-account-summary");
+        await expect(rows).toHaveCount(5);
+        await expect(fold(page, "accounts")).toBeVisible();
+        await expectLimitsCoreReady(page);
+        for (const i of [0, 1, 2])
+          await expect(rows.nth(i).locator(".usage-window-cell")).toHaveCount(
+            windowCount,
+          );
+        await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
+        await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
+        await expect(rows.nth(2).locator(".usage-name")).toBeInViewport({
+          ratio: 1,
+        });
+        await expect(
+          rows.nth(2).locator(".usage-window-cell").first(),
+          "the next account's first window fits",
+        ).toBeInViewport({ ratio: 1 });
+        if (windowCount === 2)
+          await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(390);
+        const first = rows.first();
+        const nameLeft = (row: Locator) =>
+          row
+            .locator(".usage-name")
+            .evaluate((element) => element.getBoundingClientRect().left);
+        const expectAlignedNames = async (accountRows: Locator) => {
+          const signedOut = accountRows.filter({
+            has: page.getByRole("link", { name: "Войти" }),
+          });
+          expect(await nameLeft(signedOut)).toBe(
+            await nameLeft(accountRows.first()),
+          );
+        };
+        await expectAlignedNames(rows);
+        const fullName = await first.locator(".usage-name").textContent();
+        await opener(first).click();
+        await expect(first.locator(".usage-detail-name")).toHaveText(fullName!);
+        if (windowCount === 2) {
+          await page.setViewportSize({ width: 1200, height: 900 });
+          await expectAlignedNames(
+            page.locator(".usage-limits-table [data-account]"),
+          );
+        }
+        await page.close();
+      }
+    },
+  );
 });
