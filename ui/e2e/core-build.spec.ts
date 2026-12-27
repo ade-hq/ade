@@ -1150,7 +1150,7 @@ test("ADE-971 startup explains the previous adehq wait @webkit", async ({
   await expect(page.locator('[data-core="other-build"]')).toBeVisible();
 });
 
-test("the wait for the last adehq stands as one text of two sentences", async ({
+test("the wait for the last adehq stands as one text of two sentences @webkit", async ({
   page,
 }) => {
   await page.addInitScript(fakeDesktop, {
@@ -1166,13 +1166,26 @@ test("the wait for the last adehq stands as one text of two sentences", async ({
   await expect(strip).toHaveText(
     "adehq ещё закрывается после прошлого запуска.Это займёт до минуты, потом он откроется сам.",
   );
-  const [first, second] = await strip.locator("p").all();
-  const before = await first?.boundingBox();
-  const after = await second?.boundingBox();
-  if (!before || !after) throw new Error("Missing sentences");
-  expect(after.y).toBe(before.y);
+  // The words and not their boxes: a box that grows keeps its distance while the words drift apart.
+  const words = await strip.locator("p").evaluateAll((sentences) =>
+    sentences.map((sentence) => {
+      const range = document.createRange();
+      range.selectNodeContents(sentence);
+      const lines = [...range.getClientRects()];
+      return {
+        lines: lines.length,
+        top: lines[0]?.top,
+        left: lines[0]?.left ?? 0,
+        right: lines.at(-1)?.right ?? 0,
+      };
+    }),
+  );
+  const [first, second] = words;
+  if (!first || !second) throw new Error("Missing sentences");
+  expect([first.lines, second.lines]).toEqual([1, 1]);
+  expect(second.top).toBe(first.top);
   // The gap of --space-4 between them, and none that grows with the window.
-  expect(after.x - before.x - before.width).toBeCloseTo(16, 0);
+  expect(second.left - first.right).toBeCloseTo(16, 0);
 });
 
 test.describe("ADE-971 update", () => {
