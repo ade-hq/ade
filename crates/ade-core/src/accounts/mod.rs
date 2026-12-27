@@ -67,11 +67,12 @@ use crate::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountKind, AccountOverage,
             AccountProjectResult, AccountProjectSettings, AccountResult, CreateArgs, DetectArgs,
-            DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult, Projection,
+            DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult, Payer, Projection,
             RegisterArgs, RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs,
             ResolveResult, ResolvedBy, SetDefaultResult, SignInState, UpdateArgs,
+            parse_limit_timestamp,
         },
-        common::{Error, ErrorCode, Principal},
+        common::{Error, ErrorCode, Principal, Timestamp},
         events::SubscriptionData,
         terminals::Survivors,
     },
@@ -1010,14 +1011,27 @@ impl Service {
     }
 
     /// A key that the client has named is only remembered (accounts.md 4.4), and what is shown says
-    /// so. A lost sign-in stays what it is.
+    /// so. Once it has named the plan again, the time of that check is shown. A lost sign-in stays
+    /// what it is.
     fn shows_a_key(&self, row: &mut AccountRecord) {
         let lost = matches!(
             row.account.sign_in.state,
             SignInState::SignedOut | SignInState::Expired
         );
-        if !lost && let Some(live) = self.accounts.proofs.named_key(row) {
+        if lost {
+            return;
+        }
+        if let Some(live) = self.accounts.proofs.named_key(row) {
             row.account.sign_in = live;
+        } else if let Some(at) = self.accounts.proofs.plan_again(row)
+            && row.account.payer() == Payer::Plan
+        {
+            // The word on the plan is remembered too, and it is newer than what is stored.
+            let time = |at: &Option<Timestamp>| parse_limit_timestamp(at.as_deref()?);
+            let (stored, again) = (&mut row.account.sign_in.checked_at, Some(at));
+            if time(stored) < time(&again) {
+                *stored = again;
+            }
         }
     }
 

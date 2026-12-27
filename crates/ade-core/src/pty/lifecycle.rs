@@ -691,7 +691,7 @@ impl Manager {
         let mut opencode = None;
         let mut server = None;
         let mut managed_runtime = None;
-        let held_by_key = std::cell::Cell::new(false);
+        let held_by_key = std::cell::Cell::new(None);
         let child = role
             .as_mut()
             .map_or(Ok(()), |plan| {
@@ -755,10 +755,13 @@ impl Manager {
                     launching.check(service, &store)?;
                 }
                 if let Some(account) = &unless_key {
+                    #[cfg(test)]
+                    self.pass_gate(&format!("{account}/before-spawn"));
                     let store = store.lock().expect("store poisoned");
-                    service
-                        .refuse_named_key(&store, account)
-                        .inspect_err(|_| held_by_key.set(true))?;
+                    if let Some(held) = service.holds_for_key(&store, account)? {
+                        held_by_key.set(Some(held.named_at));
+                        return Err(held.refusal);
+                    }
                 }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role

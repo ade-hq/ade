@@ -1,26 +1,56 @@
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
-import { usesPaidBilling } from "./paid-billing";
+import { strings } from "../strings";
+import { paidBilling, usesPaidBilling } from "./paid-billing";
 
-/** `last_error` of an agent that adehq did not start, since its program had named a key. */
-const HELD_BY_KEY = "payer_key";
+const text = strings.terminal.role;
+
+/** Whether the client named the subscription at a check that is newer than `since`. */
+function planSince(account: Common_Account | undefined, since: string) {
+  if (account?.kind !== "subscription") return false;
+  const { state, method, checked_at } = account.sign_in;
+  return (
+    state === "signed_in" &&
+    method !== null &&
+    paidBilling(account) === undefined &&
+    checked_at !== null &&
+    Date.parse(checked_at) > Date.parse(since)
+  );
+}
+
+/** The program of a working agent names a key on an account that was given as a subscription. */
+export function reportsKey(
+  terminal: Pick<Common_Terminal, "state">,
+  account: Common_Account | undefined,
+): boolean {
+  return (
+    (terminal.state === "running" || terminal.state === "starting") &&
+    account?.kind === "subscription" &&
+    usesPaidBilling(account)
+  );
+}
 
 /**
- * What the tab says of a key on an account that was given as a subscription. The mark on a stopped
- * agent tells only why it was not started then. Whether a key pays now is read of the account.
- * - `reported`: the agent works, and its program names a key.
- * - `held`: it was not started for a key, and the program names one still.
- * - `held_then`: it was not started for a key, and the account shows none now.
+ * Why adehq did not start the agent: at a check its program had named a key. That tells of that check
+ * alone. That the subscription pays again is said only by a newer one, and an account that merely
+ * shows no key says nothing.
  */
-export function namedKey(
+export function heldByKey(
   terminal: Pick<Common_Terminal, "state"> & {
-    agent?: Pick<NonNullable<Common_Terminal["agent"]>, "last_error"> | null;
+    agent?: Pick<
+      NonNullable<Common_Terminal["agent"]>,
+      "last_error" | "key_named_at"
+    > | null;
   },
   account: Common_Account | undefined,
-): "reported" | "held" | "held_then" | undefined {
-  const paid =
-    account?.kind === "subscription" ? usesPaidBilling(account) : undefined;
-  if (terminal.state === "running" || terminal.state === "starting")
-    return paid ? "reported" : undefined;
-  if (terminal.agent?.last_error !== HELD_BY_KEY) return undefined;
-  return paid ? "held" : "held_then";
+): string | undefined {
+  const since = terminal.agent?.key_named_at;
+  if (
+    !since ||
+    terminal.agent?.last_error !== "payer_key" ||
+    terminal.state === "running" ||
+    terminal.state === "starting"
+  )
+    return undefined;
+  const then = text.heldByKey(since);
+  return planSince(account, since) ? `${then} ${text.planAgain}` : then;
 }

@@ -89,7 +89,7 @@ pub(super) struct RoleLaunch {
     /// The person asked for it without a receipt here, so a paused project lets it through.
     pub(super) by_person: bool,
     /// A person pressed for this very start, by the words on who pays that stood there. Without it a
-    /// key that the client has named holds the start (`Service::refuse_named_key`). `by_person` is
+    /// key that the client has named holds the start (`Service::holds_for_key`). `by_person` is
     /// wider: an agent that comes back with its window has it too.
     pub(super) pressed: bool,
     /// A relaunch has stopped the running agent for it. The pause was checked right before that
@@ -3097,6 +3097,10 @@ impl Manager {
         let unless_key;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        #[cfg(test)]
+        if let Some(account) = &account {
+            self.pass_gate(&format!("{}/before-look", account.account_id));
+        }
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -3225,21 +3229,12 @@ impl Manager {
             if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
                 selection.copy_history(&plan.generation.home)?;
             }
-            let checked = if let Some(approval) = &approval {
-                if admitted {
-                    approval.recheck(service, &store, &role, &row)?;
-                    None
-                } else {
-                    let terms = approval.terms(service, &store, &role, &row)?;
-                    let checked = service.approvals.check(
-                        service,
-                        &store,
-                        &approval.request,
-                        terms.clone(),
-                    )?;
-                    LaunchApproval::require_planned_account(&terms, account.as_ref())?;
-                    Some(checked)
-                }
+            let checked = if let Some(approval) = approval.as_ref().filter(|_| !admitted) {
+                let terms = approval.terms(service, &store, &role, &row)?;
+                let checked =
+                    (service.approvals).check(service, &store, &approval.request, terms.clone())?;
+                LaunchApproval::require_planned_account(&terms, account.as_ref())?;
+                Some(checked)
             } else {
                 None
             };
@@ -3251,10 +3246,15 @@ impl Manager {
                 .filter(|_| !answered)
                 .map(|account| account.account_id.clone());
             if let Some(account) = &unless_key
-                && let Err(refusal) = service.refuse_named_key(&store, account)
+                && let Some(held) = service.holds_for_key(&store, account)?
             {
-                self.tell_held_by_key(service, &store, &row)?;
-                return Err(refusal);
+                self.tell_held_by_key(service, &store, &row, held.named_at)?;
+                return Err(held.refusal);
+            }
+            // After the look: a key changes these terms too, and the agent that has stopped for the start
+            // would not say why it stands.
+            if let Some(approval) = approval.as_ref().filter(|_| admitted) {
+                approval.recheck(service, &store, &role, &row)?;
             }
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
@@ -3644,12 +3644,13 @@ impl Manager {
         service: &Service,
         store: &Store,
         next: &TerminalRecord,
+        named_at: i64,
     ) -> Result<()> {
         let Some(stood) = next.generation.checked_sub(1).filter(|stood| *stood > 0) else {
             return Ok(());
         };
         store
-            .mark_held_by_key(&next.id, stood)
+            .mark_held_by_key(&next.id, stood, named_at)
             .map_err(store_failure)?;
         if let Some(row) = store.terminal(&next.id).map_err(store_failure)? {
             self.publish_updated(service, store, row)?;

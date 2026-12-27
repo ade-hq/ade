@@ -182,10 +182,14 @@ export function CurrentRestoreSummary() {
   );
 }
 
-export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
+/** `words`: what the tab knows better than the row, which tells of the opening. */
+export function RestoreTabNote(props: {
+  entry: Session_RestoreEntry;
+  words?: string | undefined;
+}) {
   return (
     <div class="restore-tab-note muted" role="status">
-      <p>{outcome(props.entry)}</p>
+      <p>{props.words ?? outcome(props.entry)}</p>
     </div>
   );
 }

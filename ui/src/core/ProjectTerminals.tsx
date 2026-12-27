@@ -18,6 +18,7 @@ import type {
   Common_AccountMove,
   Common_AdapterHandover,
   Common_AdapterRole,
+  Common_Account,
   Common_Terminal,
   Session_RestoreEntry,
 } from "../ipc/wire.generated";
@@ -27,6 +28,7 @@ import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
+import { heldByKey } from "../accounts/named-key";
 import { heldBack } from "../data/held-back";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
 import { strings } from "../strings";
@@ -116,6 +118,8 @@ function StoppedCard(props: {
   terminal: Common_Terminal;
   /** Why adehq does not start the agent. The words about a plain stop give it their place. */
   held: Session_RestoreEntry | undefined;
+  /** The account of the agent, whose newer check can tell more than that row. */
+  account: Common_Account | undefined;
   transcript: string | undefined;
   expanded: boolean;
   disabled: boolean;
@@ -130,7 +134,16 @@ function StoppedCard(props: {
   return (
     <div class="stopped-role">
       <Show when={props.held}>
-        {(entry) => <RestoreTabNote entry={entry()} />}
+        {(entry) => (
+          <RestoreTabNote
+            entry={entry()}
+            words={
+              entry().reason === "key"
+                ? heldByKey(props.terminal, props.account)
+                : undefined
+            }
+          />
+        )}
       </Show>
       <Show when={!props.held || !plain()}>
         <p role="status">{stoppedRoleLabel(props.terminal)}</p>
@@ -1578,6 +1591,12 @@ export function ProjectTerminals(props: {
         <StoppedCard
           terminal={current()}
           held={heldBack(props.controls.restoredRoles(), current())}
+          account={props.controls
+            .accounts()
+            ?.list()
+            .find(
+              (account) => account.id === current().accounts?.[0]?.account_id,
+            )}
           transcript={transcriptShown() ? transcriptId : undefined}
           expanded={transcriptOpen()}
           disabled={!client()}

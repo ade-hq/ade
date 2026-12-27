@@ -1265,7 +1265,7 @@ impl Manager {
             if let Some(model) = &adapter.session_model {
                 model.show(&mut adapter.binding);
             }
-            if adapter.held_by_key {
+            if adapter.held_by_key.is_some() {
                 adapter.binding.last_error = Some(HELD_BY_KEY.into());
             }
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
@@ -1273,6 +1273,7 @@ impl Manager {
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
                 observed_model: adapter.observed_model,
                 model_change,
+                key_named_at: adapter.held_by_key.map(crate::supervisor::timestamp),
             });
         }
         Ok(terminal)

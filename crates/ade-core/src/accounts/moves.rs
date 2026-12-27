@@ -203,6 +203,13 @@ fn metered(row: &AccountRecord, confirm_spend: bool) -> crate::wire::common::Err
     }
 }
 
+/// A start that nobody pressed and that a key holds.
+pub(crate) struct HeldByKey {
+    /// When the client was asked and named the key.
+    pub(crate) named_at: i64,
+    pub(crate) refusal: crate::wire::common::Error<ErrorCode>,
+}
+
 /// A client of a subscription can name a key in its place. An account that the person registered with
 /// a key, or whose extra charges they know of, costs money by their own word.
 pub(crate) fn can_name_a_payer(account: &Account) -> bool {
@@ -315,14 +322,22 @@ impl Service {
 
     /// The last look before a start that nobody pressed: another question about the account can have
     /// heard a key since the start had its own answer. No client is asked here.
-    pub(crate) fn refuse_named_key(&self, store: &crate::store::Store, id: &str) -> Result<()> {
+    pub(crate) fn holds_for_key(
+        &self,
+        store: &crate::store::Store,
+        id: &str,
+    ) -> Result<Option<HeldByKey>> {
         let row = store.account(id).map_err(|_| internal())?;
-        if row.is_some_and(|row| {
-            can_name_a_payer(&row.account) && self.accounts.proofs.names_a_key(&row)
-        }) {
-            return Err(by_key(may_spend(id, false)));
-        }
-        Ok(())
+        let Some(live) = (row.filter(|row| can_name_a_payer(&row.account)))
+            .and_then(|row| self.accounts.proofs.named_key(&row))
+        else {
+            return Ok(None);
+        };
+        let named_at = live.checked_at.as_deref().and_then(parse_limit_timestamp);
+        Ok(Some(HeldByKey {
+            named_at: named_at.unwrap_or_else(now),
+            refusal: by_key(may_spend(id, false)),
+        }))
     }
 
     /// Whether the client named the token of a subscription when it was last asked.

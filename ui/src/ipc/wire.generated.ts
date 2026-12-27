@@ -4470,6 +4470,7 @@ export type Common_AdapterBinding = {
   notes: Common_AdapterNote[];
   gate_stop?: Common_AccountGateStop;
   model_change?: Common_AdapterModelChange;
+  key_named_at?: Common_Timestamp;
 };
 
 export type Common_AccountMoveBlocked = {

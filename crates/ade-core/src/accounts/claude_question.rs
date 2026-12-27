@@ -32,6 +32,7 @@ use crate::{
             LimitVerdict, Payer, ReadLimitsResult, SignInSource, SignInState,
             parse_limit_timestamp,
         },
+        common::Timestamp,
         usage::UsageNoneWhy,
     },
 };
@@ -153,6 +154,8 @@ pub(crate) struct Proofs {
     /// What the client last named where that was another sign-in than the plan's, or none. Numbers
     /// prove nothing there until it names the plan again.
     denied: Mutex<HashMap<String, (FileId, AccountSignIn)>>,
+    /// When the client named the plan again after such a word.
+    again: Mutex<HashMap<String, (FileId, Timestamp)>>,
 }
 
 impl Default for Proofs {
@@ -162,6 +165,7 @@ impl Default for Proofs {
             given: Mutex::default(),
             logins: Mutex::default(),
             denied: Mutex::default(),
+            again: Mutex::default(),
         }
     }
 }
@@ -178,16 +182,17 @@ impl Proofs {
     }
 
     /// What the client said when it was asked who is signed in, whoever asked and for whatever.
-    /// Whether the account shows another payer from now on.
+    /// Whether the account shows another payer from now on, or the plan again.
     #[must_use]
     pub(super) fn told(&self, row: &AccountRecord, live: &AccountSignIn) -> bool {
         let method = |key: Option<AccountSignIn>| key.and_then(|key| key.method);
         let before = method(self.named_key(row));
-        self.keep(row, live);
-        method(self.named_key(row)) != before
+        let again = self.keep(row, live);
+        again || method(self.named_key(row)) != before
     }
 
-    fn keep(&self, row: &AccountRecord, live: &AccountSignIn) {
+    /// Whether the client has named the plan after another word.
+    fn keep(&self, row: &AccountRecord, live: &AccountSignIn) -> bool {
         let word = match row.account.client {
             AccountClient::Codex => "chatgpt",
             _ => "claude.ai",
@@ -195,11 +200,26 @@ impl Proofs {
         let plan = live.state == SignInState::SignedIn && live.method.as_deref() == Some(word);
         let id = &row.account.id;
         let mut denied = self.denied.lock().expect("proofs poisoned");
-        if plan {
-            denied.remove(id);
-        } else {
+        if !plan {
             denied.insert(id.clone(), (row.file_id.clone(), live.clone()));
+            return false;
         }
+        let again = denied.remove(id).is_some();
+        if again && let Some(at) = &live.checked_at {
+            let mut named = self.again.lock().expect("proofs poisoned");
+            named.insert(id.clone(), (row.file_id.clone(), at.clone()));
+        }
+        again
+    }
+
+    /// When the client named the plan again, where its last word is the plan.
+    pub(super) fn plan_again(&self, row: &AccountRecord) -> Option<Timestamp> {
+        if self.denied(row).is_some() {
+            return None;
+        }
+        let named = self.again.lock().expect("proofs poisoned");
+        let (folder, at) = named.get(&row.account.id)?;
+        (*folder == row.file_id).then(|| at.clone())
     }
 
     pub(super) fn denied(&self, row: &AccountRecord) -> Option<AccountSignIn> {

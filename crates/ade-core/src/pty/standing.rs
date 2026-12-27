@@ -1137,6 +1137,17 @@ impl Manager {
         self.park(&format!("{terminal}/left-out"))
     }
 
+    /// Holds the next start on the account right before the last look at a key that its client has
+    /// named: at the store, and beside the process.
+    pub(crate) fn park_look_at(&self, account: &str, beside_the_process: bool) -> Arc<Gate> {
+        let place = if beside_the_process {
+            "before-spawn"
+        } else {
+            "before-look"
+        };
+        self.park(&format!("{account}/{place}"))
+    }
+
     /// Holds a stop of the core after its wait for the answers that are owed, with the store open.
     pub(crate) fn park_stop_after_the_wait(&self) -> Arc<Gate> {
         self.park("stop/after-the-wait")

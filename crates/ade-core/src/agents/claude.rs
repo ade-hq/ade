@@ -243,9 +243,10 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) brought_back: bool,
     /// adehq did not start the agent after this generation, or in it, since the client had named a
-    /// key and nobody had pressed. The view says it as `last_error`; what stood there stays stored.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) held_by_key: bool,
+    /// key at this time and nobody had pressed. The view says it as `last_error`; what stood there
+    /// stays stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) held_by_key: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,7 +411,7 @@ impl Generation {
             removed_from_plan: false,
             stopped_by_person: false,
             brought_back: false,
-            held_by_key: false,
+            held_by_key: None,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,

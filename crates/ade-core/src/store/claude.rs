@@ -716,17 +716,18 @@ impl Store {
         Ok(())
     }
 
-    /// A start after this generation was refused, since the client had named a key.
+    /// A start after this generation was refused, since the client had named a key at `named_at`.
     pub(crate) fn mark_held_by_key(
         &self,
         terminal: &str,
         generation: u64,
+        named_at: i64,
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE generations
-             SET launch = json_set(launch, '$.adapter.held_by_key', json('true'))
+             SET launch = json_set(launch, '$.adapter.held_by_key', ?3)
              WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.adapter') = 'object'",
-            params![terminal, sqlite_integer(generation)?],
+            params![terminal, sqlite_integer(generation)?, named_at],
         )?;
         Ok(())
     }

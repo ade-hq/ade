@@ -3,54 +3,99 @@ import { expect, test } from "vitest";
 import type { Common_Account } from "../ipc/wire.generated";
 import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
-import { namedKey } from "./named-key";
+import { strings } from "../strings";
+import { heldByKey, reportsKey } from "./named-key";
+
+const EARLIER = "2026-01-10T08:00:00.000Z";
+const HELD = "2026-01-10T09:00:00.000Z";
+const NEWER = "2026-01-10T10:00:00.000Z";
 
 const account = (
   client: "claude_code" | "codex",
-  method: string,
-  kind: Common_Account["kind"] = "subscription",
+  method: string | null,
+  checked_at: string | null = NEWER,
+  over: { kind?: Common_Account["kind"]; state?: "signed_out" } = {},
 ) =>
   ({
     client,
-    kind,
-    sign_in: { state: "signed_in", method },
+    kind: over.kind ?? "subscription",
+    sign_in: { state: over.state ?? "signed_in", method, checked_at },
   }) as Common_Account;
-const works = { state: "running", agent: { last_error: null } } as const;
-const stands = (last_error: string | null) =>
-  ({ state: "exited", agent: { last_error } }) as const;
+const works = { state: "running" } as const;
+const stands = {
+  state: "exited",
+  agent: { last_error: "payer_key", key_named_at: HELD },
+} as const;
+const text = strings.terminal.role;
+const then = text.heldByKey(HELD);
 
 for (const [client, plan, key] of [
   ["claude_code", "claude.ai", "api_key"],
   ["codex", "chatgpt", "apiKey"],
 ] as const) {
   test(`${client}: the line of a working agent comes with the key and goes with the plan`, () => {
-    expect(namedKey(works, account(client, plan))).toBeUndefined();
-    expect(namedKey(works, account(client, key))).toBe("reported");
-    expect(namedKey(works, account(client, plan))).toBeUndefined();
+    expect(reportsKey(works, account(client, plan))).toBe(false);
+    expect(reportsKey(works, account(client, key))).toBe(true);
+    expect(reportsKey(works, account(client, plan))).toBe(false);
+    expect(reportsKey(stands, account(client, key))).toBe(false);
   });
 
-  test(`${client}: a held agent claims a key only while the account shows one`, () => {
-    expect(namedKey(stands("payer_key"), account(client, key))).toBe("held");
-    expect(namedKey(stands("payer_key"), account(client, plan))).toBe(
-      "held_then",
-    );
-    expect(namedKey(stands("payer_key"), undefined)).toBe("held_then");
+  test(`${client}: a key that the person chose gets no line`, () => {
+    const chosen = account(client, key, NEWER, { kind: "api_key" });
+    expect(reportsKey(works, chosen)).toBe(false);
   });
 
-  test(`${client}: another end, or a key that the person chose, says nothing of it`, () => {
-    expect(namedKey(stands("server_error"), account(client, key))).toBe(
+  test(`${client}: a held agent tells of the check that named the key, and of nothing newer`, () => {
+    for (const other of [
       undefined,
+      account(client, key),
+      // The account shows no key, and no newer check has named the subscription.
+      account(client, plan, EARLIER),
+      account(client, plan, HELD),
+      account(client, plan, null),
+      account(client, null),
+      account(client, plan, NEWER, { state: "signed_out" }),
+      account(client, plan, NEWER, { kind: "api_key" }),
+    ])
+      expect(heldByKey(stands, other)).toBe(then);
+  });
+
+  test(`${client}: a newer check that named the subscription adds that the agent can be started`, () => {
+    expect(heldByKey(stands, account(client, plan))).toBe(
+      `${then} ${text.planAgain}`,
     );
-    expect(namedKey(stands(null), account(client, key))).toBeUndefined();
-    expect(namedKey(works, account(client, key, "api_key"))).toBeUndefined();
+  });
+
+  test(`${client}: another end says nothing of a key`, () => {
+    const other = {
+      state: "exited",
+      agent: { last_error: "server_error" },
+    } as const;
+    expect(heldByKey(other, account(client, key))).toBeUndefined();
+    expect(
+      heldByKey({ ...stands, state: "running" }, account(client, key)),
+    ).toBeUndefined();
   });
 }
 
 test("its words", () => {
-  expect(ru.terminal.role.keyReported("Codex")).toBe(
+  const [russian, english] = [ru.terminal.role, en.terminal.role];
+  expect(russian.keyReported("Codex")).toBe(
     "Codex сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.",
   );
-  expect(en.terminal.role.keyReported("Codex")).toBe(
+  expect(english.keyReported("Codex")).toBe(
     "Codex reports an API key: work may be billed to it, not to the subscription.",
+  );
+  expect(russian.heldByKey(HELD)).toMatch(
+    /^Не запущен: при проверке .+ программа сообщила о ключе API\.$/,
+  );
+  expect(english.heldByKey(HELD)).toMatch(
+    /^Not started: at the check .+ the program reported an API key\.$/,
+  );
+  expect(russian.planAgain).toBe(
+    "Сейчас это снова подписка, агента можно запустить.",
+  );
+  expect(english.planAgain).toBe(
+    "It is a subscription again, the agent can be started.",
   );
 });

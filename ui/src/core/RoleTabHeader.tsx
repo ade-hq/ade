@@ -28,7 +28,7 @@ import {
   roleGateLine,
   type RoleGate,
 } from "../accounts/gates";
-import { namedKey } from "../accounts/named-key";
+import { heldByKey, reportsKey } from "../accounts/named-key";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -840,15 +840,16 @@ export function RoleTabHeader(props: {
   const readingAccount = () =>
     liveAccount() ??
     accounts().find((account) => account.id === currentAccount());
-  /** ADE-1034: a key in the place of the plan, unless the row or the recovery says it already. */
+  /** ADE-1034: why the last look did not start the agent. */
+  const heldWords = () => heldByKey(props.terminal, readingAccount());
+  /** A key in the place of the plan, unless the row or the recovery says it already. */
   const keyWords = () => {
     if (local() || props.sandbox) return undefined;
-    const note = namedKey(props.terminal, readingAccount());
-    const program = clientNames[agent().client];
-    if (note === "reported") return text.keyReported(program);
-    if (!note || restored()?.reason === "key" || back()?.kind === "failed")
+    if (reportsKey(props.terminal, readingAccount()))
+      return text.keyReported(clientNames[agent().client]);
+    if (restored()?.reason === "key" || back()?.kind === "failed")
       return undefined;
-    return note === "held" ? strings.windowClose.keyPays : text.heldByKeyThen;
+    return heldWords();
   };
   /** The resets of the limits the session and the account's reading report. */
   const limitResets = () => [
@@ -1982,7 +1983,12 @@ export function RoleTabHeader(props: {
       : restored();
   const restoreNote = () => (
     <Show when={headNote()}>
-      {(entry) => <RestoreTabNote entry={entry()} />}
+      {(entry) => (
+        <RestoreTabNote
+          entry={entry()}
+          words={entry().reason === "key" ? heldWords() : undefined}
+        />
+      )}
     </Show>
   );
   const signInHref = () => {
