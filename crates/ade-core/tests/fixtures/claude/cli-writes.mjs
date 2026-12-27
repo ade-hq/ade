@@ -69,7 +69,8 @@ function runDispatchCodex(scenario) {
   }
   if (resumed && args.includes("--")) {
     fs.appendFileSync(rollout, row("task_started"));
-    fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief"), args[args.indexOf("--") + 1]);
+    fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief.tmp"), args[args.indexOf("--") + 1]);
+    fs.renameSync(join(dirname(scenario), "dispatch-codex.brief.tmp"), join(dirname(scenario), "dispatch-codex.brief"));
   }
 }
 
