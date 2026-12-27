@@ -168,6 +168,20 @@ async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by
     }
 }
 
+/// The plan has nobody, and the account itself says that the subscription is not confirmed to pay,
+/// for each model that was looked at.
+fn says_unverified(answer: &Value, account: &Account) {
+    let details = &answer["error"]["details"];
+    assert_eq!(details["reason"], "no_eligible_option", "{answer}");
+    let why: Vec<_> = (details["candidates"].as_array().unwrap().iter())
+        .filter(|candidate| candidate["account_id"] == account.id)
+        .map(|candidate| candidate["reasons"].as_array().unwrap())
+        .collect();
+    assert!(!why.is_empty(), "{answer}");
+    let unverified = json!("billing_unverified");
+    assert!(why.iter().all(|why| why.contains(&unverified)), "{answer}");
+}
+
 /// Event: the person has given the account the token of their subscription since. The agent's own
 /// session goes on there where the settings name the token, and no agent is brought to such an
 /// account: adehq cannot tell whose subscription the token is of (accounts.md 1.4).
@@ -188,8 +202,7 @@ async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
         if !in_settings {
             // The client gives the same name to a sign-in that is billed by use.
             case.refused(&answer, Now::Token);
-            let reason = &answer["error"]["details"]["reason"];
-            assert_eq!(reason, "billing_unverified", "{answer}");
+            says_unverified(&answer, &case.own);
             assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
             continue;
         }
@@ -276,7 +289,8 @@ async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
     for (stored, numbered) in [(true, true), (true, false), (false, true)] {
         for now_stands in [Now::Token, Now::Key, Now::Silent] {
             let (case, mut lead) = a_lead_on_its_own_account().await;
-            if now_stands == Now::Token {
+            // The client is asked only where the settings name the token.
+            if now_stands != Now::Key {
                 Names::Token.written(&case.core, &case.own);
             }
             case.since_the_reading(&case.own, now_stands);
@@ -522,7 +536,8 @@ async fn a_lead_on_a_token_whose_numbers_a_session_told_is_asked_who_pays() {
     let mut came = Vec::new();
     for now_stands in [Now::Token, Now::Key, Now::Silent] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
-        if now_stands == Now::Token {
+        // The client is asked only where the settings name the token.
+        if now_stands != Now::Key {
             Names::Token.written(&case.core, &case.own);
         }
         case.since_the_reading(&case.own, now_stands);
