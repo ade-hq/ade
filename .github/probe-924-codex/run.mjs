@@ -311,7 +311,7 @@ async function run(binary, initialArgs, row, pinned) {
     ].join("\n");
     await writeFile(settings, user(
       row === "built-in-baseline" || row === "env-only-diagnostic" || row === "user-config" ? b.url
-        : row === "inherited-environment" ? null : a.url,
+        : row === "inherited-environment" && pinned ? null : a.url,
     ));
     if (row === "project-config") {
       await writeFile(join(project, ".codex", "config.toml"),
@@ -362,6 +362,7 @@ async function run(binary, initialArgs, row, pinned) {
     let liveB = 0;
     let restartedB = 0;
     let projectLayerSeen = false;
+    let environmentIgnored = false;
     if (row === "live-change") {
       if (firstA !== 1 || firstB !== 0) throw new Error("LiveBaseline");
       stage = "same-thread-after-edit";
@@ -388,18 +389,31 @@ async function run(binary, initialArgs, row, pinned) {
       await restart.client.turn(restart.thread);
       restartedB = b.count.messages - before;
     }
+    if (!pinned && row === "inherited-environment" && firstA === 1 && b.count.requests === 0) {
+      environmentIgnored = a.count.requests > 0 && a.count.requests === a.count.authorized;
+      // Keep the identical environment and login, then change only the supported URL setting.
+      await writeFile(settings, user(b.url));
+      stage = "same-address-in-user-config";
+      const restart = await begin();
+      await restart.client.turn(restart.thread);
+      restartedB = b.count.messages;
+    }
     const guarded = firstA === 1 && firstB === 0 && b.count.requests === 0 &&
       a.count.authorized === a.count.requests && peer.count.requests > 0 &&
       (row !== "live-change" || (liveA === 1 && liveB === 0));
-    const demonstrated = row === "live-change"
-      ? liveA + liveB === 1 && restartedB === 1
-      : row === "built-in-baseline"
-        ? firstA === 0 && b.count.requests > 0 && b.count.requests === b.count.authorized && firstB === 1
-        : firstB === 1 || (row === "project-config" && projectLayerSeen && restartedB === 1);
+    let demonstrated = firstB === 1 || (row === "project-config" && projectLayerSeen && restartedB === 1);
+    if (row === "live-change") demonstrated = liveA + liveB === 1 && restartedB === 1;
+    if (row === "built-in-baseline")
+      demonstrated = firstA === 0 && b.count.requests > 0 && b.count.requests === b.count.authorized && firstB === 1;
+    if (row === "inherited-environment")
+      demonstrated = environmentIgnored && restartedB === 1 && b.count.requests === b.count.authorized;
     const shown = pinned ? guarded : demonstrated;
+    const semantic = row === "inherited-environment" && !pinned && shown
+      ? " direct-environment-redirect=not-possible"
+      : "";
     console.log(`${label}: first=${firstA}/${firstB} live=${liveA}/${liveB} fresh-B=${restartedB}` +
       ` A=${a.count.requests}/${a.count.authorized} B=${b.count.requests}/${b.count.authorized}` +
-      ` helper=${peer.count.requests} project-layer=${projectLayerSeen} ${shown ? "verified" : "failed"}`);
+      ` helper=${peer.count.requests} project-layer=${projectLayerSeen} ${shown ? "verified" : "failed"}${semantic}`);
     return shown;
   } catch (error) {
     const exits = await Promise.all(programs.map((program) => program.close()));
@@ -418,7 +432,7 @@ async function run(binary, initialArgs, row, pinned) {
 }
 
 try {
-  const [binary, expected, argsFile] = process.argv.slice(2);
+  const [binary, expected, argsFile, selection] = process.argv.slice(2);
   if (!argsFile || !process.env.HOME || process.getuid() === 0) throw new Error("ProbeSetup");
   const version = spawnSync(binary, ["--version"], { encoding: "utf8", timeout: 5000 });
   if (version.status !== 0 || version.stdout.trim() !== `codex-cli ${expected}`)
@@ -433,15 +447,18 @@ try {
       throw new Error("ProductProviderOverride");
     console.log("Product provider arguments: the OpenAI origin alone is replaced with loopback A.");
     console.log("A/B show requests / requests with the synthetic credential. First/live show completed responses at A/B.");
-    await run(binary, [], "env-only-diagnostic", false);
+    const all = ["user-config", "project-config", "selected-profile", "inherited-environment", "live-change"];
+    if (selection && !all.includes(selection)) throw new Error("InvalidRow");
+    if (!selection) await run(binary, [], "env-only-diagnostic", false);
     let verified = 0;
-    const rows = ["user-config", "project-config", "selected-profile", "inherited-environment", "live-change"];
+    const rows = selection ? [selection] : all;
     for (const row of rows) {
       const control = await run(binary, args, row, false);
       const pinned = await run(binary, args, row, true);
       if (control && pinned) verified++;
     }
-    console.log(`${verified} of ${rows.length} Codex row pairs verified`);
+    const tally = selection === "inherited-environment" ? "environment diagnostics passed" : "route rows verified";
+    console.log(`${verified} of ${rows.length} Codex ${tally}`);
     if (verified !== rows.length) process.exitCode = 1;
   }
 } catch (error) {
