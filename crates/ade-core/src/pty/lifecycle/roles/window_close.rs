@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-use super::super::moves::{check_own_account_pays, paid_elsewhere};
+use super::super::moves::{billing_environment, paid_elsewhere};
 use super::*;
 
 const REST_WAIT_MS: u32 = 5_000;
@@ -563,16 +563,8 @@ impl Manager {
         })
     }
 
-    /// Whether that question goes to a client. Where nobody can ask Claude Code, what is stored says
-    /// who pays, and that is there at once.
-    pub(crate) fn asks_who_pays(&self, store: &SharedStore, entry: &RestoreRole) -> bool {
-        let id = entry.account_id.as_deref().unwrap_or_default();
-        let account = store.lock().expect("store poisoned").account(id);
-        !account
-            .is_ok_and(|row| row.is_some_and(|row| crate::accounts::moves::judged_as_stored(&row)))
-    }
-
     /// Asks the client of this agent's account who pays, for all the agents of the account that wait.
+    /// A key that it names is remembered, and `paid_elsewhere` tells it before each agent's start.
     /// `Err` with `no_answer`: the client said nothing. Called with no store lock held.
     pub(crate) fn ask_who_pays(
         &self,
@@ -587,8 +579,8 @@ impl Manager {
                 .ok_or_else(|| not_found("account", id))?;
             (account, terminal(&store, &entry.terminal_id)?.cwd_canonical)
         };
-        let session = entry.session.id.as_deref().unwrap_or_default();
-        check_own_account_pays(service, &account, session, cwd.as_path())
+        let env = billing_environment(service, account.account.client)?;
+        service.ask_agents_payer(&account, cwd.as_path(), &env)
     }
 }
 

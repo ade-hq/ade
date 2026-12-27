@@ -20,7 +20,7 @@ use crate::{
     accounts::{
         billing_route,
         gate::Gates,
-        moves::{BillingCheck, TargetRequest, skipped},
+        moves::{BillingCheck, TargetRequest, no_plan_pays, skipped},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -390,8 +390,19 @@ fn billing_changed(account: &str) -> Failure {
     )
 }
 
+/// A move that nobody pressed has no word for a key of its own: no subscription is known to pay
+/// there (accounts.md 5.1).
+fn unproven_payer(account: &str, refusal: Failure) -> Failure {
+    if no_plan_pays(&refusal) {
+        skipped(account, MoveSkipReason::BillingRouteUnknown)
+    } else {
+        refusal
+    }
+}
+
 fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
     let reason = match error.code {
+        ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
         ErrorCode::MoveNotSupported
             if error
@@ -426,6 +437,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         until,
         unanswered: None,
         asked: None,
+        client_version: None,
     }
 }
 
@@ -751,6 +763,10 @@ impl Manager {
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
+                    managed_plan::name_causes(
+                        &store.lock().expect("store poisoned"),
+                        &mut skipped,
+                    )?;
                     let waits = managed_plan::waits_for(&skipped).is_some();
                     let used_up = cause.code == ErrorCode::NoAccount
                         && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
@@ -758,12 +774,20 @@ impl Manager {
                         });
                     let mut db = store.lock().expect("store poisoned");
                     let from = source.account_id.as_str();
+                    let keys = managed_plan::kept_off::named_keys(
+                        service, &db, from, &excluded, &skipped,
+                    )?;
+                    if at_limit {
+                        let tab = (terminal_id, generation);
+                        managed_plan::kept_off::tell(service, &db, &role, tab, &keys, &skipped)?;
+                    }
                     let over = at_limit
                         && managed_plan::silence::mark(
                             &db,
                             &role.id,
                             (terminal_id, generation),
                             silent,
+                            &keys,
                             &mut skipped,
                         )?;
                     if over {
@@ -826,6 +850,7 @@ impl Manager {
                     billing: None,
                     permission: role.permission(),
                     by_hand: false,
+                    by_agent: false,
                 })
             });
             // The agent runs well where it is, and its session can still go back later. A new one
@@ -1132,13 +1157,13 @@ impl Manager {
 
     /// One more try for an agent whose account has a model with capacity again or keeps no reserve
     /// any more, or whose person gave its client back to the plan: at its prompt, or already
-    /// stopped by ADE. `waited`: the accounts whose kept reserve has just ended.
+    /// stopped by ADE. `apart`: the accounts that the try is for, and those that it leaves out.
     pub(super) fn move_once_more(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         row: &TerminalRecord,
-        waited: BTreeSet<String>,
+        apart: Apart,
     ) -> bool {
         let Ok(session) = self.session(row) else {
             return false;
@@ -1170,22 +1195,13 @@ impl Manager {
         drop(tokio::task::spawn_blocking(move || {
             let tried = match prompt {
                 Some(prompt) => {
-                    let automatic = Some((
-                        prompt,
-                        Apart {
-                            waited,
-                            ..Apart::default()
-                        },
-                    ));
+                    let automatic = Some((prompt, apart));
                     (service.pty)
                         .move_from_prompt(&service, &store, &id, generation, None, automatic)
                         .map(drop)
                 }
                 None => {
-                    let boundary = ManagedBoundary::Gate(Apart {
-                        waited,
-                        ..Apart::default()
-                    });
+                    let boundary = ManagedBoundary::Gate(apart);
                     (service.pty)
                         .move_at_boundary(&service, &store, &id, generation, boundary)
                         .map(drop)
@@ -1382,6 +1398,7 @@ impl Manager {
                 by_hand: manual.is_some_and(|(receipt, _)| {
                     managed_plan::is_person(&receipt.request.principal)
                 }),
+                by_agent: false,
             };
             if managed_transition {
                 service.admit_managed_move_target(&request)
@@ -1475,6 +1492,7 @@ impl Manager {
                             until: None,
                             unanswered: None,
                             asked: None,
+                            client_version: None,
                         });
                     }
                 }
@@ -1505,6 +1523,10 @@ impl Manager {
                                 &waited,
                                 &mut skipped_targets,
                             );
+                            managed_plan::name_causes(
+                                &store.lock().expect("store poisoned"),
+                                &mut skipped_targets,
+                            )?;
                             break;
                         }
                         Err(error) => return Err(error),
@@ -1553,6 +1575,7 @@ impl Manager {
                                         until: None,
                                         unanswered: None,
                                         asked: None,
+                                        client_version: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;
@@ -1805,6 +1828,15 @@ impl Manager {
                 evidence
             };
             let Some(target) = target else {
+                let keys = managed_plan::kept_off::named_keys(
+                    service,
+                    &store,
+                    &source.account_id,
+                    &BTreeSet::new(),
+                    &skipped_targets,
+                )?;
+                let tab = (row.id.as_str(), generation);
+                managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
                 let block = AccountMoveBlocked {
                     block_id: Uuid::now_v7().to_string(),
@@ -2692,7 +2724,8 @@ impl Run {
         let target = if rollback {
             None
         } else {
-            Some(self.recheck_target(true)?)
+            let target = self.recheck_target(true);
+            Some(target.map_err(|exit| self.by_payer(account, exit))?)
         };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
@@ -2831,7 +2864,7 @@ impl Run {
                 (launch, turn),
                 true,
             )
-            .map_err(Exit::Failed)?;
+            .map_err(|cause| self.by_payer(account, Exit::Failed(cause)))?;
         self.spawned = Some(generation);
         Ok(generation)
     }
@@ -2885,6 +2918,16 @@ impl Run {
         Ok(())
     }
 
+    /// A key that became known between the admission and the start (accounts.md 5.1).
+    fn by_payer(&self, account: &str, exit: Exit) -> Exit {
+        match exit {
+            Exit::Failed(cause) if self.automatic.is_some() || self.plan_pick.is_some() => {
+                Exit::Failed(unproven_payer(account, cause))
+            }
+            exit => exit,
+        }
+    }
+
     /// The whole rule of accounts.md 5.3 again, since the account may have changed since
     /// admission. Once the agent has `stopped`, only by what the core knows.
     fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
@@ -2921,6 +2964,7 @@ impl Run {
             billing,
             permission,
             by_hand: self.by_person(),
+            by_agent: false,
         };
         if stopped {
             self.service.recheck_move_target(&request)

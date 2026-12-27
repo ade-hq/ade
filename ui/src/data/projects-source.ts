@@ -681,8 +681,11 @@ export interface AccountActions {
   update(args: Args<"account.update">): Promise<Common_Account>;
   setDefault(accountId: string): Promise<void>;
   signIn(accountId: string, track?: (opId: string) => void): Promise<string>;
-  /** The account after the check; its time stands still when the client gave no new answer. */
-  checkSignIn(accountId: string): Promise<Common_Account>;
+  /**
+   * The account after the check; its time stands still when the client gave no new answer. With
+   * `settings` nobody was asked because of that file.
+   */
+  checkSignIn(accountId: string): Promise<Result<"account.check_sign_in">>;
   /** Takes the replaced folder as the account's own, after its sign-in check (accounts.md 1.3). */
   sameAccount(accountId: string): Promise<Common_Account>;
   /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */

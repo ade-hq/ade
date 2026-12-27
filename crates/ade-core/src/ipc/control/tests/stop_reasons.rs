@@ -311,6 +311,10 @@ impl Mortal {
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                         return;
                     }
+                    ["mcp", "serve"] => {
+                        claude_answers::answer(&ctx);
+                        return;
+                    }
                     ["--safe-mode", ..] if registrations.open(&ctx) => {
                         claude_answers::answer(&ctx);
                         return;

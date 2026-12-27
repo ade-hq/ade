@@ -103,6 +103,8 @@ struct Case {
     other: Account,
     answer: Answer,
     codex: mpsc::Receiver<Launch>,
+    /// The process of the agent that asks (`lead`).
+    seat: Option<Launch>,
 }
 
 impl Case {
@@ -149,6 +151,7 @@ impl Case {
             other,
             answer,
             codex,
+            seat: None,
         }
     }
 
@@ -243,7 +246,9 @@ impl Case {
         let (_, process) = (self.core)
             .launch(&mut self.owner, &self.project, &seat.id, "pm", "pm")
             .await;
-        self.core.capability(&process).await.0
+        let lead = self.core.capability(&process).await.0;
+        self.seat = Some(process);
+        lead
     }
 
     /// A new agent on the account that the press names.
@@ -295,32 +300,29 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
 const OLD_NUMBERS: &str = "old numbers";
 
+/// The client does not say who is signed in until the case has another answer.
+const HELD: &str = "held";
+
+/// In the account's folder: one byte for each time its client was asked who is signed in.
+const ASKED_WHO: &str = "asked-who";
+
 /// In the account's folder: how this one is signed in, whatever the others answer.
 const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
 
-/// In the account's folder: a byte for each time its client was asked who pays.
-const QUESTIONS: &str = "asked-who-pays";
-
-fn count_question(ctx: &ProcCtx, home: &str) {
-    if let Some(home) = ctx.environment().get(OsStr::new(home)) {
-        let path = Path::new(home).join(QUESTIONS);
-        let mut asked = fs::read(&path).unwrap_or_default();
-        asked.push(b'?');
-        fs::write(path, asked).unwrap();
-    }
-}
-
 fn questions(account: &Account) -> usize {
-    fs::read(account.home.join(QUESTIONS)).map_or(0, |asked| asked.len())
+    fs::read(account.home.join(ASKED_WHO)).map_or(0, |asked| asked.len())
 }
 
 /// In the account's folder: its client hangs when it is asked who pays, for as long as this is there.
 const HANGS: &str = "hangs-when-asked";
 /// The same at the question about its limits, where Claude Code can be renewing the sign-in.
 const HANGS_AT_LIMITS: &str = "hangs-at-limits";
-/// There once a client hangs at that question, and once somebody has ended it there.
+/// There once a client hangs at that question.
 const STANDS_AT_LIMITS: &str = "stands-at-limits";
-const CUT_AT_LIMITS: &str = "cut-at-limits";
+/// There once somebody has ended a client that hung.
+const CUT_OFF: &str = "cut-off";
+/// Beside the project: the version of the installed Claude Code, where it is not the usual one.
+const CLAUDE_VERSION: &str = "claude-version";
 
 /// Whether the client may answer now. It may not once somebody has ended it.
 fn gets_to_answer(ctx: &ProcCtx, home: &str) -> bool {
@@ -328,15 +330,16 @@ fn gets_to_answer(ctx: &ProcCtx, home: &str) -> bool {
 }
 
 fn gets_past(ctx: &ProcCtx, home: &str, mark: &str) -> bool {
-    let Some(home) = ctx.environment().get(OsStr::new(home)) else {
+    let Some(home) = ctx.environment().get(OsStr::new(home)).map(PathBuf::from) else {
         return true;
     };
-    let mark = Path::new(home).join(mark);
-    while mark.exists() {
+    while home.join(mark).exists() {
         if matches!(
             ctx.next_event(false, Duration::from_millis(20)),
             Ok(Event::Signal(_)) | Err(_)
         ) {
+            // The folder can be gone with the case.
+            let _ = fs::write(home.join(CUT_OFF), "");
             return false;
         }
     }
@@ -353,17 +356,14 @@ fn stands_at_limits(ctx: &ProcCtx) -> bool {
         return false;
     }
     fs::write(home.join(STANDS_AT_LIMITS), "").unwrap();
-    let cut = !gets_past(ctx, "CLAUDE_CONFIG_DIR", HANGS_AT_LIMITS);
-    if cut {
-        fs::write(home.join(CUT_AT_LIMITS), "").unwrap();
-    }
-    cut
+    !gets_past(ctx, "CLAUDE_CONFIG_DIR", HANGS_AT_LIMITS)
 }
 
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
     core.launches = launches;
+    let version = core.root.path().join(CLAUDE_VERSION);
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
@@ -378,15 +378,30 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                 0
             };
             match words.as_slice() {
-                ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
+                ["--version"] => {
+                    let version = fs::read_to_string(&version);
+                    let version = version.unwrap_or_else(|_| "2.1.341".into());
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
+                }
                 ["auth", "status"] => {
-                    // Its limits name the plan too, but only this says who pays, and numbers of the
-                    // last minute spare the question for the limits.
-                    count_question(&ctx, "CLAUDE_CONFIG_DIR");
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    if let Some(home) = home {
+                        let asked = Path::new(home).join(ASKED_WHO);
+                        let mut all = fs::read(&asked).unwrap_or_default();
+                        all.push(b'.');
+                        fs::write(asked, all).unwrap();
+                    }
                     if !gets_to_answer(&ctx, "CLAUDE_CONFIG_DIR") {
                         ctx.exit(2);
                         return;
                     }
+                    let says = || *answer.lock().unwrap();
+                    while says() == Some(HELD)
+                        && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
+                    {
+                    }
+                    let told = if told == Some(HELD) { says() } else { told };
                     let Some(method) =
                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
                     else {
@@ -398,10 +413,16 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
                     });
                     let method = of_this.as_deref().unwrap_or(method);
+                    let method = if method == ORGANISATION {
+                        "claude.ai"
+                    } else {
+                        method
+                    };
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 _ if claude_answers::asked(&args) && stands_at_limits(&ctx) => ctx.exit(2),
                 _ if claude_answers::asked(&args) => match told {
                     Some(ORGANISATION) => {
@@ -455,8 +476,13 @@ fn fake_claude(core: &mut Core, answer: Answer) {
 /// either.
 fn codex_that_says(core: &Core, answer: Answer) -> mpsc::Receiver<Launch> {
     fake_codex_with_requests(core, move |ctx, method| {
-        if method == "account/read" {
-            count_question(ctx, "CODEX_HOME");
+        if method == "account/read"
+            && let Some(home) = ctx.environment().get(OsStr::new("CODEX_HOME"))
+        {
+            let asked = Path::new(home).join(ASKED_WHO);
+            let mut all = fs::read(&asked).unwrap_or_default();
+            all.push(b'.');
+            fs::write(asked, all).unwrap();
             if !gets_to_answer(ctx, "CODEX_HOME") {
                 ctx.exit(1);
                 return;

@@ -14,6 +14,7 @@ mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
 mod worktree_sandbox;
+pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};

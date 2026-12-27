@@ -56,6 +56,7 @@ const labels = {
       background_unknown: "неизвестно, остались ли фоновые команды",
       limit_again: "лимит аккаунта снова исчерпан",
       no_reading: "нет свежих данных о лимите",
+      sign_in_unanswered: "Claude Code не ответил, кто вошёл в аккаунт",
       gate: "достигнут потолок аккаунта или предел проекта",
       paused: "проект на паузе",
       refused: "запуск сейчас не разрешён",
@@ -90,6 +91,8 @@ const labels = {
         "it is not known whether background commands are left",
       limit_again: "the account's limit is used up again",
       no_reading: "there is no fresh limit reading",
+      sign_in_unanswered:
+        "Claude Code did not say who is signed in to the account",
       gate: "the account's ceiling or the project's limit is reached",
       paused: "the project is paused",
       refused: "a start is not allowed right now",

@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::{
-    accounts::moves::{names_key, no_answer},
+    accounts::moves::no_answer,
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
     pty::window_close::{Payer, Returned, active_limit, capture},
@@ -22,8 +22,8 @@ use crate::{
         common::{CoreState, Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{
-            CloseBehavior, RestoreEntry, RestoreOutcome, UnavailableReason, WindowCloseFailure,
-            WindowCloseResult, WindowCloseRole,
+            CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
+            WindowCloseRole,
         },
     },
 };
@@ -397,14 +397,7 @@ impl Service {
                             let _entered = runtime.enter();
                             let mut restored = Vec::new();
                             for (place, entry) in roles {
-                                let line = match self.restore_from_close(store, entry, payer)? {
-                                    // Nobody can ask this client, so nothing is waited for.
-                                    Line::Waits if !self.pty.asks_who_pays(store, entry) => {
-                                        let told = self.pty.ask_who_pays(self, store, entry);
-                                        self.judged(store, entry, &told)?
-                                    }
-                                    line => line,
-                                };
+                                let line = self.restore_from_close(store, entry, payer)?;
                                 if !matches!(line, Line::None) {
                                     restored.push((*place, *entry, line));
                                 }
@@ -623,7 +616,8 @@ impl Service {
         Some(held)
     }
 
-    /// The agent goes on by this word on who pays, or it stays down.
+    /// The agent goes on by this word on who pays, or it stays down. A key that the client has named is
+    /// found before the start, as one in the settings is.
     fn judged(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
@@ -633,9 +627,7 @@ impl Service {
         if told.is_ok() {
             return self.restore_from_close(store, entry, Payer::Plan);
         }
-        let by_key = told.as_ref().is_err_and(names_key);
-        let reason = by_key.then_some(UnavailableReason::Key);
-        self.restore_line(store, entry, RestoreOutcome::Unavailable { reason })
+        self.restore_line(store, entry, RestoreOutcome::Unavailable { reason: None })
             .map(Line::Told)
     }
 

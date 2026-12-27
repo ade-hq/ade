@@ -75,6 +75,7 @@ impl Commands {
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => ctx.write_out(b"unreadable\n").unwrap(),
                     _ => {
                         let session = args
@@ -1295,7 +1296,7 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
             }
             Told::Nothing => {
                 *vendor.method.lock().unwrap() = Some("silent");
-                "no_reading"
+                "sign_in_unanswered"
             }
             Told::ProjectKey => {
                 let folder = core.root.path().join("team/.claude");
@@ -1322,7 +1323,7 @@ async fn a_reset_on_a_plan_whose_numbers_a_session_told_asks_who_pays() {
     }
     for (method, obstacle) in [
         ("api_key", Some("metered")),
-        ("silent", Some("no_reading")),
+        ("silent", Some("sign_in_unanswered")),
         ("claude.ai", None),
     ] {
         let (core, vendor, mut owner, pair) = fixture().await;

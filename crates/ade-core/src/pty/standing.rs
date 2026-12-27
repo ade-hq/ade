@@ -415,7 +415,7 @@ impl Manager {
             let skipped = cause.details.get("skipped");
             let reason = skipped.and_then(|skipped| skipped["reason"].as_str());
             if no_answer(&cause) {
-                (Obstacle::NoReading, None)
+                (Obstacle::SignInUnanswered, None)
             } else if matches!(reason, Some("billing_route_unknown" | "metered")) {
                 let named = paid_elsewhere(service, &record, Some(&session), cwd.as_path());
                 (Obstacle::Metered, named)

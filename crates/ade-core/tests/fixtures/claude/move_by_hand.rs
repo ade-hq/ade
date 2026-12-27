@@ -227,6 +227,7 @@ fn moving_with(
                     });
                     process.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&process),
                 question if claude_answers::asked(question) => {
                     *shared
                         .probes
@@ -1795,6 +1796,49 @@ fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
         setup.fixture.mv_wait(&id, "failed")["failure"]["details"]["skipped"]["reason"],
         "billing_route_unknown"
     );
+}
+
+/// Event: right before the start on the target it becomes known that a key pays there, or that nobody
+/// knows of extra charges past its plan. Only the second is told as charges.
+#[test]
+fn automatic_move_names_a_key_that_shows_during_the_launch_planning() {
+    for (change, code) in [
+        (
+            "sign_in = json_set(sign_in, '$.method', 'api_key')",
+            "no_move_target",
+        ),
+        ("overage = 'unknown'", "metered_target"),
+    ] {
+        let Some(mut setup) = at_limit() else { return };
+        let default_home = setup.fixture.account_home.clone();
+        let hold = setup.claude.hold(&default_home, Held::Version);
+        ok(setup.fixture.read(
+            "account.project.set",
+            json!({
+                "project_id":setup.fixture.project,"auto_move":true,
+                "allowed":[{"account_id":setup.target,"spend_cap":null}],
+            }),
+        ));
+        poll("the launch planning", || hold.reached().then_some(()));
+        let change = format!("UPDATE accounts SET {change} WHERE id = ?1");
+        let changed = (setup.fixture.db()).execute(&change, [setup.target.as_str()]);
+        assert_eq!(changed.unwrap(), 1);
+        let id = setup
+            .fixture
+            .mv_row(
+                "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+                [],
+            )
+            .unwrap();
+        hold.release();
+        setup.rolled_back_without_the_target(&json!({"move_id":id}), code);
+        let failure = setup.fixture.mv_wait(&id, "failed")["failure"].clone();
+        println!("{code}: {failure}");
+        if code == "no_move_target" {
+            let reason = &failure["details"]["skipped"]["reason"];
+            assert_eq!(reason, "billing_route_unknown", "{failure}");
+        }
+    }
 }
 
 #[test]
