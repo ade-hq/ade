@@ -1363,12 +1363,13 @@ test("@chromium who leaves is not said in part while the core is asked", async (
   };
   // The saved list holds the account of neither agent, so the core is asked about both.
   const block = await open(page, {
-    plan: list([row(work)]),
+    plan: list([row(work)], { auto_move: false }),
     accounts: [work, studio, key, other],
     working: [key, other],
     holdQuestions: true,
   });
   await mode(block, words.all).check();
+  await block.getByRole("switch").check();
   await expect(save(block)).toBeVisible();
   await expect(
     block.getByText(ru.accounts.plan.checking, { exact: true }),
@@ -1383,6 +1384,35 @@ test("@chromium who leaves is not said in part while the core is asked", async (
   await expect(
     block.getByText(ru.accounts.plan.checking, { exact: true }),
   ).toBeVisible();
+  await event(page, "question-answer");
+  await expect(warning).toContainText(words.movesAll(["Разработка", "ПМ"]));
+});
+
+test("@chromium who leaves waits for both agents when automatic moves are already on", async ({
+  page,
+}) => {
+  const other: Common_Account = {
+    ...key,
+    id: accountId(6),
+    label: "Второй ключ",
+  };
+  const block = await open(page, {
+    plan: list([row(work)], { auto_move: true }),
+    accounts: [work, studio, key, other],
+    working: [key, other],
+    holdQuestions: true,
+  });
+  await mode(block, words.all).check();
+  await expect(
+    block.getByText(ru.accounts.plan.checking, { exact: true }),
+  ).toBeVisible();
+  const warning = block.locator(".account-choice-warning");
+  await expect(warning).toHaveCount(0);
+  await event(page, "question-answer");
+  await event(page, "account-changes");
+  await expect(block).toContainText(`${work.label}.`);
+  await expect(warning).toHaveCount(0);
+  await event(page, "question-answer");
   await event(page, "question-answer");
   await expect(warning).toContainText(words.movesAll(["Разработка", "ПМ"]));
 });
