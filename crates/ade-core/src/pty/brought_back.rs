@@ -47,7 +47,7 @@ fn elsewhere(
 }
 
 /// The same, only for a session that no person has put to work since it was brought back.
-fn waits_for_a_person(
+pub(super) fn waits_for_a_person(
     service: &Service,
     store: &Store,
     terminal: &str,
