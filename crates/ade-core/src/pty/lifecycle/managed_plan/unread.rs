@@ -80,6 +80,7 @@ pub(super) fn due(
         let (Some(first), Some(until)) = (since(skip), until) else {
             continue;
         };
+        let end = first.saturating_add(HOUR_MS);
         // No time is further away: this one was written by a clock that has been set back.
         if until > at && until <= at.saturating_add(HOUR_MS) {
             continue;
@@ -88,13 +89,16 @@ pub(super) fn due(
             // The project would not move the agent there, so nobody waits for this account.
             skip.until = None;
             skip.unread_since = None;
-        } else if until <= at && until > first.saturating_add(HOUR_MS) {
-            // Only a try writes a time after the hour.
+        } else if until <= at && until > end {
+            // Only the last try writes a time after the hour.
             skip.until = None;
             ends = true;
             continue;
         } else {
-            skip.until = Some(timestamp(at.saturating_add(TRY_MS)));
+            let next = at.saturating_add(TRY_MS);
+            // A try that comes late but within the hour is not the last one, also if it is cut.
+            let next = if at < end { next.min(end) } else { next };
+            skip.until = Some(timestamp(next));
         }
         tries.insert(skip.account_id.clone());
     }

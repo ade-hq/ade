@@ -582,8 +582,8 @@ const UNKNOWN: &str = "notifications.limits_unknown";
 const SILENT: &str = "notifications.sign_in_unanswered";
 
 /// The core first found the accounts unread `since` minutes ago, and its next look at them was due
-/// `due` minutes after that. `change` is written with it.
-fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl FnOnce()) {
+/// `due` minutes after that. `change` is written with it. Returns the time of that first look.
+fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl FnOnce()) -> i64 {
     let store = store(core);
     let _held = store.lock().unwrap();
     change();
@@ -598,7 +598,7 @@ fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl F
             unread += 1;
         }
     }
-    assert!(unread > 0, "no first look is kept: {skipped:?}");
+    assert!(unread > 0, "{skipped:?}");
     let changed = core
         .db()
         .execute(
@@ -608,6 +608,7 @@ fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl F
         )
         .unwrap();
     assert_eq!(changed, 1);
+    first
 }
 
 /// What the standing block says of this account, once it is like this.
@@ -710,47 +711,68 @@ async fn recovery_waits(core: &Core) {
     .await;
 }
 
-/// The reset of the agent's own account comes now, wherever the core keeps that time, and a reading
-/// taken after it shows room there.
-async fn own_reset_comes(core: &Core, account: &Account) {
+/// The reset of the agent's own account has come, wherever the core keeps that time, and a reading
+/// taken after it shows room there. The recovery sees both at once, or neither.
+fn own_reset_comes(core: &Core, account: &Account) {
     let service = core.service();
+    let _turn = recovery_rests(&service);
     let shared = store(core);
-    {
-        // A look can still be writing the old time after it lets the store go.
-        let mut turn = None;
-        wait_blocking("the recovery writer", || {
-            turn = service.recovery.try_writer();
-            turn.is_some()
-        });
-        let _held = shared.lock().unwrap();
-        let db = core.db();
-        let was: String = db
-            .query_row(
-                "SELECT json_extract(reading, '$.windows[0].resets_at') FROM account_readings
-                 WHERE account_id = ?1",
-                [&account.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let (from, at) = (parse_limit_timestamp(&was).unwrap(), now());
-        assert!(from > at + HOUR, "the reset is still ahead: {was}");
-        for change in [
-            "UPDATE recovery_episodes SET due_at = ?2, wait_due_at = ?2 WHERE wait_due_at = ?1",
-            "UPDATE recovery_marks SET resets_at = ?2 WHERE resets_at = ?1",
-        ] {
-            db.execute(change, [from, at]).unwrap();
-        }
-        for (table, column) in [("generations", "launch"), ("account_readings", "reading")] {
-            let change = format!("UPDATE {table} SET {column} = replace({column}, ?1, ?2)");
-            db.execute(&change, [&was, &timestamp(at)]).unwrap();
-        }
-    }
-    // A reading counts for the reset when it is taken after it.
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let _held = shared.lock().unwrap();
+    let db = core.db();
+    let was: String = db
+        .query_row(
+            "SELECT json_extract(reading, '$.windows[0].resets_at') FROM account_readings
+             WHERE account_id = ?1",
+            [&account.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // A reading counts for the reset when it is taken after it.
+    let (from, at) = (parse_limit_timestamp(&was).unwrap(), now() - 1_000);
+    assert!(from > at + HOUR, "the reset is still ahead: {was}");
+    for change in [
+        "UPDATE recovery_episodes SET wait_due_at = ?2 WHERE wait_due_at = ?1",
+        "UPDATE recovery_marks SET resets_at = ?2 WHERE resets_at = ?1",
+    ] {
+        db.execute(change, [from, at]).unwrap();
+    }
+    let launched = "UPDATE generations SET launch = replace(launch, ?1, ?2)";
+    db.execute(launched, [&was, &timestamp(at)]).unwrap();
     account.reading(core, 20, now() + 5 * HOUR);
     let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
-    core.db().execute(due, []).unwrap();
+    db.execute(due, []).unwrap();
+}
+
+/// No recovery looks at anything while this is held.
+fn recovery_rests(service: &crate::supervisor::Service) -> std::sync::MutexGuard<'_, ()> {
+    let mut turn = None;
+    wait_blocking("the recovery writer", || {
+        turn = service.recovery.try_writer();
+        turn.is_some()
+    });
+    turn.unwrap()
+}
+
+/// The end of the kept reserve comes while the recovery waits for the agent's own reset. Whether
+/// the core tries another account then.
+fn ends_beside_the_recovery(core: &Core, agent: &Agent) -> bool {
+    let service = core.service();
+    // Its own look would take the time away before the core sees it.
+    let _turn = recovery_rests(&service);
+    let (terminal, second) = (agent.terminal(), &agent.pair.second);
+    let is_to_come = || {
+        let skipped = kept(core, terminal);
+        (skipped.iter()).any(|skip| skip["account_id"] == second.id && skip["until"].is_string())
+    };
+    assert!(is_to_come(), "no end is to come");
+    paid_sign_in::on_a_plan_without_numbers(core, second, false);
+    let gate = service.pty.park_try_of(terminal["id"].as_str().unwrap());
+    ends(core, terminal, || {});
+    // The time goes as the core looks, and a try begins right after it.
+    wait_blocking("the look at the end", || !is_to_come());
+    let tried = gate.parks_within(Duration::from_secs(2));
+    gate.open();
+    tried
 }
 
 /// Event: the limit of the agent's own account resets after that hour. Only a recovery that is on
@@ -769,11 +791,11 @@ async fn at_its_own_reset_an_agent_starts_only_with_a_recovery_and_then_has_no_h
             ok(&owner.req("role.recovery.set", policy).await);
         }
         agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
-        paid_sign_in::on_a_plan_without_numbers(&core, second, false);
 
         if on_reset == Some(true) {
             recovery_waits(&core).await;
-            ends(&core, agent.terminal(), || {});
+            let tried = ends_beside_the_recovery(&core, &agent);
+            assert!(!tried, "a try beside a recovery that is open");
             looks(&core).await;
             looks(&core).await;
             let left = kept(&core, agent.terminal());
@@ -783,18 +805,19 @@ async fn at_its_own_reset_an_agent_starts_only_with_a_recovery_and_then_has_no_h
             assert_eq!(traced(&core, &[TRIED, UNKNOWN]), 0);
             assert_no_launch(&core);
 
-            own_reset_comes(&core, first).await;
+            own_reset_comes(&core, first);
             assert_resume(&last_launch(&core), first, &agent.launch);
             assert_eq!(traced(&core, &[UNKNOWN]), 0);
             continue;
         }
+        paid_sign_in::on_a_plan_without_numbers(&core, second, false);
         let from = now();
         ends(&core, agent.terminal(), || {});
         agent.tried(&mut owner, "reading_unknown", from).await;
         later(&core, agent.terminal(), (60, 60), || {});
         agent.stays_down(&core, &mut owner).await;
 
-        own_reset_comes(&core, first).await;
+        own_reset_comes(&core, first);
         check_gates(&core, &agent.pair.project);
         agent.stays_down(&core, &mut owner).await;
         assert!(terminal_generation(&core, agent.terminal(), 2).is_none());
@@ -914,7 +937,7 @@ async fn a_look_that_is_cut_does_not_lose_the_wait() {
     let id = agent.terminal()["id"].as_str().unwrap();
     let gate = core.service().pty.park_try_of(id);
     let from = now();
-    later(&core, agent.terminal(), (30, 30), || {});
+    let first = later(&core, agent.terminal(), (30, 30), || {});
     let parked = gate.parks_within(BOUND);
     let within = kept(&core, agent.terminal());
     gate.open();
@@ -924,6 +947,8 @@ async fn a_look_that_is_cut_does_not_lose_the_wait() {
         next.is_some_and(|next| next > from && next <= now() + 5 * MINUTE),
         "the wait is lost within the look: {within:?}"
     );
+    let first = json!(timestamp(first));
+    assert_eq!(within[0]["unread_since"], first, "the hour begins again");
     failed_tries(&core, 2).await;
 
     // What stood in the store when the core stopped within that look.
@@ -938,10 +963,67 @@ async fn a_look_that_is_cut_does_not_lose_the_wait() {
     drop(owner);
     core.restart();
     looks(&core).await;
-    assert_eq!(kept(&core, agent.terminal()), within);
+    let after = kept(&core, agent.terminal());
+    assert_eq!(after, within);
+    assert_eq!(after[0]["unread_since"], first, "the hour begins again");
     ends(&core, agent.terminal(), || {
         second.reading(&core, 20, now() + HOUR);
     });
+    agent.goes_on(&core).await;
+    assert_eq!(traced(&core, &[UNKNOWN]), 0);
+}
+
+/// Event: the computer slept through a look, which so comes two minutes before the end of the hour,
+/// and the core stops within it. The account has numbers when the core looks at it next, after the
+/// hour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_look_that_is_cut_is_not_taken_for_the_last_one() {
+    let mut core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let second = &agent.pair.second;
+    agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+    let from = now();
+    ends(&core, agent.terminal(), || unread(&core, second));
+    agent.tried(&mut owner, "reading_unknown", from).await;
+    failed_tries(&core, 1).await;
+
+    let id = agent.terminal()["id"].as_str().unwrap();
+    let gate = core.service().pty.park_try_of(id);
+    let first = later(&core, agent.terminal(), (58, 45), || {});
+    let parked = gate.parks_within(BOUND);
+    let within = kept(&core, agent.terminal());
+    gate.open();
+    assert!(parked, "no try");
+    failed_tries(&core, 2).await;
+
+    // What stood in the store when the core stopped within that look.
+    let stands = |core: &Core, skipped: &[Value]| {
+        let store = store(core);
+        let _held = store.lock().unwrap();
+        let write = "UPDATE account_move_blocks SET skipped = ?2
+                     WHERE terminal_id = ?1 AND cleared_at IS NULL";
+        let written = params![id, json!(skipped).to_string()];
+        assert_eq!(core.db().execute(write, written).unwrap(), 1);
+    };
+    stands(&core, &within);
+    drop(owner);
+    core.restart();
+    looks(&core).await;
+    assert_eq!(kept(&core, agent.terminal()), within);
+
+    // Six minutes later.
+    let next = within[0]["until"].as_str().and_then(parse_limit_timestamp);
+    let next = next.unwrap() - first;
+    println!("the time written before the late look: {} s", next / 1000);
+    second.reading(&core, 20, now() + HOUR);
+    let mut stood = within;
+    let first = now() - 64 * MINUTE;
+    stood[0]["unread_since"] = json!(timestamp(first));
+    stood[0]["until"] = json!(timestamp(first + next));
+    stands(&core, &stood);
+    looks(&core).await;
+    assert_eq!(traced(&core, &[UNKNOWN]), 0, "given up without a look");
     agent.goes_on(&core).await;
     assert_eq!(traced(&core, &[UNKNOWN]), 0);
 }
