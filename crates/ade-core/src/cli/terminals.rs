@@ -1,6 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
-use chrono::{FixedOffset, Local, TimeZone};
+use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -44,7 +44,7 @@ impl Wait {
         }
         let after = after
             .map(|time| {
-                chrono::DateTime::parse_from_rfc3339(&time)
+                DateTime::parse_from_rfc3339(&time)
                     .map(|date| timestamp(date.timestamp_millis()))
                     .map_err(|_| Failure::usage("--after needs an RFC 3339 timestamp"))
             })
@@ -147,13 +147,16 @@ pub(super) async fn wait(
                     event["at"].as_str().unwrap_or_default(),
                 );
                 if condition == "needs_owner"
-                    && let Some(reset) = find(&result["tabs"], "terminal_id", id)
+                    && let Some(tab) = find(&result["tabs"], "terminal_id", id)
                         .filter(|tab| tab["agent_state"] == "at_limit")
-                        .and_then(|tab| tab["limit"]["resets_at"].as_str())
                 {
                     println!(
                         "  {}",
-                        limit_reset_line(result["as_of"].as_str(), Some(reset), &Local)
+                        limit_reset_line(
+                            result["as_of"].as_str(),
+                            tab["limit"]["resets_at"].as_str(),
+                            &Local,
+                        )
                     );
                 }
             }
@@ -165,11 +168,28 @@ pub(super) async fn wait(
 }
 
 fn limit_reset_line(
-    _as_of: Option<&str>,
+    as_of: Option<&str>,
     reset: Option<&str>,
-    _zone: &impl TimeZone<Offset = FixedOffset>,
+    zone: &impl TimeZone<Offset = FixedOffset>,
 ) -> String {
-    reset.map_or_else(String::new, |reset| format!("Limit resets at {reset}"))
+    let parse = |stamp: &str| {
+        DateTime::parse_from_rfc3339(stamp)
+            .ok()
+            .map(|stamp| stamp.with_timezone(zone))
+    };
+    let (Some(as_of), Some(reset)) = (as_of.and_then(parse), reset.and_then(parse)) else {
+        return "The limit reset time is unknown".into();
+    };
+    let at = reset.format(if reset.date_naive() == as_of.date_naive() {
+        "%H:%M:%S %:z"
+    } else {
+        "%Y-%m-%d %H:%M:%S %:z"
+    });
+    if reset <= as_of {
+        format!("The limit reset time has passed ({at})")
+    } else {
+        format!("Limit resets at {at}")
+    }
 }
 
 fn has_event(result: &Value) -> bool {

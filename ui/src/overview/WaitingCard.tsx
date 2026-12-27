@@ -29,10 +29,14 @@ import { AnswerForm } from "../team/TaskParts";
 import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
-import { agentWait, waitSentence } from "../waiting/agent-wait";
+import { agentWait, waitReason, waitSentence } from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
-import { useWaiting } from "../waiting/waiting";
+import {
+  groupUndatedLimitWaits,
+  useWaiting,
+  waitsSince,
+} from "../waiting/waiting";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
 import { Card, Empty, ListPreview, PlaceLink } from "./parts";
@@ -168,14 +172,17 @@ export function WaitingCard(props: {
   onOpen: (taskId: string) => void;
 }) {
   const waits = () =>
-    (props.terminals ?? [])
-      .flatMap((terminal) => {
-        const wait = agentWait(terminal);
-        return wait ? [{ terminal, wait, id: terminal.id }] : [];
-      })
-      .sort((a, b) => a.wait.since.localeCompare(b.wait.since));
+    groupUndatedLimitWaits(
+      (props.terminals ?? [])
+        .filter((terminal) => agentWait(terminal))
+        .sort((a, b) =>
+          waitsSince.permissions(a).localeCompare(waitsSince.permissions(b)),
+        ),
+    );
   const questions = () => props.session?.team.questions ?? [];
   const waiting = useWaiting();
+  const projectName = () =>
+    waiting?.projectName(props.projectId) || strings.control.waiting.noProject;
   // With those that left the list with a draft, newest first as the others.
   const questionRows = createMemo(() => {
     const rows = [...questions()];
@@ -307,21 +314,44 @@ export function WaitingCard(props: {
             <ul class="ov-rows">
               <For each={waits()} keyed={(row) => row.id}>
                 {(row) => (
-                  <li>
-                    <button
-                      type="button"
-                      class="ov-row ov-waiting-row ov-agent-wait"
-                      onClick={() => props.onTerminal?.(row().id)}
-                    >
-                      <QuestionIcon />
-                      <span class="ov-row-main">
-                        <KeyText
-                          text={waitSentence(row().terminal, row().wait)}
-                        />
-                      </span>
-                      <span class="ov-row-meta">{text.openTerminal}</span>
-                    </button>
-                  </li>
+                  <Show when={agentWait(row())}>
+                    {(wait) => (
+                      <li>
+                        <button
+                          type="button"
+                          class="ov-row ov-waiting-row ov-agent-wait"
+                          onClick={() => props.onTerminal?.(row().id)}
+                        >
+                          <QuestionIcon />
+                          <span class="ov-row-main">
+                            <Show
+                              when={row().undatedLimitCount}
+                              fallback={
+                                <KeyText text={waitSentence(row(), wait())} />
+                              }
+                            >
+                              {(count) => (
+                                <>
+                                  <strong>
+                                    {count() > 1
+                                      ? strings.waiting.undatedLimit.many(
+                                          count(),
+                                        )
+                                      : `${row().title}, ${projectName()}`}
+                                  </strong>
+                                  <br />
+                                  <span>
+                                    {waitReason(wait(), row().agent?.client)}
+                                  </span>
+                                </>
+                              )}
+                            </Show>
+                          </span>
+                          <span class="ov-row-meta">{text.openTerminal}</span>
+                        </button>
+                      </li>
+                    )}
+                  </Show>
                 )}
               </For>
             </ul>
