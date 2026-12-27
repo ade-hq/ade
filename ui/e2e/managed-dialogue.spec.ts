@@ -14,6 +14,7 @@ import {
   terminals,
   workerTerminal,
 } from "./support/control-core";
+import { heldEnterProof, repeatEnterOn } from "./support/held-enter";
 
 type Setup = FixtureBuild & {
   project: Common_Project;
@@ -96,6 +97,7 @@ function bridge({
   let current: Result<"dialogue.turn">["current"] = null;
   let approval: Result<"dialogue.turn">["approval"] = null;
   const relaunches: Args<"agent.relaunch">[] = [];
+  const permissionReplies: string[] = [];
   let managedReply: number | undefined;
   let queue = [...waiting];
   const removed = (id: string) =>
@@ -142,6 +144,7 @@ function bridge({
   Object.assign(window, {
     isTauri: true,
     ADE_MANAGED_RELAUNCHES: relaunches,
+    ADE_MANAGED_PERMISSION_REPLIES: permissionReplies,
     ADE_MANAGED_REFUSE(reason: "package_unavailable" | "client_version") {
       if (managedReply === undefined) throw new Error("Missing managed launch");
       failure(
@@ -354,7 +357,10 @@ function bridge({
               failure(frame.id, "interrupted");
               break;
             }
-            if (action.kind === "decide") approval = null;
+            if (action.kind === "decide") {
+              permissionReplies.push(action.request_id);
+              approval = null;
+            }
             let withdrawn: { id: string; text: string } | undefined;
             if (action.kind === "withdraw" || action.kind === "take_waiting") {
               const message = waiting.find(({ id }) => id === action.id);
@@ -858,6 +864,82 @@ test(
       (args) => args.managed === false,
     );
     expect(terminalLaunches).toHaveLength(1);
+  },
+);
+
+for (const label of ["Retry", "Run in terminal"]) {
+  test(
+    `ADE-1010 ${label} after a managed launch refusal requires a new Enter`,
+    heldEnterProof,
+    async ({ page }) => {
+      await open(page, 1200, "en");
+      await expect(
+        page.getByRole("textbox", { name: "Message to agent" }),
+      ).toBeVisible();
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_EXIT: () => void }
+        ).ADE_MANAGED_EXIT(),
+      );
+      const role = page.locator(".role-tab-header");
+      await role.getByRole("button", { name: "Start", exact: true }).click();
+      const relaunches = () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+              }
+            ).ADE_MANAGED_RELAUNCHES,
+        );
+      await expect.poll(relaunches).toHaveLength(1);
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            ADE_MANAGED_REFUSE: (reason: "package_unavailable") => void;
+          }
+        ).ADE_MANAGED_REFUSE("package_unavailable"),
+      );
+      const press = role
+        .locator(".managed-notice-actions")
+        .getByRole("button", { name: label, exact: true });
+      await repeatEnterOn(page, press);
+      expect(
+        await relaunches(),
+        "a repeated Enter retried the launch",
+      ).toHaveLength(1);
+      await press.press("Enter");
+      await expect.poll(relaunches).toHaveLength(2);
+    },
+  );
+}
+
+test(
+  "ADE-1010 allowing a managed permission requires a new Enter",
+  heldEnterProof,
+  async ({ page }) => {
+    await open(page, 390, "en");
+    await expect(
+      page.getByRole("textbox", { name: "Message to agent" }),
+    ).toBeVisible();
+    await page.evaluate(() =>
+      (
+        window as unknown as { ADE_MANAGED_MAIL: () => void }
+      ).ADE_MANAGED_MAIL(),
+    );
+    const press = page.getByRole("button", { name: "Allow once" });
+    const replies = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_MANAGED_PERMISSION_REPLIES: string[] })
+            .ADE_MANAGED_PERMISSION_REPLIES,
+      );
+    await repeatEnterOn(page, press);
+    expect(await replies(), "a repeated Enter sent a permission reply").toEqual(
+      [],
+    );
+    await press.press("Enter");
+    await expect.poll(replies).toEqual(["approval"]);
   },
 );
 
