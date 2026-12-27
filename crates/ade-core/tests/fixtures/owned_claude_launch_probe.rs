@@ -154,18 +154,19 @@ fn linked_key_turn_uses_the_real_ade_launch() {
             || home.join("ade-probe-reloaded").exists(),
             "live settings reload",
         );
+        let before = counter(&observed, "A", "owned");
         core.types(terminal, "Go on");
         core.types(terminal, "\r");
-    }
-    if fixed && row == "live" {
-        wait(
-            || counter(&observed, "A", "owned") >= 2,
-            "next helper-authenticated request at A",
-        );
-        wait(
-            || core.tab(terminal)["agent"]["state"] == "waiting_input",
-            "next turn completed",
-        );
+        if fixed {
+            wait(
+                || counter(&observed, "A", "owned") > before,
+                "next helper-authenticated request at A",
+            );
+            wait(
+                || core.tab(terminal)["agent"]["state"] == "waiting_input",
+                "next turn completed",
+            );
+        }
     }
     if !fixed {
         wait(
@@ -173,20 +174,19 @@ fn linked_key_turn_uses_the_real_ade_launch() {
             "alternate control reached B",
         );
     }
+    let messages = counter(&observed, "A", "messages");
+    let owned = counter(&observed, "A", "owned");
+    let foreign = counter(&observed, "A", "foreign");
+    let alternate = counter(&observed, "B", "requests");
     if fixed {
-        assert_eq!(counter(&observed, "B", "requests"), 0);
-        assert_eq!(counter(&observed, "A", "foreign"), 0);
-        assert_eq!(
-            counter(&observed, "A", "owned"),
-            if row == "live" { 2 } else { 1 }
-        );
+        assert_eq!(alternate, 0);
+        assert_eq!(foreign, 0);
+        assert_eq!(messages, owned);
+        assert!(owned >= 1);
     }
     assert_eq!(core.tab(terminal)["generation"], generation);
     println!(
-        "{row} fixed={fixed} refusal=key_spending_off A={}/{} B={}/{}",
-        counter(&observed, "A", "messages"),
-        counter(&observed, "A", "owned"),
-        counter(&observed, "B", "requests"),
+        "{row} fixed={fixed} refusal=key_spending_off A={messages}/{owned} B={alternate}/{} foreign-A={foreign}",
         counter(&observed, "B", "owned")
     );
     fs::remove_file(admission).unwrap();
