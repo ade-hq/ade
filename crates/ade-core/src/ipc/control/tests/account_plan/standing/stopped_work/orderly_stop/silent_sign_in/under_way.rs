@@ -175,6 +175,55 @@ async fn an_end_that_was_written_too_early_goes_when_the_agent_works() {
     starts_once(&team, &role, &work).await;
 }
 
+/// The copy of the conversation that the move under way has made.
+fn carried_copy(core: &Core, terminal: &str) -> String {
+    let copy =
+        "SELECT json_extract(carried, '$[0].path') FROM account_moves WHERE terminal_id = ?1";
+    (core.db())
+        .query_row(copy, [terminal], |row| row.get(0))
+        .unwrap()
+}
+
+/// Event: the person has sent the agent to the second account themselves, the computer sleeps in the
+/// middle, and the start then fails. Nothing of adehq tells of that stop, so the work stops saying
+/// that the agent goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_press_that_fails_after_the_night_leaves_no_promise_on_the_work() {
+    let (team, role, work) = waits_for_the_client().await;
+    let terminal = role.terminal["id"].as_str().unwrap();
+    // The try of adehq itself stands still, so that only the person's move has the agent.
+    let asks = team.core.service().pty.park_try_of(terminal);
+    let moves = team.core.service().pty.park_carried_of(terminal);
+    client_says(&team.pair.second, "claude.ai");
+    assert!(asks.parks_within(LONG), "no try");
+    let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
+        "grace_ms": 0, "account_id": team.pair.second.id});
+    let mut person = team.core.owner().await;
+    let pressed = tokio::spawn(async move {
+        person
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let parked = moves.parks_within(BOUND);
+    nine_hours_pass(&team.core, &role.terminal);
+    looks_pass(&team.core).await;
+    let meanwhile = heard(&team, &work);
+    let copy = parked.then(|| carried_copy(&team.core, terminal));
+    if let Some(copy) = &copy {
+        fs::remove_file(copy).unwrap();
+    }
+    moves.open();
+    let answer = tokio::time::timeout(BOUND, pressed).await;
+    let after = work.ended(&team.core);
+    asks.open();
+    println!("the press: {answer:?}, on the work: {after}");
+    assert!(parked, "the person's move did not begin");
+    assert_eq!(meanwhile, (1, 0, json!(true)));
+    assert_eq!(move_states(&team.core, &role.terminal)[0], "failed");
+    assert_eq!(after["reason"], "no_account", "{after}");
+    assert_eq!(after["goes_on"], Value::Null, "still promised: {after}");
+}
+
 /// What a try of adehq finds at the second account while the person's move has the agent.
 #[derive(Clone, Copy, Debug)]
 enum Finds {

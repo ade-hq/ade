@@ -2237,17 +2237,29 @@ impl Run {
     }
 
     fn drive(self) {
-        let own = self.automatic.is_some().then(|| {
-            (
-                self.service.clone(),
-                self.store.clone(),
-                self.record.terminal_id.clone(),
-            )
-        });
-        self.drive_and_retry();
-        if let Some((service, store, terminal)) = own {
-            service.pty.stays_down(&service, &store, &terminal);
+        if self.automatic.is_none() {
+            self.drive_on_request(None);
+            return;
         }
+        let service = self.service.clone();
+        let store = self.store.clone();
+        let terminal = self.record.terminal_id.clone();
+        self.drive_and_retry();
+        service.pty.stays_down(&service, &store, &terminal);
+    }
+
+    /// A move that somebody asked for. Unlike after a try of the core (`stays_down`), nobody tells of
+    /// the stop once it has failed, so what stands on the work, which was left alone meanwhile
+    /// (`account_follows`), follows here.
+    fn drive_on_request(self, hold: Option<relaunch::InputHold>) {
+        let service = self.service.clone();
+        let store = self.store.clone();
+        let terminal = self.record.terminal_id.clone();
+        if self.drive_with_hold(hold) || service.pty.check_stopping().is_err() {
+            return;
+        }
+        let mut store = store.lock().expect("store poisoned");
+        crate::tasks::ended::account_follows(&service, &mut store, &terminal);
     }
 
     fn drive_and_retry(self) {
@@ -2330,15 +2342,6 @@ impl Run {
         }
         drop(hold);
         self.session.end_move();
-        // What stands on the work was left alone meanwhile (`account_follows`).
-        if !moved && self.manager().check_stopping().is_ok() {
-            let mut store = self.store.lock().expect("store poisoned");
-            crate::tasks::ended::account_follows(
-                &self.service,
-                &mut store,
-                &self.record.terminal_id,
-            );
-        }
         moved
     }
 
