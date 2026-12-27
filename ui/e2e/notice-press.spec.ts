@@ -833,6 +833,8 @@ for (const width of [390, 1200] as const)
         language === "ru"
           ? "Письмо ждёт: агент на лимите Claude Code, время сброса неизвестно."
           : "The letter is waiting: the agent is at its Claude Code limit and the reset time is unknown.";
+      const copy = language === "ru" ? ru : en;
+      const action = copy.overview.waiting.openTerminal;
       const address = `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`;
       await pressAddress(page, address);
       await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
@@ -846,7 +848,9 @@ for (const width of [390, 1200] as const)
       await page.goBack();
       await publishTerminal(page, handedOff);
       await expect(
-        row(page, workerTerminal).getByText(rowLine, { exact: true }),
+        row(page, workerTerminal).getByText(`${rowLine} · ${action}`, {
+          exact: true,
+        }),
       ).toBeVisible();
       await frame("row");
       await pressAddress(page, address);
@@ -859,7 +863,9 @@ for (const width of [390, 1200] as const)
       await page.goBack();
       await publishTerminal(page, readerless);
       await expect(
-        row(page, workerTerminal).getByText(readerlessLine, { exact: true }),
+        row(page, workerTerminal).getByText(`${readerlessLine} · ${action}`, {
+          exact: true,
+        }),
       ).toBeVisible();
       await frame("readerless-row");
       await pressAddress(page, address);
@@ -892,7 +898,6 @@ for (const width of [390, 1200] as const)
         },
       };
       await publishTerminal(page, dated);
-      const copy = language === "ru" ? ru : en;
       await expect(
         page.getByText(copy.waiting.undatedLimit.sender("Claude Code", reset), {
           exact: true,
