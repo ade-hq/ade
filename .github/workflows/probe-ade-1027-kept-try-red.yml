@@ -1,0 +1,87 @@
+name: ADE-1027 kept recovery controls
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-kept-try-red"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  without:
+    if: github.repository == 'ade-hq/ade'
+    name: Without ${{ matrix.rule }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        rule: [fresh-payer, charge-renewal]
+    env:
+      REMOVED_RULE: ${{ matrix.rule }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Remove one part of the fix
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const path = "crates/ade-core/src/accounts/moves.rs";
+          const original = fs.readFileSync(path, "utf8");
+          const route = `OwnRecoveryRoute::AfterOtherReset => Start::Unpressed {
+                          renew_charges: true,
+                      },`;
+          const patched = process.env.REMOVED_RULE === "fresh-payer"
+            ? "OwnRecoveryRoute::AfterOtherReset => Start::Again,"
+            : route.replace("renew_charges: true", "renew_charges: false");
+          if (original.split(route).length !== 2) {
+            throw new Error("Expected exactly one kept recovery route");
+          }
+          fs.writeFileSync(path, original.replace(route, patched));
+          NODE
+          git diff --check
+      - name: Run the exact cases against the mutation
+        run: |
+          prefix=ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::
+          if [[ "$REMOVED_RULE" == fresh-payer ]]; then
+            cases=(
+              'a_silent_left_account_is_passed_over_and_keeps_its_try:1764'
+              'a_silent_left_account_with_no_other_to_go_to_is_waited_for:1799'
+            )
+          else
+            cases=('an_askable_spare_does_not_inherit_the_left_accounts_announced_reset:1682')
+          fi
+          expected_failures=0
+          for pair in "${cases[@]}"; do
+            suffix=${pair%:*}
+            line=${pair##*:}
+            log=$(mktemp)
+            echo "Exact case: $prefix$suffix; expected failure at announced_reset.rs:$line"
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$prefix$suffix" -- --exact --nocapture 2>&1 | tee "$log"; then
+              echo "::error::$suffix passed on the mutation"
+            elif grep -qE '^running 1 test[[:space:]]*$' "$log" &&
+                 grep -qE "panicked at .*announced_reset\.rs:$line:" "$log"; then
+              expected_failures=$((expected_failures + 1))
+              echo "Observed intended failure: $suffix at announced_reset.rs:$line"
+            else
+              echo "::error::$suffix failed before or outside the intended assertion"
+            fi
+            rm "$log"
+          done
+          if [[ "$expected_failures" -ne "${#cases[@]}" ]]; then
+            exit 2
+          fi
+          exit 1
