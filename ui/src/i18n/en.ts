@@ -2955,9 +2955,7 @@ export const en = {
       "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     emptyDecisions: "No decisions here.",
     emptyCurrentDecisions:
-      "What you decided is kept here in your own words. Agents read it, so they do not ask twice or forget. They write it down themselves. Nothing yet.",
-    emptyDecisionRecording:
-      "Decisions that the PM records from your talks appear here. If one is missing, ask the PM to record it.",
+      "Your decisions are kept here, in your own words, so that agents do not ask the same thing twice. They appear when the PM records them from your talks. If one is missing, ask the PM to record it.",
     emptyWithdrawnDecisions: "No withdrawn decisions.",
     importEmptyHint:
       "Bring in proposals and decisions your team kept in files before adehq.",
