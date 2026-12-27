@@ -1,4 +1,4 @@
-name: probe ADE-1014 the payer in other folders
+name: probe ADE-1014 the launcher path and both orders
 on:
   push:
     branches: ["DXVSI/probe-ade-1014"]
@@ -9,496 +9,11 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
-  cases:
-    name: the cases and the red halves, Linux
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The cases 3 times
-        run: |
-          red=0
-          for i in $(seq 1 3); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > cases$i.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' cases$i.log || true; } | cut -c1-520 | head -200
-            grep -aqE '^test result: ok\. 6 passed' cases$i.log || { red=1; tail -60 cases$i.log; }
-          done
-          [ "$red" = 0 ]
-      - name: Red half, Codex by the folder of Claude Code
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|home().join(client.plain_home())|home().join(".claude")|; s|^            let client = row.account.client;$|            let _ = row.account.client;|' crates/ade-core/src/accounts/moves.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE 'Codex, its own session: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start \.\.\. FAILED|^    .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-      - name: Red half, Qwen Code by the folder of Claude Code
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|home().join(client.plain_home())|home().join(".claude")|; s|^            let client = row.account.client;$|            let _ = row.account.client;|' crates/ade-core/src/accounts/moves.rs
-          sed -i 's|\[AccountClient::Codex, AccountClient::QwenCode\]|[AccountClient::QwenCode, AccountClient::Codex]|' crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE 'QwenCode, its own session: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start \.\.\. FAILED|^    .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-      - name: Red half, the main checkout is not read
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|if let Some(root) = claude::local_settings_root(cwd, env) {|if let Some(root) = claude::local_settings_root(cwd, env).filter(\|_\| false) {|' crates/ade-core/src/accounts/billing_route.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE 'OwnSession, ANTHROPIC_API_KEY: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE 'Move, ANTHROPIC_API_KEY: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE 'NewAgent, ANTHROPIC_API_KEY: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE 'the core started .* where a key pays' half.log
-          grep -aqE '^test .*a_payer_in_the_main_checkouts_local_settings_holds_a_session_in_a_linked_worktree \.\.\. FAILED|^    .*a_payer_in_the_main_checkouts_local_settings_holds_a_session_in_a_linked_worktree$' half.log
-          grep -aqE '^test .*a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree \.\.\. FAILED|^    .*a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree$' half.log
-          grep -aqE '^test .*a_payer_in_the_main_checkouts_local_settings_holds_a_new_agent_in_a_linked_worktree \.\.\. FAILED|^    .*a_payer_in_the_main_checkouts_local_settings_holds_a_new_agent_in_a_linked_worktree$' half.log
-          grep -aqE '^test .*a_restart_starts_nobody_in_a_linked_worktree_where_the_main_checkout_names_a_key \.\.\. FAILED|^    .*a_restart_starts_nobody_in_a_linked_worktree_where_the_main_checkout_names_a_key$' half.log
-          grep -aqE '^test result: FAILED\. 2 passed; 4 failed' half.log
-          git checkout -- crates
-      - name: Red half, the client never reports the moved session
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|let _proof = if self == Self::Move {|let _proof = if self == Self::Move \&\& false {|' crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE '^Move (another|second): .* has started' half.log
-          grep -aqE 'Elapsed' half.log
-          grep -aqE '^test .*a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree \.\.\. FAILED|^    .*a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-  signin:
-    name: paid_sign_in, Linux
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The groups once
-        run: |
-          red=0
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::" > group.log 2>&1 || red=1
-          { grep -aE '^test result|^error|panicked at|FAILED' group.log || true; } | cut -c1-300
-          grep -aqE '^test result: ok\. [1-9]' group.log || { red=1; tail -100 group.log; }
-          [ "$red" = 0 ]
-  windows:
-    name: the cases and the halves without the mend, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 110
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The cases 3 times
-        run: |
-          red=0
-          for i in $(seq 1 3); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > cases$i.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' cases$i.log || true; } | cut -c1-520 | head -200
-            grep -aqE '^test result: ok\. 6 passed' cases$i.log || { red=1; tail -60 cases$i.log; }
-          done
-          [ "$red" = 0 ]
-      - name: Red half, without either mend
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|home().join(client.plain_home())|home().join(".claude")|; s|^            let client = row.account.client;$|            let _ = row.account.client;|' crates/ade-core/src/accounts/moves.rs
-          sed -i 's|if let Some(root) = claude::local_settings_root(cwd, env) {|if let Some(root) = claude::local_settings_root(cwd, env).filter(\|_\| false) {|' crates/ade-core/src/accounts/billing_route.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE 'Codex, its own session: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE 'Move, ANTHROPIC_API_KEY: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE 'Move, ANTHROPIC_BASE_URL: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start \.\.\. FAILED|^    .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-      - name: Red half, Qwen Code by the folder of Claude Code
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|home().join(client.plain_home())|home().join(".claude")|; s|^            let client = row.account.client;$|            let _ = row.account.client;|' crates/ade-core/src/accounts/moves.rs
-          sed -i 's|\[AccountClient::Codex, AccountClient::QwenCode\]|[AccountClient::QwenCode, AccountClient::Codex]|' crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE 'QwenCode, its own session: \{"ev":[0-9]+,"id":[0-9]+,"ok":true' half.log
-          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start \.\.\. FAILED|^    .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-      - name: Red half, the client never reports the moved session
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|let _proof = if self == Self::Move {|let _proof = if self == Self::Move \&\& false {|' crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE '^Move (another|second): .* has started' half.log
-          grep -aqE 'Elapsed' half.log
-          grep -aqE '^test .*a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree \.\.\. FAILED|^    .*a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-  winhome:
-    name: the fake home with the long prefix, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Red half, the home keeps the long prefix
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|plain.map_or(root, Path::new).join("home")|plain.map_or(root, \|_\| root).join("home")|' crates/ade-platform/src/fake/paths.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::other_folders::" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^thread|left:|right:|the core started|: \{"|a new agent|its own session|a move|OwnSession|Move|NewAgent|waiting for|Elapsed' half.log || true; } | cut -c1-520 | head -200
-          grep -aqE 'waiting for the session that can be resumed' half.log
-          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start \.\.\. FAILED|^    .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start$' half.log
-          grep -aqE '^test result: FAILED\. 5 passed; 1 failed' half.log
-          git checkout -- crates
-  winreset:
-    name: the return after a reset, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The return after a reset, 3 times
-        run: |
-          red=0
-          for i in $(seq 1 3); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::restart::in_settings::a_reset_sends_no_agent_on_in_the_default_codex_folder_where_its_settings_name_another_payer" --nocapture > reset$i.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^test result|^error|panicked at|another payer:|before the failure|nobody went on' reset$i.log || true; } | cut -c1-520 | head -20
-            grep -aqE '^test result: ok\. 1 passed' reset$i.log || { red=1; tail -60 reset$i.log; }
-          done
-          [ "$red" = 0 ]
-      - name: Red half, the return after a reset by the folder of Claude Code
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's|home().join(client.plain_home())|home().join(".claude")|; s|^            let client = row.account.client;$|            let _ = row.account.client;|' crates/ade-core/src/accounts/moves.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::restart::in_settings::a_reset_sends_no_agent_on_in_the_default_codex_folder_where_its_settings_name_another_payer" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test result|^error|panicked at|the reset started|another payer:' half.log || true; } | cut -c1-520 | head -20
-          grep -aq 'the reset started' half.log
-          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
-          git checkout -- crates
-  winsignin:
-    name: paid_sign_in, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The groups once
-        run: |
-          red=0
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::" > group.log 2>&1 || red=1
-          { grep -aE '^test result|^error|panicked at|FAILED' group.log || true; } | cut -c1-300
-          grep -aqE '^test result: ok\. [1-9]' group.log || { red=1; tail -100 group.log; }
-          [ "$red" = 0 ]
-  winplatform:
-    name: the platform crate, Windows and its fakes
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The whole crate, part 1
-        if: always()
-        run: |
-          red=0
-          cargo test --locked -p ade-platform --no-fail-fast > whole0.log 2>&1 || red=1
-          { grep -aE '^test result|^error|panicked at|FAILED' whole0.log || true; } | cut -c1-300
-          grep -aqE '^test result: ok\. [1-9]' whole0.log || { red=1; tail -100 whole0.log; }
-          [ "$red" = 0 ]
-  winipc:
-    name: the core library, ipc, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 110
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The library, part 1
-        if: always()
-        run: |
-          red=0
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ipc:: --skip "ipc::control::tests::account_plan::paid_sign_in::" > whole0.log 2>&1 || red=1
-          { grep -aE '^test result|^error|panicked at|FAILED' whole0.log || true; } | cut -c1-300
-          grep -aqE '^test result: ok\. [1-9]' whole0.log || { red=1; tail -100 whole0.log; }
-          [ "$red" = 0 ]
-  winrest:
-    name: the core library, all but ipc, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 110
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The library, part 1
-        if: always()
-        run: |
-          red=0
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --skip ipc:: > whole0.log 2>&1 || red=1
-          { grep -aE '^test result|^error|panicked at|FAILED' whole0.log || true; } | cut -c1-300
-          grep -aqE '^test result: ok\. [1-9]' whole0.log || { red=1; tail -100 whole0.log; }
-          [ "$red" = 0 ]
   clippy:
     name: format and Clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -510,11 +25,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1014.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1014.patch"
+          cp .github/f_1014p.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0b
+          git apply "$RUNNER_TEMP/f_1014p.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 73cbb91402de78bce20530713fc13414920c5f5d ]
+          [ "$(git write-tree)" = 732968664a59fbe7d5738d45c0744f7ee6418cc6 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -525,12 +40,109 @@ jobs:
         run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked -p ade-platform --all-targets --all-features -- -D warnings
       - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - if: always()
+  lin:
+    name: the launcher and the presses, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
         run: |
-          cargo test --locked -p ade-platform --lib fake::
-
+          cp .github/f_1014p.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0b
+          git apply "$RUNNER_TEMP/f_1014p.patch"
+          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 732968664a59fbe7d5738d45c0744f7ee6418cc6 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The launcher's case whole, and the agents of Codex beside it
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test claude_adapter --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --test claude_adapter -- codex > r.log 2>&1 || red=1
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):' r.log || true; } | cut -c1-600 | head -120
+          grep -aqE '^test .*codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launcher .*ok$' r.log || red=1
+          [ "$red" = 0 ]
+      - name: Both orders of the presses, and what reads the launcher
+        if: always()
+        run: |
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- paid_sign_in::other_folders:: homes::codex_process accounts::projection > r.log 2>&1 || red=1
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):' r.log || true; } | cut -c1-600 | head -120
+          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start .*ok$' r.log || red=1
+          grep -aqE '^test .*a_default_codex_folder_stays_a_plan_beside_a_profile_that_is_not_selected .*ok$' r.log || red=1
+          [ "$red" = 0 ]
+  win:
+    name: the launcher and the presses, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_1014p.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0b
+          git apply "$RUNNER_TEMP/f_1014p.patch"
+          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 732968664a59fbe7d5738d45c0744f7ee6418cc6 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The launcher's case whole, and the agents of Codex beside it
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test claude_adapter --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --test claude_adapter -- codex > r.log 2>&1 || red=1
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):' r.log || true; } | cut -c1-600 | head -120
+          grep -aqE '^test .*codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launcher .*ok$' r.log || red=1
+          [ "$red" = 0 ]
+      - name: Both orders of the presses, and what reads the launcher
+        if: always()
+        run: |
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- paid_sign_in::other_folders:: homes::codex_process accounts::projection > r.log 2>&1 || red=1
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):' r.log || true; } | cut -c1-600 | head -120
+          grep -aqE '^test .*a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start .*ok$' r.log || red=1
+          grep -aqE '^test .*a_default_codex_folder_stays_a_plan_beside_a_profile_that_is_not_selected .*ok$' r.log || red=1
+          [ "$red" = 0 ]

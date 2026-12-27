@@ -1,0 +1,119 @@
+diff --git a/crates/ade-core/src/homes/codex_process.rs b/crates/ade-core/src/homes/codex_process.rs
+index e2e7814f5..ee3802e23 100644
+--- a/crates/ade-core/src/homes/codex_process.rs
++++ b/crates/ade-core/src/homes/codex_process.rs
+@@ -95,8 +95,8 @@ pub(crate) fn alternative_launcher(
+         return None;
+     }
+     let home = platform.paths.home();
+-    let vendor_native = home.join(".local/bin/codex");
+-    let npm = home.join(".npm-global/bin/codex");
++    let vendor_native = home.join(".local").join("bin").join("codex");
++    let npm = home.join(".npm-global").join("bin").join("codex");
+     env.get(OsStr::new("PATH"))
+         .into_iter()
+         .flat_map(std::env::split_paths)
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
+index 7e31664ac..88207d5ee 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/other_folders.rs
+@@ -170,16 +170,22 @@ impl InDefaultFolder {
+         press.await
+     }
+ 
+-    /// Both presses start the client.
+-    async fn both_start(&mut self) {
+-        let answer = self.names("second").await;
+-        println!("a new agent: {answer}");
+-        assert_account(ok(&answer), &self.case.own);
+-        self.launched();
+-        let answer = self.resumes().await;
+-        println!("its own session: {answer}");
+-        assert_account(ok(&answer), &self.case.own);
+-        assert_eq!(self.launched().session, self.session);
++    /// Both presses start the client. The first one comes right after the settings have changed, so
++    /// nothing but them can have held it before.
++    async fn both_start(&mut self, session_first: bool) {
++        for session in [session_first, !session_first] {
++            if session {
++                let answer = self.resumes().await;
++                println!("its own session: {answer}");
++                assert_account(ok(&answer), &self.case.own);
++                assert_eq!(self.launched().session, self.session);
++            } else {
++                let answer = self.names("second").await;
++                println!("a new agent: {answer}");
++                assert_account(ok(&answer), &self.case.own);
++                self.launched();
++            }
++        }
+         self.nobody_launched();
+     }
+ }
+@@ -225,7 +231,13 @@ async fn names_the_file(case: &mut Case, answer: &Value, file: &Path) {
+ /// nobody again.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start() {
+-    for client in [AccountClient::Codex, AccountClient::QwenCode] {
++    for (client, session_first) in [
++        (AccountClient::Codex, true),
++        (AccountClient::Codex, false),
++        (AccountClient::QwenCode, true),
++        (AccountClient::QwenCode, false),
++    ] {
++        println!("{client:?}, the session first {session_first}");
+         let mut made = InDefaultFolder::new(client).await;
+         let home = &made.case.own.home;
+         let (file, text) = if client == AccountClient::Codex {
+@@ -254,23 +266,26 @@ async fn a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start() {
+             Some(text) => fs::write(&file, text).unwrap(),
+             None => fs::remove_file(&file).unwrap(),
+         }
+-        made.both_start().await;
++        made.both_start(session_first).await;
+     }
+ }
+ 
+ /// The person's own Codex often knows other providers. One that no setting selects pays for nothing.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_default_codex_folder_stays_a_plan_beside_a_profile_that_is_not_selected() {
+-    let mut made = InDefaultFolder::new(AccountClient::Codex).await;
+-    let file = made.case.own.home.join("config.toml");
+-    let plain = fs::read_to_string(&file).unwrap();
+-    let others = format!(
+-        "\n[profiles.elsewhere]\nmodel_provider = \"gateway\"\n\n[model_providers.gateway]\n\
+-         name = \"Gateway\"\nbase_url = \"{}\"\n",
+-        value()
+-    );
+-    fs::write(&file, plain + &others).unwrap();
+-    made.both_start().await;
++    for session_first in [true, false] {
++        println!("the session first {session_first}");
++        let mut made = InDefaultFolder::new(AccountClient::Codex).await;
++        let file = made.case.own.home.join("config.toml");
++        let plain = fs::read_to_string(&file).unwrap();
++        let others = format!(
++            "\n[profiles.elsewhere]\nmodel_provider = \"gateway\"\n\n[model_providers.gateway]\n\
++             name = \"Gateway\"\nbase_url = \"{}\"\n",
++            value()
++        );
++        fs::write(&file, plain + &others).unwrap();
++        made.both_start(session_first).await;
++    }
+ }
+ 
+ /// Writes into the main checkout's own local settings, and gives the file.
+diff --git a/crates/ade-core/tests/fixtures/codex/role_tabs.rs b/crates/ade-core/tests/fixtures/codex/role_tabs.rs
+index 36f739090..9156d485b 100644
+--- a/crates/ade-core/tests/fixtures/codex/role_tabs.rs
++++ b/crates/ade-core/tests/fixtures/codex/role_tabs.rs
+@@ -190,7 +190,8 @@ fn codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launche
+         .account_home
+         .with_file_name(".local")
+         .join("bin/codex");
+-    assert_eq!(setup["launcher"], json!(expected));
++    let launcher = PathBuf::from(setup["launcher"].as_str().unwrap());
++    assert_eq!(launcher, expected);
+     let changed = ok(fixture.read(
+         "dialogue.configure_codex",
+         json!({"terminal_id": terminal,
