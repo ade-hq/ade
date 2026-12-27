@@ -170,6 +170,7 @@ import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
 import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
+import { lateFor, useNotice } from "../shell/notice";
 
 const text = strings.terminal.role;
 
@@ -2203,8 +2204,10 @@ export function RoleTabHeader(props: {
         ),
       ),
     );
+  const notice = useNotice();
   const host: RoleHost = {
     visible: () => Boolean(section && isRendered(section)),
+    say: (reason) => notice.say(reason, lateFor),
     state(id) {
       switch (id) {
         case "role.terminal":

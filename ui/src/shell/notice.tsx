@@ -12,9 +12,11 @@ import {
 import type { JSX } from "@solidjs/web";
 
 const showFor = 4000;
+/** For the answer to a press that came too late: the person looks elsewhere at first. */
+export const lateFor = 10_000;
 
 export interface Notice {
-  say(text: string): void;
+  say(text: string, forMs?: number): void;
   /** Read aloud only, for a sentence that already stands on screen. */
   announce(text: string): void;
 }
@@ -39,11 +41,11 @@ export function NoticeProvider(props: { children: JSX.Element }) {
   let spokenTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(spokenTimer));
   const notice: Notice = {
-    say(next) {
+    say(next, forMs = showFor) {
       clearTimeout(timer);
       setText(next);
       setSerial((value) => value + 1);
-      timer = setTimeout(() => setText(null), showFor);
+      timer = setTimeout(() => setText(null), forMs);
     },
     announce(next) {
       clearTimeout(spokenTimer);

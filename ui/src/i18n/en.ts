@@ -2799,6 +2799,14 @@ export const en = {
     startAgent: "Start agent",
     dismissResult: "Dismiss run status",
     openOutput: "Open last run output",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "The command has already ended.",
+      another:
+        "That run has already ended. A new one is running and was not stopped.",
+      running: "The command is already running.",
+      changed: "This button’s command has changed. Nothing was started.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {

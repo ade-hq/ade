@@ -547,9 +547,18 @@ export function createPaletteContext(deps: {
         host.showTerminal(terminalId),
       );
     roleHosts.whenShown(roleId, (host) => {
-      // The header says why it cannot now, beside the button.
-      if (host.state(id)?.kind !== "ready") return;
-      host.run(id);
+      const state = host.state(id);
+      if (state?.kind === "ready") {
+        host.run(id);
+        return;
+      }
+      // The header says why it cannot now, beside the button. An agent that
+      // stopped or started since the press has the other button there.
+      if (
+        state?.reason === strings.terminal.role.stopped ||
+        state?.reason === strings.actions.reasons.running
+      )
+        host.say(state.reason);
     });
   };
 

@@ -2786,6 +2786,14 @@ export const ru: typeof en = {
     startAgent: "Запустить агента",
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "Команда уже завершилась.",
+      another:
+        "Тот запуск уже завершился. Сейчас идёт новый, он не остановлен.",
+      running: "Команда уже выполняется.",
+      changed: "Команду этой кнопки изменили. Ничего не запущено.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {

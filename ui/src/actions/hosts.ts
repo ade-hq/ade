@@ -31,6 +31,8 @@ export interface RoleHost {
    * a question, the screen or Dialogue), which then owns it (review B16).
    */
   run(id: RoleActionId): boolean;
+  /** Says a reason that none of its buttons shows. */
+  say(reason: string): void;
 }
 
 /** A project's page while it is mounted. */
@@ -67,8 +69,9 @@ export interface RunHost {
   state(): ProjectRunItem | "reading";
   /**
    * Presses it as a click does when it still offers what the palette's row
-   * did; with nothing bound its hint opens. Otherwise only the button takes
-   * the focus, saying what it offers now (review B25). True when the focus
+   * did; with nothing bound its hint opens. Otherwise the button takes the
+   * focus with what it offers now, and a line beside it says why nothing was
+   * done (review B25, ADE-1024). True when the focus
    * goes into what it opens.
    */
   press(intent: RunIntent): boolean;
