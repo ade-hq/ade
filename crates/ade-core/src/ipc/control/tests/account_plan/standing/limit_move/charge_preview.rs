@@ -1,5 +1,6 @@
 //! A preview names a charge check only when it can make the account usable.
 use super::*;
+use crate::agents::claude::carry::{self, CarryError};
 
 async fn set_overage(owner: &mut Client, account: &Account, overage: &str) {
     let updated = owner
@@ -61,10 +62,20 @@ async fn ade_1021_live_payer_proof_excludes_the_spare_from_charge_notices() {
     let before = preview.req("account.plan.preview", query.clone()).await;
     assert_eq!(ok(&before)["charge_check"], check_for(spare), "{before}");
 
+    vendor.says(10, in_an_hour());
     for method in ["oauth_token", "api_key"] {
         *vendor.method.lock().unwrap() = Some(method);
+        let status_calls = vendor.status_after.lock().unwrap().len();
         let checked = owner.req("account.check_sign_in", check_args.clone()).await;
-        assert_eq!(ok(&checked)["account"]["sign_in"]["method"], method);
+        assert!(
+            vendor.status_after.lock().unwrap().len() > status_calls,
+            "the sign-in check must ask the fake for {method}"
+        );
+        assert_eq!(
+            ok(&checked)["account"]["sign_in"]["method"],
+            method,
+            "{checked}"
+        );
         // A preview can have a stored subscription sign-in beside a newer live proof.
         under_lock(&core, || {
             assert_eq!(
@@ -91,27 +102,17 @@ async fn ade_1021_a_conflicting_transcript_blocks_the_charge_only_move_notice() 
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let response = owner
-        .mutation(
-            "agent.start",
-            json!({
-                "project_id":pair.project, "client":"claude_code", "model":"claude-sonnet-5-5",
-                "account_id":pair.first.id, "role":{"key":"history","title":"History"},
-                "cwd":{"kind":"project"}, "control":{"set":"worker"}
-            }),
-            Uuid::now_v7(),
-        )
-        .await;
-    let started = ok(&response);
-    let launch = last_launch(&core);
-    let terminal = started["terminal"].clone();
-    let peer = verified_claude(&core, &terminal, &launch, false).await;
-    let role = Role {
-        id: started["role"]["id"].clone(),
-        terminal,
-        launch,
-        peer,
-    };
+    let role = worker(&core, &mut owner, &pair, "history").await;
+    let saved = store(&core)
+        .lock()
+        .unwrap()
+        .role(role.id.as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    // With no saved model, the picker uses its start table and labels the
+    // candidate New. The actual move still tries this same-client session.
+    assert!(saved.model.is_none(), "the role has no saved model");
+    assert!(saved.session.is_some_and(|session| session.resumable));
 
     let spare = &pair.second;
     set_overage(&mut owner, spare, "unknown").await;
@@ -130,6 +131,10 @@ async fn ade_1021_a_conflicting_transcript_blocks_the_charge_only_move_notice() 
     let divergent = original.replace("Fix the project build", "Check the settings");
     assert_ne!(divergent, original);
     fs::write(path, divergent).unwrap();
+    assert!(matches!(
+        carry::route(&pair.first.home, &spare.home, &role.launch.session),
+        Err(CarryError::Conflict)
+    ));
 
     for overage in ["unknown", "possible"] {
         set_overage(&mut owner, spare, overage).await;
@@ -180,7 +185,7 @@ async fn ade_1021_the_preview_passes_an_unmeasured_spare_to_find_a_measured_one(
     assert_eq!(
         answer["charge_check"],
         check_for(&pair.second),
-        "{response}"
+        "the measured spare beyond the old reading: {response}"
     );
 }
 
@@ -224,7 +229,7 @@ async fn ade_1021_a_fresh_zero_credit_read_offers_the_pending_top_up_check() {
     assert!(answer["next"].is_null(), "{response}");
     assert_eq!(
         answer["charge_check"]["account_id"], account.id,
-        "{response}"
+        "fresh zero credits need the top-up answer: {response}"
     );
     assert_eq!(requests.load(Ordering::SeqCst), before);
 }

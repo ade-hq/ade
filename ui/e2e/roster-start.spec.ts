@@ -276,6 +276,131 @@ test(
   },
 );
 
+for (const language of ["ru", "en"] as const) {
+  test(
+    `ADE-1021 roster Start and Check have separate hit targets (${language})`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Start and Check both need pointer targets in Chromium and in the WebKit window.",
+        },
+        {
+          type: "why-languages",
+          description: "The two charge warnings wrap differently.",
+        },
+        {
+          type: "why-widths",
+          description:
+            "The phone card, narrow desktop window and desktop roster place Start differently.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      const copy = language === "ru" ? ru : en;
+      const tab = stopped(1, language === "ru" ? "Разработчик" : "Developer");
+      const account: Common_Account = {
+        ...includedAccount,
+        overage: "unknown",
+        label:
+          language === "ru"
+            ? "Claude, подписка команды международных переводов"
+            : "Claude, subscription for the international payments team",
+      };
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(
+        page,
+        [tab],
+        {
+          accounts: [account, ...accounts.slice(1)],
+          planPreviews: { [tab.agent.role_id]: chosenPreview(account) },
+        },
+        "agents",
+        language,
+      );
+      const item = row(page, tab);
+      const launch = item.getByRole("button", {
+        name: copy.team.roster.live.start(tab.title),
+        exact: true,
+      });
+      const check = item.getByRole("button", {
+        name: copy.accounts.extraCharges.check,
+        exact: true,
+      });
+      const warning = item.getByText(
+        copy.core.launchAccount.overageUnknown(account.label),
+        { exact: true },
+      );
+      await expect(launch).toBeEnabled();
+      await expect(check).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      for (const [width, height] of [
+        [390, 844],
+        [800, 600],
+        [1200, 900],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await launch.scrollIntoViewIfNeeded();
+        await check.scrollIntoViewIfNeeded();
+        const buttons = [];
+        for (const button of [launch, check]) {
+          buttons.push(
+            await button.evaluate((element) => {
+              const { left, top, bottom, width, height } =
+                element.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                left + width / 2,
+                top + height / 2,
+              );
+              return {
+                box: { left, top, bottom, width, height },
+                hit: element.contains(hit),
+                target: hit?.closest("button")?.textContent?.trim(),
+              };
+            }),
+          );
+        }
+        await expect(warning).toBeVisible();
+        const warningBox = await warning.evaluate((element) => {
+          const { left, top, bottom, width, height } =
+            element.getBoundingClientRect();
+          return { left, top, bottom, width, height };
+        });
+        await info.attach(`roster-boxes-${language}-${width}.json`, {
+          body: JSON.stringify({
+            start: buttons[0],
+            check: buttons[1],
+            warningBox,
+          }),
+          contentType: "application/json",
+        });
+        expect(
+          buttons.map(({ hit }) => hit),
+          `both button centres are clickable at ${width}px`,
+        ).toEqual([true, true]);
+        expect(
+          warningBox.top,
+          `the warning is below Start at ${width}px`,
+        ).toBeGreaterThanOrEqual(buttons[0]!.box.bottom);
+        expect(
+          buttons[1]!.box.top,
+          `Check has its own row at ${width}px`,
+        ).toBeGreaterThanOrEqual(warningBox.bottom);
+        await expectWholeRowWords(warning);
+
+        if (width === 390 && language === "ru") {
+          await shot(page, {
+            path: info.outputPath("ade-1021-roster-ru-390-start-check.png"),
+            animations: "disabled",
+          });
+        }
+      }
+    },
+  );
+}
+
 for (const language of ["en", "ru"] as const) {
   test(
     `Start describes the cost of the preview account in the row and tab (${language})`,
