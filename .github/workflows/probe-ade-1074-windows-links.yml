@@ -1,0 +1,49 @@
+name: ADE-1074 adopted Codex links on Windows
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1074-windows-links"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  FEATURES: test-loopback
+defaults:
+  run:
+    shell: bash
+jobs:
+  links:
+    if: github.repository == 'ade-hq/ade'
+    name: Windows links with and without confinement
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Both links are refused on the product
+        id: product
+        run: |
+          mkdir -p proof-logs
+          bash scripts/ci/probe-ade-1074-windows-links.sh product 2>&1 | tee proof-logs/product.log
+      - name: The same cases with links allowed
+        if: steps.product.outcome == 'success'
+        run: bash scripts/ci/probe-ade-1074-windows-links.sh links 2>&1 | tee proof-logs/links.log
+      - name: Save raw logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ADE-1074-windows-links
+          path: proof-logs/
