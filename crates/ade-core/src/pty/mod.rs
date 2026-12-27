@@ -16,7 +16,7 @@ mod mail_wake;
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
-pub(crate) use lifecycle::{RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
+pub(crate) use lifecycle::{KEY_LOCKED, RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
 mod managed;
 mod open_wait;
 pub(crate) use lifecycle::window_close;

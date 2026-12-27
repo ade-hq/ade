@@ -8488,6 +8488,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        key_locked: "for the key store to be unlocked",
         sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",

@@ -75,6 +75,7 @@ pub(crate) enum Attempt {
 
 /// The client of an account did not say who is signed in: it is asked again.
 pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
+pub(crate) const KEY_LOCKED: &str = "key_locked";
 
 impl Attempt {
     /// Something was slow or busy and passes.
@@ -260,6 +261,7 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         account: account.map(str::to_owned),
     };
     Some(match detail("recovery") {
+        _ if policy == Some(KEY_LOCKED) => wait(KEY_LOCKED),
         _ if policy == Some(PAUSED) => wait(PAUSED),
         // Whether the project is paused is unknown until the file is repaired.
         _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE),
@@ -372,6 +374,7 @@ fn route_key(row: &AccountRecord) -> String {
 /// What a client has to say before an attempt can go on. It can take a quarter of a minute, so it
 /// is asked while no lock is held, and the attempt then begins anew.
 enum Question {
+    Key(String),
     Limits(String),
     Route(Box<RouteQuestion>),
 }
@@ -421,14 +424,21 @@ struct Timed {
 #[derive(Default)]
 struct Heard {
     open: Option<Question>,
+    key: Option<String>,
     limits: bool,
     routes: u8,
     route: Option<RouteAnswer>,
 }
 
 impl Heard {
-    fn answer(&mut self, service: &Service, question: Question) {
+    fn answer(&mut self, service: &Service, store: &SharedStore, question: Question) -> Result<()> {
         match question {
+            Question::Key(account) => {
+                service
+                    .refresh_account_key(store, &account)
+                    .map_err(store_failure)?;
+                self.key = Some(account);
+            }
             Question::Limits(account) => {
                 self.limits = true;
                 let _ = service.read_limits_for_start(&account);
@@ -455,6 +465,7 @@ impl Heard {
                 });
             }
         }
+        Ok(())
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
@@ -982,7 +993,7 @@ impl Manager {
                     attempt => attempt,
                 });
             };
-            heard.answer(service, question);
+            heard.answer(service, store, question)?;
         }
     }
 
@@ -2154,6 +2165,25 @@ impl Manager {
             .is_some_and(|account| account.account.client != binding.client)
         {
             return give_up(RecoveryEndReason::BindingChanged);
+        }
+        if account
+            .as_ref()
+            .is_some_and(|row| row.account.key.is_some())
+        {
+            if heard.key.as_deref() != Some(source.as_str()) {
+                heard.open = Some(Question::Key(source.clone()));
+                return stop(Attempt::busy(&source));
+            }
+            if let Some(row) = account.as_ref()
+                && service.key_start_issue(row) == Some(KEY_LOCKED)
+            {
+                return stop(Attempt::Wait {
+                    reason: KEY_LOCKED,
+                    until: None,
+                    evidence: false,
+                    account: Some(source),
+                });
+            }
         }
         let outside = match &plan {
             Some(plan) => store

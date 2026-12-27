@@ -155,6 +155,7 @@ export function comesBackLabel(back: ComesBack): string | undefined {
   const words = strings.control.recovery;
   switch (back.kind) {
     case "waiting":
+      if (back.reason === "key_locked") return waitsFor(back.reason);
       return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
     case "held":
       return waitsFor(back.reason, back.account) ?? words.states.waiting;

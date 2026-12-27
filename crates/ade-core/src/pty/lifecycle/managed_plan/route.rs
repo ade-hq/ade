@@ -868,6 +868,22 @@ impl Press {
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
+        if let Some(source) = &self.source {
+            let id = &source.account_id;
+            if !preview {
+                service.refresh_account_key(db, id).map_err(store_failure)?;
+            }
+            let account = db
+                .lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)?;
+            if account.as_ref().is_some_and(|row| {
+                service.key_start_issue(row) == Some(roles::recovery::KEY_LOCKED)
+            }) {
+                return Err(unusable(id, roles::recovery::KEY_LOCKED));
+            }
+        }
         let mut pressed = super::PressedCharges::default();
         let unchecked = loop {
             let unchecked = self.unchecked(service, db)?;
