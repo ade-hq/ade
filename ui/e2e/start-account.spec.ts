@@ -8015,3 +8015,132 @@ test.describe("ADE-1019 account quota", () => {
     await shot(page, { path: info.outputPath("ade-1019-handover-en-800.png") });
   });
 });
+
+// Hosted frames for the PM. Each width uses the product's own layout and fictional accounts.
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 800, 1024, 1200, 1440]) {
+    test(
+      `ADE-1021 move frames ${language} ${width}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const words = catalogs[language];
+        const active: Common_Account = {
+          ...own,
+          label: "Juniper",
+          overage: "none",
+          limits: {
+            source: "codex_app_server",
+            verdict: "room",
+            read_at: new Date().toISOString(),
+            windows: [
+              {
+                name: "seven_day",
+                used_percent: 99,
+                resets_at: until,
+                window_minutes: 10_080,
+                reached: false,
+              },
+            ],
+          },
+        };
+        const spare: Common_Account = {
+          ...planned,
+          label: "Willow",
+          overage: "unknown",
+          extra_charges: undefined,
+        };
+        const blocked: Preview = {
+          ...preview(null, "resume"),
+          active: { account_id: active.id, client: active.client },
+          reason: "metered",
+          skipped: [{ account_id: spare.id, reason: "metered" }],
+          move_charge_check: { account_id: spare.id, remaining_percent: 90 },
+        };
+        await open(page, language, width, {
+          accounts: [active, spare],
+          planOf: [active, spare],
+          previews: { new: blocked, resume: blocked },
+        });
+        const save = (state: string) =>
+          shot(page, {
+            path: info.outputPath(`ade-1021-${language}-${width}-${state}.png`),
+          });
+        const notice = page.locator(".role-tab-limit").filter({
+          hasText: words.core.launchAccount.currentLimitNearlyUsed(
+            active.label,
+          ),
+        });
+        await expect(notice.getByRole("status")).toHaveText(
+          new RegExp(
+            language === "ru"
+              ? "На аккаунте «Willow» осталось 90\\s*%. Перед переходом adehq проверит доплату[.]"
+              : "90\\s*% is left on “Willow”",
+          ),
+        );
+        await expect(notice).toBeInViewport({ ratio: 1 });
+        await save("notice");
+
+        const check = notice.getByRole("button", {
+          name: words.accounts.extraCharges.check,
+          exact: true,
+        });
+        await holdAnswers(page, "account.read_limits");
+        await check.click();
+        await answerIsLate(page);
+        const dialog = page.getByRole("dialog");
+        await expect(
+          dialog.getByText(words.accounts.plan.checking),
+        ).toBeVisible();
+        await expect(dialog.getByRole("radio")).toHaveCount(0);
+        await save("reading");
+        await answerWith(page, "account.read_limits", {
+          account_id: spare.id,
+          reading: null,
+        } satisfies Result<"account.read_limits">);
+        await releaseAnswers(page);
+        const choice = dialog.getByRole("group", {
+          name: spare.label,
+          exact: true,
+        });
+        await expect(
+          choice.getByRole("radio", {
+            name: words.accounts.extraCharges.answers.unknown,
+          }),
+        ).toBeChecked();
+        await expect(
+          dialog.getByRole("group", { name: active.label, exact: true }),
+        ).toHaveCount(0);
+        await save("fallback");
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+
+        await holdAnswers(page, "account.read_limits");
+        await check.click();
+        await answerIsLate(page);
+        const checkedAt = new Date().toISOString();
+        await publishEvent(page, "account.updated", 10, {
+          account: {
+            ...spare,
+            overage: "possible",
+            extra_charges: {
+              source: "codex_credits",
+              last_known: {
+                checked_at: checkedAt,
+                source: "codex_credits",
+                overage: "possible",
+              },
+            },
+          } satisfies Common_Account,
+        });
+        await releaseAnswers(page);
+        await expect(
+          dialog.getByText(
+            words.accounts.extraCharges.creditsMayBeSpent(checkedAt),
+          ),
+        ).toBeVisible();
+        await expect(dialog.getByRole("radio")).toHaveCount(0);
+        await save("answered");
+      },
+    );
+  }
+}
