@@ -701,6 +701,7 @@ export type ControlSetup = {
     | "no_account"
     | { held: string; account: string }
     | { chooseFullAccountAt: string; withoutPlan?: true }
+    | { restoreLimitAt: string; account: string }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
@@ -1900,6 +1901,15 @@ function controlBridge(setup: BridgeSetup) {
             reason: launch.withoutPlan ? "no_default" : "vendor_limit_reached",
             retry_at: launch.chooseFullAccountAt,
             choose_full_account: true,
+            ...(launch.withoutPlan && args.client
+              ? { client: args.client }
+              : {}),
+          });
+        if (typeof launch === "object" && "restoreLimitAt" in launch)
+          return refuse(id, "account_unusable", {
+            account_id: launch.account,
+            reason: "restore_limit",
+            resets_at: launch.restoreLimitAt,
           });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {

@@ -56,7 +56,13 @@ export function RowRefusal(props: {
       <div class="press-answer" ref={answer.place}>
         <Show
           when={launch()}
-          fallback={<StartError controls={props.controls} error={refusal()} />}
+          fallback={
+            <StartError
+              controls={props.controls}
+              error={refusal()}
+              openAccountPicker={false}
+            />
+          }
         >
           <ManagedLaunchNotice
             controls={props.controls}
@@ -102,7 +108,11 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
             <Show
               when={adoptionReason(error())}
               fallback={
-                <StartError controls={props.controls} error={error()} />
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  openAccountPicker={false}
+                />
               }
             >
               {(message) => (

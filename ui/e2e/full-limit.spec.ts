@@ -898,3 +898,143 @@ test(
     expect(attempts[0]?.args.confirm_full_limit).toBeUndefined();
   },
 );
+
+test(
+  "ADE-1010 Add role explains two full accounts and opens its account picker",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const reset = "2027-01-01T08:30:00.000Z";
+    const project = roles[1]!.project_id;
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: accounts
+        .slice(0, 2)
+        .map((account) => ({ ...account, is_default: false })),
+      launches: [{ chooseFullAccountAt: reset, withoutPlan: true }],
+    });
+    await page.goto(`/?project=${project}&tab=agents`);
+    const panel = page.getByRole("tabpanel", { name: "Agents" });
+    await panel.getByRole("button", { name: "Add role", exact: true }).click();
+    const form = panel.getByRole("form", { name: "Add role" });
+    await form.getByRole("radio", { name: "Design", exact: true }).check();
+    await form.getByRole("textbox", { name: "Role name" }).fill("Designer");
+    await form.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(
+      panel.locator(".core-role-refusal").getByRole("alert"),
+      "the Add role form shows the full-account refusal",
+    ).toContainText(en.core.launchAccount.noPlanLimits(reset));
+    await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+    await panel
+      .locator(".core-role-refusal")
+      .getByRole("button", {
+        name: en.core.launchAccount.chooseFullAccount,
+        exact: true,
+      })
+      .click();
+    await expect(
+      page.getByRole("option", { name: accounts[0]!.label, exact: true }),
+    ).toBeVisible();
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.start",
+    );
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.args).toMatchObject({ client: "claude_code" });
+    expect(attempts[0]?.args).not.toHaveProperty("account_id");
+  },
+);
+
+test(
+  "ADE-1010 global agents explain two full accounts without a picker button",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const reset = "2027-01-01T08:30:00.000Z";
+    const tab: Common_Terminal = { ...terminals[0]!, state: "lost" };
+    const words = en.core.launchAccount;
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: accounts.slice(0, 2),
+      roles: [roles[1]!],
+      terminals: [tab],
+      launches: [{ chooseFullAccountAt: reset, withoutPlan: true }],
+    });
+    await page.goto("/?section=agents");
+    const row = page.locator(".global-roster-relaunch");
+    await row
+      .getByRole("button", { name: en.terminal.role.newSession, exact: true })
+      .click();
+    await expect(
+      page.getByText(words.chooseFullAccountHint, { exact: true }),
+      "the global row explains how to choose an account when it has no picker",
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: words.chooseFullAccount, exact: true }),
+    ).toHaveCount(0);
+    await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch",
+    );
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
+  },
+);
+
+test(
+  "ADE-1010 a restore-limit refusal without an offer opens no confirmation",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const reset = "2027-01-01T08:30:00.000Z";
+    const tab = terminals[0]!;
+    const lost: Common_Terminal = {
+      ...tab,
+      state: "lost",
+      restore_limit: { resets_at: reset },
+      agent: {
+        ...tab.agent!,
+        session: {
+          ...tab.agent!.session,
+          verification: "verified",
+          resumable: true,
+        },
+      },
+    };
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [accounts[0]!],
+      roles: [roles[1]!],
+      terminals: [lost],
+      launches: [{ restoreLimitAt: reset, account: accounts[0]!.id }],
+    });
+    await page.goto(
+      `/?project=${tab.project_id}&tab=terminals&terminal=${tab.id}`,
+    );
+    const panel = page.locator(".project-terminals");
+    await panel
+      .getByRole("button", { name: en.terminal.role.start, exact: true })
+      .click();
+    await expect(panel.getByRole("alert")).toBeVisible();
+    await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch",
+    );
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
+  },
+);

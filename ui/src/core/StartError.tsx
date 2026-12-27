@@ -220,7 +220,7 @@ export function StartError(props: {
   attempted?: AttemptedLaunch;
   byPlan?: (plan: ByPlan) => void;
   chooseAccount?: (roleId: string) => void;
-  openAccountPicker?: () => void;
+  openAccountPicker?: (() => void) | false;
   /** Where the answer to a press stands: `place` of its createAnswerView. */
   place?: AnswerView["place"];
   /** Whether the refusal has a button that starts by the plan, for the form around it. */
@@ -252,7 +252,8 @@ export function StartError(props: {
       : undefined;
   };
   const accountPicker = () => {
-    if (props.openAccountPicker) return props.openAccountPicker;
+    if (props.openAccountPicker !== undefined)
+      return props.openAccountPicker || undefined;
     const launch = attempted();
     if (launch?.op !== "agent.relaunch") return undefined;
     const id = launch.args.role_id;

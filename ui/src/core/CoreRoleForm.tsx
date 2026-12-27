@@ -471,6 +471,7 @@ export function CoreRoleForm(props: {
       !props.hideOperation &&
       error instanceof CoreError &&
       error.payload.code === "no_account" &&
+      error.payload.details.choose_full_account !== true &&
       !Array.isArray(error.payload.details.candidates)
       ? error.payload.details
       : undefined;
