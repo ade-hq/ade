@@ -91,11 +91,15 @@ function duration(window: Common_AccountLimitWindow): number {
 const remainingPercent = (window: Common_AccountLimitWindow) =>
   quotaRemaining(window.used_percent ?? 100, window.reached);
 
-export function windowLabel(window: Common_AccountLimitWindow): string {
+export function windowLabel(
+  window: Common_AccountLimitWindow,
+  inParentheses = false,
+): string {
   const name =
     accountLimitPeriod(window) ?? window.name.split(".").at(-1) ?? window.name;
   const scope = window.model ?? windowGroup(window.name);
-  return scope ? `${name} (${scope})` : name;
+  if (!scope) return name;
+  return inParentheses ? `${name}, ${scope}` : `${name} (${scope})`;
 }
 
 export function accountLimitWindows(
