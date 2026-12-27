@@ -850,7 +850,10 @@ impl Service {
         id: &str,
     ) -> Result<()> {
         let codex = self.codex_resume_billing(row, id, true)?;
-        self.route_for(row, cwd, env, Start::Unpressed, Whose::AgentsOwn, codex)
+        let start = Start::Unpressed {
+            renew_charges: false,
+        };
+        self.route_for(row, cwd, env, start, Whose::AgentsOwn, codex)
             .map_err(|cause| left_out(row, cause))
     }
 

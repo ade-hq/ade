@@ -303,6 +303,7 @@ struct ExactResume {
     project: ProjectRecord,
     binding: AdapterSession,
     resume_supported: bool,
+    /// The source account can still need a key-store question when its cached state refuses it.
     account: Option<AccountRecord>,
     /// Why the account of the session is not used.
     refusal: Option<RecoveryEndReason>,
@@ -1020,11 +1021,42 @@ impl Manager {
         } else {
             RecoverySource::Core
         };
-        let checks = || {
-            let mut guard = store.lock().expect("store poisoned");
-            self.recovery_checks(service, &mut guard, episode, writer)
+        let checks = |heard: &mut Heard| -> Result<_> {
+            let checked = {
+                let mut guard = store.lock().expect("store poisoned");
+                self.recovery_checks(service, &mut guard, episode, writer)?
+            };
+            let Ok(exact) = checked else {
+                return Ok(checked);
+            };
+            if let Some(account) = exact
+                .account
+                .as_ref()
+                .filter(|row| row.account.key.is_some())
+            {
+                // The outer attempt asks after releasing the locks. A locked key keeps
+                // this recovery on its source even if a left account could take the role.
+                if heard.key.as_deref() != Some(exact.source.as_str()) {
+                    heard.open = Some(Question::Key(exact.source.clone()));
+                    return Ok(Err(Attempt::busy(&exact.source)));
+                }
+                if service.key_start_issue(account) == Some(KEY_LOCKED) {
+                    return Ok(Err(Attempt::Wait {
+                        reason: KEY_LOCKED,
+                        until: None,
+                        evidence: false,
+                        account: Some(exact.source),
+                    }));
+                }
+                if !exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+                    && let Some(reason) = exact.refusal.as_ref()
+                {
+                    return Ok(Err(Attempt::GiveUp(reason.clone())));
+                }
+            }
+            Ok(Ok(exact))
         };
-        let mut exact = match checks()? {
+        let mut exact = match checks(heard)? {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
@@ -1079,7 +1111,7 @@ impl Manager {
             }
             // The lock was let go, so the checks are made again.
             order = Some(operations.lock().expect("role operations poisoned"));
-            exact = match checks()? {
+            exact = match checks(heard)? {
                 Ok(checked) => checked,
                 Err(attempt) => return Ok(attempt),
             };
@@ -1201,7 +1233,12 @@ impl Manager {
                 return Ok(Attempt::busy(source));
             }
         }
-        let Some(account) = exact.account.clone() else {
+        let Some(account) = exact
+            .account
+            .as_ref()
+            .filter(|_| exact.refusal.is_none())
+            .cloned()
+        else {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
             } else {
@@ -2188,25 +2225,9 @@ impl Manager {
         {
             return give_up(RecoveryEndReason::BindingChanged);
         }
-        if account
+        let linked_key = account
             .as_ref()
-            .is_some_and(|row| row.account.key.is_some())
-        {
-            if heard.key.as_deref() != Some(source.as_str()) {
-                heard.open = Some(Question::Key(source.clone()));
-                return stop(Attempt::busy(&source));
-            }
-            if let Some(row) = account.as_ref()
-                && service.key_start_issue(row) == Some(KEY_LOCKED)
-            {
-                return stop(Attempt::Wait {
-                    reason: KEY_LOCKED,
-                    until: None,
-                    evidence: false,
-                    account: Some(source),
-                });
-            }
-        }
+            .is_some_and(|row| row.account.key.is_some());
         let outside = match &plan {
             Some(plan) => store
                 .outside_plan(&plan.plan, &role.id, &source)
@@ -2248,8 +2269,9 @@ impl Manager {
                 .try_failed(&episode.role_id, episode.current_generation)
                 .map_err(store_failure)?
                 .is_some();
-        // Let the charge read run before a stored metered refusal ends this try.
-        if !sign_in_waits
+        // Let the outer attempt check the key store or refresh a stored metered refusal.
+        if !linked_key
+            && !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
             && let Some(reason) = refusal.as_ref()
             && !matches!(reason, RecoveryEndReason::Metered)
@@ -2272,7 +2294,7 @@ impl Manager {
             binding,
             resume_supported,
             seen: account.as_ref().map(AccountRecord::changed_at),
-            account: account.filter(|_| refusal.is_none()),
+            account,
             refusal,
             sign_in_waits,
             source,
