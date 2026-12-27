@@ -1,4 +1,4 @@
-name: ADE-1000 review repairs
+name: ADE-1000 round two follow-up
 on:
   push:
     branches: ["real/DXVSI/probe-ade-1000-halves"]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  ADE_1000_HEAD: 8b57ce8d009711c63f5166fd0ecc5ada753d030e
+  ADE_1000_HEAD: 60bdaf9d66d659369e9ca02a51833dc553f3dfaa
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -80,10 +80,10 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Run the full vendor-window file
-        run: bash scripts/ci/ade-1000-review-proof.sh positive
+        run: bash scripts/ci/ade-1000-r3-proof.sh positive
       - name: Verify the assertions fail without the repairs
         if: ${{ !cancelled() }}
-        run: bash scripts/ci/ade-1000-review-proof.sh negative
+        run: bash scripts/ci/ade-1000-r3-proof.sh negative
 
   browser:
     name: Confirmation in Chromium and WebKit
@@ -116,53 +116,6 @@ jobs:
       - name: Check the focus, progress and legacy-core cases in WebKit
         if: ${{ !cancelled() }}
         run: bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts
-      - name: Isolate the old progress line from the project roster
+      - name: Isolate route cancellation and the new session's chosen client
         if: ${{ !cancelled() }}
-        run: |
-          source=ui/src/core/CoreRoster.tsx
-          trap 'git restore -- "$source"' EXIT
-          git restore --source=4395d9b5b38b0eb90b3f7d8cc4aaa17a11964bff -- "$source"
-          bun run build
-          result=0
-          bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts --grep 'agents shows launch progress only after the full-limit confirmation' > roster-red.log 2>&1 || result=$?
-          cat roster-red.log
-          test "$result" != 0
-          grep -F '1 failed' roster-red.log
-          grep -F "getByText('Запускаем агента…', { exact: true })" roster-red.log
-          grep -E 'Expected: +0' roster-red.log
-          grep -E 'Received: +1' roster-red.log
-      - name: Isolate the waiting role's Start button
-        if: ${{ !cancelled() }}
-        run: |
-          source=ui/src/core/SavedRoleStart.tsx
-          trap 'git restore -- "$source"' EXIT
-          git restore --source=65b578f2ffdadd0600f4ba253375f2acae8829e3 -- "$source"
-          bun run build
-          result=0
-          bun run e2e:browser --project=chromium ui/e2e/full-limit.spec.ts --grep 'a waiting PM can press Start on the full account' > waiting-red.log 2>&1 || result=$?
-          cat waiting-red.log
-          test "$result" != 0
-          grep -F '1 failed' waiting-red.log
-          grep -F 'await expect(press).toBeEnabled()' waiting-red.log
-      - name: Isolate focus restoration after cancellation
-        if: ${{ !cancelled() }}
-        run: |
-          source=ui/src/core/ProjectTerminals.tsx
-          trap 'git restore -- "$source"' EXIT
-          python3 - "$source" <<'PYTHON'
-          from pathlib import Path
-          from sys import argv
-
-          path = Path(argv[1])
-          source = path.read_text()
-          restore = "opener.focus({ preventScroll: true });"
-          assert source.count(restore) == 1
-          path.write_text(source.replace(restore, "return;"), newline="\n")
-          PYTHON
-          bun run build
-          result=0
-          bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts --grep 'dismissal restores the pressed button' > focus-red.log 2>&1 || result=$?
-          cat focus-red.log
-          test "$result" != 0
-          grep -F '1 failed' focus-red.log
-          grep -F 'await expect(press).toBeFocused()' focus-red.log
+        run: bash scripts/ci/ade-1000-r4-proof.sh
