@@ -8,6 +8,7 @@ import {
   useContext,
   type ParentProps,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { accountClients } from "../accounts/clients";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Common_AccountClient } from "../ipc/wire.generated";
@@ -165,6 +166,17 @@ const Context =
 
 export const useFullLimitConfirmation = () => useContext(Context);
 
+export function FullLimitQuestionContent(props: {
+  offer: Offer | undefined;
+  children: (offer: Offer) => JSX.Element;
+}) {
+  return (
+    <Show when={props.offer} keyed>
+      {(offer) => props.children(offer)}
+    </Show>
+  );
+}
+
 export function FullLimitConfirmationProvider(props: ParentProps) {
   const [pending, setPending] = createSignal<Question>();
   const heading = createUniqueId();
@@ -238,9 +250,8 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
           if (!dialog?.open && pending()) finish(false);
         }}
       >
-        <Show when={pending()}>
-          {(current) => {
-            const question = current();
+        <FullLimitQuestionContent offer={pending()}>
+          {(question) => {
             return (
               <div class="team-dialog-body">
                 <h4 id={heading}>
@@ -280,7 +291,7 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
               </div>
             );
           }}
-        </Show>
+        </FullLimitQuestionContent>
       </dialog>
     </Context>
   );
