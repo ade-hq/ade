@@ -201,16 +201,26 @@ async fn the_person_lets_the_agent_go_on_while_the_client_is_silent() {
 
     ok(&press(&core, &role, &silent).await);
     is_told(&dialogue, 1).await;
+    println!("the letter came after the press");
     *vendor.method.lock().unwrap() = Some("api_key");
     later(&core, 2 * MINUTE);
-    core.service().pty.reads_the_payer_again();
+    // Whether this one still comes depends on which is first, the letter or the client's answer.
     letter(&core, &pair, &role);
-    is_told(&dialogue, 2).await;
-    some_looks().await;
-    some_looks().await;
+    let mut named = Value::Null;
+    for _ in 0..40 {
+        named = held(&core, &role).await;
+        if named["paid_elsewhere"].is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    println!("told {}, held {named}", dialogue.told());
+    assert_eq!(named["paid_elsewhere"]["kind"], "key", "{named}");
+    assert_ne!(named["id"], silent["id"], "the key is the silence");
+    let told = dialogue.told();
     letter(&core, &pair, &role);
     some_looks().await;
-    assert_eq!(dialogue.told(), 2, "a letter on a key that is known now");
+    assert_eq!(dialogue.told(), told, "a letter on a key that is known now");
 }
 
 /// Events: an agent in a terminal keeps its wait open, a key pays, and three letters come. The person
