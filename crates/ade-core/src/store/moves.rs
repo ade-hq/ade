@@ -17,8 +17,8 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountLimitMove, AccountMove, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipReason, MoveState,
-            MoveTrigger, ResolvedBy,
+            AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipBilling,
+            MoveSkipReason, MoveState, MoveTrigger, ResolvedBy,
         },
         common::Error,
     },
@@ -95,7 +95,28 @@ pub struct Departure<'a> {
 const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.role_key) AS has_role
                      FROM account_moves m";
 
+#[derive(Serialize, Deserialize)]
+struct StoredSkip {
+    #[serde(flatten)]
+    skip: AccountMoveSkip,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    billing: Option<MoveSkipBilling>,
+}
+
+fn skipped_json(block: &AccountMoveBlocked) -> Result<String, StoreError> {
+    let skipped: Vec<_> = block
+        .skipped
+        .iter()
+        .map(|skip| StoredSkip {
+            skip: skip.clone(),
+            billing: skip.billing,
+        })
+        .collect();
+    to_json(&skipped)
+}
+
 fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
+    let skipped: Vec<StoredSkip> = from_json(row, "skipped")?;
     Ok(AccountMoveBlocked {
         block_id: row.get("block_id")?,
         terminal_id: row.get("terminal_id")?,
@@ -103,7 +124,13 @@ fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
         client: from_text(row, "client")?,
         from_account_id: row.get("from_account_id")?,
         evidence: from_json(row, "evidence")?,
-        skipped: from_json(row, "skipped")?,
+        skipped: skipped
+            .into_iter()
+            .map(|stored| AccountMoveSkip {
+                billing: stored.billing,
+                ..stored.skip
+            })
+            .collect(),
         created_at: timestamp(row.get("created_at")?),
     })
 }
@@ -121,7 +148,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 block.block_id, block.terminal_id, role_key, enum_text(block.client)?,
-                block.from_account_id, to_json(&block.evidence)?, to_json(&block.skipped)?, at
+                block.from_account_id, to_json(&block.evidence)?, skipped_json(block)?, at
             ],
         )?;
         Ok(())
@@ -145,6 +172,19 @@ impl Store {
             "SELECT * FROM account_move_blocks WHERE terminal_id = ?1 AND cleared_at IS NULL
              ORDER BY created_at DESC, block_id DESC LIMIT 1",
             [terminal],
+            move_block,
+        )
+    }
+
+    /// The decision the letter refers to, even if it is no longer the active wait.
+    pub(crate) fn move_block_for_letter(
+        &self,
+        id: &str,
+    ) -> Result<Option<AccountMoveBlocked>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM account_move_blocks WHERE block_id = ?1",
+            [id],
             move_block,
         )
     }
@@ -207,7 +247,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1",
-            params![block.block_id, to_json(&block.skipped)?],
+            params![block.block_id, skipped_json(block)?],
         )?;
         Ok(())
     }

@@ -1,6 +1,6 @@
 use super::{
     TaskFault, chain,
-    stop_text::{StopText, reason_name, subject_ref},
+    stop_text::{NO_ROOM, StopText, move_refusal, reason_name, subject_ref},
 };
 use crate::{
     agents::{
@@ -15,7 +15,7 @@ use crate::{
     },
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountMoveBlocked, LimitGateKind},
+        accounts::{AccountMoveBlocked, AccountMoveSkip, LimitGateKind},
         agents::{AccountClient, AdapterLimitKind, AdapterRole, AdapterState, RecoveryCause},
         common::Timestamp,
         events::SubscriptionData,
@@ -751,6 +751,7 @@ fn tell(
         overloaded: stop.overloaded,
         cause: None,
         failed_start: None,
+        skipped: None,
     };
     tell_record(service, store, task, assignments, assignment, told, at)
 }
@@ -763,6 +764,8 @@ struct Told<'a> {
     /// `move` after a press that failed (`failed_press`).
     cause: Option<TaskEventDataCause>,
     failed_start: Option<&'a str>,
+    /// The choice that stopped an agent without a wait of its own.
+    skipped: Option<&'a [AccountMoveSkip]>,
 }
 
 fn tell_record(
@@ -780,6 +783,7 @@ fn tell_record(
         overloaded,
         cause,
         failed_start,
+        skipped,
     } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
@@ -793,12 +797,53 @@ fn tell_record(
     } else {
         None
     };
+    let refusal = if ended.reason == TaskWorkerEndedReason::NoAccount
+        && ended.goes_on != Some(true)
+        && ended.until.is_none()
+        && cause.is_none()
+    {
+        let block = match (skipped, &ended.wait) {
+            (None, Some(id)) => store.move_block_for_letter(id).map_err(|_| internal())?,
+            _ => None,
+        };
+        let reasons = skipped
+            .or_else(|| block.as_ref().map(|block| block.skipped.as_slice()))
+            .filter(|skips| !skips.is_empty());
+        reasons
+            .map(|skips| {
+                move_refusal(skips, |id| {
+                    store
+                        .account(id)
+                        .ok()
+                        .flatten()
+                        .map(|row| row.account.label)
+                })
+            })
+            .or_else(|| {
+                // An old block can have no rows. Only say there was no spare if the account
+                // history shows that no other account existed when it was recorded.
+                let block = block.as_ref()?;
+                let at = millis(&block.created_at).ok()?;
+                let accounts = store.history_accounts().ok()?;
+                accounts
+                    .iter()
+                    .all(|row| {
+                        row.account.id == block.from_account_id
+                            || row.created_at > at
+                            || row.removed_at.is_some_and(|removed| removed <= at)
+                    })
+                    .then(|| NO_ROOM.to_owned())
+            })
+    } else {
+        None
+    };
     let text = StopText {
         key: &task.summary.key,
         role: role.as_ref().map_or("the worker", |role| &role.key),
         ended: &ended,
         since,
         overloaded,
+        move_refusal: refusal.as_deref(),
         review,
         failed_start,
     }
@@ -855,15 +900,24 @@ fn tell_record(
 /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
 /// no block where it waits for no account. `questions_over`: a silent client is asked no more, which
 /// ends what the first notice promised.
+pub(crate) enum MoveDecision<'a> {
+    Waiting(&'a AccountMoveBlocked),
+    NoWait(&'a [AccountMoveSkip]),
+}
+
 pub(crate) fn no_account(
     service: &Service,
     store: &mut Store,
     role: &str,
     (terminal, generation): (&str, u64),
-    block: Option<&AccountMoveBlocked>,
+    decision: MoveDecision<'_>,
     questions_over: bool,
     at: Millis,
 ) -> Result<(), TaskFault> {
+    let (block, skipped) = match decision {
+        MoveDecision::Waiting(block) => (Some(block), None),
+        MoveDecision::NoWait(skipped) => (None, (!skipped.is_empty()).then_some(skipped)),
+    };
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -908,7 +962,16 @@ pub(crate) fn no_account(
                 };
                 write(service, store, &task, assignment, Some(now))?;
             }
-            _ => tell(service, store, task, &assignments, assignment, &stop, at)?,
+            _ => {
+                let told = Told {
+                    ended: stop.record(at),
+                    since: stop.since,
+                    overloaded: stop.overloaded,
+                    cause: None,
+                    skipped,
+                };
+                tell_record(service, store, task, &assignments, assignment, told, at)?;
+            }
         }
     }
     Ok(())

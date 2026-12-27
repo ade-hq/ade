@@ -801,6 +801,7 @@ pub(in crate::store) fn end_generation(
                 ended: &ended,
                 since: at,
                 overloaded: false,
+                move_refusal: None,
                 review,
                 failed_start: None,
             }

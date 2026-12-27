@@ -33,8 +33,8 @@ use crate::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
             AccountMoveSkip, LimitSource, LimitVerdict, MoveArgs, MoveLoss, MoveOutcome,
-            MoveResult, MoveSignal, MoveSkipReason, MoveState, MoveTrigger, PaidElsewhere,
-            ResolveArgs, parse_limit_timestamp,
+            MoveResult, MoveSignal, MoveSkipBilling, MoveSkipReason, MoveState, MoveTrigger,
+            PaidElsewhere, ResolveArgs, parse_limit_timestamp,
         },
         agents::{
             AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
@@ -434,6 +434,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
     AccountMoveSkip {
         account_id,
         reason,
+        billing: None,
         until,
         unanswered: None,
         asked: None,
@@ -757,6 +758,7 @@ impl Manager {
         // Left out after the choice, since the client did not say who is signed in. `true`: it gets
         // no more than one further question.
         let mut silent = BTreeMap::new();
+        let mut billing_reasons = managed_plan::MoveBilling::new();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -765,13 +767,19 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 row.cwd_canonical.as_path(),
-                (excluded.clone(), Some(asked.clone())),
+                (excluded.clone(), Some(asked.clone()), &mut billing_reasons),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
                 Err(cause) => {
                     let mut skipped = Vec::new();
-                    managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
+                    managed_plan::move_skips(
+                        &cause,
+                        &excluded,
+                        &waited,
+                        &billing_reasons,
+                        &mut skipped,
+                    );
                     managed_plan::name_causes(
                         &store.lock().expect("store poisoned"),
                         &mut skipped,
@@ -790,7 +798,11 @@ impl Manager {
                     }
                     let from = source.account_id.as_str();
                     let keys = managed_plan::kept_off::named_keys(
-                        service, &db, from, &excluded, &skipped,
+                        service,
+                        &db,
+                        from,
+                        &excluded,
+                        &mut skipped,
                     )?;
                     if at_limit {
                         let tab = (terminal_id, generation);
@@ -813,6 +825,32 @@ impl Manager {
                         return Err(cause);
                     }
                     let waits = waits || managed_plan::waits_for(&skipped).is_some();
+                    let final_skips = (used_up && !waits).then(|| {
+                        let mut final_skips = skipped.clone();
+                        // A target already tried can be excluded from the final choice. Its key
+                        // is known if the person was told, even if the last choice had no row.
+                        for id in excluded.iter().filter(planned) {
+                            if id == from || final_skips.iter().any(|skip| &skip.account_id == id) {
+                                continue;
+                            }
+                            let billing = keys.get(id).copied().map(MoveSkipBilling::Key);
+                            final_skips.push(AccountMoveSkip {
+                                account_id: id.clone(),
+                                reason: if billing.is_some() {
+                                    MoveSkipReason::BillingRouteUnknown
+                                } else {
+                                    MoveSkipReason::Unavailable
+                                },
+                                billing,
+                                until: None,
+                                unanswered: None,
+                                asked: None,
+                                client_version: None,
+                                unread_since: None,
+                            });
+                        }
+                        final_skips
+                    });
                     managed_plan::wait_for_account(
                         service,
                         &mut db,
@@ -824,13 +862,13 @@ impl Manager {
                     )?;
                     // Without a hold, an overloaded model or a kept reserve the stopped agent has
                     // no wait that could tell it.
-                    if used_up && !waits {
+                    if let Some(skipped) = &final_skips {
                         crate::tasks::ended::no_account(
                             service,
                             &mut db,
                             &role.id,
                             (terminal_id, generation),
-                            None,
+                            crate::tasks::ended::MoveDecision::NoWait(skipped),
                             false,
                             now(),
                         )?;
@@ -1513,6 +1551,7 @@ impl Manager {
                         skipped_targets.push(AccountMoveSkip {
                             account_id,
                             reason: MoveSkipReason::CodexTrustPending,
+                            billing: None,
                             until: None,
                             unanswered: None,
                             asked: None,
@@ -1531,6 +1570,7 @@ impl Manager {
                 };
                 seen = asked.seen();
                 loop {
+                    let mut billing_reasons = managed_plan::MoveBilling::new();
                     let pick = match managed_plan::choose(
                         service,
                         store,
@@ -1538,7 +1578,7 @@ impl Manager {
                         request.clone(),
                         review.clone(),
                         row.cwd_canonical.as_path(),
-                        (excluded.clone(), Some(asked.clone())),
+                        (excluded.clone(), Some(asked.clone()), &mut billing_reasons),
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
@@ -1546,6 +1586,7 @@ impl Manager {
                                 &error,
                                 &excluded,
                                 &waited,
+                                &billing_reasons,
                                 &mut skipped_targets,
                             );
                             managed_plan::name_causes(
@@ -1597,6 +1638,7 @@ impl Manager {
                                     skipped_targets.push(AccountMoveSkip {
                                         account_id: account_id.clone(),
                                         reason: MoveSkipReason::Unavailable,
+                                        billing: None,
                                         until: None,
                                         unanswered: None,
                                         asked: None,
@@ -1861,7 +1903,7 @@ impl Manager {
                     &store,
                     &source.account_id,
                     &BTreeSet::new(),
-                    &skipped_targets,
+                    &mut skipped_targets,
                 )?;
                 let tab = (row.id.as_str(), generation);
                 managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
@@ -1937,7 +1979,7 @@ impl Manager {
                         &mut store,
                         &role.id,
                         (&row.id, generation),
-                        Some(&block),
+                        crate::tasks::ended::MoveDecision::Waiting(&block),
                         false,
                         at,
                     )?;

@@ -700,6 +700,9 @@ pub struct AccountLimitMove {
 pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
+    /// Billing evidence from this decision, saved with the skip but absent from IPC.
+    #[serde(skip)]
+    pub(crate) billing: Option<MoveSkipBilling>,
     /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
     /// the account stops keeping its reserve and the core tries the move again; absent once it has,
     /// while no reset is known, and where the project would not move the agent there. For
@@ -724,6 +727,14 @@ pub struct AccountMoveSkip {
     /// start the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_since: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveSkipBilling {
+    Key(AccountClient),
+    PossibleOverage,
+    UncheckedOverage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

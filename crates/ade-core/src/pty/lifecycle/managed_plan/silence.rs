@@ -53,7 +53,7 @@ pub(in crate::pty::lifecycle) fn mark(
     role: &str,
     (terminal, generation): (&str, u64),
     asked: BTreeMap<String, bool>,
-    keys: &BTreeSet<String>,
+    keys: &super::kept_off::NamedKeys,
     (left_out, end_told): (&BTreeSet<String>, bool),
     skipped: &mut Vec<AccountMoveSkip>,
 ) -> Result<bool> {
@@ -90,12 +90,15 @@ pub(in crate::pty::lifecycle) fn mark(
         // Its last question passed while another account's time was still to come.
         let untold = known.unanswered.is_some() && known.until.is_none() && left_out.contains(id);
         let waits = known.unanswered.is_some() && known.until.is_some();
-        if (waits || untold) && keys.contains(id) {
+        if (waits || untold)
+            && let Some(client) = keys.get(id)
+        {
             over = true;
             skipped.retain(|skip| skip.account_id != *id);
             skipped.push(AccountMoveSkip {
                 account_id: id.clone(),
                 reason: MoveSkipReason::BillingRouteUnknown,
+                billing: Some(MoveSkipBilling::Key(*client)),
                 until: None,
                 unanswered: None,
                 asked: None,
@@ -147,6 +150,7 @@ pub(in crate::pty::lifecycle) fn mark(
         skipped.push(AccountMoveSkip {
             account_id,
             reason: MoveSkipReason::ReadingUnknown,
+            billing: None,
             until: next.map(timestamp),
             asked: None,
             unanswered: Some(UnansweredSignIn {
@@ -322,7 +326,7 @@ pub(in crate::pty::lifecycle) fn end(
         store,
         &role.id,
         (&row.id, generation),
-        Some(&block),
+        crate::tasks::ended::MoveDecision::Waiting(&block),
         true,
         at,
     )?;

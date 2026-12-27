@@ -2,18 +2,119 @@
 //! and until when, where to look. An agent reads it, so it is in English, and the client's own
 //! code is named, never its message.
 
+use std::fmt::Write;
+
 use chrono::{DateTime, Local, TimeZone};
 
 use crate::{
     store::{Millis, tasks::millis},
     wire::{
-        accounts::LimitGateKind,
+        accounts::{
+            AccountMoveSkip, ClientVersion, LimitGateKind, MoveAsked, MoveSkipBilling,
+            MoveSkipReason,
+        },
         tasks::{
             TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
             TaskWorkerEndedReason,
         },
     },
 };
+
+pub(super) const NO_ROOM: &str = "Its limit is used up and no other account has room.";
+
+/// Why the decision left the agent down. The only lookup is for the account's display name.
+pub(super) fn move_refusal(
+    skipped: &[AccountMoveSkip],
+    mut label: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let full = |skip: &AccountMoveSkip| {
+        skip.reason == MoveSkipReason::ReadingFull
+            || skip.reason == MoveSkipReason::LeftOnLimit && skip.asked == Some(MoveAsked::NoRoom)
+    };
+    if skipped.iter().all(full) {
+        return NO_ROOM.into();
+    }
+    if let [skip] = skipped {
+        if let Some(MoveSkipBilling::Key(client)) = skip.billing {
+            let program = crate::notifications::client_name(client);
+            return format!(
+                "The agent did not move to another account: {program} runs on an API key there, \
+                 and the key would pay. Only the person can start it there."
+            );
+        }
+        if let Some(sign_in) = &skip.unanswered {
+            return unanswered(crate::notifications::client_name(sign_in.client));
+        }
+        return skip_text(skip);
+    }
+
+    let mut text = String::from("No other account can take it by itself.");
+    for skip in skipped {
+        let label = label(&skip.account_id).unwrap_or_else(|| "Another account".into());
+        let _ = write!(text, "\n{label}: {}", skip_text(skip));
+    }
+    text
+}
+
+fn skip_text(skip: &AccountMoveSkip) -> String {
+    if let Some(billing) = skip.billing {
+        return match billing {
+            MoveSkipBilling::Key(client) => format!(
+                "{} runs on an API key there, and the key would pay.",
+                crate::notifications::client_name(client)
+            ),
+            MoveSkipBilling::PossibleOverage => {
+                "Extra charges beyond the subscription are possible here.".into()
+            }
+            MoveSkipBilling::UncheckedOverage => {
+                "Nobody has checked whether this account can charge extra after the limit.".into()
+            }
+        };
+    }
+    if let Some(sign_in) = &skip.unanswered {
+        let program = crate::notifications::client_name(sign_in.client);
+        return format!("{program} did not say who is signed in there.");
+    }
+
+    match skip.reason {
+        MoveSkipReason::Home => "This account's folder is not available.",
+        MoveSkipReason::SignedOut => "This account is signed out.",
+        MoveSkipReason::LeftOnLimit => match skip.asked {
+            Some(MoveAsked::NoRoom) => {
+                "The role left this account at its limit. adehq checked and found no room yet."
+            }
+            Some(MoveAsked::NoAnswer) => {
+                "The role left this account at its limit. adehq asked the account but got no full answer."
+            }
+            None => "The role left this account at its limit.",
+        },
+        MoveSkipReason::ReadingFull => "There is no room on this account under the plan's limits.",
+        MoveSkipReason::ReadingUnknown => match skip.client_version {
+            Some(ClientVersion::TooOld) => {
+                "The installed version of Claude Code does not tell how much of its limit is left."
+            }
+            Some(ClientVersion::Blocked) => {
+                "With the installed version of Claude Code, adehq cannot tell how much of its limit is left."
+            }
+            None => "Could not tell how much limit this account has left.",
+        },
+        MoveSkipReason::Metered => "Work on this account can cost money.",
+        MoveSkipReason::BillingRouteUnknown => "Subscription billing could not be verified.",
+        MoveSkipReason::CodexTrustPending => "Codex has not approved adehq's hooks in this account.",
+        MoveSkipReason::AccountHeld => "This account is on hold.",
+        MoveSkipReason::Slowed => "This account is close to its limit, and the rest is kept.",
+        MoveSkipReason::ModelOverloaded => "The provider's model for this account is overloaded right now.",
+        MoveSkipReason::Unavailable => "This account is unavailable for the move.",
+    }
+    .into()
+}
+
+fn unanswered(program: &str) -> String {
+    format!(
+        "The agent did not move to another account: {program} did not say who is signed in \
+         there. Start the agent yourself."
+    )
+}
 
 pub(crate) struct StopText<'a> {
     pub(crate) key: &'a str,
@@ -23,6 +124,8 @@ pub(crate) struct StopText<'a> {
     pub(crate) since: Millis,
     /// `no_account`: a model without capacity keeps the accounts away, and no hold does.
     pub(crate) overloaded: bool,
+    /// The decision recorded for an agent that does not go on.
+    pub(crate) move_refusal: Option<&'a str>,
     /// The round and the subject, when the stopped work is a review.
     pub(crate) review: Option<(u64, Option<&'a TaskSubject>)>,
     pub(crate) failed_start: Option<&'a str>,
@@ -92,6 +195,12 @@ impl StopText<'_> {
             ""
         };
         let silent = (self.ended.unanswered).map_or("", crate::notifications::client_name);
+        if self.ended.reason == Reason::NoAccount
+            && !goes_on
+            && let Some(refusal) = self.move_refusal
+        {
+            return refusal.into();
+        }
         match self.ended.reason {
             Reason::TurnEnded => "It ended its turn and did not hand in the task.".into(),
             Reason::Exited if goes_on => "Its process ended. adehq will start it again.".into(),
@@ -120,7 +229,10 @@ impl StopText<'_> {
                 "No account is free. adehq will try again by itself.".into()
             }
             Reason::NoAccount if self.ended.until.is_some() => "No account is free.".into(),
-            Reason::NoAccount => "Its limit is used up and no other account has room.".into(),
+            Reason::NoAccount => {
+                "Its usage limit is used up. The reason why no other account took it is not known."
+                    .into()
+            }
             Reason::ResumedIdle => "Its session was resumed, but it did not go on.".into(),
             Reason::StartUnconfirmed => "Its start is not confirmed. It may still be running: \
                                          look before you start another."
@@ -171,10 +283,7 @@ impl StopText<'_> {
                 "{program} did not say who is signed in. adehq will ask again at {}.",
                 clock(until, millis(&self.ended.at).unwrap_or(until)),
             ),
-            None => format!(
-                "The agent did not move to another account: {program} did not say who is signed in \
-                 there. Start the agent yourself."
-            ),
+            None => unanswered(program),
         }
     }
 }
