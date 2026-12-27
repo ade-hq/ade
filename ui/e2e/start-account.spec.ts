@@ -7915,6 +7915,33 @@ test.describe("ADE-1055 quota rounding", () => {
       is_default: id === measured.id,
       sign_in: "configured",
       place: id === measured.id ? "bound" : "allowed",
+      ...(id === measured.id
+        ? {
+            ceiling: {
+              limit_percent: 80,
+              gate: {
+                state: "under",
+                percent: 42.5,
+                window: week.name,
+                resets_at: resetsAt,
+              },
+              basis: "observed",
+              inferred_end: false,
+            },
+            pace: {
+              mode: "slowed",
+              until: resetsAt,
+              reasons: [
+                {
+                  reason: "reserve_reached",
+                  window: week.name,
+                  used_percent: week.used_percent,
+                  until: resetsAt,
+                },
+              ],
+            },
+          }
+        : {}),
       reading: limits
         ? {
             state: "fresh",
@@ -8004,6 +8031,7 @@ test.describe("ADE-1055 quota rounding", () => {
                   `ade-1055-${view}-${language}-${width}.png`,
                 ),
                 animations: "disabled",
+                fullPage: width === 390,
               });
           };
 
@@ -8060,6 +8088,57 @@ test.describe("ADE-1055 quota rounding", () => {
           );
           await expect(option).toHaveAccessibleDescription(listHint);
           await capture("account-list");
+
+          if (frames) {
+            await page.goto(
+              `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+            );
+            const plan = page.locator("#project-account-plan");
+            await expect(
+              plan.locator(`[data-account="${measured.id}"]`),
+            ).toBeVisible();
+            await plan
+              .locator(`[data-account="${measured.id}"]`)
+              .scrollIntoViewIfNeeded();
+            await capture("project-account-plan");
+
+            await page.goto(
+              `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+            );
+            const header = page.locator(".role-tab-header");
+            await expect(header).toBeVisible();
+            const about = header.getByRole("button", {
+              name: words.terminal.role.details,
+              exact: true,
+            });
+            if (await about.isVisible()) await about.click();
+            await expect(header.locator(".role-tab-facts")).toContainText(left);
+            await capture("agent-header");
+            if (await about.isVisible()) await about.click();
+
+            await header
+              .getByRole("button", {
+                name: words.terminal.role.more,
+                exact: true,
+              })
+              .click();
+            await page
+              .getByRole("group", {
+                name: words.terminal.role.more,
+                exact: true,
+              })
+              .getByRole("button", { name: words.handover.menu, exact: true })
+              .click();
+            const replacement = page.getByRole("combobox", {
+              name: words.handover.account,
+              exact: true,
+            });
+            await replacement.click();
+            await expect(
+              page.getByRole("listbox", { name: words.handover.account }),
+            ).toBeVisible();
+            await capture("replacement-account-list");
+          }
         },
       );
 });

@@ -1,0 +1,69 @@
+name: ADE-1055 quota frames
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1055-frames]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    if: github.repository == 'ade-hq/ade'
+    name: Quota surfaces in WebKit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PRODUCT_HEAD: 95aba701883fb5230dad0370f7da00ae4995c31f
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the product revision
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- ui/src crates contracts
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check one quota reading in all three places and capture the screens
+        run: |
+          mkdir -p artifacts/ade-1055-frames artifacts/browser
+          image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
+          status=0
+          docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
+            --shm-size=1g --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
+            --env ADE_1055_FRAMES=1 --volume "$PWD:/work" --workdir /work \
+            "$image" node node_modules/@playwright/test/cli.js test \
+              --config ui/playwright.config.ts --project=webkit --workers=2 --retries=0 \
+              --grep 'one reading of 42.5% used shows 57% left' --reporter=json \
+              ui/e2e/start-account.spec.ts > artifacts/ade-1055-frames/results.json || status=$?
+          find artifacts/browser -type f -name 'ade-1055-*.png' \
+            -exec cp '{}' artifacts/ade-1055-frames/ \;
+          find artifacts/browser -type f -name error-context.md -exec sh -c '
+            for snapshot do
+              scene=${snapshot%/*}
+              cp "$snapshot" "artifacts/ade-1055-frames/${scene##*/}.md"
+            done
+          ' sh '{}' +
+          if (( status != 0 )); then
+            jq -r '.. | objects | .message? // empty' artifacts/ade-1055-frames/results.json | tail -n 36
+            exit "$status"
+          fi
+          jq -e '.stats | .expected == 4 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1055-frames/results.json
+          test "$(find artifacts/ade-1055-frames -type f -name '*.png' | wc -l)" -eq 28
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-1055-frames
+          path: artifacts/ade-1055-frames/
+          if-no-files-found: error
+          retention-days: 7
