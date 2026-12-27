@@ -538,6 +538,35 @@ async fn an_adopted_home_without_explicit_sqlite_storage_can_continue() {
     assert_eq!(launches.recv_timeout(BOUND).unwrap().session, session);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_continuation_refuses_another_provider_in_an_adopted_home() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    assert_eq!(
+        fs::read_to_string(account.home.join("config.toml"))
+            .unwrap()
+            .trim(),
+        CATALOGUE
+    );
+    put_thread(
+        &account.home.join("state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        response["error"]["code"], "no_account",
+        "the plan must not resume a thread with an unproven payer: {response}"
+    );
+    assert!(launches.try_recv().is_err(), "the plan launched Codex");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_continuation_opens_a_database_inside_a_linked_sqlite_directory() {
