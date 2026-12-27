@@ -1,0 +1,45 @@
+name: Limits layout proposal frames
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-947-usage-layout
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Linux WebKit demo frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build the demo and capture its proposal
+        run: |
+          git diff --exit-code 0ad5dd2e04bc3320e5d6f585ca480253ea980d69 -- ui/src crates
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=webkit --workers=1 --retries=0 --reporter=list \
+            ui/e2e/usage-proposal-probe.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: limits-layout-proposal
+          path: artifacts/browser/**/limits-*.png
+          if-no-files-found: error
+          retention-days: 7
