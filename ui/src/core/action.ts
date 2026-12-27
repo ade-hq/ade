@@ -25,7 +25,7 @@ export interface Action {
   clear(): void;
   /**
    * Leaves the running work to finish unseen: its end, its error and its
-   * phase no longer show, so another run can start (ADE-266 review B11).
+   * phase no longer show, so another run can start.
    */
   abandon(): void;
 }

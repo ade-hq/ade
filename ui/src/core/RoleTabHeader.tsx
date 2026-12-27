@@ -1756,11 +1756,14 @@ export function RoleTabHeader(props: {
       ),
     );
   };
-  const managedFallback = () =>
-    props.controls.managedLaunchFor(
+  /** After the Dialogue has refused, «Запустить» starts the agent in its terminal. */
+  const managedFallback = () => {
+    const launch = props.controls.managedLaunchFor(
       props.terminal,
       props.rosterStart ? true : undefined,
-    )?.run;
+    );
+    return launch?.state === "preparing" ? undefined : launch?.run;
+  };
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
   const startAccount = () =>
@@ -2238,8 +2241,8 @@ export function RoleTabHeader(props: {
               kind: "unavailable",
               reason: strings.actions.reasons.running,
             };
-          // While the managed copy is fetched, «Запустить» starts the role
-          // in its terminal (ADE-266 B11), as the button does.
+          // After the Dialogue has refused, it starts the role in its
+          // terminal (ADE-266), as the button does.
           if (managedFallback()) return answer(undefined);
           return answer(startReason());
         case "role.stop":

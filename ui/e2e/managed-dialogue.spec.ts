@@ -1414,6 +1414,11 @@ for (const width of [390, 1200]) {
         "the dialogue says that the start goes on",
       ).toContainText(ru.terminal.startLate);
       await expect(page.getByText(ru.terminal.startLate)).toHaveCount(1);
+      await expect(
+        start,
+        "no second press while the start is prepared",
+      ).toBeDisabled();
+      await start.dispatchEvent("click");
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);

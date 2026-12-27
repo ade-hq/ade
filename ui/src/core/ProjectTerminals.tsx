@@ -400,17 +400,8 @@ export function createProjectTerminals(
       return;
     }
     const refusal = managedRefusal();
-    if (action.running()) {
-      if (launch.op === "agent.start") return { state: "preparing" } as const;
-      // Review B11 (lead 12:1x, 13:4x): while the copy is being fetched, the
-      // role's «Запустить» starts it in the terminal at once. A new role has
-      // no «Запустить», and a second start could make a second role.
-      const relaunch = launch;
-      return {
-        state: "preparing",
-        run: () => startInTerminalNow(relaunch, roster),
-      } as const;
-    }
+    // One start at a time: until this one has its answer «Запустить» is off, as for any other start.
+    if (action.running()) return { state: "preparing" } as const;
     if (!refusal) return;
     return {
       state: refusal.reason,
@@ -452,68 +443,6 @@ export function createProjectTerminals(
         }
       },
     } as const;
-  }
-
-  // Review B11 (lead 13:4x): the terminal launch goes out at once, beside the
-  // managed launch still fetching its copy. The core lets one of them take
-  // the generation (roles.rs, agent.relaunch checks it under the role lock).
-  // The managed run is abandoned, so whatever it answers shows nothing and its
-  // fetch finishes in the background for next time. If it took the generation
-  // first, the role runs with the Dialogue and this launch's refusal is
-  // dropped too. Called while the managed run is busy, so it does not go
-  // through mutateRole's guard.
-  function startInTerminalNow(
-    launch: Extract<ManagedLaunch, { op: "agent.relaunch" }>,
-    roster?: true,
-  ) {
-    const connected = client();
-    if (!connected) return;
-    action.abandon();
-    setManagedLaunch(undefined);
-    setAttemptedAgent(undefined);
-    const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
-    setRelaunchActivity(args.role_id);
-    if (roster) setAttemptedLaunch({ op: "agent.relaunch", args, roster });
-    else
-      setAttemptedLaunch((attempted) =>
-        attempted?.op === "agent.relaunch" && attempted.roster
-          ? { ...attempted, roster: undefined }
-          : attempted,
-      );
-    const attempted = attemptedLaunch();
-    const clear = () => {
-      if (roster && attemptedLaunch() === attempted)
-        clearRosterAttempt(args.role_id);
-    };
-    const from = startPlace();
-    void action.run(async (track) => {
-      const operation = prepareOperation("agent.relaunch", args);
-      track(operation.opId);
-      try {
-        const result = await operation.attempt(connected);
-        clear();
-        if ("terminal" in result) {
-          const { id, generation } = result.terminal;
-          showStarted({ id, generation, from });
-        }
-        setRoleView("terminal");
-      } catch (cause) {
-        if (
-          cause instanceof CoreError &&
-          cause.code === "generation_mismatch"
-        ) {
-          clear();
-          return;
-        }
-        if (roster)
-          setRoleRefused({
-            op: "agent.relaunch",
-            roleId: args.role_id,
-            error: cause,
-          });
-        throw cause;
-      }
-    }, "shown");
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
