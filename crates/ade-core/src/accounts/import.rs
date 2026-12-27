@@ -345,6 +345,7 @@ impl Service {
         let receipt = self.import_rules(&store, id, receipt, staged);
         let mut gates = Vec::new();
         for (row, added) in plan.accounts {
+            let follows_limit = added && crate::supervisor::duty::limit_successor_eligible(&row);
             if !added {
                 gates.push(crate::pty::GateScope::Account(row.account.id.clone()));
             }
@@ -354,7 +355,10 @@ impl Service {
                 account.limits.as_ref(),
                 now(),
             );
-            self.publish_account_snapshot(account, added);
+            let account = self.publish_account_snapshot(account, added);
+            if follows_limit {
+                self.pty.follow_limit_account(self, &store, &account.id);
+            }
         }
         for settings in settings {
             gates.push(crate::pty::GateScope::Project(settings.project_id.clone()));

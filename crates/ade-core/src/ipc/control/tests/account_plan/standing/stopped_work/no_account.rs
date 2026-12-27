@@ -732,6 +732,103 @@ async fn the_limit_tab_follows_a_new_subscription_without_a_sign_in_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_does_not_change_when_a_created_subscription_is_signed_out() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+
+    core.machine.register_program(
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
+        Arc::new(|ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["mcp", "serve"] {
+                claude_answers::answer(&ctx);
+            } else if claude_answers::asked(&args) {
+                // Registration asks about quota first. The signed-out reply leads to auth status.
+                claude_answers::nobody(&ctx);
+            } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                let env = ctx.environment();
+                let home = env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap();
+                let answer = json!({"configDirectory": Path::new(home), "authMethod": "none"});
+                ctx.write_out(answer.to_string().as_bytes()).unwrap();
+                ctx.exit(1);
+            }
+        }),
+    );
+    let request = json!({
+        "client": "claude_code", "kind": "subscription", "label": "signed out", "overage": "none"
+    });
+    let created = owner
+        .mutation("account.create", request, Uuid::now_v7())
+        .await;
+    let id = &ok(&created)["account"]["id"];
+    let listed = owner.req("account.list", json!({})).await;
+    let account = ok(&listed)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| &account["id"] == id)
+        .unwrap();
+    assert_eq!(account["sign_in"]["state"], "signed_out");
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        Vec::<Value>::new(),
+        "creating a signed-out subscription leaves the stopped tab alone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_subscription_added_by_import() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+
+    let root = core.root.path();
+    let home = root.join("imported-subscription");
+    fs::create_dir(&home).unwrap();
+    let accounts = root.join("accounts.json");
+    fs::write(
+        &accounts,
+        json!({"accounts":[{"id":"imported","client":"claude","configDir":home}]}).to_string(),
+    )
+    .unwrap();
+    let compact = root.join("compact.json");
+    fs::write(&compact, r#"{"sessions":[]}"#).unwrap();
+    let request = json!({
+        "accounts_path": accounts, "compact_path": compact, "choices": {
+            "holds_reviewed": true, "accounts": [
+                {"kind": "subscription", "overage": "none", "reviewed": true}
+            ]
+        }
+    });
+    let preview = owner.req("account.import.preview", request).await;
+    assert_eq!(ok(&preview)["ready"], true, "{preview}");
+    let confirm = json!({"preview_id": ok(&preview)["preview_id"]});
+    let receipt = owner.req("account.import.confirm", confirm.clone()).await;
+    assert_eq!(ok(&receipt)["accounts"], 1, "{receipt}");
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![Value::Null],
+        "importing a subscription clears the manual-start answer once"
+    );
+    ok(&owner.req("account.import.confirm", confirm).await);
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     let (core, mut owner, pair, worker) = team().await;
     recovers(&core, &mut owner, &worker, false).await;
