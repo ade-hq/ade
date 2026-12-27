@@ -835,9 +835,14 @@ for (const width of [390, 1200] as const)
           : "The letter is waiting: the agent is at its Claude Code limit and the reset time is unknown.";
       const copy = language === "ru" ? ru : en;
       const action = copy.overview.waiting.openTerminal;
+      const terminalPanel = page.getByRole("tabpanel", {
+        name: language === "ru" ? "Терминалы" : "Terminals",
+        exact: true,
+      });
+      const undatedNote = terminalPanel.getByText(tabLine, { exact: true });
       const address = `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`;
       await pressAddress(page, address);
-      await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
+      await expect(undatedNote).toBeVisible();
       const frame = (kind: string) =>
         shot(page, {
           path: info.outputPath(`ade-996-${kind}-${language}-${width}.png`),
@@ -857,7 +862,7 @@ for (const width of [390, 1200] as const)
       await expect(
         page.locator('.terminal-tab[aria-selected="true"]'),
       ).toHaveAttribute("data-terminal", workerTerminal);
-      await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
+      await expect(undatedNote).toBeVisible();
       await frame("tab-with-reader");
 
       await page.goBack();
@@ -869,7 +874,7 @@ for (const width of [390, 1200] as const)
       ).toBeVisible();
       await frame("readerless-row");
       await pressAddress(page, address);
-      await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
+      await expect(undatedNote).toBeVisible();
       await frame("tab-without-reader");
 
       await page.goBack();
@@ -910,9 +915,9 @@ for (const width of [390, 1200] as const)
         limitLine(null, null).length - 1,
       );
       await expect(
-        page
+        terminalPanel
           .getByText(copy.waiting.undatedLimit.lettersWaiting, { exact: false })
           .filter({ hasText: resetWords }),
       ).toBeVisible();
-      await expect(page.getByText(tabLine, { exact: true })).toHaveCount(0);
+      await expect(undatedNote).toHaveCount(0);
     });
