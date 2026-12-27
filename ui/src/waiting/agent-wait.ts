@@ -12,8 +12,13 @@ import { strings } from "../strings";
 
 export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
   const { waits } = terminal;
-  return waits?.reason === "move_blocked" ? undefined : waits;
+  return waits?.reason === "move_blocked" || heldDispatchWait(waits)
+    ? undefined
+    : waits;
 }
+
+export const heldDispatchWait = (wait: Common_Waits | undefined) =>
+  wait?.reason === "limit" && wait.id.startsWith("limit_dispatch:");
 
 export const undatedLimitWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_undated:");

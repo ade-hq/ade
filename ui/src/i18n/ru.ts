@@ -2867,6 +2867,7 @@ export const ru: typeof en = {
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
     undatedLimit: {
+      lettersWaiting: "Письма ждут.",
       many: (count: number) => `Агенты ждут: ${count}`,
       advice: (program: string) =>
         `Лимит ${program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно запустить агента и раньше.`,

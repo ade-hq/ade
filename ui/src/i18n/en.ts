@@ -2880,6 +2880,7 @@ export const en = {
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
     undatedLimit: {
+      lettersWaiting: "Letters are waiting.",
       many: (count: number) => `Agents waiting: ${count}`,
       advice: (program: string) =>
         `The ${program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier.`,

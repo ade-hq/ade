@@ -4136,23 +4136,48 @@ fn plan_launch(
         check_transcript(&home, session)?;
     }
     let mut held_dispatch_for_reset = false;
-    let mut pressed_undated_resume = false;
+    let mut released_undated_resume = false;
+    let mut pressed_at_undated_limit = false;
     let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
-        let store = service.store_handle().ok_or_else(internal)?;
-        let store = store.lock().expect("store poisoned");
-        if options.gates == Gates::Pressed {
-            pressed_undated_resume = store
-                .account(&account.account_id)
-                .map_err(store_failure)?
-                .is_some_and(|row| row.keeps_undated_limit() && !row.reads_undated_limits());
+        let handle = service.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let previous_limit = |store: &Store| {
+            store
+                .limit_before_resume(&row.id, row.generation, binding, Some(&account.account_id))
+                .map_err(store_failure)
+        };
+        let (mut limit, room) = previous_limit(&store)?;
+        released_undated_resume = room;
+        if options.gates == Gates::Pressed
+            && let Some(stopped) = limit.as_ref().filter(|limit| limit.resets_at.is_none())
+            && let Some(record) = store.account(&account.account_id).map_err(store_failure)?
+        {
+            if record.reads_undated_limits() {
+                pressed_at_undated_limit = true;
+                let at = now();
+                let recent = store
+                    .limits_asked_at(&account.account_id)
+                    .map_err(store_failure)?
+                    .is_some_and(|asked| {
+                        asked > stopped.since
+                            && (0..service.accounts.limits.min_interval_ms)
+                                .contains(&at.saturating_sub(asked))
+                    });
+                if !recent {
+                    drop(store);
+                    // Use the start reader's ordinary coalescing, and judge what was actually saved.
+                    let _ = service.read_limits_for_start(&account.account_id);
+                    store = handle.lock().expect("store poisoned");
+                    (limit, released_undated_resume) = previous_limit(&store)?;
+                }
+            } else {
+                released_undated_resume = record.keeps_undated_limit();
+            }
         }
         let mail = read_dispatch_mail(&store, &role.id)?;
         if mail.is_some() {
-            let limit = store
-                .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
-                .map_err(store_failure)?;
             if let Some(limit) =
-                limit.filter(|limit| limit.resets_at.is_some() || !pressed_undated_resume)
+                limit.filter(|limit| limit.resets_at.is_some() || !released_undated_resume)
             {
                 // The explicit resume is the person's try after the announced time. Account
                 // admission still decides whether this launch can take place.
@@ -4242,7 +4267,9 @@ fn plan_launch(
         None => client.adapter.launch(request, env, row.updated_at),
     }
     .map_err(|cause| not_launched(role.client, &cause))?;
-    plan.generation.pressed_undated_resume = pressed_undated_resume;
+    plan.generation.released_undated_resume = released_undated_resume;
+    plan.generation.pressed_with_held_dispatch =
+        pressed_at_undated_limit && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),

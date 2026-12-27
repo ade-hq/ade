@@ -1231,6 +1231,25 @@ impl Manager {
                         )
                 })
                 .map(|reading| reading.wait);
+            // The resumed tab can show its held letters before the account handoff is due.
+            if terminal.waits.is_none()
+                && unread > 0
+                && adapter.pressed_with_held_dispatch
+                && let Some(limit) = adapter.carried()
+                && (limit.resets_at.is_some_and(|reset| reset > at)
+                    || store
+                        .undated_limit(&terminal.id, terminal.generation)?
+                        .is_some())
+            {
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: format!("limit_dispatch:{}:{}", limit.generation, limit.since),
+                    reason: WaitReason::Limit,
+                    since: crate::supervisor::timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;

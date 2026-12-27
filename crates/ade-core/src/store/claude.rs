@@ -395,7 +395,7 @@ impl Store {
         }
         Ok(self
             .limit_left_by(terminal, launch, account)?
-            .filter(|limit| !launch.pressed_undated_resume || limit.resets_at.is_some()))
+            .filter(|limit| !launch.released_undated_resume || limit.resets_at.is_some()))
     }
 
     /// The limit that the session of this launch stood at when it last worked, on this account.
@@ -423,6 +423,19 @@ impl Store {
         binding: &AdapterSession,
         account: Option<&str>,
     ) -> Result<Option<CarriedLimit>, StoreError> {
+        Ok(self
+            .limit_before_resume(terminal, generation, binding, account)?
+            .0)
+    }
+
+    /// The hold that stands and whether a fresh room answer has ended an undated stop.
+    pub(crate) fn limit_before_resume(
+        &self,
+        terminal: &str,
+        generation: u64,
+        binding: &AdapterSession,
+        account: Option<&str>,
+    ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
         let record = account.map(|id| self.account(id)).transpose()?.flatten();
         let keeps_undated = record
             .as_ref()
@@ -440,12 +453,13 @@ impl Store {
         let codex = binding.client == AccountClient::Codex;
         let still_waits = |limit: CarriedLimit| {
             if limit.resets_at.is_some() {
-                return Some(limit);
+                return (Some(limit), false);
             }
-            let room = reading.is_some_and(|reading| {
-                crate::agents::standing::room_after_stop(reading, evidence_at, limit.since)
-            });
-            (keeps_undated && !room).then_some(limit)
+            let room = keeps_undated
+                && reading.is_some_and(|reading| {
+                    crate::agents::standing::room_after_stop(reading, evidence_at, limit.since)
+                });
+            ((keeps_undated && !room).then_some(limit), room)
         };
         let mut by_person = false;
         let mut resets_at = None;
@@ -454,10 +468,10 @@ impl Store {
                 self.generation(terminal, n)?,
                 self.claude_generation(terminal, n)?,
             ) else {
-                return Ok(None);
+                return Ok((None, false));
             };
             if past.binding.client != binding.client || past.binding.session.id != binding.id {
-                return Ok(None);
+                return Ok((None, false));
             }
             // The same that keeps the recovery away (duty.rs, `classify`).
             let mark = self.recovery_mark(terminal, n)?;
@@ -483,7 +497,7 @@ impl Store {
                     return Ok(still_waits(limit));
                 }
                 let since = crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since);
-                return Ok(since.and_then(|since| {
+                return Ok(since.map_or((None, false), |since| {
                     let resets_at = past
                         .limit_reset(i64::MIN)
                         .or_else(|| read_reset(ended.unwrap_or(since)));
@@ -508,11 +522,11 @@ impl Store {
                     carried.resets_at = read_reset(carried.since);
                     return Ok(still_waits(carried));
                 }
-                if past.pressed_undated_resume
+                if past.released_undated_resume
                     && row.end_reason != Some(EndReason::SpawnFailed)
                     && past.ended_in != Some(AdapterState::AtLimit)
                 {
-                    return Ok(None);
+                    return Ok((None, false));
                 }
                 resets_at = resets_at.or(mark.resets_at);
             }
@@ -523,10 +537,10 @@ impl Store {
                 continue;
             }
             if !same || past.ended_in != Some(AdapterState::AtLimit) {
-                return Ok(None);
+                return Ok((None, false));
             }
             let since = ended.or(row.ended_at);
-            return Ok(since.and_then(|since| {
+            return Ok(since.map_or((None, false), |since| {
                 let resets_at = resets_at.or_else(|| read_reset(since));
                 still_waits(CarriedLimit {
                     generation: n,
@@ -536,7 +550,7 @@ impl Store {
                 })
             }));
         }
-        Ok(None)
+        Ok((None, false))
     }
 
     /// Whether a move to another account ended this generation, on either side of it. A move ends

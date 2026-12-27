@@ -357,9 +357,12 @@ pub struct Generation {
     /// The limit that this launch still stands at, from the generation before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) carried_limit: Option<CarriedLimit>,
-    /// The person resumed a client whose quota the core cannot ask for.
+    /// A room answer or a person's start without a reader released the prior undated stop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) pressed_undated_resume: bool,
+    pub(crate) released_undated_resume: bool,
+    /// A manual resume started the process while its previously undated stop still held mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pressed_with_held_dispatch: bool,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
@@ -452,7 +455,8 @@ impl Generation {
             over_before: None,
             cut: Cut::default(),
             carried_limit: None,
-            pressed_undated_resume: false,
+            released_undated_resume: false,
+            pressed_with_held_dispatch: false,
             ended_in: None,
             continuation: None,
             session_model: None,
