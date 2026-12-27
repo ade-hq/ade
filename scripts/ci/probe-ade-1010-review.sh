@@ -35,6 +35,12 @@ changed_unknown=unknown_limit::changed_charge_terms_invalidate_the_unknown_offer
 unchanged_room=unknown_limit::unchanged_charge_terms_keep_the_unknown_offer_when_room_is_known
 
 case "$1" in
+  saved-choice)
+    # The route is untouched in the delivery. Check the review's reported refusal first.
+    run_case "$saved_choice" "confirmation must use the role's saved choice:"
+    grep -F 'confirmation must use the role' "$log" |
+      grep -F '"reason":"outside_plan"' || failed=1
+    ;;
   cases)
     for attempt in 1 2 3; do
       for name in "$full_plan" "$handover" "$ceiling" "$full_queue" "$credit_flip" "$approval"; do
