@@ -9362,6 +9362,12 @@ for (const [language, width] of liveChargeSizes) {
       );
       await expect(check).toHaveCount(0);
       const status = header.locator(".account-plan-status");
+      await expect(
+        status
+          .getByRole("status")
+          .filter({ hasText: words.accounts.plan.metered }),
+        "A live sign-out must replace the metered status",
+      ).toHaveCount(0);
       const signIn = status.getByRole("link", {
         name: words.accounts.plan.signIn,
         exact: true,
@@ -9375,11 +9381,6 @@ for (const [language, width] of liveChargeSizes) {
           .getByRole("status")
           .filter({ hasText: words.accounts.plan.signedOut }),
       ).toBeVisible();
-      await expect(
-        status
-          .getByRole("status")
-          .filter({ hasText: words.accounts.plan.metered }),
-      ).toHaveCount(0);
       await shot(page, {
         path: info.outputPath(`ade-1068-${language}-${width}-signed-out.png`),
       });
