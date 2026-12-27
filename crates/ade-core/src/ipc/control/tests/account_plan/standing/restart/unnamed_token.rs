@@ -16,7 +16,7 @@ async fn at_its_limit(
 
 /// The client of the first account is asked who is signed in, and this is what it says. Clients in
 /// one folder run one after the other, so no answer of an earlier check comes after it.
-async fn client_names(core: &Core, vendor: &Vendor, owner: &mut Client, pair: &Pair, method: &str) {
+async fn client_names(vendor: &Vendor, owner: &mut Client, pair: &Pair, method: &str) {
     vendor.says(2, now() + 300 * MINUTE);
     let check = json!({"account_id": pair.first.id});
     let checked = owner.req("account.check_sign_in", check).await;
@@ -50,7 +50,7 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_no_settings_name_the_token()
         return;
     };
     *vendor.method.lock().unwrap() = Some("oauth_token");
-    client_names(&core, &vendor, &mut owner, &pair, "oauth_token").await;
+    client_names(&vendor, &mut owner, &pair, "oauth_token").await;
     gets_no_line(&core, &mut owner, &pair, &dialogue, &role).await;
 }
 
@@ -75,7 +75,7 @@ async fn a_reset_writes_the_line_to_a_dialogue_whose_client_names_the_plan_besid
     let Some((dialogue, role)) = at_its_limit(&core, &mut owner, &pair).await else {
         return;
     };
-    client_names(&core, &vendor, &mut owner, &pair, "claude.ai").await;
+    client_names(&vendor, &mut owner, &pair, "claude.ai").await;
     signed_in_with(&core, &pair.first, "oauth_token");
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     decided(&core, &role, &["sent", "delivered"]).await;
