@@ -89,6 +89,97 @@ fn stays_down(team: &Team, role: &Role, work: &Work) {
     assert_no_launch(&team.core);
 }
 
+const ANSWERS: &str = "test.the_client_answers";
+
+/// The start that the client's answer brings, within the usual bound. Where it does not come, the
+/// core is watched further, only to write down whether it comes late or never: the case has failed.
+async fn answers_and_starts(team: &Team, role: &Role, work: &Work) -> Launch {
+    let stands = || (skipped(&team.core, &role.terminal), work.ended(&team.core));
+    println!("before the answer: {:?}", stands());
+    team.core.service().trace(ANSWERS);
+    let said = now();
+    client_says(&team.pair.second, "claude.ai");
+    let started = team.core.launches.recv_timeout(BOUND);
+    let after = now() - said;
+    println!(
+        "answered at {}, IN TIME {}, {after} ms",
+        timestamp(said),
+        started.is_ok()
+    );
+    if started.is_err() {
+        println!("at the bound: {:?}", stands());
+        let until = Instant::now() + LONG;
+        let late = loop {
+            if team.core.launches.try_recv().is_ok() {
+                break true;
+            }
+            if Instant::now() >= until {
+                break false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let verdict = if late { "LATE" } else { "NEVER" };
+        println!("{verdict}, {} ms: {:?}", now() - said, stands());
+    }
+    decided(team, said);
+    started.expect("the selected Claude generation started")
+}
+
+/// Prints what the core did around the client's answer, each step with its time from it: the
+/// questions, the decisions of the plan with their reasons, the moves, and the marks of the trace.
+fn decided(team: &Team, said: i64) {
+    let from = said - 15_000;
+    let mut steps: Vec<(i64, String)> = Vec::new();
+    let asked = fs::read_to_string(team.pair.second.home.join("asked-at")).unwrap_or_default();
+    for line in asked.lines() {
+        let (at, method) = line.split_once(' ').unwrap();
+        steps.push((at.parse().unwrap(), format!("asked, says {method}")));
+    }
+    let db = team.core.db();
+    for (what, query) in [
+        ("plan", "SELECT at, data FROM pick_history WHERE at >= ?1"),
+        (
+            "move begins",
+            "SELECT created_at, move_id FROM account_moves WHERE created_at >= ?1",
+        ),
+        (
+            "move stands",
+            "SELECT updated_at, json_array(state, outcome, failure) FROM account_moves
+             WHERE created_at >= ?1",
+        ),
+    ] {
+        let mut rows = db.prepare(query).unwrap();
+        let rows = rows
+            .query_map([from], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .unwrap();
+        for row in rows {
+            let (at, data) = row.unwrap();
+            let data: String = data.chars().take(2_500).collect();
+            steps.push((at, format!("{what} {data}")));
+        }
+    }
+    // The times of a trace begin anew with each core.
+    let trace = team.core.trace.0.lock().unwrap().clone();
+    let last = |mark| (trace.iter()).rposition(|event| event.stage == Stage::Core(mark));
+    let ms = |time: Duration| i64::try_from(time.as_millis()).unwrap();
+    let answer = ms(trace[last(ANSWERS).unwrap()].at);
+    for event in &trace[last("endpoint.serving").unwrap_or(0)..] {
+        let stage = match &event.stage {
+            Stage::Core(mark) => format!("{mark} {}", event.tag),
+            Stage::SpawnBegin | Stage::ProcessCreated | Stage::Exit(_) => {
+                format!("{:?} {}", event.stage, event.tag)
+            }
+            _ => continue,
+        };
+        steps.push((said + ms(event.at) - answer, stage));
+    }
+    steps.retain(|(at, _)| *at >= from);
+    steps.sort_by_key(|(at, _)| *at);
+    for (at, step) in steps {
+        println!("  {:+} ms {step}", at - said);
+    }
+}
+
 /// Event: the client is silent when the agent stops, and answers when it is asked again, also after
 /// the core has started again in between.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -102,8 +193,8 @@ async fn an_answer_within_the_hour_starts_the_stopped_agent_once() {
             team.restarts().await;
         }
         assert_no_launch(&team.core);
-        client_says(&team.pair.second, "claude.ai");
-        let launch = last_launch(&team.core);
+        println!("restarts {restarts}");
+        let launch = answers_and_starts(&team, &role, &work).await;
         assert_resume(&launch, &team.pair.second, &role.launch);
         let next = json!({"id": role.terminal["id"], "generation": 2});
         let _proof = verified_claude(&team.core, &next, &launch, true).await;
