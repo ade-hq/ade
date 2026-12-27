@@ -381,7 +381,8 @@ async fn the_tab_says_that_an_event_waits_without_a_letter() {
 /// cannot hold the turn that the end of the command begins, so the tab names both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_of_the_agent_is_named_beside_another_payer() {
-    for names in [Names::Key, Names::Way] {
+    let all = [Names::Key, Names::Way].into_iter();
+    for (names, with_a_letter) in all.flat_map(|names| [(names, false), (names, true)]) {
         let (core, _vendor, mut owner, pair) = fixture().await;
         let mut role = at_rest(&core, &mut owner, &pair).await;
         role.reports("UserPromptSubmit", json!({"prompt": "Build it"}))
@@ -397,21 +398,42 @@ async fn a_command_of_the_agent_is_named_beside_another_payer() {
             (role.state(&core) == "waiting_input").then_some(())
         })
         .await;
-        println!("{names:?}");
+        let _open = match with_a_letter {
+            true => Some(waits(&core, &role, 20_000).await),
+            false => None,
+        };
+        println!("{names:?}, a letter {with_a_letter}");
         let before = tab(&core, &role).await;
         assert_eq!(before["background"]["kind"], "command", "on the plan");
         assert_eq!(before["letters_held"], Value::Null, "on the plan");
 
         names.written(&core, &pair.first);
         later(&core, 2 * MINUTE);
-        let now = tab(&core, &role).await;
-        assert!(now["letters_held"]["paid_elsewhere"].is_object(), "{now}");
+        if with_a_letter {
+            // It is held from this moment on, whatever the tab says yet.
+            letter(&core, &pair, &role);
+        }
+        // Without a letter the core notices the payer by its own look at the tab, once a second.
+        let mut now = tab(&core, &role).await;
+        println!("at once: {}, {}", now["letters_held"], now["waits"]);
+        for _ in 0..40 {
+            now = tab(&core, &role).await;
+            if now["letters_held"].is_object() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let payer = &now["letters_held"]["paid_elsewhere"];
+        assert!(payer.is_object(), "nobody noticed the payer: {now}");
         assert_eq!(
             now["background"], before["background"],
             "its command beside the payer"
         );
         let entry = changed_row(&core, &role).await;
         assert_eq!(entry["reason"], "payer_changed", "{entry}");
+        assert_eq!(still_open(&core, &role), with_a_letter, "the open wait");
+        let waiting = i64::from(with_a_letter);
+        assert_eq!(queued(&core, &role), waiting, "the letter was handed over");
     }
 }
 

@@ -42,6 +42,11 @@ pub(super) fn later(core: &Core, by: i64) {
 /// The row in the window of this build, after the core's look at the tab in two minutes.
 pub(super) async fn changed_row(core: &Core, role: &Role) -> Value {
     row(core, role).await;
+    shown_row(core, role).await
+}
+
+/// The same as it stands now, also of a tab whose session is over.
+pub(super) async fn shown_row(core: &Core, role: &Role) -> Value {
     let features = [FEATURES, &["unread_wait", "payer_changed_wait"]].concat();
     let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
     let list = window.req("terminal.list", json!({})).await;
