@@ -9,3 +9,6 @@ r(m,'if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {','if '+ha
 r(d+'accounts/limits.rs','        if verdict(&row) == before {','        if verdict(&row) == before || '+has('not_told')+' {')
 r(d+'events/mod.rs','            room: terminal.limit_room,','            room: terminal.limit_room && !'+has('not_compared')+',')
 r(d+'wire/terminals.rs','            self.limit_room = false;','            self.limit_room &= '+has('not_filtered')+';')
+
+q='crates/ade-core/src/pty/mod.rs'
+r(q,'generation.terminal_id == terminal.id\n','('+has('any_tab')+' || generation.terminal_id == terminal.id)\n')

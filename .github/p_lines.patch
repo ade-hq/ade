@@ -13606,7 +13606,7 @@ index d2902870c..0840ae913 100644
  
      /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
-index 7688a92fa..4244a77f8 100644
+index 7688a92fa..b82c88a2a 100644
 --- a/crates/ade-core/src/pty/mod.rs
 +++ b/crates/ade-core/src/pty/mod.rs
 @@ -16,7 +16,9 @@ mod mail_wake;
@@ -13654,7 +13654,7 @@ index 7688a92fa..4244a77f8 100644
                  if let Some(adapter) = &mut adapter {
                      if let Some(at) = running.writer.last_write() {
                          adapter.input(at);
-@@ -1270,6 +1292,23 @@ impl Manager {
+@@ -1270,6 +1292,27 @@ impl Manager {
                      terminal.account_move_blocked.as_ref(),
                      account.map(|account| account.account_id.as_str()),
                  )?;
@@ -13663,9 +13663,13 @@ index 7688a92fa..4244a77f8 100644
 +                    && let (Some(stop), Some(project), Some(account)) =
 +                        (&binding.gate_stop, &terminal.project_id, account)
 +                {
++                    // A list brings the generations of every tab.
 +                    let ended = generations
 +                        .iter()
-+                        .find(|generation| generation.n == terminal.generation)
++                        .find(|generation| {
++                            generation.terminal_id == terminal.id
++                                && generation.n == terminal.generation
++                        })
 +                        .and_then(|generation| generation.ended_at);
 +                    terminal.limit_room = lifecycle::managed_plan::room_since_stop(
 +                        store,

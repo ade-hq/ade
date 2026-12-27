@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_lines.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 25140aa005cdf2aabd88300fce957b45bd44283b ]
+          [ "$(git write-tree)" = 54a34d5ba4e64729cd1ccdf885d94f0722c2c49c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -69,7 +69,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_lines.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 25140aa005cdf2aabd88300fce957b45bd44283b ]
+          [ "$(git write-tree)" = 54a34d5ba4e64729cd1ccdf885d94f0722c2c49c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -110,7 +110,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_lines.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 25140aa005cdf2aabd88300fce957b45bd44283b ]
+          [ "$(git write-tree)" = 54a34d5ba4e64729cd1ccdf885d94f0722c2c49c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -159,7 +159,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_lines.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 25140aa005cdf2aabd88300fce957b45bd44283b ]
+          [ "$(git write-tree)" = 54a34d5ba4e64729cd1ccdf885d94f0722c2c49c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -206,7 +206,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_lines.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 25140aa005cdf2aabd88300fce957b45bd44283b ]
+          [ "$(git write-tree)" = 54a34d5ba4e64729cd1ccdf885d94f0722c2c49c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -244,6 +244,8 @@ jobs:
           green '' ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::after_the_last_silent_try_the_tab_leaves_the_start_to_the_person
           green '' ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::after_the_last_silent_try_the_tab_leaves_the_start_to_the_person
           red never_room ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::after_the_last_silent_try_the_tab_leaves_the_start_to_the_person 'its limit is over'
+          red any_tab ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::after_the_last_silent_try_the_tab_leaves_the_start_to_the_person 'its limit is over'
+          red any_tab ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_counts_only_room_from_after_the_stop 'room that was read 1 ms after the stop'
           green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_counts_only_room_from_after_the_stop
           green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_hears_of_room_from_a_status_line_of_its_account
           red any_room ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_counts_only_room_from_after_the_stop 'room that was read -1 ms after the stop'
