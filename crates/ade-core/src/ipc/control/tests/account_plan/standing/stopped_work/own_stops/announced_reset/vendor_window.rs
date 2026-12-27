@@ -243,8 +243,8 @@ async fn send_status(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_window_without_a_reset_needs_a_finished_turn_to_show_room() {
     let core = recovering();
-    let project = core.project("status-room");
     let mut owner = core.owner().await;
+    let project = core.project("status-room");
     let account = Account::register(
         &core,
         &mut owner,

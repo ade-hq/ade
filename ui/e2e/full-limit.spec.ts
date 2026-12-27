@@ -316,7 +316,7 @@ test(
   async ({ page }) => {
     const worker = terminals[0]!;
     const neighbor = (
-      role: Common_AdapterRole,
+      roleId: string,
       tabId: string,
       title: string,
       position: number,
@@ -329,32 +329,33 @@ test(
         title_user: title,
         position,
         state,
-        agent: { ...worker.agent!, role_id: role.id },
+        agent: { ...worker.agent!, role_id: roleId },
       };
-      return {
-        tab,
-        role: {
-          ...role,
-          key: title.toLowerCase(),
-          title,
-          terminal_id: tabId,
-          control: role.control && {
-            ...role.control,
-            started_by: { kind: "owner" as const },
-          },
+      const role: Common_AdapterRole = {
+        ...roles[1]!,
+        id: roleId,
+        key: title.toLowerCase(),
+        title,
+        terminal_id: tabId,
+        control: {
+          set: "worker",
+          started_by: { kind: "owner" },
+          keep: null,
+          launch: null,
         },
       };
+      return { tab, role };
     };
     const first = neighbor(
-      roles[0]!,
-      terminals[1]!.id,
+      "00000000-0000-4000-8000-0000000000b1",
+      "00000000-0000-4000-8000-0000000000a1",
       "Designer",
       1,
       "running",
     );
     const second = neighbor(
-      { ...roles[1]!, id: roles[2]!.id },
-      "00000000-0000-4000-8000-0000000000a1",
+      "00000000-0000-4000-8000-0000000000b2",
+      "00000000-0000-4000-8000-0000000000a2",
       "Writer",
       2,
       "exited",
