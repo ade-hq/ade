@@ -1756,16 +1756,15 @@ for (const stale of [true, false]) {
         .map(({ args }) => args.account_id);
     expect(await reads()).toEqual([]);
 
-    await section.locator(".role-tab-more").click();
+    const more = section.locator(".role-tab-more");
+    await more.click();
     const menu = section.locator(".role-tab-menu");
     await expect(menu).toBeVisible();
-    const startNew = menu.getByRole("button", {
-      name: ru.terminal.role.newSession,
-    });
-    await expect(startNew).toBeEnabled();
     if (stale) await expect.poll(reads).toEqual([account.id]);
     else expect(await reads()).toEqual([]);
-    await startNew.click();
+    await more.click();
+    await expect(menu).toBeHidden();
+    await button.click();
     await expect.poll(() => heldRelaunches(page)).toBe(1);
     if (stale)
       await expect(button).toContainText(ru.core.launchAccount.checkingCharges);
@@ -1784,12 +1783,15 @@ for (const stale of [true, false]) {
 }
 
 for (const language of ["ru", "en"] as const) {
-  for (const width of [390, 1024, 1200, 1440]) {
+  for (const width of [390, 800, 1024, 1200, 1440]) {
     test(`ADE-1027 launch frame ${language} ${width}`, async ({
       page,
     }, info) => {
       const copy = language === "ru" ? ru : en;
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.setViewportSize({
+        width,
+        height: width === 390 ? 844 : width === 800 ? 600 : 900,
+      });
       const tab = stopped(1, language === "ru" ? "Разработчик" : "Developer");
       const account: Common_Account = {
         ...includedAccount,
@@ -1817,7 +1819,7 @@ for (const language of ["ru", "en"] as const) {
               skipped: [{ account_id: account.id, reason: "metered" }],
             },
           },
-          launches: ["no_account"],
+          launches: ["started"],
           holdRelaunch: true,
         },
         "agents",
@@ -1843,8 +1845,11 @@ for (const language of ["ru", "en"] as const) {
       ).toBeVisible();
       await frame("checking");
       await heldRelaunches(page, true);
-      await expect(item.getByRole("alert")).toBeVisible();
-      await frame("refused");
+      await expect(opener(page, tab)).toHaveAttribute(
+        "data-state",
+        "waiting_input",
+      );
+      await frame("started");
     });
   }
 }

@@ -238,6 +238,11 @@ function bridge(setup: Setup) {
         return result({ root: "/projects", projects: [setup.project] });
       case "account.list":
         return result({ accounts });
+      case "account.read_limits": {
+        if (!setup.language) break;
+        const { account_id } = args as Args<"account.read_limits">;
+        return result({ account_id, reading: null });
+      }
       case "terminal.list":
         return result({ terminals: setup.terminals });
       case "role.list":
@@ -1589,7 +1594,7 @@ test("@chromium a list that adehq reads again by itself shows no error beside th
 });
 
 for (const language of ["ru", "en"] as const) {
-  for (const width of [390, 1024, 1200, 1440]) {
+  for (const width of [390, 800, 1024, 1200, 1440]) {
     test(`ADE-1027 account frame ${language} ${width}`, async ({
       page,
     }, info) => {
@@ -1612,7 +1617,10 @@ for (const language of ["ru", "en"] as const) {
       const own = text.accounts.choice;
       await prepare(page, {
         language,
-        size: { width, height: width === 390 ? 844 : 900 },
+        size: {
+          width,
+          height: width === 390 ? 844 : width === 800 ? 600 : 900,
+        },
         accounts: [
           { ...work, label: language === "ru" ? work.label : "Claude work" },
           {
@@ -1671,6 +1679,80 @@ for (const language of ["ru", "en"] as const) {
         }),
       ).toBeVisible();
       await frame("chargeable");
+    });
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 800, 1024, 1200, 1440]) {
+    test(`ADE-1027 Codex dialog frame ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      const text = (language === "ru" ? ru : en).accounts.extraCharges;
+      const off = subscription(
+        6,
+        language === "ru" ? "Codex рабочий" : "Codex work",
+        "codex",
+        "unknown",
+      );
+      const credit = (balance: number): Common_Account["limits"] => ({
+        source: "codex_app_server",
+        read_at: now,
+        verdict: "room",
+        windows: [],
+        codex_credits: { balance, has_credits: balance > 0, unlimited: false },
+      });
+      const paid: Common_Account = {
+        ...studio,
+        label: language === "ru" ? "Codex студия" : "Codex studio",
+        overage: "possible",
+        extra_charges: {
+          source: "codex_credits",
+          checked_at: now,
+          last_known: {
+            overage: "possible",
+            source: "codex_credits",
+            checked_at: now,
+            check_failed: false,
+          },
+        },
+        limits: credit(14),
+      };
+      const unasked: Common_Account = {
+        ...off,
+        extra_charges: { ask_codex_top_up: true },
+        limits: credit(0),
+      };
+      await prepare(page, {
+        language,
+        size: {
+          width,
+          height: width === 390 ? 844 : width === 800 ? 600 : 900,
+        },
+        accounts: [paid, unasked],
+        working: [paid, unasked],
+        plan: all,
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=settings`);
+      const block = page.locator("#project-account-plan");
+      await block
+        .getByRole("button", { name: text.check, exact: true })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      await expect(
+        dialog.getByText(text.automaticTopUp(unasked.label)),
+      ).toBeVisible();
+      await expect(
+        dialog.getByText(text.credits("14"), { exact: true }),
+      ).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: text.topUp.off, exact: true }),
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`dialog-${language}-${width}-codex.png`),
+        animations: "disabled",
+      });
     });
   }
 }
