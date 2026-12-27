@@ -28,6 +28,7 @@ import {
 } from "../usage/usage-source";
 import { goesOnLine } from "./limit-move";
 import { runningAccounts, worstFirst } from "./limit-rings";
+import type { ModelsPlacement } from "./layout";
 import { ProjectLimitRow, projectLimitWindows } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 import { namesByAccount, workingAgents } from "./working-agents";
@@ -49,6 +50,7 @@ export function LimitsCard(props: {
    * that went on with another account.
    */
   terminals?: readonly Common_Terminal[];
+  onModelsPlacement?: (projectId: string, place: ModelsPlacement) => void;
 }) {
   const source = useContext(UsageSourceContext);
   const watch = source.watchLimits(() =>
@@ -286,6 +288,37 @@ export function LimitsCard(props: {
       };
     },
   );
+  if (props.onModelsPlacement) {
+    // Decide once for a settled folded row count. Opening the list or replacing
+    // a reading within that list keeps Models in the same place.
+    const models = createMemo<
+      | {
+          projectId: string;
+          count: number | null;
+          place: ModelsPlacement;
+        }
+      | undefined
+    >((previous) => {
+      const projectId = props.projectId;
+      const last = previous?.projectId === projectId ? previous : undefined;
+      if (!props.open || pendingPlan()) return last;
+      if (watch.problem() || failedPlan())
+        return last ?? { projectId, count: null, place: "below" };
+      if (!watch.result()) return last;
+      const count = visibleCount();
+      if (last?.count === count) return last;
+      return {
+        projectId,
+        count,
+        place:
+          last?.count === null || shortPreview().short ? "below" : "beside",
+      };
+    });
+    createEffect(
+      () => [props.projectId, models()?.place ?? "below"] as const,
+      ([projectId, place]) => props.onModelsPlacement?.(projectId, place),
+    );
+  }
   const settingsHref = () =>
     `/?project=${encodeURIComponent(props.projectId)}&tab=settings#project-account-plan`;
   const href = () => usageHref("limits", { scope: props.projectId });

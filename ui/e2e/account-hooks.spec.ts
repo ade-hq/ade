@@ -591,6 +591,7 @@ for (const language of ["ru", "en"] as const) {
           label,
           kind: "subscription" as const,
           home: { ...base.home, origin },
+          sign_in: { ...base.sign_in, method: "chatgpt" },
         };
       };
 

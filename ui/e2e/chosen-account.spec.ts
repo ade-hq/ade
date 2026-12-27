@@ -47,7 +47,7 @@ function account(n: number, state: "signed_in" | "signed_out" = "signed_in") {
     label: `Codex ${String(n)}`,
     client: "codex",
     is_default: false,
-    sign_in: { ...source.sign_in, state },
+    sign_in: { ...source.sign_in, method: "chatgpt", state },
   } satisfies Common_Account;
 }
 const own = account(1);

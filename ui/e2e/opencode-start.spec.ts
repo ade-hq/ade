@@ -635,6 +635,7 @@ for (const language of ["ru", "en"] as const) {
             ...openCodeAccount,
             id: "01a254bc-f780-7006-8006-1c0000000817",
             client: "codex",
+            sign_in: { ...openCodeAccount.sign_in, method: "chatgpt" },
             label: "Codex",
           });
           await expect(form.getByText(missing("Codex"))).toHaveCount(0);

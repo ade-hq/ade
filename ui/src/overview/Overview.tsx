@@ -31,6 +31,7 @@ import {
   besideLimits,
   placeBlocks,
   projectLayout,
+  type ModelsPlacement,
   type PlacedBlock,
 } from "./layout";
 import { LimitsCard } from "./LimitsCard";
@@ -171,6 +172,10 @@ function Blocks(props: {
     () => props.project.id,
     () => props.open,
   );
+  const [modelsPlacement, setModelsPlacement] = createSignal<{
+    projectId: string;
+    place: ModelsPlacement;
+  }>();
 
   /** Each block's content, by its id in the registry (blocks.ts). */
   const render: Record<BlockId, () => JSX.Element> = {
@@ -264,6 +269,9 @@ function Blocks(props: {
             projectId={props.project.id}
             open={props.open}
             terminals={props.coreTeam?.controls.terminals()}
+            onModelsPlacement={(projectId, place) =>
+              setModelsPlacement({ projectId, place })
+            }
           />
         }
       >
@@ -324,7 +332,11 @@ function Blocks(props: {
   });
   const placed = createMemo(() => {
     const blocks = placeBlocks(projectLayout(props.project.id), shown);
-    return besideLimits(asking() ? favourWaiting(blocks) : blocks);
+    const models = modelsPlacement();
+    return besideLimits(
+      asking() ? favourWaiting(blocks) : blocks,
+      models?.projectId === props.project.id ? models.place : "below",
+    );
   });
   const placement = (id: BlockId) =>
     placed().blocks.find((item) => item.id === id);

@@ -4912,8 +4912,16 @@ test.describe("account move", () => {
         epoch,
         at,
         accounts: [
-          { ...subscription, client: "codex" },
-          { ...second, client: "codex" },
+          {
+            ...subscription,
+            client: "codex",
+            sign_in: { ...subscription.sign_in, method: "chatgpt" },
+          },
+          {
+            ...second,
+            client: "codex",
+            sign_in: { ...second.sign_in, method: "chatgpt" },
+          },
         ],
       });
       await page.goto(

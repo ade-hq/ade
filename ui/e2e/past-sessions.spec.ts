@@ -316,6 +316,7 @@ async function open(
         return {
           ...row,
           client: "codex",
+          sign_in: { ...row.sign_in, method: "chatgpt" },
           label: "Studio Codex",
           is_default: true,
         };

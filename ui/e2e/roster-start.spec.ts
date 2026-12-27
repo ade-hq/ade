@@ -1240,8 +1240,12 @@ test(
         .slice(after)
         .map(({ op }) => op)
         .filter((op) => observed.includes(op));
+    // The Terminals tab can defer its plan read for up to 500 ms on open.
+    // Run that timer before taking the count, then hold the clock through the click.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     const leftAt = (await controlRequests(page)).length;
     await projectTab(page, "Обзор").click();
+    await page.clock.resume();
     // The limits on Overview read the plan once as their page opens.
     await expect
       .poll(() => reads(leftAt), { message: "Overview reads the plan once" })
