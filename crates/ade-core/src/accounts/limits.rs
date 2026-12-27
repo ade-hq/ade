@@ -527,7 +527,13 @@ impl Service {
         else {
             return Ok(None);
         };
-        self.record_claude_reported_limits(store, (terminal, generation), rate_limits, (at, None))
+        self.record_claude_reported_limits(
+            store,
+            (terminal, generation),
+            rate_limits,
+            (at, None),
+            &mut None,
+        )
     }
 
     pub(crate) fn record_claude_reported_limits(
@@ -536,6 +542,7 @@ impl Service {
         (terminal, generation): (&str, u64),
         rate_limits: &serde_json::Map<String, Value>,
         (at, began_at): (i64, Option<i64>),
+        confirmed_at: &mut Option<i64>,
     ) -> std::result::Result<Option<String>, StoreError> {
         if rate_limits.is_empty() {
             return Ok(None);
@@ -550,9 +557,35 @@ impl Service {
             return Ok(None);
         }
         let (windows, complete) = claude_windows(rate_limits);
+        let mut revokes_confirmation = false;
+        if let Some(kept) = row.account.limits.as_ref()
+            && confirmed_at.is_some()
+            && *confirmed_at == parse_limit_timestamp(&kept.read_at)
+            && kept
+                .windows
+                .iter()
+                .any(|window| full_claude_window(window, at))
+        {
+            revokes_confirmation = windows.iter().any(|window| {
+                full_claude_window(window, at)
+                    && (began_at.is_some()
+                        || !kept.windows.iter().any(|old| {
+                            full_claude_window(old, at)
+                                && old.name == window.name
+                                && old.resets_at == window.resets_at
+                        }))
+            });
+            if revokes_confirmation {
+                *confirmed_at = None;
+            } else if began_at.is_none() {
+                // The start can draw cached figures before the vendor has answered a turn.
+                return Ok(None);
+            }
+        }
         if lowers_full_claude_window(&row, &windows, at) {
             let Some(began_at) = began_at else {
-                return Ok(None);
+                // A newly named full window can revoke the bypass without erasing the held one.
+                return Ok(revokes_confirmation.then_some(row.account.id));
             };
             let Some(sample_at) = row
                 .account
@@ -592,24 +625,29 @@ pub(super) fn lowers_full_claude_window(
 ) -> bool {
     let reset =
         |window: &AccountLimitWindow| window.resets_at.as_deref().and_then(parse_limit_timestamp);
-    let full =
-        |window: &AccountLimitWindow| window.reached || used(window).is_some_and(|v| v >= 100.0);
     row.account
         .limits
         .iter()
         .flat_map(|one| &one.windows)
         .any(|kept| {
-            matches!(kept.name.as_str(), "five_hour" | "seven_day")
-                && kept.model.is_none()
-                && full(kept)
-                && reset(kept).is_none_or(|reset| reset > at)
+            full_claude_window(kept, at)
                 && !windows.iter().any(|next| {
                     next.name == kept.name
-                        && next.model.is_none()
-                        && full(next)
+                        && full_claude_window(next, at)
                         && reset(kept).is_none_or(|same| reset(next) == Some(same))
                 })
         })
+}
+
+fn full_claude_window(window: &AccountLimitWindow, at: i64) -> bool {
+    matches!(window.name.as_str(), "five_hour" | "seven_day")
+        && window.model.is_none()
+        && (window.reached || used(window).is_some_and(|value| value >= 100.0))
+        && window
+            .resets_at
+            .as_deref()
+            .and_then(parse_limit_timestamp)
+            .is_none_or(|reset| reset > at)
 }
 
 /// Stores what a session of the account told. It says nothing of the account's plan, so the reason
