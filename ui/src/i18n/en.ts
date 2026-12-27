@@ -1123,6 +1123,16 @@ export const en = {
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
       overageStart: "Use beyond the plan may cost extra.",
+      fullLimit: {
+        full: "The last reading showed this account at its limit.",
+        reset: (time: string) => `Expected reset: ${time}.`,
+        noReset: "The reset time is unknown.",
+        startQuestion: "Start anyway?",
+        resumeQuestion: "Resume anyway?",
+        start: "Start",
+        resume: "Resume",
+        cancel: "Cancel",
+      },
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `The plan picks the model: ${model}.`,
       newByPlan: (account: string) =>

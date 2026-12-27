@@ -6,13 +6,14 @@ import {
   createSignal,
   createUniqueId,
   lazy,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { createChangeEffect } from "../on-change";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
-import { CoreError, prepareOperation } from "../ipc/client";
+import { CoreError, prepareOperation, type CoreClient } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_AccountMove,
@@ -76,7 +77,11 @@ import {
 import { UnreadMail } from "./UnreadMail";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
-import type { AttemptedLaunch } from "./launch-account";
+import { accountCostHint, type AttemptedLaunch } from "./launch-account";
+import {
+  fullLimitRefusal,
+  useFullLimitConfirmation,
+} from "./FullLimitConfirmation";
 import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
@@ -254,6 +259,11 @@ export function createProjectTerminals(
   /** What stands in the open «Заменить агента». */
   replaceDraft = createReplaceDraft(),
 ) {
+  const askFullLimit = useFullLimitConfirmation();
+  let mounted = true;
+  onCleanup(() => {
+    mounted = false;
+  });
   const route = new URLSearchParams(location.search);
   const [chosen, setChosen] = createSignal(
     route.get("project") === projectId()
@@ -485,12 +495,15 @@ export function createProjectTerminals(
     };
     const from = startPlace();
     void action.run(async (track) => {
-      const operation = prepareOperation("agent.relaunch", args);
-      track(operation.opId);
       try {
-        const result = await operation.attempt(connected);
+        const result = await sendRoleOperation(
+          connected,
+          "agent.relaunch",
+          args,
+          track,
+        );
         clear();
-        if ("terminal" in result) {
+        if (result && "terminal" in result) {
           const { id, generation } = result.terminal;
           showStarted({ id, generation, from });
         }
@@ -571,6 +584,68 @@ export function createProjectTerminals(
     setActivity(target && !runs(target) ? "startingRole" : "changingRole");
   }
 
+  async function sendRoleOperation<
+    K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
+  >(
+    connected: CoreClient,
+    op: K,
+    args: Args<K>,
+    track: (opId: string) => void,
+  ): Promise<Result<K> | undefined> {
+    const project = projectId();
+    let sent = args;
+    for (;;) {
+      const operation = prepareOperation(op, sent);
+      track(operation.opId);
+      try {
+        return await operation.attempt(connected);
+      } catch (error) {
+        if (
+          !askFullLimit ||
+          (op !== "agent.start" && op !== "agent.relaunch") ||
+          !("role" in sent || "session" in sent)
+        )
+          throw error;
+        const refusal = fullLimitRefusal(connected, error);
+        if (
+          !refusal ||
+          sent.by_plan ||
+          sent.confirm_full_limit?.read_at === refusal.readAt ||
+          (sent.expect_account_id &&
+            sent.expect_account_id !== refusal.accountId)
+        )
+          throw error;
+        const account = core
+          .accounts()
+          ?.list()
+          .find(({ id }) => id === refusal.accountId);
+        const resume =
+          "session" in sent
+            ? sent.session === "resume"
+            : Boolean(sent.resume_past || sent.resume_from_session);
+        const accepted = await askFullLimit({
+          ...refusal,
+          resume,
+          cost: account
+            ? accountCostHint(account)
+            : strings.core.launchAccount.maybePaidStart,
+        });
+        if (
+          !accepted ||
+          !mounted ||
+          client() !== connected ||
+          projectId() !== project
+        )
+          return undefined;
+        sent = {
+          ...sent,
+          expect_account_id: refusal.accountId,
+          confirm_full_limit: { read_at: refusal.readAt },
+        };
+      }
+    }
+  }
+
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
   >(
@@ -628,11 +703,9 @@ export function createProjectTerminals(
     void action
       .run(
         async (track) => {
-          const operation = prepareOperation(op, args);
-          const result = await startInPlace(connected, track, instead, () => {
-            track(operation.opId);
-            return operation.attempt(connected);
-          }).catch(async (error: unknown) => {
+          const result = await startInPlace(connected, track, instead, () =>
+            sendRoleOperation(connected, op, args, track),
+          ).catch(async (error: unknown) => {
             if (stood && (await ranAlready(connected, stood, error))) return;
             refreshLaunchResolution(error, resolution);
             if ("go_on" in args && args.go_on && "role_id" in args)

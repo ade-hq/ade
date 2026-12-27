@@ -14,6 +14,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
+import { FullLimitConfirmationProvider } from "./core/FullLimitConfirmation";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { tellDesktopMenu, watchDesktopMenu } from "./core/desktop-menu";
 import {
@@ -752,7 +753,11 @@ export function App(props: {
     </NoticeProvider>
   );
   const renderWaiting = () => (
-    <WaitingContext value={waiting}>{renderShell()}</WaitingContext>
+    <WaitingContext value={waiting}>
+      <FullLimitConfirmationProvider>
+        {renderShell()}
+      </FullLimitConfirmationProvider>
+    </WaitingContext>
   );
   return backups ? (
     <DailyBackupsContext value={backups}>{renderWaiting()}</DailyBackupsContext>

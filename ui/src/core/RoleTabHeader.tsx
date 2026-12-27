@@ -15,6 +15,7 @@ import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { useControlActions } from "./ApprovalRows";
+import { supportsFullLimit } from "./FullLimitConfirmation";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -947,7 +948,13 @@ export function RoleTabHeader(props: {
   const sessionFileReason = () => moveSessionFileReason(props.terminal);
   const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
   const resumeReason = () =>
-    limitHolds() ? restoreLimitReason() : (busyReason() ?? sessionReason());
+    limitHolds() &&
+    !(
+      agent().client === "claude_code" &&
+      supportsFullLimit(props.controls.client())
+    )
+      ? restoreLimitReason()
+      : (busyReason() ?? sessionReason());
   /** Why the session itself cannot go on, apart from what the role waits for. */
   const sessionReason = () => {
     const { session, notes } = agent();
@@ -1288,7 +1295,10 @@ export function RoleTabHeader(props: {
         launchPreviews[session].preview(),
         agent().role_id,
       );
-      if (refusal) {
+      const mayConfirmFull =
+        refusal?.payload.details.reason === "vendor_limit_reached" &&
+        supportsFullLimit(props.controls.client());
+      if (refusal && !mayConfirmFull) {
         const args = request(target());
         then(() =>
           props.controls.refuseLaunch(
@@ -1581,7 +1591,12 @@ export function RoleTabHeader(props: {
       goOnInForm({ ...request.args, ...at }, request.resolution);
     };
     setRestarted(false);
-    if (request.refusal) {
+    const mayConfirmFull =
+      !request.pack &&
+      request.refusal instanceof CoreError &&
+      request.refusal.payload.details.reason === "vendor_limit_reached" &&
+      supportsFullLimit(props.controls.client());
+    if (request.refusal && !mayConfirmFull) {
       const args = { ...request.args, ...target() };
       setReplaced(args.expect_generation);
       props.controls.setPressedForm(agent().role_id);

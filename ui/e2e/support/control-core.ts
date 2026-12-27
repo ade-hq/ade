@@ -702,6 +702,8 @@ export type ControlSetup = {
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** A saved full Claude window requires the same reading to be confirmed. */
+  fullLimit?: { account: string; readAt: string; resetsAt?: string };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1117,6 +1119,7 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.fullLimit ? ["confirm_full_limit"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1852,6 +1855,18 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
+        if (setup.fullLimit) {
+          const { account, readAt, resetsAt } = setup.fullLimit;
+          const confirmation = args.confirm_full_limit as
+            { read_at: string } | undefined;
+          if (confirmation?.read_at !== readAt)
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              reason: "vendor_limit_reached",
+              resets_at: resetsAt,
+              confirm_full_limit: { read_at: readAt },
+            });
+        }
         const launch = setup.launches.shift();
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
