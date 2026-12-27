@@ -405,12 +405,29 @@ async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_o
 
     let args = json!({"role_id":worker.id, "expect_generation":1, "session":"resume",
         "by_plan":true, "grace_ms":0, "expect_account_id":pair.second.id});
-    let response = caller
-        .mutation("agent.relaunch", args, Uuid::now_v7())
-        .await;
+    let press = tokio::spawn(async move {
+        caller
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let replacement = wait("the replacement or its refusal", || {
+        core.launches
+            .try_recv()
+            .ok()
+            .map(Some)
+            .or_else(|| press.is_finished().then_some(None))
+    })
+    .await;
+    let _proof = if let Some(replacement) = &replacement {
+        let current = json!({"id":worker.terminal["id"], "generation":2});
+        Some(verified_claude(&core, &current, replacement, true).await)
+    } else {
+        None
+    };
+    let response = press.await.unwrap();
     assert_eq!(vendor.asked_of(&pair.first), before + 1, "{response}");
     assert_account(ok(&response), &pair.second);
-    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+    assert_resume(&replacement.unwrap(), &pair.second, &worker.launch);
 }
 
 async fn charge_read_beside_live_numbers(vendor_age: i64, live_age: i64, expected: &str) {

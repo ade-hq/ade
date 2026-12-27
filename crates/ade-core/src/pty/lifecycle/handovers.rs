@@ -1,6 +1,6 @@
 //! Durable handovers share role admission, tab stop and process spawn with relaunch.
 
-use std::io::Write;
+use std::{collections::BTreeSet, io::Write};
 
 use crate::{
     accounts::{
@@ -710,7 +710,10 @@ impl Manager {
                     None
                 }
             };
-            let route = press.map(|press| press.route(service, store)).transpose()?;
+            let mut pressed = managed_plan::PressedCharges::default();
+            let route = press
+                .map(|press| press.route(service, store, &BTreeSet::new(), &mut pressed))
+                .transpose()?;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
                 local: args.local.clone(),

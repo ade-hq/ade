@@ -327,6 +327,8 @@ pub(super) type Look = Box<dyn Fn(&[u8], bool) -> Option<After> + Send>;
 pub(super) struct Input {
     /// The first line, written at its start.
     pub(super) frame: &'static [u8],
+    /// Records the question once the first line is written.
+    pub(super) sent: Option<Box<dyn FnOnce() + Send>>,
     /// Reads the answer to it.
     pub(super) look: Look,
     /// The client is only introduced: once it has answered, others may run beside it.
@@ -475,9 +477,13 @@ fn to_its_end(
     // One small frame.
     let mut open = input.and_then(|input| Some((child.stdin.take()?, input)));
     let sent = open.as_mut().is_none_or(|(pipe, input)| {
-        Write::write_all(pipe, input.frame)
+        let sent = Write::write_all(pipe, input.frame)
             .and_then(|()| Write::flush(pipe))
-            .is_ok()
+            .is_ok();
+        if sent && let Some(record) = input.sent.take() {
+            record();
+        }
+        sent
     });
     let (heard, hears) = mpsc::channel();
     let (tx, rx) = mpsc::sync_channel(1);
