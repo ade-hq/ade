@@ -100,6 +100,15 @@ impl Case {
         case
     }
 
+    /// The desktop's notices of the opened adehq, in English.
+    fn hears_notices(&self) -> Arc<Service> {
+        let service = self.core.service();
+        let state = service.platform.paths.dirs().state.clone();
+        fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
+        service.notifications.test_capture(&service);
+        service
+    }
+
     /// The window has to stay until the core has stopped: one that goes away cancels its close.
     #[must_use]
     async fn closes(&self) -> Client {
@@ -473,9 +482,10 @@ async fn is_silent_for_long(client: AccountClient) {
     let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Silent);
     case.core.restart();
+    let service = case.hears_notices();
     let mut owner = case.core.owner().await;
     assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[0]));
-    case.core.service().age_reopened(2 * MINUTE);
+    service.age_reopened(2 * MINUTE);
     let told = tokio::time::timeout(Duration::from_secs(5), async {
         while agent.shown(&mut owner).await.as_deref() != Some(WAITS[1]) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -483,10 +493,18 @@ async fn is_silent_for_long(client: AccountClient) {
     });
     told.await.expect("the row says that the client is silent");
     case.nobody_launched();
+    let shown = || service.notifications.test_shown();
+    wait("the notice", || (!shown().is_empty()).then_some(())).await;
     *case.answer.lock().unwrap() = Some(methods(client).0);
-    case.core.service().age_reopened(2 * MINUTE);
+    service.age_reopened(2 * MINUTE);
     case.come_back(&[&agent]).await;
     assert_eq!(agent.line(&case.core).await, "continued", "{client:?}");
+    // The person was told once, and the row shows the rest.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let notices = shown();
+    println!("{client:?}, silent for long, the notices: {notices:?}");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("did not say who pays"), "{notices:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -497,6 +515,40 @@ async fn a_client_that_is_silent_for_long_is_named_and_asked_on_claude() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_that_is_silent_for_long_is_named_and_asked_on_codex() {
     is_silent_for_long(AccountClient::Codex).await;
+}
+
+/// Event: one of two agents is back at once, and the client of the other one hangs for a while. The
+/// notice waits for both and tells of both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_notice_tells_of_all_the_agents_once_each_is_settled() {
+    let client = AccountClient::ClaudeCode;
+    if !events(client).contains(&Now::Silent) {
+        return;
+    }
+    let mut case = Case::of_a_window(client).await;
+    let held = Resting::new(&case, "held", &case.own).await;
+    let free = Resting::new(&case, "free", &case.other).await;
+    let _window = case.closes().await;
+    for account in [&case.own, &case.other] {
+        case.since_the_reading(account, Now::Plan);
+    }
+    fs::write(case.own.home.join(HANGS), "").unwrap();
+    case.core.restart();
+    let service = case.hears_notices();
+    let shown = || service.notifications.test_shown();
+    case.come_back(&[&free]).await;
+    assert_eq!(free.line(&case.core).await, "continued");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(shown().is_empty(), "one of the two still waits");
+    fs::remove_file(case.own.home.join(HANGS)).unwrap();
+    case.come_back(&[&held]).await;
+    wait("the notice", || (!shown().is_empty()).then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let notices = shown();
+    println!("one of two waited, the notices: {notices:?}");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let resumed = notices[0].matches("session resumed").count();
+    assert_eq!(resumed, 2, "{notices:?}");
 }
 
 /// Event: the client hangs, the person continues the session by hand, and just then the client names
