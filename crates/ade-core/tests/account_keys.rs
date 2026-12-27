@@ -502,6 +502,42 @@ impl Write for WireLog {
 }
 
 #[test]
+fn adding_a_key_rejects_a_label_containing_a_key_fragment() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = format!("{}{}{}", synthetic_key(), synthetic_key(), synthetic_key());
+    let vendor = Vendor::start(vec![]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let labels = [
+        stand_in[..80].to_owned(),
+        format!("Work {}", &stand_in[..8]),
+        stand_in[16..36].to_owned(),
+    ];
+    for label in &labels {
+        let denied = write(
+            &core,
+            &mut *stream,
+            "account.key_add",
+            Uuid::now_v7(),
+            json!({"client": "claude_code", "label": label, "key": stand_in}),
+        );
+        assert_eq!(denied["error"]["details"]["reason"], "key_in_label");
+        assert!(
+            !denied.to_string().contains(label),
+            "the refusal must omit the label"
+        );
+    }
+    let list = core.request(
+        &mut *stream,
+        3,
+        "account.list",
+        json!({"client": "claude_code"}),
+    );
+    assert!(list["result"]["accounts"].as_array().unwrap().is_empty());
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn a_declined_key_check_recovers_on_restart_without_changing_the_last_vendor_reading() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();

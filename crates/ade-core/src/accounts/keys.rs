@@ -295,11 +295,7 @@ impl Service {
             _ => "OpenAI API".into(),
         });
         key_store::validate(secret).map_err(store_failure)?;
-        if label
-            .as_bytes()
-            .windows(secret.len())
-            .any(|part| part == secret.expose())
-        {
+        if key_in_label(&label, secret) {
             return Err(invalid("/args/label", "key_in_label"));
         }
         let CheckedModels { payer_ref, models } =
@@ -932,6 +928,16 @@ fn key_metadata(row: &AccountRecord) -> Result<&AccountKey> {
         .key
         .as_ref()
         .ok_or_else(|| invalid("/args/account_id", "not_a_key_account"))
+}
+
+fn key_in_label(label: &str, secret: &SecretValue) -> bool {
+    let label = label.as_bytes();
+    let key = secret.expose();
+    let prefix = 8.min(key.len());
+    label.windows(prefix).any(|part| key.starts_with(part))
+        || label
+            .get(..8)
+            .is_some_and(|start| key.windows(8).any(|part| part == start))
 }
 
 fn secure_channel(principal: &Principal) -> Result<()> {
