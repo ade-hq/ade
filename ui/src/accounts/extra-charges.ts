@@ -55,7 +55,7 @@ export function programChargeLine(account: Common_Account) {
       ? words.byYourAnswer
       : null;
   }
-  const at = strings.usage.moment(observation.checked_at);
+  const at = observation.checked_at;
   const line =
     observation.overage === "none"
       ? words.checked(at)

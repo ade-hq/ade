@@ -26,7 +26,7 @@ test("Claude's last no includes the date and time even when its launch answer ex
     account({ source: "claude_usage", overage: "none", checked_at: checkedAt }),
   );
   expect(result).toBe(
-    `No extra charges. Checked at ${strings.usage.moment(checkedAt)}.`,
+    `No extra charges. Checked ${strings.usage.moment(checkedAt)}.`,
   );
 });
 
@@ -38,9 +38,7 @@ test("Claude's last yes includes the date and time", () => {
         "possible",
       ),
     ),
-  ).toBe(
-    `Extra charges are on. Checked at ${strings.usage.moment(checkedAt)}.`,
-  );
+  ).toBe(`Extra charges are on. Checked ${strings.usage.moment(checkedAt)}.`);
 });
 
 test("Codex credits say that work may spend the balance", () => {
@@ -52,7 +50,7 @@ test("Codex credits say that work may spend the balance", () => {
       ),
     ),
   ).toBe(
-    `There are credits on the balance, and work may spend them. Checked at ${strings.usage.moment(checkedAt)}.`,
+    `There are credits on the balance, and work may spend them. Checked ${strings.usage.moment(checkedAt)}.`,
   );
 });
 
@@ -73,7 +71,7 @@ test("a failed check keeps the last answer and its time and says that the check 
       }),
     ),
   ).toBe(
-    `No extra charges. Checked at ${strings.usage.moment(checkedAt)}. It could not be checked just now.`,
+    `No extra charges. Checked ${strings.usage.moment(checkedAt)}. It could not be checked just now.`,
   );
 });
 
@@ -89,6 +87,34 @@ test("the Russian line distinguishes a failed check from the last answer", () =>
       }),
     ),
   ).toBe(
-    `Доплата включена. Проверено в ${strings.usage.moment(checkedAt)}. Сейчас проверить не удалось.`,
+    `Доплата включена. Проверено ${strings.usage.moment(checkedAt)}. Сейчас проверить не удалось.`,
   );
 });
+
+test.each(["en", "ru"] as const)(
+  "%s puts a preposition before today's time and the date first on another day",
+  (locale) => {
+    setLanguage(locale);
+    const today = new Date();
+    today.setHours(14, 5, 0, 0);
+    const isoToday = today.toISOString();
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const isoYesterday = yesterday.toISOString();
+    const words = strings.accounts.extraCharges;
+    const prefix = locale === "en" ? "Checked" : "Проверено";
+    const preposition = locale === "en" ? "at" : "в";
+    for (const line of [
+      words.checked,
+      words.checkedEnabled,
+      words.creditsMayBeSpent,
+    ]) {
+      expect(line(isoToday)).toContain(
+        `${prefix} ${preposition} ${strings.usage.moment(isoToday)}.`,
+      );
+      expect(line(isoYesterday)).toContain(
+        `${prefix} ${strings.usage.moment(isoYesterday)}.`,
+      );
+    }
+  },
+);

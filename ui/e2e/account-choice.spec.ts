@@ -155,6 +155,13 @@ function bridge(setup: Setup) {
     );
     tell("account.updated", { account: accounts[0] });
   });
+  document.addEventListener("charge-reading", (event) => {
+    const account = (event as CustomEvent<Common_Account>).detail;
+    accounts = accounts.map((current) =>
+      current.id === account.id ? account : current,
+    );
+    tell("account.updated", { account });
+  });
   document.addEventListener("connects", () => {
     accounts = [...accounts, setup.later!.account];
     usage = setup.later!.usage;
@@ -1388,6 +1395,49 @@ const spareOf = (percent: number): Partial<Plan> => ({
     },
   ],
 });
+test("@chromium @nightly-webkit a spare account keeps its limit beside a dated charge reading until charges exclude it", async ({
+  page,
+}) => {
+  const observed = (overage: "none" | "possible"): Common_Account => ({
+    ...home,
+    overage,
+    extra_charges: {
+      source: "claude_usage",
+      checked_at: now,
+      last_known: {
+        overage,
+        source: "claude_usage",
+        checked_at: now,
+        check_failed: false,
+      },
+    },
+  });
+  const block = await open(page, {
+    accounts: [work, studio, observed("none")],
+    plan: list([row(work), row(studio)], spareOf(80)),
+  });
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  const datedNo = spare.getByText(
+    /^Доплаты нет\. Проверено в \d{1,2}:\d{2}\.$/,
+  );
+  const datedYes = spare.getByText(
+    /^Доплата включена\. Проверено в \d{1,2}:\d{2}\.$/,
+  );
+  const limit = spare.getByText(words.spareIs(80, "неделя"));
+  await expect(datedNo).toBeVisible();
+  await expect(limit).toBeVisible();
+  await expect(spare.getByText(words.possible, { exact: true })).toHaveCount(0);
+
+  await page.evaluate((account) => {
+    document.dispatchEvent(
+      new CustomEvent("charge-reading", { detail: account }),
+    );
+  }, observed("possible"));
+  await expect(datedYes).toBeVisible();
+  await expect(spare.getByText(words.possible, { exact: true })).toBeVisible();
+  await expect(limit).toHaveCount(0);
+});
+
 const spareGate = (
   limit: number,
   state: "at" | "under",
