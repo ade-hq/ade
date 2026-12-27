@@ -1,0 +1,52 @@
+name: ADE-1068 live Codex red proof
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1068-live-codex-red]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  red:
+    name: Both Codex identity-change regressions on the unpatched core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check public content and unpatched product
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^^)" = 9664e97f7149f051227d11a94a33408718ae32a1
+          git diff --exit-code HEAD^^ HEAD -- crates/ade-core/src/accounts
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Require both cases to fail on the old charge answer
+        run: |
+          prefix=ipc::control::tests::account_plan::extra_usage::live_codex_scope
+          failed=0
+          for road in move payer; do
+            name="${prefix}::codex_${road}_retires_no_extra_charges_for_another_chatgpt_account"
+            log="$(mktemp)"
+            status=0
+            CARGO_TERM_COLOR=never cargo test --locked -p ade-core --features test-loopback,sandbox \
+              --lib "$name" -- --exact --nocapture > "$log" 2>&1 || status=$?
+            tail -n 35 "$log"
+            if [ "$status" -ne 101 ] ||
+              ! grep -Fxq "test $name ... FAILED" "$log" ||
+              ! grep -Fq "a live Codex identity change must retire the previous no-charge answer" "$log" ||
+              ! grep -Fxq '  left: String("none")' "$log" ||
+              ! grep -Fxq ' right: "unknown"' "$log"; then
+              echo "::error::$road did not fail on the old no-charge answer"
+              failed=1
+            fi
+          done
+          exit "$failed"
