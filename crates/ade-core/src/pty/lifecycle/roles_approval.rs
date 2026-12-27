@@ -6,12 +6,13 @@ use crate::{
     strictness,
     tasks::vendors::vendor,
     wire::{
-        accounts::ResolveArgs,
+        accounts::{PaidElsewhere, ResolveArgs},
         control::{ControlApprovalReason, ControlSet},
         tasks::TaskRef,
     },
 };
 
+use super::super::managed_plan::route::PayerAsked;
 use super::{
     AccountBinding, AdapterRole, AdapterSession, ErrorCode, Result, Service, State, Store,
     TerminalRecord, error, internal, json, not_found, store_failure,
@@ -96,6 +97,7 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub selection: Option<ResolveArgs>,
     /// The session that goes on: Codex keeps the provider that it was begun with.
     pub session: Option<String>,
+    pub payer: PayerAsked,
     pub new_role: bool,
     pub managed: bool,
     pub prompt: Option<String>,
@@ -202,6 +204,10 @@ impl LaunchApproval {
                 let cwd = row.cwd_canonical.as_path();
                 match super::moves::paid_elsewhere(service, &account, self.session.as_deref(), cwd)
                 {
+                    None if self.payer.unanswered() => {
+                        subject.terms.paid_elsewhere = Some(PaidElsewhere::unnamed());
+                        reasons.push(ControlApprovalReason::PayerUnknown);
+                    }
                     None => {}
                     Some(named) if named.is_key() => {
                         reasons = vec![ControlApprovalReason::ApiAccount];

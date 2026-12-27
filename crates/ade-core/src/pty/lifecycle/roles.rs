@@ -57,7 +57,7 @@ use super::managed_plan::{
     Launching, check_pause,
     history::{self, Asked},
     is_person, paused, refuse_paused,
-    route::{self, Choice},
+    route::{self, Choice, PayerAsked},
 };
 use super::*;
 use crate::pty::standing::by_core;
@@ -167,18 +167,21 @@ impl RoleLaunch {
         crate::accounts::gate::refuse_held(store, &account.account_id)
     }
 
-    /// The one question before a start on the account that an agent has named (accounts.md 4.4).
-    fn check_named_payer(
+    /// The one question before a start that an agent asks for (accounts.md 4.4), unless the plan or
+    /// the move has `asked` it right now.
+    pub(super) fn ask_payer(
         &self,
         service: &Service,
         store: &SharedStore,
         asks: &Principal,
-    ) -> Result<()> {
-        let Some(account) = &self.account else {
-            return Ok(());
+        asked: bool,
+    ) -> Result<PayerAsked> {
+        let account = self.account.as_ref().filter(|_| !asked);
+        let Some(account) = account.map(|account| account.account_id.as_str()) else {
+            return Ok(PayerAsked::ELSEWHERE);
         };
-        let cwd = self.row.cwd_canonical.as_path();
-        route::check_named_payer(service, store, asks, &account.account_id, cwd)
+        let on = (self.role.project_id.as_str(), account);
+        route::ask_payer(service, store, asks, on, self.row.cwd_canonical.as_path())
     }
 
     fn refuse_metered(&self, store: &Store) -> Result<()> {
@@ -186,8 +189,7 @@ impl RoleLaunch {
             return Ok(());
         };
         let account = store.account(&binding.account_id).map_err(store_failure)?;
-        let refusal =
-            (account.as_ref()).and_then(|account| crate::accounts::moves::metered_refusal(account));
+        let refusal = (account.as_ref()).and_then(crate::accounts::moves::metered_refusal);
         refusal.map_or(Ok(()), Err)
     }
 
@@ -198,6 +200,7 @@ impl RoleLaunch {
         account_id: Option<String>,
         registered_role: bool,
         prompt: Option<String>,
+        payer: PayerAsked,
     ) -> LaunchApproval {
         LaunchApproval {
             request: ApprovalRequest::for_receipt(&receipt.request, approval_id),
@@ -212,6 +215,7 @@ impl RoleLaunch {
             }),
             session: (self.plan.generation.previous.as_ref())
                 .and_then(|session| session.id.clone()),
+            payer,
             new_role: !registered_role,
             managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
@@ -1154,7 +1158,6 @@ impl Manager {
             return Err(invalid("/args/by_plan"));
         }
         let gates = Gates::of(&receipt.request.principal);
-        let named = args.account_id.is_some();
         let mut held_client = None;
         let mut unchecked = None;
         let (managed_plan, chosen) = {
@@ -1879,9 +1882,6 @@ impl Manager {
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
             route::check_choice(service, store, role, (*client, account), gates)?;
-            let asks = &receipt.request.principal;
-            let cwd = location.cwd.as_path();
-            route::check_choice_payer(service, store, asks, (role.1, account), cwd)?;
         }
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -1892,6 +1892,7 @@ impl Manager {
                 sandbox_override: args.sandbox,
                 selection: None,
                 session: None,
+                payer: PayerAsked::ELSEWHERE,
                 new_role: !registered_role,
                 managed: false,
                 prompt: task_prompt
@@ -1962,13 +1963,13 @@ impl Manager {
             launch.non_metered = true;
             launch.account_pick = Some(Arc::new(pick));
         }
-        if named {
-            launch.check_named_payer(service, store, &receipt.request.principal)?;
-        }
         launch.task_start = task_start;
         launch.save_profile = args.profile;
         launch.new_profile = new_profile;
         launch.sandbox_override = args.sandbox;
+        // The choice by the plan has asked it for each account that it tried.
+        let asked = launch.account_pick.is_some();
+        let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
         launch.approval = Some(
             launch.approval_check(
                 receipt,
@@ -1978,6 +1979,7 @@ impl Manager {
                 task_prompt
                     .or_else(|| args.prompt.clone())
                     .or(stored_prompt),
+                payer,
             ),
         );
         let session = self.session(&launch.row)?;
@@ -2338,6 +2340,7 @@ impl Manager {
                 sandbox_override: args.sandbox,
                 selection: None,
                 session: None,
+                payer: PayerAsked::ELSEWHERE,
                 new_role: false,
                 managed: false,
                 prompt: prompt.clone(),
@@ -2398,22 +2401,22 @@ impl Manager {
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
         }
-        if named && promotion.is_none() {
-            launch.check_named_payer(service, store, &receipt.request.principal)?;
-            if moved {
-                // No session goes to an account that costs money, and its client may just have said so.
-                launch.refuse_metered(&store.lock().expect("store poisoned"))?;
-            }
-        }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         launch.task_start = task_start;
+        let asked = route.as_ref().is_some_and(|route| route.asked);
+        let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
+        if moved && !asked {
+            // No session goes to an account that costs money, and its client may just have said so.
+            launch.refuse_metered(&store.lock().expect("store poisoned"))?;
+        }
         let mut approval = launch.approval_check(
             receipt,
             approval_id,
             relaunch_account.cloned(),
             true,
             prompt,
+            payer,
         );
         if promotion.is_some() {
             if launch.account.as_ref().map(|account| &account.account_id)

@@ -74,6 +74,8 @@ pub(crate) struct TargetRequest<'a> {
     /// The person chose this account in this action, so an account the role left on a limit opens
     /// on a reading of it taken now (check 2).
     pub(crate) by_hand: bool,
+    /// An agent asked for this start.
+    pub(crate) by_agent: bool,
 }
 
 /// What a check of the target asks of its client.
@@ -602,9 +604,10 @@ impl Service {
                         _ => MoveSkipReason::ReadingUnknown,
                     };
                     let mut refusal = skipped(id, reason);
-                    // Only the core itself reads this, to ask such an account again (5.3).
+                    // Read by the core itself, to ask such an account again (5.3), and by an agent's
+                    // press, whose refusal then says that the client did not answer.
                     if reason == MoveSkipReason::ReadingUnknown {
-                        if start == Start::Automatic {
+                        if start == Start::Automatic || request.by_agent {
                             refusal.details.insert(UNANSWERED.into(), json!(true));
                         } else if asks == Asks::SignIn && matches!(live, Live::Silent) {
                             refusal.details.insert(ASKED_ALONE.into(), json!(true));

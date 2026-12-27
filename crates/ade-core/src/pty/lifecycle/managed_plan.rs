@@ -2044,6 +2044,12 @@ pub(super) fn payer_unanswered(account: &str) -> super::Failure {
     )
 }
 
+/// Whether a start waits only for the word of the client on the account.
+pub(super) fn is_payer_unanswered(cause: &super::Failure) -> bool {
+    cause.code == ErrorCode::Conflict
+        && (cause.details.get("reason")).is_some_and(|reason| reason == "sign_in_unanswered")
+}
+
 fn billing_unverified(account: &str) -> super::Failure {
     error(
         ErrorCode::AccountUnusable,

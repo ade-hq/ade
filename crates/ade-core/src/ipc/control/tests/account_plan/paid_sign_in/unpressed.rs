@@ -3,6 +3,7 @@
 //! with a key outside adehq since. Only the client knows it.
 use super::{all_accounts::works_on_all, *};
 
+mod by_task;
 mod unasked;
 
 const MINUTE: i64 = 60_000;
@@ -819,6 +820,14 @@ enum Road {
     NamedAndResumed,
     /// The session goes to the account that is named.
     NamedAndTakenElsewhere,
+    /// A new agent in a project without a plan, on the first account of its list.
+    InNoPlan,
+    /// The same where the project has no list either, on the default account.
+    InNoPlanByDefault,
+    /// The session goes on where it is, in a project without a plan.
+    InNoPlanResumed,
+    /// The agent at work becomes the lead, and its session goes on for that.
+    Promoted,
 }
 
 const BY_NAME: [Road; 3] = [
@@ -826,13 +835,24 @@ const BY_NAME: [Road; 3] = [
     Road::NamedForANewSession,
     Road::NamedAndResumed,
 ];
+/// The account comes from neither the person's choice, nor the plan, nor the one who asks.
+const BY_NOBODY: [Road; 4] = [
+    Road::InNoPlan,
+    Road::InNoPlanByDefault,
+    Road::InNoPlanResumed,
+    Road::Promoted,
+];
 
 impl Road {
     fn account(self, case: &Case) -> &Account {
         match self {
-            Self::Resumed | Self::NewThere | Self::StartedAgain | Self::NamedAndResumed => {
-                &case.own
-            }
+            Self::Resumed
+            | Self::NewThere
+            | Self::StartedAgain
+            | Self::NamedAndResumed
+            | Self::InNoPlan
+            | Self::InNoPlanResumed
+            | Self::Promoted => &case.own,
             _ => &case.other,
         }
     }
@@ -841,8 +861,18 @@ impl Road {
         BY_NAME.contains(&self) || self == Self::NamedAndTakenElsewhere
     }
 
+    fn in_no_plan(self) -> bool {
+        matches!(
+            self,
+            Self::InNoPlan | Self::InNoPlanByDefault | Self::InNoPlanResumed
+        )
+    }
+
     fn goes_on(self) -> bool {
-        matches!(self, Self::Resumed | Self::NamedAndResumed)
+        matches!(
+            self,
+            Self::Resumed | Self::NamedAndResumed | Self::InNoPlanResumed
+        )
     }
 }
 
@@ -853,7 +883,9 @@ async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Cl
     let both = [(&case.own, None), (&case.other, None)];
     plan(&case.core, &case.project, &both, &[], false);
     let account = road.account(&case);
-    if !road.by_name() {
+    if road.in_no_plan() {
+        leave_the_plan(&mut case, road).await;
+    } else if !road.by_name() && road != Road::Promoted {
         super::super::choice::choose(&case.core, &role.started["role"]["id"], account);
     }
     if road == Road::StartedAgain {
@@ -866,6 +898,26 @@ async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Cl
     (case, lead, role)
 }
 
+/// The project goes by its list of accounts again, as before it had a plan, or by the default one.
+async fn leave_the_plan(case: &mut Case, road: Road) {
+    {
+        let handle = store(&case.core);
+        let _held = handle.lock().unwrap();
+        let db = case.core.db();
+        let legacy =
+            "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1";
+        assert_eq!(db.execute(legacy, [&case.project]).unwrap(), 1);
+        if road == Road::InNoPlanByDefault {
+            let list = "DELETE FROM project_accounts WHERE project_id = ?1";
+            db.execute(list, [&case.project]).unwrap();
+        }
+    }
+    if road == Road::InNoPlanByDefault {
+        let default = json!({"account_id": case.other.id});
+        ok(&case.owner.req("account.set_default", default).await);
+    }
+}
+
 /// This start, asked for by `by`.
 async fn asks_for(case: &Case, by: &mut Client, role: &Working, road: Road) -> Value {
     let session = match road {
@@ -876,8 +928,24 @@ async fn asks_for(case: &Case, by: &mut Client, role: &Working, road: Road) -> V
             return by.mutation("agent.start", args, Uuid::now_v7()).await;
         }
         Road::NamedForANewAgent => return case.names(by, "named", &case.other).await,
+        Road::InNoPlan | Road::InNoPlanByDefault => {
+            let mut args = json!({"project_id": case.project, "client": case.own.client,
+                "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"}});
+            if case.own.client == AccountClient::Codex {
+                args["model"] = json!(SOL);
+                args["effort"] = json!("high");
+            }
+            return by.mutation("agent.start", args, Uuid::now_v7()).await;
+        }
+        Road::Promoted => {
+            let args = json!({"project_id": case.project, "role": {"key": "worker"},
+                "control": {"set": "lead"}});
+            return by.mutation("agent.start", args, Uuid::now_v7()).await;
+        }
         Road::Resumed
         | Road::TakenElsewhere
+        | Road::InNoPlanResumed
         | Road::NamedAndResumed
         | Road::NamedAndTakenElsewhere => "resume",
         Road::NewThere | Road::NewElsewhere | Road::NamedForANewSession => "new",
@@ -916,6 +984,13 @@ async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
                 json!(if same { "goes on" } else { "a new session" })
             } else {
                 case.nobody_launched();
+                // Whoever is at work was not stopped for a start that did not come.
+                let works = terminal_generation(&case.core, role.terminal(), 1).is_some();
+                assert_eq!(
+                    works,
+                    road != Road::StartedAgain,
+                    "{road:?}, {now_stands:?}"
+                );
                 match &details["reasons"] {
                     Value::Null => details["reason"].clone(),
                     reasons => reasons.clone(),
@@ -925,12 +1000,21 @@ async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
             came.push((road, now_stands, outcome, asked, stored));
             // The account's page and the next start go by what the client has just said.
             let (outcome, stored) = match now_stands {
+                // One request names both, and the person is not asked twice.
+                Now::Key if road == Road::Promoted => {
+                    (json!(["standing_role", "api_account"]), keys[0])
+                }
                 Now::Key => (json!(["api_account"]), keys[0]),
+                // There is no plan to keep to, so the person decides.
+                Now::Silent if road.in_no_plan() => (json!(["payer_unknown"]), by_plan),
                 Now::Silent => (json!("sign_in_unanswered"), by_plan),
+                _ if road == Road::Promoted => (json!(["standing_role"]), by_plan),
                 _ if road.goes_on() => (json!("goes on"), by_plan),
                 _ => (json!("a new session"), by_plan),
             };
-            let asked = (client == AccountClient::ClaudeCode).then_some(1);
+            // Without a plan a silent client is asked once more.
+            let twice = road.in_no_plan() && now_stands == Now::Silent;
+            let asked = (client == AccountClient::ClaudeCode).then_some(1 + usize::from(twice));
             expected.push((road, now_stands, outcome, asked, Some(stored.to_owned())));
         }
     }
@@ -971,18 +1055,69 @@ async fn a_codex_start_on_an_account_that_an_agent_names_asks_who_pays_there_now
     an_agent_asks(AccountClient::Codex, &BY_NAME).await;
 }
 
+/// Event: nobody has chosen or named the account: the project has no plan, or an agent makes a role at
+/// work the lead, which starts it once more. The person was not asked about a key there either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now() {
+    an_agent_asks(AccountClient::ClaudeCode, &BY_NOBODY).await;
+}
+
+/// Event: the same with Codex.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now() {
+    an_agent_asks(AccountClient::Codex, &BY_NOBODY).await;
+}
+
+/// Event: in a project without a plan the client of the account hangs, an agent asks for a start and
+/// the person allows it. The agent starts, though the client is still silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_word_starts_an_agent_where_the_client_never_says_who_pays() {
+    for client in CLIENTS {
+        let road = Road::InNoPlanResumed;
+        let (mut case, mut lead, role) = chosen(client, road, Now::Silent).await;
+        let args = role.args(1, json!({"session": "resume"}));
+        let op = Uuid::now_v7();
+        let asked = lead.mutation("agent.relaunch", args.clone(), op).await;
+        assert_eq!(reasons(&asked), json!(["payer_unknown"]), "{asked}");
+        let approval = asked["error"]["details"]["approval_id"].clone();
+        let list = case.owner.req("control.approval.list", json!({})).await;
+        let cards = ok(&list)["approvals"].as_array().unwrap().clone();
+        let card = cards.iter().find(|card| card["id"] == approval).unwrap();
+        let terms = &card["subject"]["terms"];
+        assert_eq!(terms["paid_elsewhere"], json!({"kind": "way"}), "{card}");
+        let allows = json!({"approval_id": approval, "decision": "approve"});
+        ok(&case.owner.req("control.approval.decide", allows).await);
+        lead.id += 1;
+        let again = json!({"t": "req", "id": lead.id, "op": "agent.relaunch", "op_id": op,
+            "approval": {"approval_id": approval}, "args": args});
+        lead.send(&again).await;
+        let started = lead.read().await;
+        println!("{client:?}: {started}");
+        assert_account(ok(&started), &case.own);
+        assert_eq!(case.launched().session, role.launch.session);
+    }
+}
+
 /// Event: an agent names another account for a session that would go on there, and a key pays there
-/// by now. No session goes to an account that costs money, whoever is asked.
+/// by now, or its client does not say who is signed in. No session goes to an account that costs
+/// money, whoever is asked, and a silent client is named as the reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_session_goes_to_an_account_that_an_agent_names_where_a_key_pays_by_now() {
     let road = Road::NamedAndTakenElsewhere;
     for client in CLIENTS {
-        let (case, mut lead, role) = chosen(client, road, Now::Key).await;
-        let answer = asks_for(&case, &mut lead, &role, road).await;
-        println!("{client:?}: {answer}");
-        assert_eq!(answer["error"]["code"], "metered_target", "{answer}");
-        case.nobody_launched();
-        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+        for now_stands in [Now::Key, Now::Silent] {
+            let (case, mut lead, role) = chosen(client, road, now_stands).await;
+            let answer = asks_for(&case, &mut lead, &role, road).await;
+            println!("{client:?}, {now_stands:?}: {answer}");
+            if now_stands == Now::Key {
+                assert_eq!(answer["error"]["code"], "metered_target", "{answer}");
+            } else {
+                let reason = &answer["error"]["details"]["reason"];
+                assert_eq!(reason, "sign_in_unanswered", "{answer}");
+            }
+            case.nobody_launched();
+            assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+        }
     }
 }
 
@@ -1053,7 +1188,7 @@ async fn no_session_of_an_agent_goes_to_the_persons_choice_where_a_key_pays_by_n
         let reason = &answer["error"]["details"]["reason"];
         let expected = match now_stands {
             Now::Key => "billing_unverified",
-            _ => "reading_unknown",
+            _ => "sign_in_unanswered",
         };
         assert_eq!(reason, expected, "{answer}");
         case.nobody_launched();
@@ -1073,6 +1208,9 @@ async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
         Road::NamedForANewAgent,
         Road::NamedForANewSession,
         Road::NamedAndResumed,
+        Road::InNoPlan,
+        Road::InNoPlanByDefault,
+        Road::InNoPlanResumed,
     ] {
         let (case, _lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Key).await;
         let account = road.account(&case);

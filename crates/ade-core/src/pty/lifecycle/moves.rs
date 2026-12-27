@@ -850,6 +850,7 @@ impl Manager {
                     billing: None,
                     permission: role.permission(),
                     by_hand: false,
+                    by_agent: false,
                 })
             });
             // The agent runs well where it is, and its session can still go back later. A new one
@@ -1397,6 +1398,7 @@ impl Manager {
                 by_hand: manual.is_some_and(|(receipt, _)| {
                     managed_plan::is_person(&receipt.request.principal)
                 }),
+                by_agent: false,
             };
             if managed_transition {
                 service.admit_managed_move_target(&request)
@@ -2962,6 +2964,7 @@ impl Run {
             billing,
             permission,
             by_hand: self.by_person(),
+            by_agent: false,
         };
         if stopped {
             self.service.recheck_move_target(&request)
