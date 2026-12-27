@@ -30,6 +30,7 @@ mod rest;
 mod return_stop;
 mod screen;
 mod standing;
+mod tabs;
 mod turn_processes;
 mod unread;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
