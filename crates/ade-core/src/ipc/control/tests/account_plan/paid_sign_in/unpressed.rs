@@ -439,12 +439,12 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
     assert_eq!(came, expected, "the lead's account, the other, the answer");
 }
 
-/// Event: the same lead in a folder where Claude Code is never asked who is signed in, as one with an
-/// organisation's settings, and any folder on Windows. The stored token and the settings decide
-/// there. A key that the person signed in with outside adehq is not noticed, unless the client has
-/// named it to adehq on another road since.
+/// Event: the same lead in a folder where Claude Code is not asked here yet who is signed in, as one
+/// with an organisation's settings, and any folder on Windows: a bare status can lose a sign-in in
+/// renewal (ADE-967). The stored token and the settings decide there. A key that the person signed in
+/// with outside adehq is not noticed, unless the client has named it to adehq on another road since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_never_asked() {
+async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_yet() {
     let (own, project) = ("own", "project");
     let key = json!({"env": {"ANTHROPIC_API_KEY": "fixture"}});
     let command = json!({"apiKeyHelper": "print-a-key"});
@@ -479,7 +479,7 @@ async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_never_aske
         }
         assert_said(&case.core, &case.own, TOKEN);
         let answer = starts_another(&mut lead, &case.project).await;
-        println!("never asked, {what}: {answer}");
+        println!("not asked yet, {what}: {answer}");
         let started = answer["ok"] == true;
         if started {
             assert_account(ok(&answer), &case.own);
@@ -494,6 +494,35 @@ async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_never_aske
         came, expected,
         "what stands there, whether the lead started"
     );
+}
+
+/// Event: the same lead on the token of a plan that Claude Code gives no limits for, and its session
+/// has told numbers since. Its client has run there, so it is asked right before the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_whose_numbers_a_session_told_is_asked_who_pays() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there yet (ADE-967).
+        return;
+    }
+    let mut came = Vec::new();
+    for now_stands in [Now::Token, Now::Key, Now::Silent] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.own, now_stands);
+        on_a_plan_without_numbers(&case.core, &case.own, true);
+        stands(&case.core, &case.own, TOKEN);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("told by a session, {now_stands:?}: {answer}");
+        let started = answer["ok"] == true;
+        if started {
+            assert_home(&case.launched(), &case.own);
+        } else {
+            case.refused(&answer, now_stands);
+        }
+        came.push((now_stands, started));
+    }
+    // Every row is told, so that none hides another.
+    let expected = [(Now::Token, true), (Now::Key, false), (Now::Silent, false)];
+    assert_eq!(came, expected);
 }
 
 /// Event: an agent comes to the limit of its account, or the computer restarts while that account is
