@@ -8,7 +8,7 @@ import type {
   Common_DialogueUnavailable,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
-import { createChangeEffect } from "../on-change";
+import { createChangeEffect, same } from "../on-change";
 import { createFeed } from "./feed";
 
 /** Items the newest page and each older page ask for at least. */
@@ -90,7 +90,16 @@ export function createDialogue(input: {
   let again = false;
   let started = false;
 
+  /** What the core has told so far that asks for a read. */
+  const told = () => [untrack(input.grown), untrack(input.nudge)] as const;
+
   async function load(client: CoreClient, id: string, token: number) {
+    const [grown, nudge] = told();
+    // What comes during the load can be newer than the page it brings (core-ipc.md 7.2).
+    const overtaken = () => {
+      const now = told();
+      return !same(grown, now[0]) || !same(nudge, now[1]);
+    };
     try {
       const result = await client.request("dialogue.read", {
         terminal_id: id,
@@ -107,6 +116,7 @@ export function createDialogue(input: {
           reason: unavailable,
           codexSetup: result.codex_setup,
         });
+        if (overtaken()) reload();
         return;
       }
       unavailable = undefined;
@@ -117,7 +127,7 @@ export function createDialogue(input: {
       showLatest(true);
       feed.reset(result.items ?? []);
       showState({ phase: "ready" });
-      if (result.more) void follow();
+      if (result.more || overtaken()) void follow();
     } catch (problem) {
       if (token !== epoch) return;
       // The terminal exists, but the core has no adapter record for its generation.
@@ -127,6 +137,7 @@ export function createDialogue(input: {
         problem.payload.details.kind === "role_tab"
       ) {
         showState({ phase: "empty" });
+        if (overtaken()) reload();
       } else {
         showState({ phase: "failed" });
       }

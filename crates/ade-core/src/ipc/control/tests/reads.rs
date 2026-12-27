@@ -4,7 +4,7 @@ use super::*;
 const HOUR: i64 = 3_600_000;
 
 /// The operations that read this way. Nothing has the ids, and the usage has the rows of `spends`.
-fn reads() -> [(&'static str, Value); 8] {
+fn reads() -> [(&'static str, Value); 9] {
     let nobody = Uuid::now_v7();
     [
         ("account.move.get", json!({"move_id": nobody})),
@@ -18,6 +18,7 @@ fn reads() -> [(&'static str, Value); 8] {
         ("task.events", json!({"task_id": nobody})),
         ("mail.list", json!({"project_id": nobody})),
         ("project.run.show", json!({"project_id": nobody})),
+        ("dialogue.read", json!({"terminal_id": nobody})),
     ]
 }
 

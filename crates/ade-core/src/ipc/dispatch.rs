@@ -1447,7 +1447,8 @@ impl Service {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }
             Request::DialogueRead(call) => {
-                object(self.read_dialogue(&call.args, matches!(caller, Caller::Owner))?)
+                let owner = matches!(caller, Caller::Owner);
+                object(self.read_dialogue(&call.args, owner, &mut effects.read_at)?)
             }
             Request::DialogueConfigureCodex(call) => {
                 if !matches!(caller, Caller::Owner) {
@@ -1730,6 +1731,7 @@ impl Service {
         &self,
         args: &crate::wire::agents::DialogueReadArgs,
         owner: bool,
+        at: &mut Option<Seq>,
     ) -> Result<crate::wire::agents::DialogueReadResult, Error<ErrorCode>> {
         if args.before.is_some() && args.after.is_some() {
             return Err(error(
@@ -1739,7 +1741,8 @@ impl Service {
                 json!({"pointer": "/args/after"}),
             ));
         }
-        let target = self.dialogue_target(&args.terminal_id, owner)?;
+        let target =
+            self.read_rows(at, |store| dialogue_target(store, &args.terminal_id, owner))?;
         let read_error = |failure| match failure {
             crate::dialogue::ReadError::Expired => error(
                 ErrorCode::CursorExpired,
@@ -1780,51 +1783,11 @@ impl Service {
         terminal_id: &str,
         owner: bool,
     ) -> Result<(crate::claude::Generation, bool), Error<ErrorCode>> {
-        self.dialogue_target(terminal_id, owner)?
-            .role
-            .ok_or_else(|| not_found("role_tab", terminal_id))
-    }
-
-    fn dialogue_target(
-        &self,
-        terminal_id: &str,
-        owner: bool,
-    ) -> Result<DialogueTarget, Error<ErrorCode>> {
         let store = self.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
-        let terminal = store
-            .terminal(terminal_id)
-            .map_err(|_| internal())?
-            .filter(|terminal| terminal.closed_at.is_none())
-            .ok_or_else(|| not_found("terminal", terminal_id))?;
-        let Some(generation) = store
-            .claude_generation(&terminal.id, terminal.generation)
-            .map_err(|_| internal())?
-        else {
-            return Ok(DialogueTarget {
-                terminal_generation: terminal.generation,
-                role: None,
-            });
-        };
-        let mut managed = false;
-        if owner
-            && generation.binding.client == AccountClient::Codex
-            && generation.binding.session.verification == AdapterVerification::Pending
-            && let Some(binding) = store
-                .claude_account(&terminal.id, terminal.generation)
-                .map_err(|_| internal())?
-        {
-            managed = store
-                .account(&binding.account_id)
-                .map_err(|_| internal())?
-                .is_some_and(|record| {
-                    record.account.projection == crate::wire::accounts::Projection::Ade
-                });
-        }
-        Ok(DialogueTarget {
-            terminal_generation: terminal.generation,
-            role: Some((generation, managed)),
-        })
+        dialogue_target(&store, terminal_id, owner)?
+            .role
+            .ok_or_else(|| not_found("role_tab", terminal_id))
     }
 
     pub(super) fn overload(&self, connection: ConnectionId, principal: &Principal, mut call: Call) {
@@ -1950,6 +1913,46 @@ impl CallTrace {
             ade_platform::Stage::Core("request.finished"),
         );
     }
+}
+
+fn dialogue_target(
+    store: &Store,
+    terminal_id: &str,
+    owner: bool,
+) -> Result<DialogueTarget, Error<ErrorCode>> {
+    let terminal = store
+        .terminal(terminal_id)
+        .map_err(|_| internal())?
+        .filter(|terminal| terminal.closed_at.is_none())
+        .ok_or_else(|| not_found("terminal", terminal_id))?;
+    let Some(generation) = store
+        .claude_generation(&terminal.id, terminal.generation)
+        .map_err(|_| internal())?
+    else {
+        return Ok(DialogueTarget {
+            terminal_generation: terminal.generation,
+            role: None,
+        });
+    };
+    let mut managed = false;
+    if owner
+        && generation.binding.client == AccountClient::Codex
+        && generation.binding.session.verification == AdapterVerification::Pending
+        && let Some(binding) = store
+            .claude_account(&terminal.id, terminal.generation)
+            .map_err(|_| internal())?
+    {
+        managed = store
+            .account(&binding.account_id)
+            .map_err(|_| internal())?
+            .is_some_and(|record| {
+                record.account.projection == crate::wire::accounts::Projection::Ade
+            });
+    }
+    Ok(DialogueTarget {
+        terminal_generation: terminal.generation,
+        role: Some((generation, managed)),
+    })
 }
 
 fn log_caller(principal: &Principal) -> &'static str {
