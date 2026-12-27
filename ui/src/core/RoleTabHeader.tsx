@@ -543,6 +543,11 @@ export function RoleTabHeader(props: {
               entry.state === "started_new") &&
               entry.generation + 1 === props.terminal.generation)),
       );
+  /** ADE-1004: adehq has closed the agent and brings it back once its client says who pays. */
+  const waitsForPayer = () => {
+    const state = props.startOnly ? undefined : restored()?.state;
+    return state === "checking_payer" || state === "payer_silent";
+  };
   const restoreLimit = () => props.terminal.restore_limit;
   const [removing, setRemoving] = createSignal(false);
   /** The account the move dialog names; empty names its first target. */
@@ -1066,6 +1071,9 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+  /** The same apart from what the button waits for, so its words stay while it is busy. */
+  const sessionGoesOn = () =>
+    Boolean(restoreLimit()) || (!props.sandbox && !sessionReason());
   const startSession = press.hold((): LaunchSession =>
     startsResume() ? "resume" : "new",
   );
@@ -1831,7 +1839,9 @@ export function RoleTabHeader(props: {
           ? startsResume()
             ? text.resume
             : text.newSession
-          : text.start
+          : waitsForPayer() && sessionGoesOn()
+            ? strings.actions.labels.roleResume
+            : text.start
       }
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}

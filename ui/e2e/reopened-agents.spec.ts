@@ -60,13 +60,20 @@ const line = (
   state,
 });
 
+/** The session of the last one is gone, so its button starts a new one and says no more than that. */
+const agents = [
+  { state: "checking_payer", resumable: true },
+  { state: "payer_silent", resumable: true },
+  { state: "payer_silent", resumable: false },
+] as const;
+
 for (const { width, language } of views)
-  for (const state of ["checking_payer", "payer_silent"] as const)
+  for (const { state, resumable } of agents)
     test(
-      `the row of an agent that waits leads to its button, ${state}`,
+      `the row of an agent that waits leads to its button, ${state}${resumable ? "" : ", no session"}`,
       { tag: "@webkit" },
       async ({ page }, info) => {
-        const words = catalogs[language].windowClose;
+        const { windowClose: words, actions, terminal } = catalogs[language];
         const says =
           state === "checking_payer"
             ? words.checkingPayer
@@ -74,7 +81,7 @@ for (const { width, language } of views)
         const frame = (place: string) =>
           shot(page, {
             path: info.outputPath(
-              `ade-1004-${state}-${place}-${language}-${String(width)}.png`,
+              `ade-1004-${state}${resumable ? "" : "-new"}-${place}-${language}-${String(width)}.png`,
             ),
             animations: "disabled",
           });
@@ -87,7 +94,21 @@ for (const { width, language } of views)
           language,
         );
         const setup = nothingWaits();
-        setup.waiting.terminals = [stopped];
+        setup.waiting.terminals = [
+          resumable
+            ? stopped
+            : {
+                ...stopped,
+                agent: {
+                  ...stopped.agent!,
+                  session: {
+                    ...stopped.agent!.session,
+                    verification: "unverified",
+                    resumable: false,
+                  },
+                },
+              },
+        ];
         await addControlCore(page, {
           available: true,
           sessions: [],
@@ -120,11 +141,12 @@ for (const { width, language } of views)
         await expect(
           tab.locator(".restore-tab-note").getByText(says, { exact: true }),
         ).toBeVisible();
-        await expect(
-          tab
-            .getByRole("button", { name: /^(Продолжить|Resume|Continue)/ })
-            .first(),
-        ).toBeEnabled();
+        const button = tab.getByRole("button", {
+          name: resumable ? actions.labels.roleResume : terminal.role.start,
+          exact: true,
+        });
+        await expect(button).toBeEnabled();
+        await expect(button).toBeInViewport({ ratio: 1 });
         await frame("tab");
       },
     );

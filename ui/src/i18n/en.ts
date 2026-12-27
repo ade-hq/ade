@@ -295,19 +295,34 @@ export const en = {
       waiting_limit,
       started_new,
       skipped,
-      checking,
+      checking = 0,
+      silent = 0,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
+      const agents = (count: number) =>
+        `${numbers.format(count)} ${count === 1 ? "agent" : "agents"}`;
+      const lost = skipped && `${numbers.format(skipped)} skipped`;
+      const standing = silent && `${numbers.format(silent)} not started`;
+      // Nobody is back yet, so the line begins with what is so.
+      if (!total && checking)
+        return [`Checking ${agents(checking)}`, standing, lost]
+          .filter(Boolean)
+          .join(", ");
+      if (!total && silent)
+        return [`Not started: ${agents(silent)}`, lost]
+          .filter(Boolean)
+          .join(", ");
       const parts = [
         continued && `${numbers.format(continued)} resumed`,
         interrupted && `${numbers.format(interrupted)} interrupted`,
         waiting_limit &&
           `${numbers.format(waiting_limit)} waiting for a limit reset`,
         started_new && `${numbers.format(started_new)} started anew`,
-        skipped && `${numbers.format(skipped)} skipped`,
+        lost,
         checking && `${numbers.format(checking)} being checked`,
+        standing,
       ].filter(Boolean);
-      return `Restored ${numbers.format(total)} ${total === 1 ? "agent" : "agents"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
+      return `Restored ${agents(total)}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
     continued: "Session resumed",
     interrupted: "Stopped mid-turn. Continue when you’re ready.",
@@ -326,8 +341,9 @@ export const en = {
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
     unavailable: "Could not restore the session",
-    checkingPayer: "Checking who pays",
-    payerSilent: (client: string) => `${client} did not say who pays`,
+    checkingPayer: "Checking who pays: the plan or a key",
+    payerSilent: (client: string) =>
+      `Not started: ${client} did not say who pays`,
     dismissSummary: "Dismiss summary",
     dismissDialog: "Close",
     closeAnyway: "Close anyway",

@@ -55,12 +55,53 @@ test("an agent whose client has not said who pays is counted apart", () => {
   const counts = countRestores([
     { ...entry, state: "continued" },
     { ...entry, state: "checking_payer" },
+    { ...entry, state: "checking_payer" },
     { ...entry, state: "payer_silent" },
   ]);
+  expect(counts).toMatchObject({ continued: 1, checking: 2, silent: 1 });
   expect(ru.windowClose.summaryCount(counts)).toBe(
-    "Восстановлен 1 агент: 1 продолжает, 2 проверяются",
+    "Восстановлен 1 агент: 1 продолжает, 2 проверяются, 1 не запущен",
   );
   expect(en.windowClose.summaryCount(counts)).toBe(
-    "Restored 1 agent: 1 resumed, 2 being checked",
+    "Restored 1 agent: 1 resumed, 2 being checked, 1 not started",
   );
+});
+
+test.each([
+  [{ checking: 1 }, "Проверяем 1 агента", "Checking 1 agent"],
+  [{ checking: 2 }, "Проверяем 2 агентов", "Checking 2 agents"],
+  [{ checking: 5 }, "Проверяем 5 агентов", "Checking 5 agents"],
+  [{ checking: 21 }, "Проверяем 21 агента", "Checking 21 agents"],
+  [{ silent: 1 }, "Не запущен: 1 агент", "Not started: 1 agent"],
+  [{ silent: 2 }, "Не запущены: 2 агента", "Not started: 2 agents"],
+  [{ silent: 5 }, "Не запущены: 5 агентов", "Not started: 5 agents"],
+  [
+    { checking: 1, silent: 1 },
+    "Проверяем 1 агента, 1 не запущен",
+    "Checking 1 agent, 1 not started",
+  ],
+  [
+    { checking: 2, silent: 5, skipped: 1 },
+    "Проверяем 2 агентов, 5 не запущены, пропущено 1",
+    "Checking 2 agents, 5 not started, 1 skipped",
+  ],
+  [
+    { silent: 2, skipped: 1 },
+    "Не запущены: 2 агента, пропущено 1",
+    "Not started: 2 agents, 1 skipped",
+  ],
+  [
+    { continued: 3, checking: 2, silent: 1 },
+    "Восстановлено 3 агента: 3 продолжают, 2 проверяются, 1 не запущен",
+    "Restored 3 agents: 3 resumed, 2 being checked, 1 not started",
+  ],
+  [
+    { continued: 5, checking: 1, silent: 2 },
+    "Восстановлено 5 агентов: 5 продолжают, 1 проверяется, 2 не запущены",
+    "Restored 5 agents: 5 resumed, 1 being checked, 2 not started",
+  ],
+])("the line above the rows for %o", (some, russian, english) => {
+  const counts = { ...empty, ...some };
+  expect(ru.windowClose.summaryCount(counts)).toBe(russian);
+  expect(en.windowClose.summaryCount(counts)).toBe(english);
 });
