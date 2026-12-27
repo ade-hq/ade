@@ -595,7 +595,8 @@ impl Service {
         )?;
         self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -686,7 +687,8 @@ impl Service {
         )?;
         self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -809,6 +811,18 @@ impl Service {
                 .fence
                 .pass(principal)
                 .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            // An all-accounts project loses this subscription as soon as the write commits.
+            let departing_tabs = if original.kind == AccountKind::Subscription
+                && row.account.kind != AccountKind::Subscription
+            {
+                Some(
+                    self.pty
+                        .limit_tabs_for_account(&store, &row.account.id)
+                        .map_err(store_error)?,
+                )
+            } else {
+                None
+            };
             // A row in ADE mode must always have its baseline. If the SQL write
             // fails, the review stays usable and the next attempt appends a baseline.
             let adoption = adoption
@@ -821,7 +835,13 @@ impl Service {
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;
             let canonical = row.canonical.clone();
-            let mut account = self.publish_account_with_limit_answer(&store, row, limit_terms);
+            let mut account = if let Some(tabs) = departing_tabs {
+                let account = self.publish_account(row, false);
+                self.pty.refresh_limit_tabs(self, &store, &tabs);
+                account
+            } else {
+                self.publish_account_with_limit_answer(&store, row, limit_terms)
+            };
             if adoption.is_some() {
                 self.clear_generator_review(&account.id);
             }
@@ -1131,6 +1151,19 @@ impl Service {
             self.publish_account(previous, false);
         }
         self.publish_account(row.clone(), true);
+    }
+
+    // Registration can answer signed out synchronously. Only consider the account
+    // for stopped tabs after that answer has been applied, or the probe had no answer.
+    fn follow_added_limit_account(&self, id: &str) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if get(&store, id).is_ok_and(|row| crate::supervisor::duty::limit_successor_eligible(&row))
+        {
+            self.pty.follow_limit_account(self, &store, id);
+        }
     }
 
     fn finish_account_write(
