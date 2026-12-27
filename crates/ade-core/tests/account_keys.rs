@@ -8,10 +8,10 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
-    net::TcpListener,
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -38,14 +38,14 @@ struct Vendor {
 
 impl Vendor {
     fn start(replies: Vec<(&str, u16)>) -> Self {
-        Self::serve(false, replies)
+        Self::serve(false, replies, None)
     }
 
     fn openai(replies: Vec<(&str, u16)>) -> Self {
-        Self::serve(true, replies)
+        Self::serve(true, replies, None)
     }
 
-    fn serve(openai: bool, replies: Vec<(&str, u16)>) -> Self {
+    fn serve(openai: bool, replies: Vec<(&str, u16)>, redirect: Option<SocketAddr>) -> Self {
         let (key_header, key_prefix, organization) = if openai {
             (
                 "authorization",
@@ -116,6 +116,7 @@ impl Vendor {
                         "429 Too Many Requests",
                         r#"{"error":{"type":"rate_limit_error"}}"#,
                     ),
+                    (302, _) => ("302 Found", "{}"),
                     _ => (
                         "401 Unauthorized",
                         r#"{"error":{"type":"authentication_error"}}"#,
@@ -126,9 +127,12 @@ impl Vendor {
                 } else {
                     ""
                 };
+                let location = redirect.map_or_else(String::new, |address| {
+                    format!("Location: http://{address}/v1/models\r\n")
+                });
                 write!(
                     stream,
-                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\n{retry}Connection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\n{retry}{location}Connection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -691,6 +695,20 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
 #[derive(Clone, Default)]
 struct WireLog(Arc<Mutex<Vec<u8>>>);
 
+fn traced_wire() -> &'static WireLog {
+    static LOG: OnceLock<WireLog> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = WireLog::default();
+        let writer = log.clone();
+        tracing::subscriber::set_global_default(ade_core::log::subscriber(
+            LevelFilter::TRACE,
+            move || writer.clone(),
+        ))
+        .unwrap();
+        log
+    })
+}
+
 impl Write for WireLog {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(bytes);
@@ -782,13 +800,7 @@ fn a_declined_key_check_recovers_on_restart_without_changing_the_last_vendor_rea
 
 #[test]
 fn a_cancelled_save_leaves_no_submitted_key_and_the_previous_key_still_works() {
-    let log = WireLog::default();
-    let writer = log.clone();
-    tracing::subscriber::set_global_default(ade_core::log::subscriber(
-        LevelFilter::TRACE,
-        move || writer.clone(),
-    ))
-    .unwrap();
+    let log = traced_wire();
     let root = tempfile::tempdir().unwrap();
     let old = synthetic_key();
     let new_account = synthetic_key();
@@ -1299,6 +1311,167 @@ fn a_key_is_checked_stored_and_refused_before_a_limit() {
         "key in the database"
     );
     vendor.finish();
+}
+
+#[test]
+fn a_vendor_redirect_never_reaches_the_other_address() {
+    for (openai, client) in [(false, "claude_code"), (true, "codex")] {
+        let root = tempfile::tempdir().unwrap();
+        let destination = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let key = synthetic_key();
+        let vendor = Vendor::serve(
+            openai,
+            vec![(&key, 302)],
+            Some(destination.local_addr().unwrap()),
+        );
+        let (mut core, _, mut stream) = start(root.path(), &vendor);
+        let response = write(
+            &core,
+            &mut *stream,
+            "account.key_add",
+            Uuid::now_v7(),
+            json!({"client": client, "key": key}),
+        );
+        let unseen = destination
+            .accept()
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+        assert!(unseen, "the linked-key check followed a vendor redirect");
+        assert_eq!(response["error"]["details"]["reason"], "vendor_silent");
+        core.stop(&mut *stream);
+        vendor.finish();
+    }
+}
+
+#[test]
+fn a_paired_phone_on_plain_lan_cannot_submit_a_key() {
+    use tungstenite::{
+        Message, client,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let original = synthetic_key();
+    let submitted = synthetic_key();
+    let vendor = Vendor::start(vec![(&original, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&core, &mut *stream, &original);
+    let address = (0..5)
+        .find_map(|attempt| {
+            let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let address = free.local_addr().unwrap();
+            drop(free);
+            let status = core.request(
+                &mut *stream,
+                10 + attempt,
+                "lan.configure",
+                json!({"enabled": true, "port": address.port()}),
+            );
+            assert_eq!(status["ok"], true);
+            if status["result"]["state"] == "listening" {
+                return Some(address);
+            }
+            assert_eq!(status["result"]["failure"], "port_in_use");
+            None
+        })
+        .expect("the LAN listener should start");
+    let code = core.request(&mut *stream, 15, "lan.pairing_code", json!({}));
+    let connect = |auth| {
+        let bound = Duration::from_secs(4);
+        let stream = TcpStream::connect_timeout(&address, bound).unwrap();
+        stream.set_read_timeout(Some(bound)).unwrap();
+        stream.set_write_timeout(Some(bound)).unwrap();
+        let mut request = format!("ws://{address}/core")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(&format!("http://{address}")).unwrap(),
+        );
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("ade-core.1"),
+        );
+        let mut socket = client(request, stream)
+            .expect("the phone upgraded to WebSocket")
+            .0;
+        let hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"phone-fixture","version":"1"},"features":["accounts"],"auth":auth});
+        socket
+            .send(Message::Text(hello.to_string().into()))
+            .unwrap();
+        let welcome: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(welcome["t"], "welcome");
+        (socket, welcome)
+    };
+    let (mut pairing, _) = connect(json!({"scheme": "phone-pairing"}));
+    pairing.send(Message::Text(json!({"t":"req","id":1,"op":"device.pair","args":{"code":code["result"]["code"],"name":"Fixture phone"}}).to_string().into())).unwrap();
+    let paired: Value = serde_json::from_str(pairing.read().unwrap().to_text().unwrap()).unwrap();
+    let proof = paired["result"]["token"]
+        .as_str()
+        .expect("the device paired");
+    let (mut phone, welcome) = connect(json!({"scheme":"phone-session","proof":proof}));
+    assert_eq!(welcome["principal"]["via"], "phone-session");
+    for (request, operation, args) in [
+        (
+            1,
+            "account.key_add",
+            json!({"client": "claude_code", "key": submitted}),
+        ),
+        (
+            2,
+            "account.key_replace",
+            json!({"account_id": id, "key": submitted}),
+        ),
+    ] {
+        phone
+            .send(Message::Text(
+                json!({"t":"req","id":request,"op":operation,"op_id":Uuid::now_v7(),"args":args})
+                    .to_string()
+                    .into(),
+            ))
+            .unwrap();
+        let refused: Value =
+            serde_json::from_str(phone.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(refused["error"]["details"]["reason"], "insecure_channel");
+    }
+    let store = machine.another_instance().secrets;
+    let selected = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let entries: Vec<_> = store
+        .list(Interaction::NotAllowed)
+        .unwrap()
+        .keys
+        .into_iter()
+        .filter(|entry| entry.account.starts_with("account-key:"))
+        .collect();
+    assert_eq!(entries, [selected]);
+    drop((phone, pairing));
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_successful_key_save_leaves_no_key_fragment_in_the_log() {
+    let log = traced_wire();
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let _ = add(&core, &mut *stream, &stand_in);
+    core.stop(&mut *stream);
+    vendor.finish();
+
+    let bytes = log.0.lock().unwrap();
+    assert!(!bytes.is_empty());
+    for fragment in stand_in.as_bytes()[stand_in.len() - 20..].windows(12) {
+        assert!(
+            !bytes.windows(fragment.len()).any(|part| part == fragment),
+            "a key fragment reached the log"
+        );
+    }
 }
 
 #[test]
