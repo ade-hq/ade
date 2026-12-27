@@ -337,6 +337,8 @@ export function AccountPlanStatus(props: {
   showBlocked?: boolean;
   /** A more specific account-check message already explains the block. */
   chargeBlockSaid?: boolean;
+  /** A live move saw a newer sign-out than the saved account view. */
+  signedOutOnMove?: (account: Common_Account) => boolean;
   /** A line beside this one says what the next start takes. */
   nextSaid?: boolean;
   editHref?: string;
@@ -359,20 +361,30 @@ export function AccountPlanStatus(props: {
             value().limits.find(
               (row) => row.account_id === value().active?.account_id,
             );
-          const reason = () =>
-            !props.chargeBlockSaid &&
-            (props.showBlocked !== false ||
-              activeLimit()?.gates.some((gate) => gate.gate.state === "at"))
-              ? value().reason
-              : undefined;
           const blockedAccount = () =>
             reasonAccount(value(), props.preview.accounts());
+          const reason = () => {
+            if (
+              props.chargeBlockSaid ||
+              (props.showBlocked === false &&
+                !activeLimit()?.gates.some((gate) => gate.gate.state === "at"))
+            )
+              return undefined;
+            const saved = value().reason;
+            const account = blockedAccount();
+            return (saved === "metered" || saved === "billing_unverified") &&
+              account &&
+              props.signedOutOnMove?.(account)
+              ? "signed_out"
+              : saved;
+          };
           const actionHref = () => {
             if (reason() === "account_held") return holdsHref();
             if (reason() !== "signed_out") return props.editHref;
-            const id = value().skipped.find(
-              (row) => row.reason === "signed_out",
-            )?.account_id;
+            const id =
+              blockedAccount()?.id ??
+              value().skipped.find((row) => row.reason === "signed_out")
+                ?.account_id;
             const href = settingsHref("accounts");
             return id ? `${href}#${accountSettingsId(id)}` : href;
           };
@@ -453,7 +465,11 @@ export function AccountPlanStatus(props: {
                     )}
                     {/* An overloaded model has no reset to name. */}
                     <Show
-                      when={reason() !== "capacity_block" && value().retry_at}
+                      when={
+                        reason() === value().reason &&
+                        reason() !== "capacity_block" &&
+                        value().retry_at
+                      }
                     >
                       {(at) => (
                         <>

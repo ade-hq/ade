@@ -3478,6 +3478,7 @@ export function RoleTabHeader(props: {
           editHref={planHref()}
           nextSaid={nextSaid() || moveNotice()?.continues}
           chargeBlockSaid={Boolean(moveNotice())}
+          signedOutOnMove={signedOutOnMove}
           showBlocked={
             !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
