@@ -1,0 +1,95 @@
+name: ADE-993 Overview title alignment
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-993-overview-titles
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Linux title case, controls and frames in both engines
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADE_FIXED_HEAD: 4e3ec15d6c11b96092804995d445392901c9fea0
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build product with demo fixture
+        id: build
+        run: |
+          git merge-base --is-ancestor "$ADE_FIXED_HEAD" HEAD
+          git log -1 --format='%H %s' "$ADE_FIXED_HEAD"
+          git diff --name-only "$ADE_FIXED_HEAD" HEAD
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+          mkdir -p ade-993-evidence/frames/{installed,demo}
+      - name: Held inventory unit case
+        run: |
+          bun run test:ui ui/src/overview/expense-placement.test.ts --reporter=verbose \
+            --testNamePattern='opening two working rows'
+      - name: Title case and installed frames before demo
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          status=0
+          for surface in installed demo; do
+            for engine in chromium webkit; do
+              specs=(ui/e2e/usage.spec.ts ui/e2e/ade-993-probe.spec.ts)
+              match=(--grep='ADE-993|two working quota rows and more idle accounts leave Models at its content height' --grep-invert='demo-(ru|en)-')
+              if [[ "$surface" == demo ]]; then
+                specs=(ui/e2e/ade-993-probe.spec.ts)
+                match=(--grep='demo-(ru|en)-')
+              fi
+              bun run e2e:browser --project="$engine" --workers=2 --retries=0 --reporter=list \
+                "${match[@]}" "${specs[@]}" \
+                2>&1 | tee "ade-993-evidence/$surface-$engine.log" || status=1
+              find artifacts/browser -name "$engine-$surface-*.png" \
+                -exec cp {} "ade-993-evidence/frames/$surface/" \;
+            done
+          done
+          exit "$status"
+      - name: Control with centered CI title
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          git restore --source "$ADE_FIXED_HEAD^" -- ui/src/overview/overview.css
+          bun run build
+          status=0
+          for engine in chromium webkit; do
+            log="ade-993-evidence/control-title-$engine.log"
+            set +e
+            bun run e2e:browser --project="$engine" --retries=0 --reporter=list \
+              --grep='ADE-993 three working quota rows' ui/e2e/usage.spec.ts 2>&1 | tee "$log"
+            control=${PIPESTATUS[0]}
+            set -e
+            if [[ "$control" != 1 ]] \
+              || ! grep -Eq '^  1 failed[[:space:]]*$' "$log" \
+              || ! grep -Fq 'Error: CI and Limits titles keep their alignment when the strip is shared' "$log"; then
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Save frames and measurements
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-993-title-evidence
+          path: ade-993-evidence/
+          if-no-files-found: error
+          retention-days: 7
