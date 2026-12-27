@@ -77,6 +77,7 @@ fn the_probe_of_a_kept_home_sends_no_hooks_list_and_leaves_no_hook_trust() {
             Box::new(client_reads),
             request,
             Instant::now() + Duration::from_secs(10),
+            &|| false,
         );
         assert!(result.is_some(), "the probe got its answer");
         fake.join().unwrap();
