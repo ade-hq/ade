@@ -3,6 +3,7 @@
 #[cfg(all(feature = "test-loopback", not(debug_assertions)))]
 compile_error!("test-loopback cannot be enabled in a release build");
 
+pub(crate) mod account_key;
 pub(crate) mod control;
 pub(crate) mod dispatch;
 pub(crate) use dispatch::recover_policy;
@@ -903,7 +904,13 @@ pub(crate) async fn connection(
     remaining_hello_time: Duration,
 ) {
     let hello = match timeout(remaining_hello_time, carrier.receive(HELLO_BYTES)).await {
-        Ok(Receive::Text(text)) => parse(&text).and_then(|frame| service.decoder.hello(frame)),
+        Ok(Receive::Text(text)) => match parse(&text) {
+            Ok(frame) if frame["t"] == account_key::REQUEST => {
+                account_key::serve(service, &mut carrier, auth, frame).await;
+                return;
+            }
+            frame => frame.and_then(|frame| service.decoder.hello(frame)),
+        },
         Ok(Receive::Fault(fault)) => Err(fault),
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),

@@ -11,7 +11,7 @@ use crate::{
     },
     supervisor::{now, timestamp},
     wire::{
-        JsonObject,
+        JsonObject, account_keys,
         common::{Error, ErrorCode, Operation, OperationOutcome, Principal, PrincipalKind},
         control::ControlReceiptRequester as Requester,
     },
@@ -179,6 +179,13 @@ pub(crate) fn request(
     id: &str,
     args: &JsonObject,
 ) -> Result<Receipt, Error<ErrorCode>> {
+    let public;
+    let args = if account_keys::accepts_key(op) {
+        public = account_keys::public_arguments(op, args);
+        &public
+    } else {
+        args
+    };
     Ok(Receipt {
         request: OperationRequest {
             op_id: Uuid::parse_str(id).map_err(|_| internal())?,

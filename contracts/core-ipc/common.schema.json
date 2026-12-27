@@ -1384,7 +1384,12 @@
                       "overflow_maximum_unknown",
                       "vendor_limit_reached",
                       "vendor_limit_unknown",
-                      "account_held"
+                      "account_held",
+                      "key_missing",
+                      "key_locked",
+                      "key_rejected",
+                      "key_spending_off",
+                      "key_in_use"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
@@ -1392,6 +1397,28 @@
                   "window": { "type": "string", "maxLength": 64 },
                   "resets_at": { "$ref": "#/$defs/Timestamp" },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "key_unusable" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "enum": [
+                      "rejected",
+                      "no_permission",
+                      "vendor_silent",
+                      "store_locked",
+                      "store_unavailable",
+                      "insecure_channel"
+                    ]
+                  }
                 }
               }
             }
@@ -3809,6 +3836,17 @@
       "description": "Whether a subscription can spend money past its plan (accounts.md 1.4). none: the owner marked it as having no paid overage; only the owner sets none, never ADE. possible: it can (Claude usage credits, ChatGPT credits or automatic reload, Antigravity useG1Credits); set by the owner or by ADE on evidence. unknown: the default for a new account, counted as metered.",
       "enum": ["none", "possible", "unknown"]
     },
+    "AccountKey": {
+      "description": "The state of a key ADE holds for this account. Its value lives in the system secret store.",
+      "type": "object",
+      "required": ["state", "added_at", "checked_at"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["stored", "missing", "locked", "rejected"] },
+        "added_at": { "$ref": "#/$defs/Timestamp" },
+        "checked_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
     "Account": {
       "description": "One sign-in of one client with its own home folder (accounts.md 1.3). The core's account registry is the only source for the window, the terminal tabs and the phone. ADE never reads the credentials inside the home.",
       "type": "object",
@@ -3818,6 +3856,8 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
         "kind": { "$ref": "#/$defs/AccountKind" },
+        "key": { "$ref": "#/$defs/AccountKey" },
+        "payer_ref": {"description": "The final four characters of the organization identifier reported by the vendor.", "type": "string", "pattern": "^[A-Za-z0-9]{4}$"},
         "limit_ceiling_percent": { "description": "Subscription usage ceiling. Omitted for no ceiling or for another account kind (accounts.md 3.4).", "type": "integer", "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "home": { "$ref": "#/$defs/AccountHome" },
@@ -4421,7 +4461,7 @@
     "AccountErrorCode": {
       "description": "Error codes the accounts feature adds (accounts.md 6.4). A core sends them only on a connection that negotiated the accounts feature (core-ipc 2.7, 2.9).",
       "enum": [
-        "no_account", "account_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
+        "no_account", "account_unusable", "key_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
         "no_move_target", "metered_target", "move_not_supported", "projection_needs_confirm", "projection_failed"
       ]
     },

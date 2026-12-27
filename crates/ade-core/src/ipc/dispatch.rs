@@ -154,6 +154,11 @@ impl Call {
                 | Request::AccountPlanPreview(_)
                 | Request::AccountModelOptionsRefresh(_)
                 | Request::AccountCreate(_)
+                | Request::AccountKeyAdd(_)
+                | Request::AccountKeyCheck(_)
+                | Request::AccountKeyReplace(_)
+                | Request::AccountKeyRemove(_)
+                | Request::AccountRemove(_)
                 | Request::AccountProfileReview(_)
                 | Request::AccountProfileConfirm(_)
                 | Request::AccountProfileCancel(_)
@@ -299,11 +304,18 @@ impl Service {
             .get("op_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let args = fields
-            .get("args")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let account_keys = crate::wire::account_keys::accepts_key(&op);
+        let args =
+            fields
+                .get("args")
+                .and_then(Value::as_object)
+                .map_or_else(Default::default, |args| {
+                    if account_keys {
+                        crate::wire::account_keys::public_arguments(&op, args)
+                    } else {
+                        args.clone()
+                    }
+                });
         let decoded = if (op == crate::wire::accounts::MODEL_CATALOG_REFRESH
             && !features.account_model_catalog)
             || (crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op.as_str())
@@ -2052,6 +2064,18 @@ fn dispatch_module(
         }
         Request::AccountCreate(call) => {
             service.create_account(receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::AccountKeyAdd(call) => {
+            service.account_key_add(receipt.ok_or_else(internal)?, principal, &call.args)
+        }
+        Request::AccountKeyCheck(call) => {
+            service.account_key_check(&call.args.account_id).map(object)
+        }
+        Request::AccountKeyReplace(call) => {
+            service.account_key_replace(receipt.ok_or_else(internal)?, principal, &call.args)
+        }
+        Request::AccountKeyRemove(call) => {
+            service.account_key_remove(receipt.ok_or_else(internal)?, &call.args.account_id)
         }
         Request::AccountGeneratorGet(call) => {
             service.generator_options(store, &call.args).map(object)

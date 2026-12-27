@@ -396,6 +396,15 @@ export class CoreClient {
     return this.dispatch(op, args, opId);
   }
 
+  /** Submit a key without keeping a serialized copy for automatic replay. */
+  submitAccountKey<K extends "account.key_add" | "account.key_replace">(
+    op: K,
+    args: Args<K>,
+    opId: string,
+  ): Promise<Result<K>> {
+    return this.dispatch(op, args, opId);
+  }
+
   ack(args: Wire["ack"]): Promise<void> {
     return this.send({ t: "ntf", op: "stream.ack", args });
   }

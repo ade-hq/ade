@@ -445,6 +445,7 @@ impl Service {
         if id == request.source {
             return Err(invalid("/args/to_account_id", "same_account"));
         }
+        self.require_start_key(&row)?;
         self.check_account_home(&row)
             .map_err(|_| skipped(id, MoveSkipReason::Home))?;
         if let Some(source) = &source {

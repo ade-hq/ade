@@ -1023,6 +1023,28 @@ pub fn run_with_install_origin(platform: Platform, origin: String) -> Result<(),
     )
 }
 
+/// Same core and key operations, with a loopback vendor for hosted tests.
+#[cfg(feature = "test-loopback")]
+pub fn run_with_account_key_vendor(platform: Platform, origin: url::Url) -> Result<(), StartError> {
+    assert_eq!(origin.scheme(), "http");
+    assert_eq!(origin.host_str(), Some("127.0.0.1"));
+    assert!(origin.username().is_empty() && origin.password().is_none());
+    run_service(
+        platform,
+        Options::default(),
+        ipc::default_limits(),
+        None,
+        move |service| {
+            service
+                .accounts
+                .model_catalogs
+                .key_vendor
+                .set(origin)
+                .expect("new service");
+        },
+    )
+}
+
 /// Use a local npm registry in managed Claude service tests.
 #[cfg(feature = "test-loopback")]
 pub fn run_with_claude_registry(platform: Platform, registry: url::Url) -> Result<(), StartError> {

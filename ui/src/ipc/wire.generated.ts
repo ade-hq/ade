@@ -918,6 +918,37 @@ export type Wire = {
       result: Common_account_create_result;
       idempotent: true;
     };
+    "account.key_add": {
+      args: {
+        client: "claude_code" | "codex";
+        key: Accounts_key_input;
+        label?: string;
+      };
+      result: Accounts_key_added;
+      idempotent: true;
+    };
+    "account.key_replace": {
+      args: {
+        account_id: Common_Uuid7;
+        key: Accounts_key_input;
+      };
+      result: Accounts_key_added;
+      idempotent: true;
+    };
+    "account.key_check": {
+      args: Common_account_remove_args;
+      result: {
+        key: Common_AccountKey;
+        payer: "key";
+        models: Accounts_key_models;
+      };
+      idempotent: false;
+    };
+    "account.key_remove": {
+      args: Common_account_remove_args;
+      result: Common_account_create_result;
+      idempotent: true;
+    };
     "account.update": {
       args: Common_account_update_args;
       result: Common_account_update_result;
@@ -2895,6 +2926,26 @@ export type Common_account_create_result = {
   account: Common_Account;
 };
 
+export type Accounts_key_input = string;
+
+export type Accounts_key_added = {
+  account: Common_Account;
+  payer: "key";
+  models: Accounts_key_models;
+};
+
+export type Common_account_remove_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_AccountKey = {
+  state: "stored" | "missing" | "locked" | "rejected";
+  added_at: Common_Timestamp;
+  checked_at: Common_Timestamp;
+};
+
+export type Accounts_key_models = Common_AccountModelOption[];
+
 export type Common_account_update_args = {
   account_id: Common_Uuid7;
   label?: string;
@@ -2917,10 +2968,6 @@ export type Common_account_set_default_args = {
 export type Common_account_set_default_result = {
   account: Common_Account;
   previous_default_id: Common_Uuid7 | null;
-};
-
-export type Common_account_remove_args = {
-  account_id: Common_Uuid7;
 };
 
 export type Common_account_remove_result = {
@@ -4394,6 +4441,8 @@ export type Common_Account = {
   client: Common_AccountClient;
   label: string;
   kind: Common_AccountKind;
+  key?: Common_AccountKey;
+  payer_ref?: string;
   limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
   home: Common_AccountHome;
@@ -5459,6 +5508,14 @@ export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
 
+export type Common_AccountModelOption = {
+  id: Common_AdapterModel;
+  display_name?: string;
+  resolved_id?: Common_AdapterModel;
+  output_micros_per_mtok: number | null;
+  efforts: Common_AdapterEffort[] | null;
+};
+
 export type Common_GeneratorHandover = {
   review: Common_Uuid7;
   targets: number[];
@@ -5486,14 +5543,6 @@ export type Common_AccountInstall = {
   version: string | null;
   started_at: Common_Timestamp;
   finished_at: Common_Timestamp | null;
-};
-
-export type Common_AccountModelOption = {
-  id: Common_AdapterModel;
-  display_name?: string;
-  resolved_id?: Common_AdapterModel;
-  output_micros_per_mtok: number | null;
-  efforts: Common_AdapterEffort[] | null;
 };
 
 export type Common_AccountModelCatalog = {
@@ -6703,6 +6752,7 @@ export type Common_Grant = {
 export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
+  unknown &
   unknown &
   unknown &
   unknown &
@@ -9113,6 +9163,7 @@ export type Common_TaskGeneration = {
 export type Common_AccountErrorCode =
   | "no_account"
   | "account_unusable"
+  | "key_unusable"
   | "home_not_a_directory"
   | "home_taken"
   | "client_not_installed"

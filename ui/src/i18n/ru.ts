@@ -6387,6 +6387,66 @@ export const ru: typeof en = {
   },
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
+    keys: {
+      add: "Добавить ключ API",
+      replace: "Заменить ключ",
+      stepOne: "Шаг 1 из 3",
+      stepTwo: "Шаг 2 из 3",
+      key: "Ключ",
+      consoleHint: (vendor) => `Ключ создают в консоли ${vendor}.`,
+      openKeys: "Открыть страницу ключей",
+      billing: "Работа на ключе оплачивается отдельно от подписки.",
+      storage:
+        "adehq хранит ключ в хранилище паролей этой системы. В журналах и копиях данных adehq его нет.",
+      check: "Проверить",
+      checkAgain: "Проверить ещё раз",
+      checking: "Проверяем ключ…",
+      readOnlyCheck:
+        "Проверка только читает список моделей и не запускает агента.",
+      cancel: "Отмена",
+      ok: "Понятно",
+      closed: "Готово",
+      working: "Ключ работает",
+      payer: "Кто платит",
+      namedPayer: (vendor, ref) =>
+        `Организация ${vendor} …${ref}, со своего счёта API`,
+      apiPayer: (vendor) => `Счёт API ${vendor}`,
+      subscription: "Подписка",
+      unused: "Не используется",
+      balance: "Баланс",
+      balanceUnavailable: (vendor) =>
+        `${vendor} не сообщает его по этому ключу.`,
+      seeBalance: "Посмотреть в консоли",
+      models: "Модели",
+      showModels: "Показать модели",
+      listedModels: (count, vendor) => {
+        const last = count % 10;
+        const teens = count % 100 >= 11 && count % 100 <= 14;
+        const word =
+          teens || last === 0 || last > 4
+            ? "моделей"
+            : last === 1
+              ? "модель"
+              : "модели";
+        return `${count} ${word} из списка ${vendor}`;
+      },
+      spendingOff:
+        "Чтобы запускать агентов с этим ключом, задайте денежный предел.",
+      unlock: "Открыть и сохранить",
+      rejected: (vendor) =>
+        `${vendor} не принял этот ключ. Проверьте, что он скопирован целиком и не удалён в консоли.`,
+      noPermission: "У ключа нет права читать список моделей.",
+      silent: (vendor) =>
+        `${vendor} не ответил за 10 секунд. Ключ не сохранён, он остался в поле.`,
+      locked:
+        "Ключ верный, но хранилище паролей закрыто. Откройте его в окне системы, и adehq сохранит ключ.",
+      unavailable:
+        "Системное хранилище паролей недоступно. Включите его и повторите.",
+      insecure:
+        "Добавьте ключ в adehq на компьютере. По домашней сети он ушёл бы без шифрования.",
+      interrupted:
+        "Связь прервалась. Проверьте список аккаунтов или повторите попытку.",
+    },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */

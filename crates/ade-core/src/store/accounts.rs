@@ -14,6 +14,7 @@ use crate::{
     supervisor::timestamp,
     usage::forecast,
     wire::{
+        account_keys::AccountKey,
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
             AccountProjectSettings, AccountSignIn, HomeState, LimitSource, LimitVerdict,
@@ -868,12 +869,19 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
         Some(why) => Some((why, row.get("read_at")?)),
         None => None,
     };
+    let binding: Option<StoredAccountKey> = optional_json(row, "key_binding")?;
+    let (key, payer_ref) = binding.map_or((None, None), |mut binding| {
+        binding.key.slot = binding.slot;
+        (Some(binding.key), binding.payer_ref)
+    });
     Ok(AccountRecord {
         account: Account {
             id: row.get("id")?,
             client,
             label: row.get("label")?,
             kind: from_text(row, "kind")?,
+            key,
+            payer_ref,
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
             overage: from_text(row, "overage")?,
             home: AccountHome {
@@ -907,14 +915,34 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
     })
 }
 
+#[derive(Serialize, Deserialize)]
+struct StoredAccountKey {
+    key: AccountKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payer_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<uuid::Uuid>,
+}
+
 pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
     let account = &row.account;
+    let binding = account
+        .key
+        .as_ref()
+        .map(|key| {
+            to_json(&StoredAccountKey {
+                key: key.clone(),
+                payer_ref: account.payer_ref.clone(),
+                slot: key.slot,
+            })
+        })
+        .transpose()?;
     connection.execute(
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
-          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired, key_binding)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
           limit_ceiling_percent = excluded.limit_ceiling_percent,
@@ -923,7 +951,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           home_origin = excluded.home_origin, is_default = excluded.is_default,
           projection = excluded.projection, sole_writer_confirmed_at = excluded.sole_writer_confirmed_at,
           sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
-          profile_retired = excluded.profile_retired
+          profile_retired = excluded.profile_retired, key_binding = excluded.key_binding
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,
@@ -932,7 +960,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             account.is_default, enum_text(account.projection)?, row.sole_writer_confirmed_at,
             to_json(&account.sign_in)?, row.created_at, row.updated_at, row.removed_at,
             account.limit_ceiling_percent, account.client.definition().adapter.version(),
-            row.profile_retired,
+            row.profile_retired, binding,
         ],
     )?;
     Ok(())

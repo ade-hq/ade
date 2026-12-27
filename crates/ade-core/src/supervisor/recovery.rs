@@ -84,6 +84,9 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     service.trace("operations.settle");
     for operation in store.operations_for_recovery()? {
         if operation.finished.is_none() {
+            if !service.recover_pending_key(&store, &operation)? {
+                continue;
+            }
             let id = operation.request.op_id;
             if operation.request.op == "pick.policy.replace" {
                 crate::ipc::recover_policy(service, &mut store, operation)?;
@@ -101,6 +104,7 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
             }
         }
     }
+    service.clean_account_key_entries(&store)?;
     Ok(())
 }
 

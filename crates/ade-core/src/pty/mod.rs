@@ -362,6 +362,51 @@ impl Session {
 }
 
 impl Manager {
+    pub(crate) fn account_key_for_peer(
+        &self,
+        service: &Service,
+        terminal_id: &str,
+        generation: u64,
+        pid: u32,
+        started: u64,
+    ) -> Option<ade_platform::SecretValue> {
+        let session = self.get(terminal_id)?;
+        let _lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let running = session
+            .running()
+            .filter(|running| running.generation == generation)?;
+        let same_process =
+            || ade_platform::process_facts(pid).is_some_and(|facts| facts.start == started);
+        if !same_process() {
+            return None;
+        }
+        let inside = running.tree.contains(pid).unwrap_or_else(|| {
+            running.tree.members().is_ok_and(|members| {
+                members.processes.iter().any(|item| {
+                    item.pid == pid && item.started.parse::<u64>().ok() == Some(started)
+                })
+            })
+        });
+        if !inside {
+            return None;
+        }
+        let store = service.store_handle()?;
+        let store = store.lock().expect("store poisoned");
+        let terminal = store.terminal(terminal_id).ok().flatten()?;
+        if terminal.state != State::Running || terminal.generation != generation {
+            return None;
+        }
+        let binding = store
+            .claude_account(terminal_id, generation)
+            .ok()
+            .flatten()?;
+        let row = store.account(&binding.account_id).ok().flatten()?;
+        if !same_process() {
+            return None;
+        }
+        service.key_for_launch(&row).ok()
+    }
+
     pub(crate) fn adapter_report(
         &self,
         service: &Arc<Service>,

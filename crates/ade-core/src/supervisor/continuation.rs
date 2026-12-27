@@ -300,6 +300,7 @@ impl Service {
         Ok(refused
             || crate::accounts::select(store, &target).is_err()
             || gate::refuse_held(store, &account.account.id).is_err()
+            || self.require_start_key(&account).is_err()
             || self.require_account_home(&account).is_err()
             || metered_refusal(&account).is_some()
             || paid_elsewhere(self, &account, open.0, open.1).is_some())

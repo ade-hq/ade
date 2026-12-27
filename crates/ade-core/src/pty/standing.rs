@@ -1064,6 +1064,7 @@ impl Manager {
                 .account(account)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", account))?;
+            service.require_start_key(&record)?;
             service.require_account_home(&record)?;
             if let Some(refusal) = metered_refusal(&record) {
                 return Err(refusal);

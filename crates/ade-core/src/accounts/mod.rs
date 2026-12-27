@@ -18,6 +18,8 @@ mod home_settle_tests;
 pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
+mod key_store;
+mod keys;
 mod launch;
 pub(crate) mod model_catalog;
 mod models;
@@ -26,7 +28,9 @@ mod own_home_tests;
 mod own_skills;
 mod plan_editor;
 mod profile_recovery;
-pub(crate) use launch::{CODEX_OVERRIDES, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home};
+pub(crate) use launch::{
+    CLAUDE_OVERRIDES, CODEX_OVERRIDES, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home,
+};
 pub(crate) use models::{model_id, valid_effort};
 pub(crate) use profile_recovery::ProfileRoleChoice;
 pub(crate) mod limits;
@@ -99,7 +103,8 @@ pub(crate) struct Registry {
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
-    model_catalogs: model_catalog::Catalogs,
+    pub(crate) model_catalogs: model_catalog::Catalogs,
+    key_mutation: Mutex<()>,
     pub(crate) projections: projection::Projections,
 }
 
@@ -154,6 +159,7 @@ impl Default for Registry {
             scan: Mutex::default(),
             versions: versions::Cache::default(),
             model_catalogs: model_catalog::Catalogs::default(),
+            key_mutation: Mutex::default(),
             projections: projection::Projections::default(),
         }
     }
@@ -426,6 +432,7 @@ impl Service {
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
             }
+            self.require_start_key(&row)?;
             self.require_account_home(&row)?;
             let account = self.account_view(row);
             if let Some(reason) = unusable_reason(&account) {
@@ -526,6 +533,9 @@ impl Service {
         let old = store
             .removed_account(args.client, &home.canonical, &home.file_id)
             .map_err(store_error)?;
+        if old.as_ref().is_some_and(|row| row.account.key.is_some()) {
+            return Err(invalid("/args/path", "owned_key_home"));
+        }
         let origin = old
             .as_ref()
             .map_or(HomeOrigin::Adopted, |row| row.account.home.origin);
@@ -619,47 +629,8 @@ impl Service {
             return Ok(result);
         }
         let id = Uuid::now_v7().to_string();
-        let root = self.accounts_dir();
-        let parent = root.join(args.client.storage_name());
-        let path = parent.join(&id);
         let at = now();
-        let home = (|| {
-            for directory in [&root, &parent, &path] {
-                self.platform
-                    .paths
-                    .ensure_private_dir(directory)
-                    .map_err(|cause| path_error(cause, directory, "account.create"))?;
-            }
-            // Every created Qwen home shares one runtime directory (accounts.md 2.4).
-            if args.client == AccountClient::QwenCode {
-                self.ensure_qwen_runtime()
-                    .map_err(|cause| path_error(cause, &root, "account.create"))?;
-            }
-            // Every created Codex home links its sessions to one shared store (accounts.md 2.4).
-            if args.client == AccountClient::Codex {
-                self.link_codex_home(&path, &id)
-                    .map_err(|cause| path_error(cause, &root, "account.create"))?;
-            }
-            if args.client == AccountClient::ClaudeCode {
-                let settings = path.join("settings.json");
-                crate::lan::records::save_json(
-                    self.platform.paths.as_ref(),
-                    &settings,
-                    &json!({"idleCompaction": true, "autoCompactWindow": 400000}),
-                )
-                .map_err(|_| {
-                    path_error(
-                        PlatformError::Io {
-                            op: "write Claude settings",
-                            source: std::io::Error::other("could not initialize Claude settings"),
-                        },
-                        &settings,
-                        "account.create",
-                    )
-                })?;
-            }
-            self.inspect_home(&path.to_string_lossy(), args.client, "account.create")
-        })();
+        let home = self.created_account_home(args.client, &id, "account.create");
         let home = match home {
             Ok(home) => home,
             Err(cause) => {
@@ -688,6 +659,47 @@ impl Service {
         drop(store);
         self.account_registered(row.account);
         Ok(result)
+    }
+
+    fn created_account_home(&self, client: AccountClient, id: &str, op: &str) -> Result<Home> {
+        let root = self.accounts_dir();
+        let parent = root.join(client.storage_name());
+        let path = parent.join(id);
+        for directory in [&root, &parent, &path] {
+            self.platform
+                .paths
+                .ensure_private_dir(directory)
+                .map_err(|cause| path_error(cause, directory, op))?;
+        }
+        // Every created Qwen home shares one runtime directory (accounts.md 2.4).
+        if client == AccountClient::QwenCode {
+            self.ensure_qwen_runtime()
+                .map_err(|cause| path_error(cause, &root, op))?;
+        }
+        // Every created Codex home links its sessions to one shared store (accounts.md 2.4).
+        if client == AccountClient::Codex {
+            self.link_codex_home(&path, id)
+                .map_err(|cause| path_error(cause, &root, op))?;
+        }
+        if client == AccountClient::ClaudeCode {
+            let settings = path.join("settings.json");
+            crate::lan::records::save_json(
+                self.platform.paths.as_ref(),
+                &settings,
+                &json!({"idleCompaction": true, "autoCompactWindow": 400000}),
+            )
+            .map_err(|_| {
+                path_error(
+                    PlatformError::Io {
+                        op: "write Claude settings",
+                        source: std::io::Error::other("could not initialize Claude settings"),
+                    },
+                    &settings,
+                    op,
+                )
+            })?;
+        }
+        self.inspect_home(&path.to_string_lossy(), client, op)
     }
 
     pub(crate) fn update_account(
@@ -763,6 +775,9 @@ impl Service {
             row.account.label.clone_from(label);
         }
         if let Some(kind) = args.kind {
+            if row.account.key.is_some() && kind != AccountKind::ApiKey {
+                return Err(invalid("/args/kind", "owned_key_account"));
+            }
             row.account.kind = kind;
         }
         if let Some(ceiling) = args.limit_ceiling_percent {
@@ -875,6 +890,11 @@ impl Service {
     }
 
     pub(crate) fn remove_account(&self, receipt: &Receipt, id: &str) -> Result<JsonObject> {
+        let _mutation = self
+            .accounts
+            .key_mutation
+            .lock()
+            .expect("key mutation lock");
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*store)? {
@@ -905,6 +925,9 @@ impl Service {
         });
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
+        }
+        if let Err(failure) = self.delete_owned_key(&mut row) {
+            return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
         }
         let result = object(RemoveResult {
             account_id: id.into(),
@@ -1024,6 +1047,7 @@ impl Service {
     fn account_view(&self, mut row: AccountRecord) -> Account {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
+        self.observe_owned_key(&mut row);
         let mut account = row.account;
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
@@ -1054,6 +1078,7 @@ impl Service {
     fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
+        self.observe_owned_key(&mut row);
         let mut account = row.account;
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
@@ -1247,6 +1272,8 @@ fn new_account(
             client,
             label,
             kind,
+            key: None,
+            payer_ref: None,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
             home: AccountHome {
@@ -1318,6 +1345,15 @@ fn own_home(client: AccountClient, location: HomeLocation) -> bool {
 
 /// Why no launch can use the account as it was last checked.
 pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
+    use crate::wire::account_keys::AccountKeyState;
+    if let Some(key) = &account.key {
+        return Some(match key.state {
+            AccountKeyState::Missing => "key_missing",
+            AccountKeyState::Locked => "key_locked",
+            AccountKeyState::Rejected => "key_rejected",
+            AccountKeyState::Stored => "key_spending_off",
+        });
+    }
     if own_home(account.client, account.home.location) {
         return Some("own_home");
     }

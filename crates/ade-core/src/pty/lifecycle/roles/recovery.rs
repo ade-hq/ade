@@ -545,6 +545,7 @@ impl Admission {
             .account(&self.account_id)
             .map_err(store_failure)?
             .ok_or_else(|| refused("account"))?;
+        service.require_start_key(&account)?;
         service
             .require_account_home(&account)
             .map_err(|_| refused("account"))?;
