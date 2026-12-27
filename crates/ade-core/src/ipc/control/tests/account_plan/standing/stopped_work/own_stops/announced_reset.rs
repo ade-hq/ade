@@ -1624,6 +1624,74 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_askable_spare_does_not_inherit_the_left_accounts_announced_reset() {
+    use crate::ipc::control::tests::account_plan::extra_usage::recorded_claude_reply;
+
+    if !has_a_probe() {
+        return;
+    }
+    let (core, pair, _worker, reset) = ready_for_the_way_back(Unasked::Rule).await;
+    fs::create_dir_all(core.service().platform.paths.home()).unwrap();
+    let asks = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let spare = pair.second.home.clone();
+    let (program, _) = client(&core);
+    let (asked, launched) = (asks.clone(), starts.clone());
+    once_the_tries_are_over(&core, || {
+        core.machine.register_program(
+            &program,
+            Arc::new(move |ctx: ProcCtx, args: Vec<String>| {
+                let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                let on_spare = home == Some(spare.as_os_str());
+                let words: Vec<_> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                    ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        let method = if on_spare { "claude.ai" } else { "api_key" };
+                        let status = json!({"authMethod":method, "subscriptionType":"pro",
+                            "configDirectory":home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
+                    ["--safe-mode", ..] => {
+                        let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
+                        assert_eq!(request["request"]["subtype"], "get_usage");
+                        assert!(on_spare, "the left account cannot be asked");
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        let limits = claude_answers::Limits::recorded(now());
+                        let (reply, kept) = recorded_claude_reply(limits, json!(true));
+                        claude_answers::keep(&ctx, kept);
+                        claude_answers::reply(&ctx, &request, reply);
+                    }
+                    _ => {
+                        launched.fetch_add(1, Ordering::SeqCst);
+                        ctx.exit(1);
+                    }
+                }
+            }),
+        );
+    })
+    .await;
+
+    reset_comes(&core, reset);
+    wait("the spare's charge check or its process", || {
+        (asks.load(Ordering::SeqCst) > 0 || starts.load(Ordering::SeqCst) > 0).then_some(())
+    })
+    .await;
+    assert!(
+        asks.load(Ordering::SeqCst) > 0,
+        "the spare needs its own answer"
+    );
+    two_looks(&core).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    assert_no_launch(&core);
+    let handle = store(&core);
+    let store = handle.lock().unwrap();
+    let account = store.account(&pair.second.id).unwrap().unwrap();
+    assert_eq!(json!(account.account.overage), "possible");
+}
+
 /// As `ends_at_its_start`, but it says who is signed in as `client_says` set.
 fn ends_at_its_start_as_told(core: &Core) -> Starts {
     let starts = Arc::new(Mutex::new(Vec::new()));

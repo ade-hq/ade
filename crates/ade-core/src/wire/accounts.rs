@@ -263,6 +263,8 @@ pub struct Account {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_ceiling_percent: Option<u8>,
     pub overage: AccountOverage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_charges: Option<ExtraCharges>,
     pub home: AccountHome,
     pub is_default: bool,
     pub sign_in: AccountSignIn,
@@ -284,6 +286,39 @@ wire_enum!(LimitGateState {
     At,
     Unknown
 });
+
+wire_enum!(CodexTopUp { Off, On, DontKnow });
+
+wire_enum!(ExtraChargeSource {
+    Person,
+    ClaudeUsage,
+    CodexCredits,
+    AntigravitySettings
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraCharges {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ExtraChargeSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_codex_top_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_top_up: Option<CodexTopUp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_known: Option<LastKnownExtraCharges>,
+}
+
+/// A program answer for display. Launches use the account's current effective overage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastKnownExtraCharges {
+    pub overage: AccountOverage,
+    pub source: ExtraChargeSource,
+    pub checked_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_failed: bool,
+}
 
 /// One of the owner's limits checked against a reading (accounts.md 4.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -494,6 +529,8 @@ pub struct AccountLimitReading {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexCredits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_credits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -863,6 +900,8 @@ pub struct UpdateArgs {
     pub kind: Option<AccountKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overage: Option<AccountOverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_top_up: Option<CodexTopUp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
