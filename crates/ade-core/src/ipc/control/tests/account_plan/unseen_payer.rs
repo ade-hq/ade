@@ -104,15 +104,117 @@ async fn an_agent_starts_on_antigravity_only_after_the_person_was_asked() {
         assert_account(ok(&pm.read().await), &only);
         launches.recv_timeout(BOUND).unwrap();
     }
-    let question = |overage, reason| (overage, json!("approval_required"), json!([reason]), false);
+    let question = |overage, reasons| (overage, json!("approval_required"), reasons, false);
     let expected = [
-        question("unknown", "overage_account"),
-        question("none", "payer_unknown"),
+        question("unknown", json!(["overage_account", "payer_unknown"])),
+        question("none", json!(["payer_unknown"])),
     ];
     assert_eq!(
         came, expected,
         "the answer, the code, why, whether it started"
     );
+}
+
+/// A project on all accounts with Antigravity, of whose extra charges nobody knows, and its PM, who
+/// works on an account that starts nobody without its name.
+async fn beside_a_pm(
+    core: &Core,
+    owner: &mut Client,
+) -> (String, Account, mpsc::Receiver<u32>, Client) {
+    let project = core.project("team");
+    let (only, _, launches) = agy(core, owner).await;
+    says(owner, &only, "unknown").await;
+    let seat = unchecked(core, owner, "seat").await;
+    can_charge(owner, &seat).await;
+    works_on_all(core, &project);
+    let (_, process) = core.launch(owner, &project, &seat.id, "pm", "pm").await;
+    let (pm, _) = core.capability(&process).await;
+    (project, only, launches, pm)
+}
+
+async fn consents(owner: &mut Client, project: &str, account: &Account) {
+    let consent = json!({"project_id":project, "account_id":account.id, "allowed":true});
+    let given = owner.req("control.overage.set", consent).await;
+    assert_eq!(ok(&given)["consents"][0]["in_force"], true, "{given}");
+}
+
+/// The person says yes, and the agent sends the same request again.
+async fn after_a_yes(
+    owner: &mut Client,
+    agent: &mut Client,
+    (asked, args): (&Value, &Value),
+) -> Value {
+    let approval = &asked["error"]["details"]["approval_id"];
+    let yes = json!({"approval_id":approval, "decision":"approve"});
+    ok(&owner.req("control.approval.decide", yes).await);
+    agent.id += 1;
+    let again = json!({"t":"req", "id":agent.id, "op":"agent.start", "op_id":Uuid::now_v7(),
+        "approval":{"approval_id":approval}, "args":args});
+    agent.send(&again).await;
+    agent.read().await
+}
+
+/// Event: a person has allowed the project paid work after the limit on Antigravity, and at night a
+/// PM starts two workers there without naming an account. The consent is about extra charges and not
+/// about who pays, so each start asks. It counts where the PM names the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_consent_to_extra_charges_ends_no_question_of_an_unnamed_start_on_antigravity() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = beside_a_pm(&core, &mut owner).await;
+    let mut named = unnamed(&project, "named", "antigravity");
+    named["account_id"] = json!(only.id);
+    let asked = pm
+        .mutation("agent.start", named.clone(), Uuid::now_v7())
+        .await;
+    println!("named, no consent: {asked}");
+    let error = &asked["error"];
+    assert_eq!(error["code"], "approval_required", "{asked}");
+    assert_eq!(error["details"]["reasons"], json!(["overage_account"]));
+
+    consents(&mut owner, &project, &only).await;
+    for key in ["first", "second"] {
+        let args = unnamed(&project, key, "antigravity");
+        let asked = pm
+            .mutation("agent.start", args.clone(), Uuid::now_v7())
+            .await;
+        println!("{key}, a consent: {asked}");
+        let error = &asked["error"];
+        assert_eq!(error["code"], "approval_required", "{key}: {asked}");
+        assert_eq!(error["details"]["reasons"], json!(["payer_unknown"]));
+        assert!(launches.try_recv().is_err(), "{key} started unasked");
+        let started = after_a_yes(&mut owner, &mut pm, (&asked, &args)).await;
+        println!("{key}, after the yes: {started}");
+        assert_account(ok(&started), &only);
+        launches.recv_timeout(BOUND).unwrap();
+    }
+
+    let started = pm.mutation("agent.start", named, Uuid::now_v7()).await;
+    println!("named, a consent: {started}");
+    assert_account(ok(&started), &only);
+    launches.recv_timeout(BOUND).unwrap();
+}
+
+/// Event: while such a request waits, the person allows paid work after the limit for the account at
+/// another request of the project, and then says yes to this one. Who pays was asked from the start,
+/// so the consent brings no new question and the yes still holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_consent_given_while_the_request_waits_leaves_its_yes_good() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = beside_a_pm(&core, &mut owner).await;
+    let args = unnamed(&project, "worker", "antigravity");
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    consents(&mut owner, &project, &only).await;
+    assert!(launches.try_recv().is_err());
+    let started = after_a_yes(&mut owner, &mut pm, (&asked, &args)).await;
+    println!("a consent while it waited: {started}");
+    assert_eq!(started["ok"], true, "{started}");
+    assert_account(ok(&started), &only);
+    launches.recv_timeout(BOUND).unwrap();
 }
 
 /// Event: a person has answered about extra charges for Antigravity alone, and starts a worker of

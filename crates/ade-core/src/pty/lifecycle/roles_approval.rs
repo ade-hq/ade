@@ -6,7 +6,7 @@ use crate::{
     strictness,
     tasks::vendors::vendor,
     wire::{
-        accounts::{AccountOverage, ResolveArgs},
+        accounts::ResolveArgs,
         control::{ControlApprovalReason, ControlSet},
         tasks::TaskRef,
     },
@@ -211,12 +211,18 @@ impl LaunchApproval {
                     }
                 }
             }
-            // An answer on extra charges does not say whose subscription pays, so the person is asked
-            // as they are without one (accounts.md 3.4).
-            if reasons.is_empty()
-                && self.open
-                && account.account.overage == AccountOverage::None
+            // Neither an answer on extra charges nor the project's consent to them says whose
+            // subscription pays, so the person is asked at each such start (accounts.md 3.4). The
+            // reason stands beside `overage_account` too: a consent that comes while the request
+            // waits takes that one away, and this one is not new then (control.md 5.2).
+            if self.open
                 && !role.client.definition().capabilities.payer_shown
+                && !reasons.iter().any(|reason| {
+                    matches!(
+                        reason,
+                        ControlApprovalReason::ApiAccount | ControlApprovalReason::PayerUnknown
+                    )
+                })
             {
                 reasons.push(ControlApprovalReason::PayerUnknown);
             }

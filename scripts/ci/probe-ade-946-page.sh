@@ -12,6 +12,8 @@ N=ui/src/accounts/empty-project-plan.ts
 U=ui/src/accounts/account-choice.test.ts
 R=ui/src/accounts/AccountChoiceRow.tsx
 K=ui/src/accounts/account-plan.css
+Q=ui/e2e/payer-unknown.spec.ts
+B=ui/src/core/approvals.ts
 # change <file> <text that stands there once> <what stands there instead>
 change() {
   python3 -c '
@@ -43,44 +45,29 @@ unithalf() {
   git checkout -q HEAD -- ui
 }
 case $PART in
-halves-wait)
-  change $R "        (!window || (gate.gate.window ?? window) === window) &&
-" ""
-  change $E "(dirty() ? preview.result()?.limits : saved()?.limits)?.find(" "(dirty() ? (preview.result()?.limits ?? saved()?.limits) : saved()?.limits)?.find("
-  half "r16 B3: the saved limits beside a draft, and no look at the window" --grep="shows no older answer" $C
-  change $E "    holdRows();
-" ""
-  half "r15 B4: the height" --grep="shows no older answer" $C
-  change $K "  align-content: start;
-" ""
-  half "PM, nothing jumps: the lines of a held row" --grep="shows no older answer" $C
-  change $E "known={known(row.id)}" "known={status(row.id)}"
-  half "PM, nothing jumps: the ceiling goes with the older answer" --grep="shows no older answer" $C
-  ;;
-halves-rest)
-  change $N '...(plan.accounts === "all"' '...(plan.accounts === ("no" as never)'
-  half "r15 B5: the overview" --grep="connected later" $C
-  change $E "      if (waits) return;" "      if (waits || !waits) return;"
-  half "the height is let go after the answer" --grep="an edited limit shows" $C
-  ;;
-halves-count)
-  A=ui/src/accounts/account-choice.ts
-  change $A 'kind === "subscription" && reportedKind(sign_in) === "subscription",' 'kind === "subscription" && !!sign_in,'
-  unithalf "a paid key counts too" $U
-  change $A "words.choice.few(checked, all, token, programs, all - of)" "words.choice.few(checked, of, token, programs)"
-  unithalf "possible does not count" $U
-  ;;
-narrow)
-  sed -i 's/await openCore(page, 1200, {/await openCore(page, 390, {/' ui/e2e/new-project.spec.ts
-  sed -i 's/scene.size ?? { width: 1200, height: 900 }/scene.size ?? { width: 390, height: 844 }/' $C
-  sed -i 's/setViewportSize({ width: 1200, height: 900 })/setViewportSize({ width: 390, height: 844 })/' ui/e2e/add-role.spec.ts
-  browser --grep="$FRAMES" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts || failed=1 ;;
-wide) browser --grep="$FRAMES" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts || failed=1 ;;
-unit)
+requests)
+  browser $Q ui/e2e/approvals.spec.ts ui/e2e/approval-letter.spec.ts $C || failed=1
   bun run test:ui 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' > unit.log
   grep -aE "FAIL|AssertionError|Tests |Test Files |^ +[-+] " unit.log | cut -c1-300 | head -80
-  grep -aqE "^ +Tests +[0-9]+ passed" unit.log || failed=1
-  ;;
+  grep -aqE "^ +Tests +[0-9]+ passed" unit.log || failed=1 ;;
+half-button)
+  change $B '    approval.reasons.includes("payer_unknown") ||
+' ""
+  unithalf "the button stands beside payer_unknown" ui/src/core/approvals.test.ts
+  change $B '    approval.reasons.includes("payer_unknown") ||
+' ""
+  half "the button stands beside payer_unknown" --grep="no permission for the project" $Q ;;
+half-partial)
+  change $E "unsure().every((roleId)" "unsure().some((roleId)"
+  half "the editor speaks after the first answer" --grep="who leaves is not said in part" $C ;;
+frames)
+  for width in 390 1200; do
+    [ $width = 390 ] || change $Q "width: 390, height: 844" "width: 1200, height: 900"
+    browser --grep="no permission for the project" $Q || failed=1
+    mkdir -p frames
+    for one in $(find artifacts/browser -name 'payer-unknown-*.png'); do cp "$one" "frames/$width-$(basename "$one")"; done
+  done
+  ls -l frames; [ "$(ls frames | wc -l)" = 4 ] || failed=1 ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 [ "$broken" = 0 ] || failed=1

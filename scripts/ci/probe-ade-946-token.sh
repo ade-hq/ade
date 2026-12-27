@@ -22,7 +22,7 @@ assert text.count(old) == 1, (text.count(old), old)
 open(name, "w", encoding="utf8").write(text.replace(old, new))
 PY
 }
-told() { grep -aE "^(test |a reading |the token |an open |possible|unknown|none, |Antigravity first|after a restart|a move|a recovery|the plan)" run.log | cut -c1-900; }
+told() { grep -aE "^(test |a reading |the token |an open |possible|unknown|none, |Antigravity first|after a restart|a move|a recovery|the plan|named, |first, |second, |a consent )" run.log | cut -c1-900; }
 m=crates/ade-core/src/pty/lifecycle/managed_plan.rs
 NAME=a_token_that_nobody_answered_for_starts_only_by_its_name
 GOES=a_session_goes_on_where_a_token_came_after_its_start
@@ -59,25 +59,19 @@ hides() { change $m "if does(client) && taken && free" "if does(client) && (take
 elsewhere() { change $m "works_on.as_deref() == Some(id)," "works_on.as_deref() == Some(id) && id.is_empty(),"; }
 own() { change $m "payer() == Payer::Token && own != Some(id);" "payer() == Payer::Token && own != Some(\"\");"; }
 A=account_plan
+CONSENT=a_consent_to_extra_charges_ends_no_question_of_an_unnamed_start_on_antigravity
+WAITS=a_consent_given_while_the_request_waits_leaves_its_yes_good
 case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 cases)
-  run --no-fail-fast --lib -- unseen_payer:: $MOVES $SAYS --nocapture; told
-  cli ;;
-halves-roads)
-  proven; half "proven: Antigravity as a proven plan" $PLAN $MOVES
-  proven; listed; half "proven and listed: and the plan has a model there" $PLAN $MOVES
-  listed; echo "=== CONTROL listed: a model there, and the payer rule whole, has to stay green"
-  git diff -U0 -- crates | grep -a "^[-+@]"
-  run --no-fail-fast --lib -- $PLAN $MOVES --nocapture; told
-  if grep -aqE "^test result: ok. 2 passed" run.log; then echo "CONTROL GREEN"; else echo "CONTROL RED"; broken=1; fi
-  git checkout -q HEAD -- crates
-  failed=$broken ;;
-halves-said)
-  nobody; echo "=== HALF nobody: an agent hears no way out"; git diff -U0 -- crates | grep -a "^[-+@]"
-  cli; ran; git checkout -q HEAD -- crates
-  failed=$broken ;;
+  run --no-fail-fast --lib -- unseen_payer:: all_accounts:: paid_sign_in::a_consent paid_sign_in::in_settings dispatch_wake::in_settings idle_dispatch_asks_for_unknown_overage_before_stopping --nocapture; told ;;
+half-charges)
+  change $a "if self.open" "if self.open && account.account.overage == crate::wire::accounts::AccountOverage::None"
+  half "the condition on extra charges is back" $ASKS $CONSENT $WAITS; [ "$broken" = 0 ] && failed=0 ;;
+half-alone)
+  change $a "if self.open" "if reasons.is_empty() && self.open"
+  half "asked only where nothing else is" $ASKS $CONSENT $WAITS; [ "$broken" = 0 ] && failed=0 ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"

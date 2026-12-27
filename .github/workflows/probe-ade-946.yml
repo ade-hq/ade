@@ -69,6 +69,7 @@ jobs:
         run: bash scripts/ci/probe-ade-946-token.sh
 
   probe:
+    needs: compile
     name: Probe ${{ matrix.part }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.runner }}
@@ -78,8 +79,8 @@ jobs:
       matrix:
         include:
           - {part: cases, runner: ubuntu-24.04}
-          - {part: halves-roads, runner: ubuntu-24.04}
-          - {part: halves-said, runner: ubuntu-24.04}
+          - {part: half-charges, runner: ubuntu-24.04}
+          - {part: half-alone, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
@@ -137,38 +138,8 @@ jobs:
           PYTHONUTF8: "1"
         run: bash scripts/ci/probe-ade-946-token.sh
 
-  files:
-    name: Page ${{ matrix.name }}
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: choice-chromium, engine: chromium, args: 'ui/e2e/account-choice.spec.ts ui/e2e/add-role.spec.ts ui/e2e/limit-room.spec.ts'}
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: >
-          bun run e2e:browser --project=${{ matrix.engine }} --workers="$(nproc)" --retries=0
-          --reporter=list ${{ matrix.args }}
-      - if: failure()
-        run: |
-          for one in artifacts/browser/*/error-context.md; do echo "##### $one"; head -c 7000 "$one"; done
-
   page:
+    needs: compile
     name: Page ${{ matrix.part }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -176,7 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [halves-rest, halves-count, unit]
+        part: [requests, half-button, half-partial, frames]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -194,11 +165,10 @@ jobs:
       - run: bash scripts/ci/probe-ade-946-page.sh
         env:
           PART: ${{ matrix.part }}
-          FRAMES: 'its token, extra|on a token and starts|tells a token from|old project that moved|also where a person chose|never shows who pays'
-      - if: always() && (matrix.part == 'wide' || matrix.part == 'narrow')
+      - if: always() && matrix.part == 'frames'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ade-946-page-${{ matrix.part }}
-          path: artifacts/browser/
+          path: frames/
           if-no-files-found: ignore
           retention-days: 7
