@@ -28,6 +28,7 @@ mod overloaded;
 mod paid_sign_in;
 mod past_sessions;
 mod paused;
+mod payer_files;
 mod permission;
 mod picked_client;
 mod private_server;

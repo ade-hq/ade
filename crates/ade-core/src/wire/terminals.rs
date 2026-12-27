@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
+    accounts::PaidElsewhere,
     common::{Exit, ProcessIdentity, Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
 };
@@ -108,6 +109,10 @@ pub struct Waits {
     /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obstacle: Option<RestartObstacle>,
+    /// What pays for the work there in place of the plan, or hides who pays, where adehq did not let
+    /// the agent go on because of it. With `limit_reset` and `unread` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_elsewhere: Option<PaidElsewhere>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

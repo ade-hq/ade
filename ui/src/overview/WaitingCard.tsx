@@ -29,7 +29,7 @@ import { AnswerForm } from "../team/TaskParts";
 import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
-import { agentWait, waitTitle } from "../waiting/agent-wait";
+import { agentWait, waitSentence } from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import { useWaiting } from "../waiting/waiting";
@@ -315,7 +315,9 @@ export function WaitingCard(props: {
                     >
                       <QuestionIcon />
                       <span class="ov-row-main">
-                        <KeyText text={waitTitle(row().terminal, row().wait)} />
+                        <KeyText
+                          text={waitSentence(row().terminal, row().wait)}
+                        />
                       </span>
                       <span class="ov-row-meta">{text.openTerminal}</span>
                     </button>

@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{
     Failure, Manager, Result, Running, Session, Store, StoreError,
     input::Writer,
-    lifecycle::{SharedStore, check_own_account_pays},
+    lifecycle::{SharedStore, check_own_account_pays, paid_elsewhere},
     store_failure, terminal as terminal_row,
 };
 use crate::{
@@ -36,7 +36,9 @@ use crate::{
     },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp},
+        accounts::{
+            AccountLimitReading, LimitVerdict, PaidElsewhere, ResolveArgs, parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
@@ -307,12 +309,17 @@ impl Manager {
         }
         // Asked under no lock, and the agent stands meanwhile: a key can have been signed in outside
         // adehq since the last check.
+        let mut paid_elsewhere = None;
         let obstacle = match obstacle {
             Some(obstacle) => Some(obstacle),
-            None => self.payer_obstacle(service, store, role)?.inspect(|_| {
-                service.trace("recovery.standing_restart_unpaid");
-                retry_at = Some(now().saturating_add(RETRY_MS));
-            }),
+            None => self
+                .payer_obstacle(service, store, role)?
+                .map(|(obstacle, named)| {
+                    service.trace("recovery.standing_restart_unpaid");
+                    retry_at = Some(now().saturating_add(RETRY_MS));
+                    paid_elsewhere = named;
+                    obstacle
+                }),
         };
         let obstacle = match obstacle {
             Some(obstacle) => obstacle,
@@ -339,7 +346,10 @@ impl Manager {
                 one.submissions = role.submissions;
             }
             one.retry_at = retry_at;
-            one.obstacle.replace(obstacle) != Some(obstacle)
+            let before = (one.obstacle, one.paid_elsewhere.take());
+            one.obstacle = Some(obstacle);
+            one.paid_elsewhere = paid_elsewhere;
+            before != (one.obstacle, one.paid_elsewhere.clone())
         });
         if changed {
             self.wait_changed(&role.terminal, role.generation);
@@ -354,7 +364,7 @@ impl Manager {
         service: &Service,
         store: &SharedStore,
         role: &AtLimit,
-    ) -> Result<Option<Obstacle>> {
+    ) -> Result<Option<(Obstacle, Option<PaidElsewhere>)>> {
         let (record, session, cwd) = {
             let store = store.lock().expect("store poisoned");
             let adapter = store
@@ -372,11 +382,12 @@ impl Manager {
             let skipped = cause.details.get("skipped");
             let reason = skipped.and_then(|skipped| skipped["reason"].as_str());
             if no_answer(&cause) {
-                Obstacle::NoReading
+                (Obstacle::NoReading, None)
             } else if matches!(reason, Some("billing_route_unknown" | "metered")) {
-                Obstacle::Metered
+                let named = paid_elsewhere(service, &record, Some(&session), cwd.as_path());
+                (Obstacle::Metered, named)
             } else {
-                Obstacle::Refused
+                (Obstacle::Refused, None)
             }
         }))
     }
@@ -617,11 +628,8 @@ impl Manager {
             // A turn began after this pass had read the state.
             return Ok(None);
         }
-        let project = guard
-            .terminal(&role.terminal)
-            .map_err(store_failure)?
-            .and_then(|row| row.project_id)
-            .ok_or_else(offline)?;
+        let tab = terminal_row(&guard, &role.terminal)?;
+        let project = tab.project_id.ok_or_else(offline)?;
         let allowed = !role.by_person()
             && guard
                 .recovery_policy(&binding.role_id)
@@ -642,6 +650,7 @@ impl Manager {
                         role_id: Some(binding.role_id.clone()),
                         project_id: Some(project.clone()),
                     },
+                    (binding.session.id.as_deref(), tab.cwd_canonical.as_path()),
                     false,
                 )
                 .map_err(store_failure)?
@@ -722,6 +731,16 @@ impl Manager {
         if let Some(reason) = kept.filter(|_| allowed) {
             put(&mut guard, row(reason, None)).map_err(store_failure)?;
         }
+        // The row says why the line was kept, as it does for a terminal.
+        let named = if kept == Some("account") && !held {
+            let record = guard.account(&role.account).map_err(store_failure)?;
+            let session = binding.session.id.as_deref();
+            let cwd = tab.cwd_canonical.as_path();
+            record.and_then(|record| paid_elsewhere(service, &record, session, cwd))
+        } else {
+            None
+        };
+        self.with_standing(role, |one| one.paid_elsewhere = named);
         Ok(Some(match kept {
             Some("account") if held => Outcome::Held,
             Some(_) => Outcome::Waits,
@@ -903,12 +922,16 @@ impl Manager {
     }
 
     /// Why the core did not restart this generation after its reset.
-    pub(super) fn obstacle(&self, terminal: &str, generation: u64) -> Option<Obstacle> {
+    pub(super) fn obstacle(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> (Option<Obstacle>, Option<PaidElsewhere>) {
         let roles = self.standing.roles.lock().expect("standing roles poisoned");
-        roles
-            .get(terminal)
-            .filter(|one| one.generation == generation)?
-            .obstacle
+        (roles.get(terminal))
+            .filter(|one| one.generation == generation)
+            .map(|one| (one.obstacle, one.paid_elsewhere.clone()))
+            .unwrap_or_default()
     }
 
     /// The earlier generation that came to the limit this one stands at.

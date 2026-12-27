@@ -339,7 +339,7 @@ export function serverApproval() {
 export function eachReason(): Record<
   Exclude<
     Common_ControlApproval["reasons"][number],
-    "strictness" | "local_server"
+    "strictness" | "local_server" | "payer_unknown"
   >,
   Common_ControlApproval
 > {

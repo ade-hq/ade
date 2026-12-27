@@ -1,5 +1,6 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod brought_back;
 mod file;
 pub(crate) use file::find_file;
 mod hand_session;
@@ -177,6 +178,7 @@ struct Running {
     turn_processes: turn_processes::TurnProcesses,
     open_wait: Mutex<open_wait::OpenWait>,
     mail_wake: mail_wake::MailWake,
+    payer: brought_back::Payer,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
     returns: Mutex<lifecycle::Returns>,
@@ -1179,6 +1181,8 @@ impl Manager {
             terminal.waits = reading
                 .filter(|reading| {
                     reading.wait.reason != WaitReason::Unread
+                        // Only a person ends it where the payer keeps the letters from the agent.
+                        || reading.wait.paid_elsewhere.is_some()
                         || matches!(
                             crate::tasks::mail::unread_recipient(
                                 store,

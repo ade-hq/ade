@@ -132,7 +132,8 @@
 }
 
 /* In a narrow row an open question takes the width of the time beside it. */
-:is(.waiting-item, .ov-question):has(.waiting-since) {
+:is(.waiting-item, .ov-question):has(.waiting-since),
+.waiting-item[data-wide] {
   container-type: inline-size;
 }
 
@@ -147,6 +148,19 @@
 
   .waiting-since {
     display: inline;
+  }
+
+  /* The title stands beside the time, the small line under both. */
+  .waiting-item[data-wide] .waiting-row {
+    row-gap: 0.125rem;
+  }
+
+  .waiting-item[data-wide] .waiting-summary {
+    display: contents;
+  }
+
+  .waiting-item[data-wide] .waiting-where {
+    grid-area: 2 / 2 / auto / -1;
   }
 }
 

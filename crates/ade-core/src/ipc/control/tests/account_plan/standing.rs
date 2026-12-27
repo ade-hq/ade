@@ -6,6 +6,7 @@ use super::{
 };
 
 mod beside;
+mod brought_back;
 mod failback;
 mod goes_on;
 mod limit_move;

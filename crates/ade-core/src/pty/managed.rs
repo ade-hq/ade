@@ -10,8 +10,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Manager, Result, Running, Session, Store, TerminalRecord, ensure_open, expect_generation,
-    terminal,
+    Manager, Result, Running, Session, Store, TerminalRecord, brought_back::keeps_letters,
+    ensure_open, expect_generation, terminal,
 };
 use crate::{
     agents::{
@@ -368,7 +368,8 @@ impl Manager {
             written: reset.written || in_dialogue && asked.addressed,
             ..reset
         });
-        asked.obstacle = self.obstacle(terminal, generation);
+        (asked.obstacle, asked.paid_elsewhere) = self.obstacle(terminal, generation);
+        asked.letters_kept = process.letters_kept();
         asked.limit_of = self.limit_of(terminal, generation);
         let open_wait = process.open_wait.lock().expect("open wait poisoned");
         asked.unwoken = open_wait.unwoken.idle();
@@ -500,18 +501,31 @@ pub(super) fn tick(
     session: &Session,
     process: &Running,
 ) -> Option<Permission> {
-    let noticed = {
+    let (noticed, others) = {
         let runtime = process.managed.lock().expect("managed transport poisoned");
         let runtime = runtime.as_ref()?;
-        runtime.idle().then(|| runtime.noticed())
+        (
+            runtime.idle().then(|| runtime.noticed()),
+            runtime.others_wait(),
+        )
     };
     let held = process.writer.handover_held() || session.moving().is_some();
-    let mail = noticed.filter(|_| !held).and_then(|noticed| {
+    let adapter = (!held && (noticed.is_some() || others))
+        .then(|| {
+            let store = store.lock().expect("store poisoned");
+            let adapter = store
+                .claude_generation(&session.id, process.generation)
+                .ok()??;
+            let kept = keeps_letters(service, &store, &session.id, process, &adapter);
+            Some((adapter, kept.is_some()))
+        })
+        .flatten();
+    // Without the record what others wrote waits for the next look.
+    let keeps = adapter.as_ref().is_none_or(|(_, keeps)| *keeps);
+    let mail = noticed.filter(|_| !keeps).and_then(|noticed| {
+        let (adapter, _) = adapter?;
         let store = store.lock().expect("store poisoned");
         let row = store.terminal(&session.id).ok()??;
-        let adapter = store
-            .claude_generation(&session.id, process.generation)
-            .ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
             || adapter.binding.state != AdapterState::WaitingInput
             || adapter.continuation == Some(Choice::AfterProof)
@@ -533,6 +547,11 @@ pub(super) fn tick(
     });
     let mut runtime = process.managed.lock().expect("managed transport poisoned");
     let runtime = runtime.as_mut()?;
+    if !held {
+        // One that came since the look above waits for the next.
+        let keeps = keeps && runtime.others_wait();
+        runtime.keep_others(keeps);
+    }
     if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");
     }
@@ -739,6 +758,7 @@ mod tests {
             turn_processes: Default::default(),
             open_wait: Mutex::default(),
             mail_wake: Default::default(),
+            payer: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
             return_stop: Mutex::default(),

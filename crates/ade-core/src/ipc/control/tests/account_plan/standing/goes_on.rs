@@ -4,6 +4,8 @@
 use super::*;
 use claude_answers::Limits;
 
+mod in_settings;
+
 /// How old the numbers of an answer are.
 #[derive(Clone, Copy)]
 enum Told {

@@ -2,7 +2,7 @@
 //! (docs/contracts/recovery.md, going on with the work).
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -14,6 +14,7 @@ use crate::{
         managed::GoOn,
     },
     claude::Generation,
+    pty::lifecycle::paid_elsewhere,
     store::{Change, Episode, HistoryRow, RecoveryWrite, Store, StoreError},
     wire::{
         accounts::{LimitVerdict, ResolveArgs},
@@ -246,7 +247,10 @@ fn kept(
     if !allowed {
         return Ok(Some("policy"));
     }
-    let (Some(id), Some((client, _))) = (&episode.account_id, &episode.session) else {
+    let (Some(id), Some((client, session))) = (&episode.account_id, &episode.session) else {
+        return Ok(Some("account"));
+    };
+    let Some(tab) = store.terminal(&episode.terminal_id)? else {
         return Ok(Some("account"));
     };
     // What let the role go on lets it have its line too.
@@ -259,6 +263,7 @@ fn kept(
             role_id: Some(episode.role_id.clone()),
             project_id: Some(episode.project_id.clone()),
         },
+        (Some(session), tab.cwd_canonical.as_path()),
         undated,
     )?;
     Ok(refused.then_some("account"))
@@ -266,11 +271,13 @@ fn kept(
 
 impl Service {
     /// Whether adehq may not start a turn on this account by itself now (accounts.md 4.4 and
-    /// 5.3; pick.md, holds). `undated`: room by numbers of an unknown time counts.
+    /// 5.3; pick.md, holds). `open`: the session there and its folder, whose settings can name
+    /// another payer. `undated`: room by numbers of an unknown time counts.
     pub(crate) fn refuses_line(
         &self,
         store: &Store,
         target: ResolveArgs,
+        open: (Option<&str>, &Path),
         undated: bool,
     ) -> Result<bool> {
         let account = match &target.account_id {
@@ -294,6 +301,7 @@ impl Service {
             || crate::accounts::select(store, &target).is_err()
             || gate::refuse_held(store, &account.account.id).is_err()
             || self.require_account_home(&account).is_err()
-            || metered_refusal(&account).is_some())
+            || metered_refusal(&account).is_some()
+            || paid_elsewhere(self, &account, open.0, open.1).is_some())
     }
 }

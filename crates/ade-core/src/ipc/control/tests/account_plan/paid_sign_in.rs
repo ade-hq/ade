@@ -10,6 +10,7 @@ use crate::{
     },
 };
 
+mod in_settings;
 mod unpressed;
 
 const HOUR: i64 = 3_600_000;

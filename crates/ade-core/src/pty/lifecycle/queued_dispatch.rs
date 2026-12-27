@@ -7,6 +7,7 @@ use crate::{
     accounts::gate::Gates,
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
+    pty::brought_back::waits_for_a_person,
     store::{Change, GenerationState, TerminalRecord, tasks::dispatch_queue::QueuedDispatch},
     strictness,
     tasks::{
@@ -16,7 +17,7 @@ use crate::{
     },
     wire::{
         agents::{AdapterRole, AdapterSession},
-        common::ErrorCode,
+        common::{ErrorCode, Principal},
         tasks::{
             TaskAssignArgs, TaskDispatchPurpose, TaskDispatchQueueReason, TaskDispatchQueueState,
             TaskSubject,
@@ -63,11 +64,21 @@ pub(crate) async fn watch(service: Weak<Service>) {
 impl Manager {
     pub(in crate::pty) fn idle_dispatch_account_allowed(
         &self,
+        service: &Service,
         store: &Store,
-        row: &TerminalRecord,
-        role: &AdapterRole,
+        principal: &Principal,
+        (row, role): (&TerminalRecord, &AdapterRole),
         binding: &AdapterSession,
     ) -> Result<bool> {
+        // A task that a person gives puts the agent to work, as a message does.
+        if !super::managed_plan::is_person(principal)
+            && let Some(adapter) = store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+            && waits_for_a_person(service, store, &row.id, &adapter).is_some()
+        {
+            return Ok(false);
+        }
         let Some(plan) = super::managed_plan::read(store, &role.project_id)? else {
             return Ok(true);
         };
@@ -212,7 +223,13 @@ impl Manager {
             super::window_close::check_resume_limit(service, &store, &row)?;
             if entry.idle_input.is_some()
                 && !stopping
-                && !self.idle_dispatch_account_allowed(&store, &row, &role, &binding)?
+                && !self.idle_dispatch_account_allowed(
+                    service,
+                    &store,
+                    &entry.principal,
+                    (&row, &role),
+                    &binding,
+                )?
             {
                 return Err(chain::conflict("changed"));
             }

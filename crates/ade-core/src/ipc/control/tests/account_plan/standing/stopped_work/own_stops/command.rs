@@ -7,6 +7,7 @@ use super::*;
 use crate::pty::tests_hook;
 
 mod antigravity;
+mod in_settings;
 
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";

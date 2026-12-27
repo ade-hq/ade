@@ -238,6 +238,10 @@ pub struct Generation {
     /// A person stopped this generation while it ran or was on its way to another account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped_by_person: bool,
+    /// The core brought this session back with its window, and no person has put it to work since
+    /// (accounts.md 5.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) brought_back: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -401,6 +405,7 @@ impl Generation {
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,
+            brought_back: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,

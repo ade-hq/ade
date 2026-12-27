@@ -11,6 +11,8 @@ use crate::{
     wire::agents::RecoveryCause,
 };
 
+mod in_settings;
+
 /// The commands that the turns of the fixture's Claude start.
 struct Commands {
     asked: Mutex<Vec<&'static str>>,
