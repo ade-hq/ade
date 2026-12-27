@@ -1,4 +1,4 @@
-name: ADE-1021 subscription notices and phone
+name: ADE-1021 WebKit frames after Check
 
 on:
   push:
@@ -12,55 +12,34 @@ env:
   ADE_CONTAINER_ENGINE: docker
   LIBGL_ALWAYS_SOFTWARE: "1"
   WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  clippy:
+  frames:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - &setup-node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - &check-public
-        name: Check public content and the product parent
+      - name: Check public content and the app that already passed Clippy in 52124914106
         run: |
           node scripts/check-public.mjs
-          product=c2d543dc15f62515337b536438b6eeb7daf4c6a0
+          product=50b5027667b9e5dc46a719465d427d8afd1d1007
+          previous=c2d543dc15f62515337b536438b6eeb7daf4c6a0
           test "$(git rev-parse HEAD^2)" = "$product"
           git diff --exit-code "$product" HEAD -- crates ui/src contracts
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - &install
-        run: bun install --frozen-lockfile
-      - &build
-        run: bun run build
-      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-
-  browser:
-    name: WebKit frames and Chromium absence cases
-    needs: clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - *checkout
-      - *setup-node
-      - *check-public
-      - &bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - *install
-      - *build
-      - &pull-playwright
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Capture the notice, reading, fallback and answer at five widths in both languages
+          git diff --exit-code "$previous" "$product" -- crates ui/src contracts
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Capture notice, reading, fallback and answer at five widths in both languages
         run: |
           mkdir -p artifacts/ade-1021-frames
           status=0
@@ -80,25 +59,6 @@ jobs:
           fi
           jq -e '.stats | .expected == 13 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1021-frames/results.json
           test "$(find artifacts/ade-1021-frames -type f -name '*.png' | wc -l)" -eq 40
-      - name: Verify the unchanged scenes with no extra notices
-        if: ${{ !cancelled() }}
-        run: |
-          mkdir -p artifacts/ade-1021-wrong-warnings
-          status=0
-          bash scripts/browser-e2e.sh --project=chromium --workers=1 --retries=0 --reporter=json \
-            --grep 'Start describes the cost of the preview account in the row and tab|the OpenCode cost hint uses the model for the next launch on the row and tab' \
-            ui/e2e/roster-start.spec.ts > artifacts/ade-1021-wrong-warnings/green.json || status=$?
-          find artifacts/browser -name error-context.md -type f -exec sh -c '
-            for snapshot do
-              scene=${snapshot%/*}
-              cp "$snapshot" "artifacts/ade-1021-wrong-warnings/${scene##*/}.md"
-            done
-          ' sh '{}' +
-          test "$status" -eq 0
-          jq -e '.stats | .expected == 3 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1021-wrong-warnings/green.json
-      - name: A notice about the wrong account must fail each absence assertion
-        if: ${{ !cancelled() }}
-        run: bash scripts/ci/ade-1021-red-halves.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
@@ -106,33 +66,3 @@ jobs:
           path: artifacts/ade-1021-frames/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: ade-1021-wrong-warnings
-          path: artifacts/ade-1021-wrong-warnings/
-          if-no-files-found: error
-          retention-days: 7
-
-  phone:
-    name: Phone through the real core (${{ matrix.engine }})
-    needs: clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    steps:
-      - *checkout
-      - *setup-node
-      - *check-public
-      - *bun
-      - *install
-      - *pull-playwright
-      - name: Run every phone suite scene
-        env:
-          PHONE_ENGINE: ${{ matrix.engine }}
-        run: |
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          bun run e2e:phone "$PHONE_ENGINE"

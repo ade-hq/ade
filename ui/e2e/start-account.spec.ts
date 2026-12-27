@@ -215,6 +215,7 @@ function bridge(setup: Setup) {
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
+  const chargeReads: unknown[] = [];
   const previewed: unknown[] = [];
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -239,6 +240,7 @@ function bridge(setup: Setup) {
     // A change carries its operation id; a role's saved settings go without one.
     if (frame.op_id || /^role\.(set|recovery\.set)/.test(op))
       changes.push({ op, args });
+    if (op === "account.read_limits") chargeReads.push(args);
     if (op === "account.plan.preview") previewed.push(args);
     const result = (value: object) =>
       send({ t: "res", id, ev: 1, ok: true, result: value });
@@ -484,6 +486,7 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CHANGES: () => changes,
+    ADE_CHARGE_READS: () => chargeReads,
     ADE_PREVIEWED: () => previewed,
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
@@ -6635,9 +6638,13 @@ test(
         name: en.accounts.extraCharges.answers.unknown,
       }),
     ).toBeChecked();
-    expect(await view.changes()).toEqual([
-      { op: "account.read_limits", args: { account_id: unchecked.id } },
-    ]);
+    const chargeReads = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+        ).ADE_CHARGE_READS(),
+      );
+    expect(await chargeReads()).toEqual([{ account_id: unchecked.id }]);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await holdAnswers(page, "account.read_limits");
@@ -6662,10 +6669,11 @@ test(
       dialog.getByText(en.accounts.extraCharges.creditsMayBeSpent(checkedAt)),
     ).toBeVisible();
     await expect(dialog.getByRole("radio")).toHaveCount(0);
-    expect(await view.changes()).toEqual([
-      { op: "account.read_limits", args: { account_id: unchecked.id } },
-      { op: "account.read_limits", args: { account_id: unchecked.id } },
+    expect(await chargeReads()).toEqual([
+      { account_id: unchecked.id },
+      { account_id: unchecked.id },
     ]);
+    expect(await view.changes()).toEqual([]);
   },
 );
 
@@ -8045,6 +8053,7 @@ for (const language of ["ru", "en"] as const) {
       `ADE-1021 move frames ${language} ${width}`,
       { tag: "@webkit" },
       async ({ page }, info) => {
+        await addLateAnswers(page);
         const words = catalogs[language];
         const active: Common_Account = {
           ...own,
