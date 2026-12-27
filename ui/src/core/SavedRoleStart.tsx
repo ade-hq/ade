@@ -426,6 +426,9 @@ export function SavedRoleStart(props: {
       ref={(element) => (card = element)}
       class="saved-role-start"
       data-waiting-start=""
+      data-legacy-account-check={
+        props.open && !props.role.local && !launch.planned() ? "" : undefined
+      }
       data-settling={result() || props.role.local ? undefined : ""}
       tabindex="-1"
     >

@@ -7129,6 +7129,7 @@ for (const width of [390, 1200]) {
           slow: answered,
           refused: answered,
         });
+        expect(answered).toBe(width === 390 ? 116 : 90.5);
       },
     );
   }
