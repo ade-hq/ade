@@ -401,7 +401,7 @@
             "properties": {
               "details": {
                 "required": ["op"],
-                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+                "properties": { "op": { "type": "string", "maxLength": 1000 }, "reason": { "const": "key_replay_changed" } }
               }
             }
           }

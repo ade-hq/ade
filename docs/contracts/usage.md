@@ -335,7 +335,7 @@ Coverage says how many launches in the result's scope have recorded usage, per c
 
 ### 3.7 Spend caps
 
-Accounts 4.6 enforces caps with an upper price and money set aside for the next answers of each line of work. The equivalent of 3.4 stays a lower bound for display and never proves room. The periods are rolling 24, 168 or 720 bucket hours for `day`, `week` and `month`. Spending caps use US dollars.
+Spending limits are specified in accounts 4.6 and are not available with key linking alone. Their enforcement uses an upper price and money set aside for the next answers of each line of work. The equivalent of 3.4 stays a lower bound for display and never proves room. The periods are rolling 24, 168 or 720 bucket hours for `day`, `week` and `month`. Spending caps use US dollars.
 
 ### 3.8 Updates
 
@@ -1278,7 +1278,7 @@ Sizes are my estimate of the change, tests included. Every card adds tests, fixt
 
 | # | Open item | Recommendation |
 | --- | --- | --- |
-| O-1 | Resolved in accounts 4.6. | Spending caps use the upper price and reservations for active lines. Automatic moves never land on paid accounts. |
+| O-1 | Specified in accounts 4.6. | Spending caps will use the upper price and reservations for active lines. Automatic moves never land on paid accounts. |
 | O-2 | How rate updates reach installed copies between releases. | With releases for now; the separate update channel for built-in content in `docs/product.md` can carry the file later. |
 | O-3 | Side-by-side month comparison in «Расход». | ADE-212 adds selection of one calendar month at a time (3.1). |
 | O-4 | The owner's own rates for a negotiated API price. | Not in these cards; an owner file beside `config.toml` with the same entry shape is a small addition if asked. |
