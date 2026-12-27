@@ -1124,7 +1124,11 @@ export const en = {
       maybePaidStart: "This account may cost money.",
       overageStart: "Use beyond the plan may cost extra.",
       fullLimit: {
-        full: "The last reading showed this account at its limit.",
+        full: (name?: string) =>
+          name
+            ? `The last reading showed the account “${name}” at its limit.`
+            : "The last reading showed this account at its limit.",
+        resetMoment: (time: string) => moment(time),
         reset: (time: string) => `Expected reset: ${time}.`,
         noReset: "The reset time is unknown.",
         startQuestion: "Start anyway?",

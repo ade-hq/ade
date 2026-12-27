@@ -95,6 +95,7 @@ const {
   clock,
   moment,
   datedMoment,
+  longMoment,
   wholeDay,
   ago,
   when,
@@ -1126,7 +1127,11 @@ export const ru: typeof en = {
       maybePaidStart: "Аккаунт может быть платным.",
       overageStart: "Сверх подписки возможна доплата.",
       fullLimit: {
-        full: "По последним данным лимит аккаунта исчерпан.",
+        full: (name?: string) =>
+          name
+            ? `По последним данным лимит аккаунта «${name}» исчерпан.`
+            : "По последним данным лимит аккаунта исчерпан.",
+        resetMoment: (time: string) => longMoment(time),
         reset: (time: string) => `Ожидаемый сброс: ${time}.`,
         noReset: "Время сброса неизвестно.",
         startQuestion: "Всё равно запустить?",

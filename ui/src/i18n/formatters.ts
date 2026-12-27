@@ -105,6 +105,10 @@ export function createFormatters(locale: string, justNow: string) {
     hourCycle: "h23",
   };
   const dayClock = new Intl.DateTimeFormat(locale, dayClockOptions);
+  const longDayMonth = new Intl.DateTimeFormat(locale, {
+    day: "numeric",
+    month: "long",
+  });
   const calendarClock = new Intl.DateTimeFormat(locale, {
     ...dayClockOptions,
     timeZone: "UTC",
@@ -127,6 +131,13 @@ export function createFormatters(locale: string, justNow: string) {
   function moment(iso: string, now: Date = new Date()): string {
     const date = new Date(iso);
     return isToday(iso, now) ? clock.format(date) : dayClock.format(date);
+  }
+
+  /** The time today, with the full day and month for a different date. */
+  function longMoment(iso: string, now: Date = new Date()): string {
+    const date = new Date(iso);
+    const time = clock.format(date);
+    return isToday(iso, now) ? time : `${longDayMonth.format(date)}, ${time}`;
   }
 
   /** A `moment` whose day and month stay on one line. */
@@ -187,6 +198,7 @@ export function createFormatters(locale: string, justNow: string) {
     isToday,
     moment,
     datedMoment,
+    longMoment,
     wholeDay,
     ago,
     when,

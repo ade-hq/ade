@@ -278,6 +278,7 @@ export function createProjectTerminals(
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
+  const [awaitingFullLimit, setAwaitingFullLimit] = createSignal(false);
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
@@ -632,7 +633,13 @@ export function createProjectTerminals(
             : account
               ? undefined
               : strings.core.launchAccount.maybePaidStart);
-        const accepted = await askFullLimit({ ...refusal, resume, cost });
+        setAwaitingFullLimit(true);
+        const accepted = await askFullLimit({
+          ...refusal,
+          accountName: account?.label,
+          resume,
+          cost,
+        }).finally(() => setAwaitingFullLimit(false));
         if (
           !accepted ||
           !mounted ||
@@ -1028,6 +1035,7 @@ export function createProjectTerminals(
         : undefined;
     },
     activity,
+    awaitingFullLimit,
     attemptedAgent,
     attemptedLaunch,
     launchResolutionRetry,
@@ -1632,7 +1640,12 @@ export function ProjectTerminals(props: {
   const barAnswers = () => (
     <>
       <ManagedLaunchNotice controls={props.controls} answer={barAnswer} />
-      <Show when={!props.controls.managedPreparing()}>
+      <Show
+        when={
+          !props.controls.managedPreparing() &&
+          !props.controls.awaitingFullLimit()
+        }
+      >
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
