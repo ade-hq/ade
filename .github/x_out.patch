@@ -1,0 +1,117 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
+index 50ca18ddf..d25aafabc 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
+@@ -353,10 +353,10 @@ fn fake_claude(core: &mut Core, answer: Answer) {
+                         fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
+                     });
+                     let method = of_this.as_deref().unwrap_or(method);
+-                    let method = if method == ORGANISATION {
+-                        "claude.ai"
+-                    } else {
+-                        method
++                    let method = match method {
++                        ORGANISATION => "claude.ai",
++                        NOBODY => "none",
++                        method => method,
+                     };
+                     let status = json!({"authMethod": method,
+                                         "configDirectory": home.map(PathBuf::from)});
+@@ -364,6 +364,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
+                 }
+                 ["mcp", "serve"] => claude_answers::answer(&ctx),
+                 _ if claude_answers::asked(&args) => match told {
++                    Some(NOBODY) => claude_answers::nobody(&ctx),
+                     Some(ORGANISATION) => {
+                         if let Some(request) = claude_answers::request(&ctx) {
+                             let (mut plan, _) = claude_answers::Limits::recorded(now()).told();
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+index 9ced01b5a..013dcd1cd 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+@@ -1176,6 +1176,45 @@ async fn a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays
+     an_agent_asks(AccountClient::Codex, &roads).await;
+ }
+ 
++/// Event: since adehq last heard of the account its sign-in is gone, and only the client knows. A lead
++/// starts an agent there: a new one on the account that it names or in a project without a plan, or a
++/// new session of one whose account the person chose. The start is refused with the word for an account
++/// in which nobody is signed in, and the person is asked nothing.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_lead_starts_nobody_where_only_the_client_knows_that_nobody_is_signed_in() {
++    let (mut came, mut expected) = (Vec::new(), Vec::new());
++    // Claude Code says so where it is asked for the limits, or only where it is asked for its status.
++    for (client, says) in [
++        (AccountClient::ClaudeCode, NOBODY),
++        (AccountClient::ClaudeCode, "none"),
++        (AccountClient::Codex, NOBODY),
++    ] {
++        for road in [Road::NamedForANewAgent, Road::InNoPlan, Road::NewThere] {
++            let (mut case, mut lead, role) = chosen(client, road, Now::Plan).await;
++            let account = road.account(&case);
++            if client == AccountClient::Codex {
++                fs::write(account.home.join(SIGNED_IN_WITH), says).unwrap();
++            } else {
++                *case.answer.lock().unwrap() = Some(says);
++            }
++            let answer = asks_for(&case, &mut lead, &role, road).await;
++            println!("{client:?} says {says}, {road:?}: {answer}");
++            let error = &answer["error"];
++            came.push((client, says, road, error["details"]["reason"].clone()));
++            expected.push((client, says, road, json!("signed_out")));
++            if road != Road::NewThere {
++                assert_eq!(error["code"], "account_unusable", "{road:?}: {answer}");
++            }
++            case.nobody_launched();
++            let works = terminal_generation(&case.core, role.terminal(), 1).is_some();
++            assert!(works, "{road:?}: the agent at work was stopped");
++            let list = case.owner.req("control.approval.list", json!({})).await;
++            assert_eq!(ok(&list)["approvals"], json!([]), "{road:?}");
++        }
++    }
++    assert_eq!(came, expected, "{came:#?}");
++}
++
+ /// Event: the client does not say for long who is signed in, so the command of the agent that asks is
+ /// cut, and the start is asked for again. `ade` sends the same operation once more, and a command that
+ /// is typed again has one of its own. One agent starts.
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
+index d45a511f9..46e2f6e10 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
+@@ -1593,13 +1593,16 @@ async fn ready_for_the_way_back(way: Unasked) -> (Core, Pair, Worker, i64) {
+ }
+ 
+ /// Event: the same on the way back to an account that was left: the key that only the client knows
+-/// of is not started, and the try that is kept goes where the move put the agent.
++/// of is not started, nor is the token of a subscription, and the try that is kept goes where the
++/// move put the agent.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
+-    for &way in unasked_ways() {
+-        eprintln!("ran: body of the way back, signed in outside, {way:?}");
++    for (&way, method) in (unasked_ways().iter())
++        .flat_map(|way| ["api_key", "oauth_token"].map(|method| (way, method)))
++    {
++        eprintln!("ran: body of the way back, signed in outside with {method}, {way:?}");
+         let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+-        client_says(&pair.first, "api_key");
++        client_says(&pair.first, method);
+         client_says(&pair.second, "claude.ai");
+         let before = admitted(&core).len();
+         let came = past_reset(&core, reset, || {}).await;
+@@ -1608,12 +1611,12 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
+         let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+         let (first, second) = (questions(&pair.first), questions(&pair.second));
+         eprintln!(
+-            "ran: signed in outside, {way:?}: a start on {home:?}, asked {first} and {second}"
++            "ran: signed in outside with {method}, {way:?}: a start on {home:?}, asked {first} and {second}"
+         );
+         tells(&core, "after");
+         left_alone(&core, before, &pair.first);
+         assert_resume(&launch, &pair.second, &worker.launch);
+-        assert_eq!(first, 1, "{way:?}");
++        assert_eq!(first, 1, "{method}, {way:?}");
+     }
+ }
+ 
