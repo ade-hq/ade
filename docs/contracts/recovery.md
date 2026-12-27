@@ -189,7 +189,7 @@ The core looks at a standing role once a second. It takes the first obstacle tha
 | `metered` | the account is no subscription, or it has overage or may have it | «работа на этом аккаунте может стоить денег» | "work on this account can cost money" |
 | `account_held` | a hold is on the account | «аккаунт на паузе» | "the account is on hold" |
 | `home` | the account's folder fails its check | «папка аккаунта недоступна» | "the account's folder is not usable" |
-| `limit_refused_again` | adehq went on for room before, no turn has ended well since, and the account has shown no window used up before this room | «лимит отказал снова, хотя на аккаунте показано место» | "the limit refused again although the account shows room" |
+| `limit_refused_again` | adehq went on for room before, no turn has ended well since, and the account has shown no window used up before this room | «лимит отказал снова, хотя на аккаунте он показан свободным» | "the limit refused again although the account shows room" |
 | `already_restarted` | the role was already sent the line after this reset | «после этого сброса его уже перезапускали» | "it was already restarted after this reset" |
 | `typed` | a key was pressed in the terminal since the stop | «после остановки в терминале печатали» | "someone typed in the terminal after the agent stopped" |
 | `unsent` | an unsent line stands there, or a message may still be in the client's queue | «в терминале может быть неотправленный текст или сообщение в очереди» | "the terminal may hold unsent text or a queued message" |
@@ -225,7 +225,7 @@ The offer stands in the role tab's header, in place of the line about the used-u
 | --- | --- | --- |
 | Header | «Лимит аккаунта {account} сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
 | Header, room with no awaited reset over | «Лимит аккаунта {account} снова свободен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has room again, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
-| Header, `limit_refused_again` | «Лимит отказал снова, хотя на аккаунте показано место. Напишите агенту или нажмите «Перезапустить и продолжить».» | "The limit refused again although the account shows room. Write to the agent or press “Restart and go on”." |
+| Header, `limit_refused_again` | «Лимит отказал снова, хотя на аккаунте он показан свободным. Напишите агенту или нажмите «Перезапустить и продолжить».» | "The limit refused again although the account shows room. Write to the agent or press “Restart and go on”." |
 | Button | «Перезапустить и продолжить» | "Restart and go on" |
 | Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
 
