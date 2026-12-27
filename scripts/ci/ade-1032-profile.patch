@@ -1,0 +1,11 @@
+diff --git a/crates/ade-core/src/accounts/profile_recovery.rs b/crates/ade-core/src/accounts/profile_recovery.rs
+index e41fe43a8..84070df76 100644
+--- a/crates/ade-core/src/accounts/profile_recovery.rs
++++ b/crates/ade-core/src/accounts/profile_recovery.rs
+@@ -266,0 +267,4 @@ impl Service {
++        let limit_tabs = self
++            .pty
++            .limit_tabs_for_account(&store, id)
++            .map_err(store_error)?;
+@@ -292,0 +297 @@ impl Service {
++        self.pty.refresh_limit_tabs(self, &store, &limit_tabs);

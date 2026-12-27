@@ -1,0 +1,26 @@
+diff --git a/crates/ade-core/src/accounts/mod.rs b/crates/ade-core/src/accounts/mod.rs
+index ede7d8dba..afedac29c 100644
+--- a/crates/ade-core/src/accounts/mod.rs
++++ b/crates/ade-core/src/accounts/mod.rs
+@@ -811,0 +812,12 @@ impl Service {
++            // An all-accounts project loses this subscription as soon as the write commits.
++            let departing_tabs = if original.kind == AccountKind::Subscription
++                && row.account.kind != AccountKind::Subscription
++            {
++                Some(
++                    self.pty
++                        .limit_tabs_for_account(&store, &row.account.id)
++                        .map_err(store_error)?,
++                )
++            } else {
++                None
++            };
+@@ -824 +836,7 @@ impl Service {
+-            let mut account = self.publish_account_with_limit_answer(&store, row, limit_terms);
++            let mut account = if let Some(tabs) = departing_tabs {
++                let account = self.publish_account(row, false);
++                self.pty.refresh_limit_tabs(self, &store, &tabs);
++                account
++            } else {
++                self.publish_account_with_limit_answer(&store, row, limit_terms)
++            };
