@@ -160,8 +160,10 @@ pub(in crate::pty::lifecycle) fn failback(
     role: &AdapterRole,
     kind: Kind,
     account_id: &str,
-    (left, generation): (&str, u64),
+    check: &super::super::gates::Failback,
 ) -> Result<Option<(Request, BTreeSet<String>)>> {
+    let left = check.account.as_str();
+    let generation = check.left;
     let everywhere = BTreeSet::new();
     let left_client = store
         .account(left)
@@ -170,6 +172,38 @@ pub(in crate::pty::lifecycle) fn failback(
     let client = chosen_client(store, role)?;
     if client.is_some() && client != left_client {
         return Ok(None);
+    }
+    if check.cut_turn {
+        let Some(client) = left_client else {
+            return Ok(None);
+        };
+        let row = roles::role_terminal(store, role)?;
+        let Some(departed) = store
+            .claude_generation(&row.id, generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(None);
+        };
+        let model = departed
+            .observed_model
+            .as_deref()
+            .or(departed.binding.model.as_deref());
+        let effort = departed.binding.effort.as_deref().and_then(Effort::level);
+        let request = Request {
+            purpose: Purpose::Move,
+            ..named_start(
+                &role.project_id,
+                kind,
+                false,
+                Asks {
+                    client,
+                    client_chosen: true,
+                    model,
+                    effort: effort.filter(|_| model.is_some()),
+                },
+            )
+        };
+        return Ok(Some((request, others(plan, left))));
     }
     let Some(pairs) = Pairs::of(store, role)? else {
         return Ok(Some((by_table(role, kind, client), everywhere)));
@@ -202,9 +236,9 @@ pub(in crate::pty::lifecycle) fn failback_overloaded_until(
     plan: &EffectiveAccountPlan,
     role: &AdapterRole,
     account_id: &str,
-    left: (&str, u64),
+    check: &super::super::gates::Failback,
 ) -> Result<Option<i64>> {
-    let back = failback(store, plan, role, kind(role), account_id, left)?;
+    let back = failback(store, plan, role, kind(role), account_id, check)?;
     let pair = (back.as_ref()).and_then(|(request, _)| request.pairs().first());
     match pair {
         Some(pair) => overloaded_until(store, pair),

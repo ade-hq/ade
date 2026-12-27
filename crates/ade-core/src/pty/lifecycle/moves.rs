@@ -682,7 +682,7 @@ impl Manager {
         store: &SharedStore,
         terminal_id: &str,
         generation: u64,
-        boundary: ManagedBoundary,
+        boundary: ManagedBoundary<'_>,
     ) -> Result<bool> {
         let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
         let (row, role, adapter, source, plan, session) = {
@@ -756,8 +756,8 @@ impl Manager {
             let request = match &boundary {
                 ManagedBoundary::Gate(_) => managed_plan::successor(&db, &role, kind, from)?,
                 ManagedBoundary::Failback { checked_return, .. } => {
-                    let to = (checked_return.account.as_str(), checked_return.left);
-                    let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
+                    let back =
+                        managed_plan::failback(&db, &plan, &role, kind, from, checked_return)?;
                     let Some((request, others)) = back else {
                         return Ok(false);
                     };
@@ -784,6 +784,18 @@ impl Manager {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => {
                     if let ManagedBoundary::Failback { checked_return, .. } = &boundary {
+                        if checked_return.cut_turn {
+                            let here = (generation, source.account_id.as_str());
+                            self.return_later(
+                                service,
+                                store,
+                                &session,
+                                here,
+                                checked_return,
+                                &cause,
+                            )?;
+                            return Ok(false);
+                        }
                         let db = store.lock().expect("store poisoned");
                         let reason = super::gates::refusal(&cause, &checked_return.account);
                         self.show_return_refusal(
@@ -941,9 +953,13 @@ impl Manager {
                 }
                 let handover_source = match boundary {
                     ManagedBoundary::Gate(_) => super::handovers::ManagedSource::Gate,
-                    ManagedBoundary::Failback { input, .. } => {
-                        super::handovers::ManagedSource::Idle(input)
-                    }
+                    ManagedBoundary::Failback {
+                        input,
+                        checked_return,
+                    } => super::handovers::ManagedSource::Idle(
+                        input,
+                        checked_return.cut_turn.then_some(checked_return),
+                    ),
                 };
                 let result = self.managed_handover(
                     service,
@@ -970,7 +986,7 @@ impl Manager {
                 // came first.
                 if let (ManagedBoundary::Failback { checked_return, .. }, Err(cause)) =
                     (&boundary, &result)
-                    && super::handovers::may_pass(cause)
+                    && (checked_return.cut_turn || super::handovers::may_pass(cause))
                 {
                     let here = (generation, source.account_id.as_str());
                     self.return_later(service, store, &session, here, checked_return, cause)?;
@@ -2259,10 +2275,10 @@ impl Manager {
     }
 }
 
-pub(super) enum ManagedBoundary {
+pub(super) enum ManagedBoundary<'a> {
     Gate(Apart),
     Failback {
-        checked_return: super::gates::Failback,
+        checked_return: &'a super::gates::Failback,
         input: Option<i64>,
     },
 }

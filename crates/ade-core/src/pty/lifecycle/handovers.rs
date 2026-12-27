@@ -318,7 +318,7 @@ struct Flow<'a> {
 pub(super) struct ManagedHandover<'a> {
     pub role_id: &'a str,
     pub generation: u64,
-    pub source: ManagedSource,
+    pub source: ManagedSource<'a>,
     pub pick: Arc<managed_plan::Pick>,
     pub recovery: Option<roles::recovery::Admission>,
     pub recovery_receipt: Option<&'a Receipt>,
@@ -326,17 +326,17 @@ pub(super) struct ManagedHandover<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ManagedSource {
+pub(super) enum ManagedSource<'a> {
     Prompt(super::moves::PromptKey),
-    Idle(Option<i64>),
+    Idle(Option<i64>, Option<&'a super::gates::Failback>),
     Gate,
     Ended,
 }
 
-impl ManagedSource {
+impl ManagedSource<'_> {
     /// Whether the agent still stands, and is stopped only for this. A gate has ended it already.
     fn stands(self) -> bool {
-        matches!(self, Self::Prompt(_) | Self::Idle(_))
+        matches!(self, Self::Prompt(_) | Self::Idle(..))
     }
 }
 
@@ -484,7 +484,7 @@ impl Manager {
             }
             // A way back to another client begins a new session, and the agent can have been given a
             // task while that client was asked (pick.md, "Failback"). Its return stays due.
-            if matches!(args.source, ManagedSource::Idle(_))
+            if matches!(args.source, ManagedSource::Idle(..))
                 && snapshot.from.client != snapshot.to.client
                 && db.task_in_hand(args.role_id).map_err(store_failure)?
             {
@@ -528,7 +528,7 @@ impl Manager {
                     if process.generation == args.generation
                         && super::moves::prompt_key(&source, process, now()) == Some(expected)
                         && process.writer.check_handover_idle(expected.input, true) => {}
-                (ManagedSource::Idle(input), Some(process))
+                (ManagedSource::Idle(input, _), Some(process))
                     if process.generation == args.generation
                         && super::moves::managed_idle(self, &session, process, &source, input)
                         && process.writer.check_handover_idle(input, true) => {}
@@ -592,8 +592,12 @@ impl Manager {
             }
             flow
         };
+        let cut_return = match args.source {
+            ManagedSource::Idle(_, check) => check,
+            _ => None,
+        };
         let result = (|| {
-            flow.stop(None)?;
+            flow.stop(None, cut_return)?;
             #[cfg(test)]
             self.pass_gate(&flow.row.terminal_id);
             flow.enter_build()?;
@@ -646,7 +650,14 @@ impl Manager {
         };
         // The choice itself has just asked Codex, and it asks for the room of every client.
         let client = pick.selected.tuple.client;
-        if client == crate::wire::agents::AccountClient::ClaudeCode {
+        if matches!(args.source, ManagedSource::Idle(_, Some(_))) {
+            super::limit_handover::check_successor_account(
+                service,
+                store,
+                pick,
+                location.cwd.as_path(),
+            )?;
+        } else if client == crate::wire::agents::AccountClient::ClaudeCode {
             let env = super::moves::billing_environment(service, client)?;
             let billing = BillingCheck {
                 env: &env,
@@ -927,7 +938,7 @@ impl Manager {
         crate::projects::create::fault::point("handover_waiting_idle");
         let result = (|| {
             flow.begin_stop(wait)?;
-            flow.stop(args.grace_ms)?;
+            flow.stop(args.grace_ms, None)?;
             flow.enter_build()?;
             flow.build(false, false)
         })();
@@ -1290,7 +1301,11 @@ impl Flow<'_> {
         }
     }
 
-    fn stop(&mut self, grace_ms: Option<u32>) -> Result<()> {
+    fn stop(
+        &mut self,
+        grace_ms: Option<u32>,
+        cut_return: Option<&super::gates::Failback>,
+    ) -> Result<()> {
         crate::projects::create::fault::point("handover_stopping");
         // The project is free during the PTY close. A concurrent explicit
         // stop holds the project lock and runs after this tab's close.
@@ -1313,9 +1328,17 @@ impl Flow<'_> {
             if let Err(cause) = self
                 .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
                 .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
-                .and_then(|()| match &self.pick {
+                .and_then(|()| match (cut_return, &self.pick) {
+                    (Some(check), Some(pick)) => super::limit_handover::take_return(
+                        self.service,
+                        &db,
+                        &self.project,
+                        &self.row,
+                        pick,
+                        check,
+                    ),
                     // The outgoing agent goes on when the account no longer takes the new one.
-                    Some(pick) if !self.unattended() => {
+                    (None, Some(pick)) if !self.unattended() => {
                         pick.recheck_admitted(self.service, &db, None).map(|_| ())
                     }
                     _ => Ok(()),

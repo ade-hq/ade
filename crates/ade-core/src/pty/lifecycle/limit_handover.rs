@@ -157,6 +157,47 @@ pub(super) fn check_successor_account(
     check_charges(service, &account()?)
 }
 
+/// Recheck the return under the lifecycle fence after preflight, just before stopping the spare.
+pub(super) fn take_return(
+    service: &Service,
+    db: &Store,
+    project: &str,
+    row: &HandoverRecord,
+    pick: &super::managed_plan::Pick,
+    check: &super::gates::Failback,
+) -> Result<()> {
+    service.pty.check_stopping()?;
+    let terminal = &row.terminal_id;
+    let generation = row.from_generation;
+    if service.window_close_pending()
+        || pick.selected.account_id != check.account
+        || db
+            .return_stop(terminal, generation)
+            .map_err(store_failure)?
+            .is_some()
+        || db
+            .recovery_mark(terminal, generation)
+            .map_err(store_failure)?
+            .stop
+            .is_some()
+        || db.task_in_hand(&row.role_id).map_err(store_failure)?
+        || !super::managed_plan::read(db, project)?
+            .is_some_and(|plan| plan.plan.auto_move && plan.revision() == check.revision)
+        || !check.pending(db, terminal)?
+    {
+        return Err(super::managed_plan::changed());
+    }
+    let account = pick.recheck_admitted(service, db, None)?;
+    check_charges(service, &account)?;
+    if !db
+        .consume_failback(terminal, check.left)
+        .map_err(store_failure)?
+    {
+        return Err(super::managed_plan::changed());
+    }
+    Ok(())
+}
+
 /// The two admitted adapters report work separately from a successful native spawn.
 pub(crate) fn worked(
     service: &Service,

@@ -121,6 +121,7 @@ impl Drop for GateMove {
 #[derive(Default)]
 pub(in crate::pty) struct Returns {
     refused: usize,
+    check: Arc<Mutex<()>>,
     /// When the account is asked again.
     next: i64,
     pub(in crate::pty) delay: Option<(
@@ -135,9 +136,17 @@ pub(super) struct Failback {
     pub left: u64,
     pub revision: crate::store::account_plan::AccountPlanRevision,
     pub reset: i64,
+    pub cut_turn: bool,
 }
 
 impl Failback {
+    pub(super) fn pending(&self, db: &Store, terminal: &str) -> Result<bool> {
+        Ok(db
+            .claude_generation(terminal, self.left)
+            .map_err(store_failure)?
+            .is_some_and(|adapter| adapter.failback_plan == Some(self.revision)))
+    }
+
     fn delay(&self, reason: AccountReturnReason) -> AccountReturnDelay {
         AccountReturnDelay {
             account_id: self.account.clone(),
@@ -1083,16 +1092,24 @@ impl Manager {
                         .as_ref()
                         .is_none_or(|fresh| row.generation >= fresh.from_generation) =>
                 {
-                    (row.to_account_id == account).then_some((row.from_account_id, row.generation))
+                    (row.to_account_id == account).then_some((
+                        row.from_account_id,
+                        row.generation,
+                        false,
+                    ))
                 }
-                (_, Some(row)) if row.request.to.account_id.as_deref() == Some(account) => row
-                    .request
-                    .from
-                    .account_id
-                    .map(|account| (account, row.from_generation)),
+                (_, Some(row)) if row.request.to.account_id.as_deref() == Some(account) => {
+                    row.request.from.account_id.map(|account| {
+                        (
+                            account,
+                            row.from_generation,
+                            row.request.cut_limit.is_some(),
+                        )
+                    })
+                }
                 _ => None,
             };
-            let Some((source, generation)) = departed else {
+            let Some((source, generation, cut_turn)) = departed else {
                 return Ok(());
             };
             let stop = db
@@ -1111,6 +1128,7 @@ impl Manager {
                 left: generation,
                 revision,
                 reset,
+                cut_turn,
             };
             if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
                 show(&db, &checked_return, reason);
@@ -1132,6 +1150,20 @@ impl Manager {
                 show(&db, &checked_return, reason.clone());
             }
             (target.project, checked_return, window, why.is_some())
+        };
+        let check = process
+            .returns
+            .lock()
+            .expect("returns poisoned")
+            .check
+            .clone();
+        let _checking = if checked_return.cut_turn {
+            let Ok(guard) = check.try_lock() else {
+                return Ok(());
+            };
+            Some(guard)
+        } else {
+            None
         };
         let read_refusal = if reset_pending {
             // Ahead of the announced reset the account is not asked for this.
@@ -1194,14 +1226,18 @@ impl Manager {
                 return Ok(());
             }
             let role = super::roles::live_role(&db, &adapter.binding.role_id)?;
-            let left = (checked_return.account.as_str(), checked_return.left);
-            if keeps_task(&db, &role.id, left.0)? {
+            let left = checked_return.account.as_str();
+            if keeps_task(&db, &role.id, left)? {
                 show(&db, &checked_return, AccountReturnReason::UnfinishedTask);
                 return Ok(());
             }
-            if let Some(until) =
-                super::managed_plan::failback_overloaded_until(&db, &plan, &role, account, left)?
-            {
+            if let Some(until) = super::managed_plan::failback_overloaded_until(
+                &db,
+                &plan,
+                &role,
+                account,
+                &checked_return,
+            )? {
                 let reason = blocked(
                     MoveSkipReason::ModelOverloaded,
                     Some(crate::supervisor::timestamp(until)),
@@ -1212,14 +1248,9 @@ impl Manager {
             if waits() {
                 return Ok(());
             }
-            if let Some(reason) = wait_for_reset(
-                &db,
-                &role.id,
-                &project,
-                left.0,
-                checked_return.reset,
-                &window,
-            )? {
+            if let Some(reason) =
+                wait_for_reset(&db, &role.id, &project, left, checked_return.reset, &window)?
+            {
                 let reason = if reason == AccountReturnReason::NoReading {
                     read_refusal.unwrap_or(reason)
                 } else {
@@ -1228,16 +1259,19 @@ impl Manager {
                 show(&db, &checked_return, reason);
                 return Ok(());
             }
-            // Consume before ranking or launching. The original reset and
-            // stop evidence remain available in the ended generation. Another
-            // check can have been refused since this one began.
-            if !db
+            if checked_return.cut_turn {
+                // The stop still belongs to this return until its successor passes preflight.
+                if !checked_return.pending(&db, &session.id)? {
+                    return Ok(());
+                }
+            } else if db
                 .consume_failback(&session.id, checked_return.left)
                 .map_err(store_failure)?
             {
+                self.show_return_wait(service, &db, session, &process, None);
+            } else {
                 return Ok(());
             }
-            self.show_return_wait(service, &db, session, &process, None);
         }
         let moved = self.move_at_boundary(
             service,
@@ -1245,10 +1279,27 @@ impl Manager {
             &session.id,
             process.generation,
             super::moves::ManagedBoundary::Failback {
-                checked_return,
+                checked_return: &checked_return,
                 input,
             },
         );
+        if checked_return.cut_turn && !matches!(&moved, Ok(true)) && !waits() {
+            if let Err(cause) = &moved {
+                self.return_later(
+                    service,
+                    store,
+                    session,
+                    (process.generation, account),
+                    &checked_return,
+                    cause,
+                )?;
+            } else {
+                let db = store.lock().expect("store poisoned");
+                if checked_return.pending(&db, &session.id)? {
+                    self.pause_return(&process, account);
+                }
+            }
+        }
         self.stays_down(service, store, &session.id);
         moved.map(drop)
     }
@@ -1347,13 +1398,11 @@ impl Manager {
         else {
             return Ok(());
         };
-        let next = {
-            let mut returns = process.returns.lock().expect("returns poisoned");
-            let steps = super::moves::AGAIN_MS;
-            returns.next = now().saturating_add(steps[returns.refused.min(steps.len() - 1)]);
-            returns.refused += 1;
-            returns.next
-        };
+        let db = store.lock().expect("store poisoned");
+        if check.cut_turn && !check.pending(&db, &session.id)? {
+            return Ok(());
+        }
+        self.pause_return(&process, account);
         let skip = cause.details.get("skipped").map(|skip| &skip["reason"]);
         let tag = json!({
             "terminal_id": session.id,
@@ -1362,13 +1411,24 @@ impl Manager {
         });
         let stage = Stage::Core("account.return_refused");
         service.platform.trace.emit(&tag.to_string(), None, stage);
-        let db = store.lock().expect("store poisoned");
-        db.restore_failback(&session.id, check.left, check.revision)
-            .map_err(store_failure)?;
-        self.gates_due(account, next);
+        if !check.cut_turn {
+            db.restore_failback(&session.id, check.left, check.revision)
+                .map_err(store_failure)?;
+        }
         let why = refusal(cause, &check.account).unwrap_or(AccountReturnReason::Retry);
         self.show_return_wait(service, &db, session, &process, Some((check, why)));
         Ok(())
+    }
+
+    fn pause_return(&self, process: &Running, account: &str) {
+        let next = {
+            let mut returns = process.returns.lock().expect("returns poisoned");
+            let steps = super::moves::AGAIN_MS;
+            returns.next = now().saturating_add(steps[returns.refused.min(steps.len() - 1)]);
+            returns.refused += 1;
+            returns.next
+        };
+        self.gates_due(account, next);
     }
 
     /// The core has done what it does about its own stop of this tab. Unless the agent runs again,

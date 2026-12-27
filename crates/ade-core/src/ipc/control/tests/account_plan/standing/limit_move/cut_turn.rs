@@ -1,6 +1,8 @@
 //! A verified stop before Claude's idle report can hand off its unfinished turn.
 use super::super::super::{
-    extra_usage::store_program_no, failed_answers::agy, keep_model::window_ends,
+    extra_usage::store_program_no,
+    failed_answers::agy,
+    keep_model::{policy, window_ends},
 };
 use super::*;
 
@@ -123,7 +125,11 @@ async fn assert_refusal(
     stays_where_it_is(core, role);
     assert_no_launch(core);
     assert_eq!(packs.load(Ordering::Acquire), 0, "no handover was begun");
-    assert_eq!(traced(core, "notifications.owner_move_blocked"), 0);
+    assert_eq!(
+        traced(core, "notifications.owner_move_blocked"),
+        0,
+        "a refused cut turn notified the person"
+    );
     assert!(launches.try_recv().is_err());
 }
 
@@ -140,10 +146,67 @@ fn block_signal(core: &Core, role: &Role) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cut_turn_keeps_its_worktree_and_is_named_in_the_pack() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let launches = fake_codex(&core);
+    pack_and_return(None, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_cut_turn_return_waits_for_its_observed_model() {
+    pack_and_return(Some("claude-opus-5-5"), false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_cut_turn_return_stays_due_through_a_core_restart() {
+    pack_and_return(Some("claude-opus-5-5"), true).await;
+}
+
+async fn pack_and_return(observed: Option<&str>, restart: bool) {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let processes = restart.then(|| {
+        let processes = Arc::new(RebootCodexProcesses {
+            machine: core.machine.clone(),
+            program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+            interactive: Mutex::default(),
+        });
+        core.service().set_test_codex_processes(processes.clone());
+        processes
+    });
+    let launches = fake_codex_with_hooks(&core, |_| {}, {
+        let processes = processes.as_ref().map(Arc::downgrade);
+        move |pid, _| {
+            if let Some(processes) = processes.as_ref().and_then(std::sync::Weak::upgrade) {
+                let stamp = processes.live_stamp(pid).unwrap();
+                processes
+                    .interactive
+                    .lock()
+                    .unwrap()
+                    .insert(pid, stamp.start);
+            }
+        }
+    });
     let mut owner = core.owner().await;
     let (pair, mut role, target, _) = setup(&core, &mut owner).await;
+    if let Some(model) = observed {
+        status_line(&mut role, json!({"model":{"id":model}})).await;
+        wait("the original Claude model from the status line", || {
+            let adapter = adapter(&core, &role.terminal)?;
+            (adapter["observed_model"] == model).then_some(())
+        })
+        .await;
+    } else {
+        let source = adapter(&core, &role.terminal).unwrap();
+        assert!(source["observed_model"].is_null());
+        assert!(source["binding"]["model"].is_null());
+        policy(&core, |policy| {
+            policy["owner"]["allow_fable"] = json!(false);
+            let options = policy["kinds"]["implementation"].as_array_mut().unwrap();
+            let fable = options
+                .iter()
+                .position(|row| row["model"] == "claude-fable-5-2")
+                .unwrap();
+            let forbidden = options.remove(fable);
+            options.insert(0, forbidden);
+        });
+    }
     git_with_uncommitted_file(&core);
     let change = core.root.path().join("team/uncommitted.txt");
     fs::write(&change, "unfinished work\n").unwrap();
@@ -179,7 +242,22 @@ async fn the_cut_turn_keeps_its_worktree_and_is_named_in_the_pack() {
     assert!(launched.args.iter().any(|arg| arg.contains("handover.md")));
 
     let terminal = json!({"id":role.terminal["id"], "generation":2});
-    prove_codex(&core, &terminal, &launched, false).await;
+    if let Some(processes) = &processes {
+        wait("the running Codex generation", || {
+            terminal_generation(&core, &terminal, 2)
+        })
+        .await;
+        report_codex(
+            &core,
+            &terminal,
+            &launched,
+            processes.live_stamp(launched.pid).unwrap(),
+            false,
+        )
+        .await;
+    } else {
+        prove_codex(&core, &terminal, &launched, false).await;
+    }
     let started = json!({"role":{"id":role.id},"terminal":role.terminal});
     assert_eq!(finished_handover(&core, &started), None);
     let began_at = now() + 1;
@@ -240,20 +318,105 @@ async fn the_cut_turn_keeps_its_worktree_and_is_named_in_the_pack() {
         (state == "waiting_input").then_some(())
     })
     .await;
+    if let Some(model) = observed {
+        policy(&core, |policy| {
+            policy["paused_models"] = json!([{"client":"claude_code", "model":model,
+                "since":"2026-12-01T00:00:00Z", "reason_code":"operator_hold"}]);
+        });
+    }
+    store_program_no(&core, &pair.first, now());
     window_ends(&core, &pair.first, &started, 1);
+    if observed.is_some() {
+        let refused = wait(
+            "a refused return while the original model is paused",
+            || {
+                check_gates(&core, &pair.project);
+                if core.launches.try_recv().is_ok() {
+                    return Some(false);
+                }
+                (traced(&core, "account.return_refused") > 0 || !pending_failback(&core, &started))
+                    .then_some(true)
+            },
+        )
+        .await;
+        assert!(
+            refused,
+            "the agent started another model while its own was paused"
+        );
+        assert!(
+            pending_failback(&core, &started),
+            "a refused return spent the one return"
+        );
+        assert!(terminal_generation(&core, &terminal, 2).is_some());
+        assert_no_launch(&core);
+    }
+    let return_generation = if let Some(processes) = processes {
+        reboot_policy(&mut owner, &started).await;
+        tokio::time::timeout(BOUND, async {
+            owner.stream.shutdown().await?;
+            tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
+        })
+        .await
+        .expect("the old owner disconnects")
+        .unwrap();
+        drop(owner);
+        drop(role.peer);
+        core.restart_with_codex_processes(Some(processes.clone()));
+        assert!(
+            pending_failback(&core, &started),
+            "the refused return marker did not survive restart"
+        );
+        let resumed = launches
+            .recv_timeout(BOUND)
+            .expect("Codex resumes after restart");
+        assert_eq!(resumed.session, launched.session);
+        assert_eq!(
+            resumed.env.get(OsStr::new("CODEX_HOME")),
+            Some(target.home.as_os_str())
+        );
+        let terminal = json!({"id":terminal["id"],"generation":3});
+        wait("the resumed Codex generation", || {
+            terminal_generation(&core, &terminal, 3)
+        })
+        .await;
+        report_codex(
+            &core,
+            &terminal,
+            &resumed,
+            processes.live_stamp(resumed.pid).unwrap(),
+            true,
+        )
+        .await;
+        let mut owner = core.owner().await;
+        wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+        wait("the resumed Codex at rest", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "waiting_input").then_some(())
+        })
+        .await;
+        assert_no_launch(&core);
+        4
+    } else {
+        3
+    };
+    if observed.is_some() {
+        policy(&core, |_| {});
+    }
     let returned = wait("the single return from the cut-turn handover", || {
         check_gates(&core, &pair.project);
         core.launches.try_recv().ok()
     })
     .await;
     assert_home(&returned, &pair.first);
+    assert_model(&returned, observed.unwrap_or("claude-sonnet-5-5"));
+    assert!(!pending_failback(&core, &started));
     assert_ne!(returned.session, role.launch.session);
     assert_ne!(returned.session, launched.session);
-    let returned_tab = json!({"id":terminal["id"],"generation":3});
+    let returned_tab = json!({"id":terminal["id"],"generation":return_generation});
     let mut peer = verified_claude(&core, &returned_tab, &returned, false).await;
     idle(&core, &mut peer, &returned_tab, &returned).await;
     check_gates(&core, &pair.project);
     assert_no_launch(&core);
+    assert!(launches.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
