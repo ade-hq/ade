@@ -441,8 +441,9 @@ fn mailbox_holder(to: &TaskMailbox) -> Option<TaskHolder> {
 
 /// What only the running core knows of a message: how it can arrive now, and what keeps it.
 pub(crate) fn shows_its_way(service: &Service, store: &Store, message: &mut TaskMail) {
-    message.delivery.reach = reach(service, store, message);
-    message.delivery.kept = kept(service, store, message);
+    let kept = kept(service, store, message);
+    message.delivery.reach = reach(service, store, message, kept);
+    message.delivery.kept = kept;
 }
 
 fn kept(service: &Service, store: &Store, message: &TaskMail) -> Option<TaskMailKept> {
@@ -456,8 +457,13 @@ fn kept(service: &Service, store: &Store, message: &TaskMail) -> Option<TaskMail
     }
 }
 
-/// How the recipient can reach this message now (tasks.md 3.3).
-pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> TaskMailDeliveryReach {
+/// How the recipient can reach this message now (tasks.md 3.3), with what is `kept` from it.
+fn reach(
+    service: &Service,
+    store: &Store,
+    message: &TaskMail,
+    kept: Option<TaskMailKept>,
+) -> TaskMailDeliveryReach {
     use TaskMailDeliveryReach as Reach;
     let Some(holder) = mailbox_holder(&message.to) else {
         return Reach::Owner;
@@ -481,10 +487,7 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
         .mail
         .waits
         .takes(&message.project_id, &holder, message)
-        && !matches!(
-            kept(service, store, message),
-            Some(TaskMailKept::Key | TaskMailKept::Unknown)
-        )
+        && !matches!(kept, Some(TaskMailKept::Key | TaskMailKept::Unknown))
     {
         Reach::Waiting
     } else {
@@ -499,10 +502,14 @@ pub(crate) fn role_unread(
     store: &Store,
     role: &str,
 ) -> std::result::Result<u64, crate::store::StoreError> {
-    Ok(store
-        .role_queued_mail(role)?
+    let letters = store.role_queued_mail(role)?;
+    if letters.is_empty() {
+        return Ok(0);
+    }
+    let kept = service.pty.letter_kept(service, store, role);
+    Ok(letters
         .iter()
-        .filter(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting)
+        .filter(|mail| reach(service, store, mail, kept) != TaskMailDeliveryReach::Waiting)
         .count() as u64)
 }
 
