@@ -24,6 +24,7 @@ import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
 import { en } from "../i18n/en";
 import { strings } from "../strings";
+import { createPacer } from "../usage/refresh";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
   ProposalCard,
@@ -554,29 +555,45 @@ function ProjectStatus(props: {
   const [failed, setFailed] = createSignal(false);
   const [retry, setRetry] = createSignal(0);
   createEffect(
-    () => [props.client(), props.version(), retry()] as const,
-    ([client]) => {
+    () => [props.client(), props.project] as const,
+    ([client, project]) => {
       let active = true;
-      const args = { project_id: props.project };
-      void Promise.all([
-        client.request("role.list", args),
-        client.request("terminal.list", args),
-        client.welcome.features.includes("project_run")
-          ? client.request("project.run.show", args)
-          : undefined,
-        client.request("project.ci", args),
-      ])
-        .then(([roles, terminals, run, ci]) => {
-          if (!active) return;
-          setState({ roles, terminals, run, ci });
+      const args = { project_id: project };
+      const reads = createPacer(200, async () => {
+        // A failed read must not start the next batch while its siblings are
+        // still answering.
+        const [roles, terminals, run, ci] = await Promise.allSettled([
+          client.request("role.list", args),
+          client.request("terminal.list", args),
+          client.welcome.features.includes("project_run")
+            ? client.request("project.run.show", args)
+            : undefined,
+          client.request("project.ci", args),
+        ]);
+        if (!active) return;
+        if (
+          roles.status === "fulfilled" &&
+          terminals.status === "fulfilled" &&
+          run.status === "fulfilled" &&
+          ci.status === "fulfilled"
+        ) {
+          setState({
+            roles: roles.value,
+            terminals: terminals.value,
+            run: run.value,
+            ci: ci.value,
+          });
           setFailed(false);
-        })
-        .catch(() => {
-          if (active) setFailed(true);
-        });
-      onCleanup(() => {
-        active = false;
+        } else setFailed(true);
       });
+      createEffect(
+        () => [props.version(), retry()] as const,
+        () => void reads.poke(),
+      );
+      return () => {
+        active = false;
+        reads.stop();
+      };
     },
   );
   const roles = () =>

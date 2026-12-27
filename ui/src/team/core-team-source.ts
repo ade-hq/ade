@@ -40,6 +40,7 @@ import type {
 } from "../ipc/wire.generated";
 import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { strings } from "../strings";
+import { createPacer } from "../usage/refresh";
 import { raisedToOwner } from "../waiting/raised";
 import { createDemoTeamSource } from "./demo-team-source";
 import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
@@ -202,7 +203,7 @@ interface Feed {
   reach: Map<string, { message: string; didRead?: (found: boolean) => void }>;
   watchers: Set<Apply>;
   team: Promise<Team | null> | null;
-  pending: Map<string, ReturnType<typeof setTimeout>>;
+  reads: Map<string, ReturnType<typeof createPacer>>;
   stop: (() => void) | null;
   /**
    * When and why the holder stopped without returning the task (tasks.md
@@ -300,7 +301,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         reach: new Map(),
         watchers: new Set(),
         team: null,
-        pending: new Map(),
+        reads: new Map(),
         stop: null,
         ended: new Map(),
         warned: new Map(),
@@ -408,10 +409,28 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
    */
   function restart(feed: Feed) {
     feed.epoch += 1;
+    for (const read of feed.reads.values()) read.stop();
+    feed.reads.clear();
     feed.summaries.clear();
     feed.mergeObservations.clear();
     feed.actionRevision[1]((revision) => revision + 1);
     emit(feed, { kind: "ready", ready: false });
+  }
+
+  function refreshRead(
+    feed: Feed,
+    key: string,
+    read: (client: CoreClient, epoch: number) => Promise<void>,
+  ) {
+    let pacer = feed.reads.get(key);
+    if (!pacer) {
+      pacer = createPacer(SETTLE_MS, async () => {
+        const client = untrack(core.currentClient);
+        if (client && offersTasks(client)) await read(client, feed.epoch);
+      });
+      feed.reads.set(key, pacer);
+    }
+    return pacer.poke();
   }
 
   /** The tasks below one in its stack, open or not, nearest first. */
@@ -473,7 +492,14 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
    * The summary has no `worker_ended`: the open work and review of the
    * project are read once, the newest first, for the roster and the board.
    */
-  async function readEnded(client: CoreClient, feed: Feed) {
+  function refreshMarker(feed: Feed, id: string) {
+    return refreshRead(feed, `marker:${id}`, (client) =>
+      readMarker(client, feed, id),
+    );
+  }
+
+  async function readEnded(feed: Feed) {
+    const epoch = feed.epoch;
     const working = [...feed.byId.values()]
       .filter(
         (summary) =>
@@ -484,11 +510,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, ENDED_READS);
     for (const summary of working) {
-      try {
-        await readMarker(client, feed, summary.id);
-      } catch {
-        // The row stays as the summary says.
-      }
+      if (epoch !== feed.epoch) return;
+      await refreshMarker(feed, summary.id);
     }
   }
 
@@ -531,6 +554,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     client: CoreClient,
     feed: Feed,
   ): Promise<Common_TaskMail[]> {
+    const epoch = feed.epoch;
     const { messages } = await client.request("mail.list", {
       project_id: feed.projectId,
       to_owner: true,
@@ -538,6 +562,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       limit: MAIL,
     });
     const questions = messages.filter((mail) => mail.kind === "question");
+    if (epoch !== feed.epoch) return questions;
     for (const mail of questions) feed.questions.set(mail.id, mail);
     feed.raised = new Set(
       questions
@@ -572,11 +597,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     roles?: number;
     boardRoles?: readonly string[];
   }> {
+    const epoch = feed.epoch;
     try {
       const { roles } = await client.request("role.list", {
         project_id: feed.projectId,
         include_removed: true,
       });
+      if (epoch !== feed.epoch) return { names: { ...feed.names } };
       for (const role of roles) {
         feed.names[role.id] = shownRoleTitle(role);
         feed.named.add(role.id);
@@ -689,36 +716,28 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   }
 
   function refreshDetail(feed: Feed, id: string) {
-    const waiting = feed.pending.get(id);
-    if (waiting) clearTimeout(waiting);
-    feed.pending.set(
-      id,
-      setTimeout(() => {
-        feed.pending.delete(id);
-        const client = untrack(core.currentClient);
-        if (!client || !feed.opened.has(id)) return;
-        const reach = feed.reach.get(id);
-        const finished = (found: boolean) => {
-          if (!reach || feed.reach.get(id) !== reach) return;
-          const didRead = reach.didRead;
-          reach.didRead = undefined;
-          didRead?.(found);
-        };
-        readDetail(client, feed, id).then(
-          (task) => {
-            if (!task) return;
-            emit(feed, { kind: "task", task });
-            if (reach?.didRead)
-              finished(
-                task.messages.some((message) => message.id === reach.message),
-              );
-          },
-          () => {
-            if (!closed(client)) finished(false);
-          },
-        );
-      }, SETTLE_MS),
-    );
+    void refreshRead(feed, `detail:${id}`, async (client, epoch) => {
+      if (!feed.opened.has(id)) return;
+      const reach = feed.reach.get(id);
+      const finished = (found: boolean) => {
+        if (!reach || feed.reach.get(id) !== reach || feed.epoch !== epoch)
+          return;
+        const didRead = reach.didRead;
+        reach.didRead = undefined;
+        didRead?.(found);
+      };
+      try {
+        const task = await readDetail(client, feed, id);
+        if (!task) return;
+        emit(feed, { kind: "task", task });
+        if (reach?.didRead)
+          finished(
+            task.messages.some((message) => message.id === reach.message),
+          );
+      } catch {
+        if (!closed(client)) finished(false);
+      }
+    });
   }
 
   /** Everything again: after a new connection or a lost event. */
@@ -755,20 +774,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     feed.actionRevision[1]((revision) => revision + 1);
     emit(feed, { kind: "ready", ready: true });
     for (const id of feed.opened) refreshDetail(feed, id);
-    await readEnded(client, feed);
+    await readEnded(feed);
   }
 
-  const refreshQuestions = (client: CoreClient, feed: Feed) =>
-    void readQuestions(client, feed).then(
-      (questions) => emit(feed, { kind: "questions", questions }),
-      () => undefined,
-    );
+  const refreshQuestions = (feed: Feed) =>
+    void refreshRead(feed, "questions", async (client, epoch) => {
+      const questions = await readQuestions(client, feed);
+      if (feed.epoch === epoch) emit(feed, { kind: "questions", questions });
+    });
 
-  function onEvent(
-    client: CoreClient,
-    feed: Feed,
-    event: Wire["subscriptionEvent"],
-  ) {
+  function onEvent(feed: Feed, event: Wire["subscriptionEvent"]) {
     if (event.name === "task.updated") {
       const summary = event.data.task;
       if (summary.project_id !== feed.projectId) return;
@@ -790,8 +805,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         );
       else if (journal?.kind === "worker_warned" && currentAssignment) {
         // Of several that stand the core shows the first (tasks.md 2.4).
-        if (feed.warned.get(summary.id))
-          void readMarker(client, feed, summary.id).catch(() => undefined);
+        if (feed.warned.get(summary.id)) void refreshMarker(feed, summary.id);
         else feed.warned.set(summary.id, journal.data.worker_warning ?? null);
       } else if (
         previousAssignment !== assignment ||
@@ -808,11 +822,11 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         // The core clears the stop or a warning without a journal row when
         // the holder goes on, and writes a stop again when a recovery has
         // failed (tasks.md 2.4): a change of status alone reads it again.
-        void readMarker(client, feed, summary.id).catch(() => undefined);
+        void refreshMarker(feed, summary.id);
       emit(feed, { kind: "task", task: row(feed, summary) });
       // The end of the work closes a question that went up, and no message
       // says so.
-      if (feed.raised.has(summary.id)) refreshQuestions(client, feed);
+      if (feed.raised.has(summary.id)) refreshQuestions(feed);
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
       // An open task whose stack holds this one shows its merge conditions:
       // it reads them again (tasks.md 5.4).
@@ -824,9 +838,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       // A holder started after the board loaded is new to the window.
       const holder = summary.holder?.holder;
       if (holder?.kind === "role" && !feed.named.has(holder.role_id))
-        void readNames(client, feed).then((names) =>
-          emit(feed, { kind: "names", ...names }),
-        );
+        void refreshRead(feed, "role-names", async (client, epoch) => {
+          const names = await readNames(client, feed);
+          if (feed.epoch === epoch) emit(feed, { kind: "names", ...names });
+        });
     } else if (
       event.name === "sprint.changed" ||
       event.name === "sprint.membership_changed"
@@ -850,7 +865,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         mail.from.kind === "owner" ||
         (mail.kind === "question" && raisedToOwner(mail))
       )
-        refreshQuestions(client, feed);
+        refreshQuestions(feed);
     }
   }
 
@@ -895,7 +910,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
             restart(feed);
             sub = undefined;
             void open();
-          } else if ("ev" in event) onEvent(client, feed, event);
+          } else if ("ev" in event) onEvent(feed, event);
         });
         void open();
         return () => {
