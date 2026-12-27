@@ -1141,6 +1141,11 @@ impl Manager {
         self.park(&format!("{terminal}/tries"))
     }
 
+    /// Holds a move between its copy of the conversation and its start.
+    pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/carried"))
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");

@@ -782,6 +782,12 @@ impl Manager {
                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
                         });
                     let mut db = store.lock().expect("store poisoned");
+                    // Another move has the agent, as one that a person has asked for: what this try
+                    // found is no end. If that move fails, a later look goes on from the times that
+                    // still stand.
+                    if at_limit && self.moves(terminal_id) {
+                        return Err(cause);
+                    }
                     let from = source.account_id.as_str();
                     let keys = managed_plan::kept_off::named_keys(
                         service, &db, from, &excluded, &skipped,
@@ -1203,6 +1209,9 @@ impl Manager {
         let store = store.clone();
         let id = row.id.clone();
         let generation = row.generation;
+        // A stopped agent is on its way from here, before its move is written: the client is asked
+        // first.
+        let moving = prompt.is_none().then(|| self.gate_move(&id));
         drop(tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             service.pty.pass_gate(&format!("{id}/tries"));
@@ -1223,6 +1232,7 @@ impl Manager {
             if tried.is_err() {
                 service.trace("account.managed_successor_unavailable");
             }
+            drop(moving);
             service.pty.stays_down(&service, &store, &id);
         }));
         true
@@ -2320,6 +2330,15 @@ impl Run {
         }
         drop(hold);
         self.session.end_move();
+        // What stands on the work was left alone meanwhile (`account_follows`).
+        if !moved && self.manager().check_stopping().is_ok() {
+            let mut store = self.store.lock().expect("store poisoned");
+            crate::tasks::ended::account_follows(
+                &self.service,
+                &mut store,
+                &self.record.terminal_id,
+            );
+        }
         moved
     }
 
@@ -2713,6 +2732,9 @@ impl Run {
             sha256: carried.sha256.clone(),
         }]);
         self.save(&[])?;
+        #[cfg(test)]
+        self.manager()
+            .pass_gate(&format!("{}/carried", self.record.terminal_id));
         Ok(Verify::File(Expected {
             path: carried.path,
             bytes: carried.bytes,

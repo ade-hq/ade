@@ -1392,6 +1392,12 @@ fn ended_waits(
         }
     }
     for mut block in blocks {
+        // The try for it can outlive the time that was written before it, as where the computer
+        // sleeps meanwhile. Until it is over the agent may still start, and nothing is asked or
+        // told; what stands then is looked at by a later pass.
+        if service.pty.on_its_way(&block.terminal_id) {
+            continue;
+        }
         let mut changed = false;
         let mut waited = BTreeSet::new();
         // While a time is still to come, nobody is told that the questions are over.

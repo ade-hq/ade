@@ -303,6 +303,11 @@ fn follow_account(
             unanswered: way.unanswered,
             ..previous.clone()
         };
+        // Nobody is told that the agent stays down while a move has it. A move that fails looks again.
+        let ends = previous.goes_on == Some(true) && ended.goes_on.is_none();
+        if ends && service.pty.moves(terminal) {
+            continue;
+        }
         if ended != *previous {
             write(service, store, &task, assignment, Some(ended))?;
         }
