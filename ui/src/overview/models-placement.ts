@@ -83,18 +83,17 @@ export function previewSpendRoom(
   { count, active, windows }: LimitsInventory,
   expanded: boolean,
 ): "wide" | "narrow" | undefined {
+  const idle = windows.length > active;
   if (expanded) {
     const quotaRows = windows.filter((length) => length > 0).length;
-    return quotaRows > idlePreview + 1 ||
-      (quotaRows > idlePreview &&
-        active >= idlePreview &&
-        windows.length > active)
-      ? "wide"
-      : undefined;
+    if (
+      quotaRows > idlePreview + 1 ||
+      (quotaRows > idlePreview && active >= idlePreview && idle)
+    )
+      return "wide";
   }
 
   const paired = windows.slice(0, count).filter((length) => length >= 2).length;
-  const idle = windows.length > active;
   if (paired >= 5 || (active >= 4 && paired >= 4 && idle)) return "wide";
   if ((active >= 4 && paired >= 4) || (active === 3 && paired === 3 && idle))
     return "narrow";

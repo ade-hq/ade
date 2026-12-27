@@ -88,3 +88,25 @@ test("four working paired quota rows need stacked resets unless an idle row is f
     previewSpendRoom({ ...four, windows: [...four.windows, 0] }, false),
   ).toBe("wide");
 });
+
+test("opening status-only idle rows keeps Expense beside three working rows", () => {
+  const inventory = { count: 3, active: 3, windows: [2, 2, 2, 0] };
+  expect(previewSpendRoom(inventory, false)).toBe("narrow");
+  expect(previewSpendRoom(inventory, true)).toBe("narrow");
+});
+
+test("opening the limits list never reduces the room for Expense", () => {
+  const inventories: LimitsInventory[] = [
+    { count: 2, active: 2, windows: [2, 2, 0] },
+    { count: 3, active: 3, windows: [2, 2, 2, 0, 0] },
+    { count: 3, active: 3, windows: [2, 2, 1, 2, 2] },
+    { count: 4, active: 4, windows: [2, 2, 2, 2, 0] },
+    { count: 5, active: 5, windows: [2, 2, 2, 2, 2, 0] },
+  ];
+  const order = [undefined, "narrow", "wide"] as const;
+  for (const inventory of inventories) {
+    const folded = order.indexOf(previewSpendRoom(inventory, false));
+    const opened = order.indexOf(previewSpendRoom(inventory, true));
+    expect(opened, JSON.stringify(inventory)).toBeGreaterThanOrEqual(folded);
+  }
+});
