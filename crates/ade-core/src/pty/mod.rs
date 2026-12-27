@@ -129,6 +129,8 @@ struct Session {
     #[cfg(test)]
     before_adapter_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Arc<Running>>>,
+    /// The refusal belongs to the tab's generation, including its ordinary exit.
+    key_route_refusals: Mutex<account_key::Refusals>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
@@ -413,7 +415,7 @@ impl Manager {
             Ok(key) => key?,
             Err(refusal) => {
                 if let Some(refusal) = account_key::named_refusal(&refusal) {
-                    route.publish(service, &store, terminal_id, Some(refusal));
+                    session.publish_key_route_refusal(service, &store, generation, Some(refusal));
                 }
                 return None;
             }
@@ -428,7 +430,7 @@ impl Manager {
                 return None;
             }
         }
-        route.publish(service, &store, terminal_id, None);
+        session.publish_key_route_refusal(service, &store, generation, None);
         Some(key)
     }
 
@@ -1099,6 +1101,7 @@ impl Manager {
             #[cfg(test)]
             before_adapter_store: Mutex::default(),
             running: Mutex::new(None),
+            key_route_refusals: Mutex::default(),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
@@ -1193,15 +1196,14 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            if matches!(terminal.state, State::Running | State::Exited) {
+                terminal.key_route_refusal = session.key_route_refusal(terminal.generation);
+            }
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)
             {
                 if terminal.state == State::Running {
-                    terminal.key_route_refusal = running
-                        .owned_key
-                        .as_ref()
-                        .and_then(account_key::Route::refusal);
                     terminal.account_return_delay = running
                         .returns
                         .lock()

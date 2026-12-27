@@ -236,8 +236,10 @@ test(
     } satisfies Common_Terminal;
     await open(page, [tab]);
     await opener(page, tab).click();
-    const line = page.locator(
-      ".role-tab-header:visible [data-key-route-refusal]",
+    const header = page.locator(".role-tab-header:visible");
+    const line = header.locator("[data-key-route-refusal]");
+    const waiting = header.locator(
+      '.role-tab-state[data-state="waiting_key"]:visible',
     );
     await expect(line).toHaveCount(0);
 
@@ -251,6 +253,7 @@ test(
       `В ${path} указан другой адрес сервиса: gateway.example. Ключ не передан. Уберите этот адрес или выберите другой аккаунт.`,
     );
     await expect(line).toHaveAttribute("role", "status");
+    await expect(waiting.first()).toHaveText("Ждёт");
     await shot(page, {
       path: info.outputPath("24-key-route-refusal.ru.390.png"),
     });
@@ -261,6 +264,26 @@ test(
     );
     await publishTerminal(page, tab);
     await expect(line).toHaveCount(0);
+    await expect(waiting).toHaveCount(0);
+
+    await publishTerminal(page, {
+      ...tab,
+      key_route_refusal: refusal,
+      state: "exited",
+      process: null,
+      exit: {
+        status: { kind: "unix_code", code: 1 },
+        reason: "exited",
+        forced: false,
+        at: ago(0),
+      },
+      agent: { ...tab.agent, state: "ended" },
+    });
+    await expect(waiting).toHaveCount(0);
+    await expect(
+      header.locator('.role-tab-state[data-state="ended"]:visible').first(),
+    ).toHaveText("Остановлен");
+    await expect(line).toBeVisible();
   },
 );
 

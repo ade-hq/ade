@@ -13,7 +13,7 @@ use crate::{
     wire::{accounts::AccountClient, events::SubscriptionData, terminals::KeyRouteRefusal},
 };
 
-use super::{Failure, Result};
+use super::{Failure, Result, Session};
 
 /// The settings inputs checked at launch, held only for this generation.
 pub(super) struct Route {
@@ -22,17 +22,23 @@ pub(super) struct Route {
     home: PathBuf,
     cwd: PathBuf,
     env: Environment,
-    refusals: Mutex<Refusals>,
 }
 
 #[derive(Default)]
-struct Refusals {
+pub(super) struct Refusals {
+    generation: Option<u64>,
     shown: Option<KeyRouteRefusal>,
     notified: HashSet<KeyRouteRefusal>,
 }
 
 impl Refusals {
-    fn record(&mut self, refusal: Option<KeyRouteRefusal>) -> (bool, bool) {
+    fn record(&mut self, generation: u64, refusal: Option<KeyRouteRefusal>) -> (bool, bool) {
+        if self.generation != Some(generation) {
+            *self = Self {
+                generation: Some(generation),
+                ..Self::default()
+            };
+        }
         if self.shown == refusal {
             return (false, false);
         }
@@ -60,7 +66,6 @@ impl Route {
             home: home.into(),
             cwd: cwd.into(),
             env: env.clone(),
-            refusals: Mutex::default(),
         })
     }
 
@@ -91,33 +96,35 @@ impl Route {
         }
         Ok(key)
     }
+}
 
-    pub(super) fn refusal(&self) -> Option<KeyRouteRefusal> {
-        self.refusals
-            .lock()
-            .expect("key route poisoned")
-            .shown
-            .clone()
+impl Session {
+    pub(super) fn key_route_refusal(&self, generation: u64) -> Option<KeyRouteRefusal> {
+        let refusals = self.key_route_refusals.lock().expect("key route poisoned");
+        if refusals.generation != Some(generation) {
+            return None;
+        }
+        refusals.shown.clone()
     }
 
-    pub(super) fn publish(
+    pub(super) fn publish_key_route_refusal(
         &self,
         service: &Arc<Service>,
         store: &Mutex<Store>,
-        terminal: &str,
+        generation: u64,
         refusal: Option<KeyRouteRefusal>,
     ) {
         let (changed, notify) = self
-            .refusals
+            .key_route_refusals
             .lock()
             .expect("key route poisoned")
-            .record(refusal.clone());
+            .record(generation, refusal.clone());
         if !changed {
             return;
         }
         let (project_id, project, title) = {
             let store = store.lock().expect("store poisoned");
-            let Ok(Some(row)) = store.terminal(terminal) else {
+            let Ok(Some(row)) = store.terminal(&self.id) else {
                 return;
             };
             let project_id = row.project_id.clone();
@@ -140,7 +147,7 @@ impl Route {
                 service,
                 &refusal,
                 (project.as_deref(), &title),
-                (terminal, project_id.as_deref()),
+                (&self.id, project_id.as_deref()),
             );
         }
     }

@@ -188,6 +188,9 @@ const WARNING_STANDS_MS = 500;
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
 
+const waitsForKey = (terminal: Common_Terminal) =>
+  terminal.state === "running" && !!terminal.key_route_refusal;
+
 /**
  * What every place that names a role's state shows (adapters.md 6.1): what
  * adehq does about a stopped agent (recovery.md), a lost tab, a limit that has
@@ -201,6 +204,7 @@ export function roleStateLabel(
   recovery?: Common_RoleRecovery,
   now?: number,
 ): string {
+  if (waitsForKey(terminal)) return text.keyRouteWaiting;
   const agent = terminal.agent;
   const back = comesBack(terminal, recovery);
   const label = back && comesBackLabel(back);
@@ -465,6 +469,7 @@ export function RoleTabHeader(props: {
   const blocked = () =>
     props.notice &&
     props.terminal.state === "running" &&
+    !waitsForKey(props.terminal) &&
     props.terminal.agent?.state === "unknown"
       ? props.notice
       : undefined;
@@ -489,7 +494,9 @@ export function RoleTabHeader(props: {
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
   const launchWarning = () =>
-    explainsLaunch(props.terminal) ? null : launch();
+    waitsForKey(props.terminal) || explainsLaunch(props.terminal)
+      ? null
+      : launch();
   const summary = () =>
     launchWarning() ? strings.control.role.unverified : badge();
   const [setForm, setSetForm] = createSignal(false);
@@ -2435,7 +2442,7 @@ export function RoleTabHeader(props: {
   const stateChip = (compact: boolean) => (
     <span
       class="role-tab-state"
-      data-state={agent().state}
+      data-state={waitsForKey(props.terminal) ? "waiting_key" : agent().state}
       data-comes-back={back()?.kind}
       data-blocked={blocked() ? "" : undefined}
       data-resumed={
