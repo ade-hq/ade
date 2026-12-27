@@ -25,9 +25,9 @@ use crate::{
     supervisor::{Service, now, recovery_reason::RecoveryEndReason, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipReason,
-            PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
+            Account, AccountClient, AccountKind, AccountLimitReading, AccountOverage,
+            AccountSignIn, HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked,
+            MoveSkipReason, PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -203,6 +203,16 @@ fn metered(row: &AccountRecord, confirm_spend: bool) -> crate::wire::common::Err
     }
 }
 
+/// A client of a subscription can name a key in its place. An account that the person registered with
+/// a key, or whose extra charges they know of, costs money by their own word.
+pub(crate) fn can_name_a_payer(account: &Account) -> bool {
+    matches!(
+        account.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && account.kind == AccountKind::Subscription
+        && account.overage == AccountOverage::None
+}
+
 fn by_key(
     mut refusal: crate::wire::common::Error<ErrorCode>,
 ) -> crate::wire::common::Error<ErrorCode> {
@@ -301,6 +311,18 @@ impl Service {
                 }
                 Payer::Key | Payer::Untold => false,
             }
+    }
+
+    /// The last look before a start that nobody pressed: another question about the account can have
+    /// heard a key since the start had its own answer. No client is asked here.
+    pub(crate) fn refuse_named_key(&self, store: &crate::store::Store, id: &str) -> Result<()> {
+        let row = store.account(id).map_err(|_| internal())?;
+        if row.is_some_and(|row| {
+            can_name_a_payer(&row.account) && self.accounts.proofs.names_a_key(&row)
+        }) {
+            return Err(by_key(may_spend(id, false)));
+        }
+        Ok(())
     }
 
     /// Whether the client named the token of a subscription when it was last asked.

@@ -2842,6 +2842,8 @@ impl Run {
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
         launch.by_person = self.by_person();
+        // The person agreed to the target and not to a way back that costs money.
+        launch.pressed = self.by_person() && !rollback;
         launch.rollback = rollback;
         launch.gated = gated;
         launch.non_metered = !rollback;

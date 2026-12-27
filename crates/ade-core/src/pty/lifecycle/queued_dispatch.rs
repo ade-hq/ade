@@ -360,6 +360,7 @@ impl Manager {
             checks,
             queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
         });
+        launch.pressed = super::managed_plan::is_person(&entry.principal);
         let payer = launch.ask_payer(service, shared, &entry.principal, false)?;
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);

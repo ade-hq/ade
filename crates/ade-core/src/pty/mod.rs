@@ -84,6 +84,9 @@ use self::{
     output::{Electorate, Key, Mark, Ring, Streams},
 };
 
+/// `last_error` of an agent that adehq did not start since the client had named a key.
+const HELD_BY_KEY: &str = "payer_key";
+
 type Failure = Error<ErrorCode>;
 type Result<T> = std::result::Result<T, Failure>;
 /// By terminal and generation, every tree that is not proved gone: the tab's, and that of its
@@ -1261,6 +1264,9 @@ impl Manager {
             // The client can change its session's model, and then the header says so.
             if let Some(model) = &adapter.session_model {
                 model.show(&mut adapter.binding);
+            }
+            if adapter.held_by_key {
+                adapter.binding.last_error = Some(HELD_BY_KEY.into());
             }
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,

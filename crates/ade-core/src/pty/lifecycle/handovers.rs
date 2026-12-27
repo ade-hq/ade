@@ -1599,6 +1599,8 @@ impl Flow<'_> {
         }
         launch.sandbox = sandbox;
         launch.handover = Some(self.row.clone());
+        launch.pressed = (self.receipt.as_ref())
+            .is_some_and(|receipt| managed_plan::is_person(&receipt.request.principal));
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;
         let result = self.service.pty.launch_role(

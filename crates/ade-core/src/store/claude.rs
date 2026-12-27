@@ -716,6 +716,21 @@ impl Store {
         Ok(())
     }
 
+    /// A start after this generation was refused, since the client had named a key.
+    pub(crate) fn mark_held_by_key(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE generations
+             SET launch = json_set(launch, '$.adapter.held_by_key', json('true'))
+             WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.adapter') = 'object'",
+            params![terminal, sqlite_integer(generation)?],
+        )?;
+        Ok(())
+    }
+
     /// `save_claude`, and when `with_cursors` is set, in the same transaction
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become

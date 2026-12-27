@@ -8,10 +8,7 @@ use crate::{
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
-        accounts::{
-            Account, AccountKind, AccountOverage, LimitVerdict, PaidElsewhere,
-            parse_limit_timestamp,
-        },
+        accounts::{LimitVerdict, PaidElsewhere, parse_limit_timestamp},
         agents::{AdapterBinding, AdapterLimit, AdapterState},
         session::{RestoreOutcome, UnavailableReason},
     },
@@ -19,6 +16,7 @@ use crate::{
 
 use super::super::moves::{billing_environment, paid_elsewhere};
 use super::*;
+use crate::accounts::moves::can_name_a_payer;
 
 const REST_WAIT_MS: u32 = 5_000;
 const INTERRUPT_WAIT_MS: u32 = 8_000;
@@ -60,17 +58,6 @@ pub(crate) enum Known {
     Hidden(PaidElsewhere),
     /// Only the client can say it.
     Unasked,
-}
-
-/// Whether the client of this account can name another payer than the plan that the person gave the
-/// account. Where the person themself has said that the account can cost money, nothing changes for
-/// them. A key that only the client has named is not their word.
-fn can_name_a_payer(account: &Account) -> bool {
-    matches!(
-        account.client,
-        AccountClient::ClaudeCode | AccountClient::Codex
-    ) && account.kind == AccountKind::Subscription
-        && account.overage == AccountOverage::None
 }
 
 struct CloseInterrupt {

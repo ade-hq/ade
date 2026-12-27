@@ -88,6 +88,10 @@ pub(super) struct RoleLaunch {
     pub(super) client_choice: Choice,
     /// The person asked for it without a receipt here, so a paused project lets it through.
     pub(super) by_person: bool,
+    /// A person pressed for this very start, by the words on who pays that stood there. Without it a
+    /// key that the client has named holds the start (`Service::refuse_named_key`). `by_person` is
+    /// wider: an agent that comes back with its window has it too.
+    pub(super) pressed: bool,
     /// A relaunch has stopped the running agent for it. The pause was checked right before that
     /// stop, and one saved since then does not leave the agent stopped.
     replaces_running: bool,
@@ -1975,6 +1979,7 @@ impl Manager {
         launch.save_profile = args.profile;
         launch.new_profile = new_profile;
         launch.sandbox_override = args.sandbox;
+        launch.pressed = is_person(&receipt.request.principal);
         // The choice by the plan has asked it for each account that it tried.
         let asked = launch.account_pick.is_some();
         let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
@@ -2429,6 +2434,7 @@ impl Manager {
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
+        launch.pressed = by_person;
         launch.task_start = task_start;
         let asked = route.as_ref().is_some_and(|route| route.asked);
         let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
@@ -3049,6 +3055,7 @@ impl Manager {
             choice,
             client_choice,
             by_person,
+            pressed,
             replaces_running,
             gated,
             gates,
@@ -3087,6 +3094,7 @@ impl Manager {
         let save_sandbox;
         let mode;
         let unless_banned;
+        let unless_key;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
         {
@@ -3235,6 +3243,19 @@ impl Manager {
             } else {
                 None
             };
+            let answered = pressed
+                || (checked.as_ref())
+                    .or_else(|| approval.as_ref()?.checked.as_ref())
+                    .is_some_and(Checked::allows_a_key);
+            unless_key = (account.as_ref())
+                .filter(|_| !answered)
+                .map(|account| account.account_id.clone());
+            if let Some(account) = &unless_key
+                && let Err(refusal) = service.refuse_named_key(&store, account)
+            {
+                self.tell_held_by_key(service, &store, &row)?;
+                return Err(refusal);
+            }
             save_sandbox = sandbox_override.and(preference);
             plan.recorded["sandbox"] = json!(mode);
             // The newest generation still is the one that this launch follows.
@@ -3596,6 +3617,7 @@ impl Manager {
                 account_pick,
                 unless_paused,
                 unless_banned,
+                unless_key,
                 save_sandbox,
                 save_profile,
                 prompt_from,
@@ -3614,6 +3636,25 @@ impl Manager {
             }
             _ => result,
         }
+    }
+
+    /// The tab says why its agent stands: the generation before `next` was the last one to run.
+    fn tell_held_by_key(
+        &self,
+        service: &Service,
+        store: &Store,
+        next: &TerminalRecord,
+    ) -> Result<()> {
+        let Some(stood) = next.generation.checked_sub(1).filter(|stood| *stood > 0) else {
+            return Ok(());
+        };
+        store
+            .mark_held_by_key(&next.id, stood)
+            .map_err(store_failure)?;
+        if let Some(row) = store.terminal(&next.id).map_err(store_failure)? {
+            self.publish_updated(service, store, row)?;
+        }
+        Ok(())
     }
 
     fn wait_and_fence<'a>(
@@ -4334,6 +4375,7 @@ fn plan_launch(
         choice: Choice::Keep,
         client_choice: Choice::Keep,
         by_person: false,
+        pressed: false,
         replaces_running: false,
         gated: options.gated,
         gates: options.gates,

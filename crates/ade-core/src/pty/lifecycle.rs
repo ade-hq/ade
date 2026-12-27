@@ -140,6 +140,8 @@ struct Spawn {
     unless_paused: Option<String>,
     /// The owner's rules about models refuse this launch, on an account that no picker weighed.
     unless_banned: Option<managed_plan::Launching>,
+    /// The account of a launch that nobody pressed: a key that its client has named refuses it.
+    unless_key: Option<String>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
@@ -542,6 +544,7 @@ impl Manager {
                 account_pick: None,
                 unless_paused: None,
                 unless_banned: None,
+                unless_key: None,
                 prompt_from: None,
             },
         )
@@ -571,6 +574,7 @@ impl Manager {
             account_pick,
             unless_paused,
             unless_banned,
+            unless_key,
             prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
@@ -687,6 +691,7 @@ impl Manager {
         let mut opencode = None;
         let mut server = None;
         let mut managed_runtime = None;
+        let held_by_key = std::cell::Cell::new(false);
         let child = role
             .as_mut()
             .map_or(Ok(()), |plan| {
@@ -748,6 +753,12 @@ impl Manager {
                 if let Some(launching) = &unless_banned {
                     let store = store.lock().expect("store poisoned");
                     launching.check(service, &store)?;
+                }
+                if let Some(account) = &unless_key {
+                    let store = store.lock().expect("store poisoned");
+                    service
+                        .refuse_named_key(&store, account)
+                        .inspect_err(|_| held_by_key.set(true))?;
                 }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role
@@ -979,6 +990,7 @@ impl Manager {
                     .map_err(store_failure)?
                 {
                     adapter.end_unstarted(at);
+                    adapter.held_by_key = held_by_key.get();
                     store
                         .save_claude(&row.id, &adapter)
                         .map_err(store_failure)?;

@@ -203,6 +203,11 @@ impl Checked {
         self.id.is_some()
     }
 
+    /// The card said that a key pays, and the person said yes to that.
+    pub(crate) fn allows_a_key(&self) -> bool {
+        self.approved() && self.terms.reasons.contains(&Reason::ApiAccount)
+    }
+
     pub(crate) fn recheck(&self, service: &Service, current: &Terms) -> Result<()> {
         let changed = self.terms.changed(current);
         let Some(id) = &self.id else {

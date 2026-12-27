@@ -11,7 +11,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 use crate::{
     accounts::{
         gate::limits_are_unknown,
-        moves::{no_answer, signed_out},
+        moves::{no_answer, no_plan_pays, signed_out},
     },
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
@@ -1285,6 +1285,10 @@ impl Service {
                 Ok(Returned::Told(outcome)) => outcome,
                 Ok(Returned::Untouched) => return Ok(Line::None),
                 Ok(Returned::Waits) => return Ok(Line::Waits),
+                // The key became known after the look at this agent.
+                Err(refusal) if no_plan_pays(&refusal) => RestoreOutcome::Unavailable {
+                    reason: Some(UnavailableReason::Key),
+                },
                 Err(refusal) => RestoreOutcome::Unavailable {
                     reason: limits_are_unknown(&refusal)
                         .then_some(UnavailableReason::LimitsUnknown),
