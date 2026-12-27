@@ -1953,6 +1953,15 @@ fn choose_with(
                     .details
                     .insert(CHARGE_CHECK.into(), charge_check_value(&account));
             }
+            if let Some(account) = criteria
+                .models
+                .iter()
+                .find(|model| model.unread == Some(crate::pty::ANTIGRAVITY_PROOF))
+            {
+                failure
+                    .details
+                    .insert(crate::pty::ANTIGRAVITY_PROOF.into(), json!(account.id));
+            }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
         }
@@ -2272,9 +2281,26 @@ fn prepare(
             role_id: None,
             project_id: (!scan.new_project).then(|| request.project_id.clone()),
         };
-        let Ok((mut account_models, unread, pending_version)) =
-            model_support(service, &args, &row, cwd, !scan.passive_catalogue)
-        else {
+        let agy_move = client == AccountClient::Antigravity
+            && scan.refresh
+            && request.purpose == pick::Purpose::Move;
+        let mut agy_wait = None;
+        if agy_move {
+            let env = billing_environment(service, client)?;
+            let budget = refresh_until.saturating_duration_since(Instant::now());
+            match service.antigravity_move_route(&row, &env, Some(budget)) {
+                Ok(()) => service.refresh_antigravity_for_start(&row, refresh_until),
+                Err(crate::accounts::moves::RouteFailure::Wait(reason)) => agy_wait = Some(reason),
+                Err(crate::accounts::moves::RouteFailure::GiveUp(_)) => {}
+            }
+        }
+        let Ok((mut account_models, unread, pending_version)) = model_support(
+            service,
+            &args,
+            &row,
+            cwd,
+            !scan.passive_catalogue && !agy_move,
+        ) else {
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
@@ -2370,7 +2396,7 @@ fn prepare(
         models.push(AccountModels {
             id: row.account.id,
             models: account_models,
-            unread,
+            unread: agy_wait.or(unread),
             pending_version,
         });
     }

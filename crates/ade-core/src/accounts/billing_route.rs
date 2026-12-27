@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr,
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ade_platform::{CanonicalPath, Environment, FileId, same_file_revision};
@@ -30,6 +30,7 @@ use super::{
     detection,
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
     moves::Whose,
+    versions,
 };
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
@@ -101,7 +102,7 @@ pub(crate) enum AntigravityRefusal {
 }
 
 impl AntigravityRefusal {
-    pub(crate) fn reason(self) -> &'static str {
+    pub(crate) const fn reason(self) -> &'static str {
         match self {
             Self::Key => "paid_key",
             Self::ExtraCharges => "metered",
@@ -178,18 +179,33 @@ pub(crate) fn antigravity_can_prove_at_start(
     row: &AccountRecord,
     env: &Environment,
 ) -> bool {
+    antigravity_settings(service, row).is_ok() && antigravity_version(service, env, None).is_ok()
+}
+
+/// An actual move may ask a cold executable. Passive choices only use an observation.
+pub(super) fn antigravity_version(
+    service: &Service,
+    env: &Environment,
+    budget: Option<Duration>,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
     let client = AccountClient::Antigravity;
-    let version = detection::program(&service.platform, client, env).and_then(|program| {
+    let program = detection::program(&service.platform, client, env).ok_or(Version)?;
+    let observed =
         service
             .accounts
             .versions
-            .observed(service.platform.paths.as_ref(), client, &program)
-    });
-    antigravity::supported(
-        version
-            .as_deref()
-            .map(|version| version.trim_start_matches('v')),
-    ) && antigravity_settings(service, row).is_ok()
+            .observed(service.platform.paths.as_ref(), client, &program);
+    let version = observed
+        .or_else(|| {
+            let budget = budget.filter(|budget| !budget.is_zero())?;
+            versions::verified_program(service, client, program, env, budget)
+        })
+        .ok_or(SubscriptionUnverified)?;
+    antigravity::supported(Some(version.trim_start_matches('v')))
+        .then_some(())
+        .ok_or(Version)
 }
 
 pub(crate) enum AntigravityReading {

@@ -403,6 +403,96 @@ async fn a_plan_tries_claude_after_antigravity_gives_no_proof() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_move_checks_the_cold_program_and_waits_if_it_is_silent() {
+    use crate::accounts::moves::{BillingCheck, RouteFailure};
+
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (account, _, launches) = agy(&core, &mut owner).await;
+    let version_reads = Arc::new(AtomicUsize::new(0));
+    let calls = version_reads.clone();
+    let program = core.root.path().join("bin/agy");
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            assert_eq!(args, ["--version"]);
+            if calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                ctx.exit(1);
+            } else {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            }
+        }),
+    );
+
+    core.restart();
+    let service = core.service();
+    let row = service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let env = service.platform.shells.base_environment(false).unwrap().env;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: false,
+    };
+    let cwd = core.root.path();
+    assert!(!service.move_billing_verified(&row, cwd, billing));
+    assert!(
+        matches!(
+            service.recovery_route(&row, cwd, billing),
+            Err(RouteFailure::Wait("antigravity_subscription_unverified"))
+        ),
+        "silence of the cold program should leave the move waiting"
+    );
+    assert!(service.recovery_route(&row, cwd, billing).is_ok());
+    assert_eq!(version_reads.load(Ordering::Acquire), 2);
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_to_antigravity_with_credits_on_reports_a_metered_target() {
+    use crate::{
+        accounts::moves::{BillingCheck, RouteFailure},
+        supervisor::recovery_reason::RecoveryEndReason,
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (account, _, launches) = agy(&core, &mut owner).await;
+    let service = core.service();
+    let row = service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+    let env = service.platform.shells.base_environment(false).unwrap().env;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: false,
+    };
+    assert!(
+        matches!(
+            service.recovery_route(&row, core.root.path(), billing),
+            Err(RouteFailure::GiveUp(RecoveryEndReason::Metered))
+        ),
+        "credits turned on after the stored answer are evidence of extra charges"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
 #[derive(Clone, Copy)]
 enum AgyRefused {
     Key,
