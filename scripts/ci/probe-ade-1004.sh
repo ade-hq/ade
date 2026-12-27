@@ -33,7 +33,7 @@ older-lib)
 older-bins)
   run --no-fail-fast --tests -- window_close window restore role_tabs close recovery ;;
 page)
-  bunx vitest run --config ui/vite.config.ts src/data src/ipc src/core || failed=1 ;;
+  bun x vitest run --config ui/vite.config.ts src/data src/ipc src/core || failed=1 ;;
 why-base|why-mend)
   s=crates/ade-core/src
   if [ $PART = why-base ]; then
