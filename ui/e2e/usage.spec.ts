@@ -5460,8 +5460,8 @@ async function openPhoneLimitsWithWindows(page: Page, windowCount: 2 | 3) {
     if (windowCount === 3) {
       windows.push({
         ...windows[1]!,
-        name: "seven_day_scoped.gemini",
-        model: "Gemini",
+        name: "seven_day_scoped.1",
+        model: "Sonnet",
       });
     }
     return {
@@ -5522,6 +5522,14 @@ test.describe("ADE-947 first phone screen with quota windows", () => {
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(390);
       const first = rows.first();
+      const signedOut = rows.filter({
+        has: page.getByRole("link", { name: "Войти" }),
+      });
+      const nameLeft = (row: Locator) =>
+        row
+          .locator(".usage-name")
+          .evaluate((element) => element.getBoundingClientRect().left);
+      expect(await nameLeft(signedOut)).toBe(await nameLeft(first));
       const fullName = await first.locator(".usage-name").textContent();
       await opener(first).click();
       await expect(first.locator(".usage-detail-name")).toHaveText(fullName!);

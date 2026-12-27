@@ -806,6 +806,10 @@
     flex-wrap: nowrap;
   }
 
+  .usage-account-identity > .usage-open > .client-mark {
+    margin-inline-end: var(--space-1);
+  }
+
   .usage-account-spend {
     display: flex;
     flex-wrap: wrap;
