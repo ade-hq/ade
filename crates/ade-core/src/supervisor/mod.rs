@@ -1024,7 +1024,7 @@ pub fn run_with_install_origin(platform: Platform, origin: String) -> Result<(),
     )
 }
 
-/// Same core and key operations, with a loopback vendor for hosted tests.
+/// Same core and key operations, with a loopback vendor and LAN address for hosted tests.
 #[cfg(feature = "test-loopback")]
 pub fn run_with_account_key_vendor(platform: Platform, origin: url::Url) -> Result<(), StartError> {
     assert_eq!(origin.scheme(), "http");
@@ -1034,7 +1034,7 @@ pub fn run_with_account_key_vendor(platform: Platform, origin: url::Url) -> Resu
         platform,
         Options::default(),
         ipc::default_limits(),
-        None,
+        Some(vec![Ipv4Addr::LOCALHOST]),
         move |service| {
             service
                 .accounts
