@@ -1,0 +1,48 @@
+name: ADE-1013 Windows disk clock cost
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1013-disk-clock]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    name: Compare the same Windows case with and without the disk clock
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Build web assets
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          bun install --frozen-lockfile
+          bun run build
+      - name: Match the gate's Windows test volume
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Build the core-library test executable once
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run --message-format=json > "$RUNNER_TEMP/ade-1013-build.jsonl"
+      - name: Measure two clock-off and two clock-on trials
+        run: node scripts/ci/ade-1013-disk-clock-probe.mjs "$RUNNER_TEMP/ade-1013-build.jsonl"
