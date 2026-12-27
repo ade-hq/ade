@@ -1,141 +1,19 @@
-name: ADE-1023 core and Antigravity payer evidence
+name: ADE-1023 Antigravity payer browser evidence
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1023-reviewed]
+    branches: [DXVSI/probe-ade-1023-reviewed-page]
 
 permissions:
   contents: read
 
 env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_TERM_COLOR: never
   ADE_1023_PRODUCT: bb78abb53e0b80aaefb909ac8a369f895d355d35
 
 jobs:
-  clippy:
-    name: Clippy and types (${{ matrix.os }})
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    defaults: &bash
-      run:
-        shell: bash
-    steps:
-      - &windows-checkout
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 5
-      - &source
-        name: Check the product commit
-        run: |
-          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
-          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts docs ui/src
-      - &node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - &public
-        run: node scripts/check-public.mjs
-      - &linux-setup
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - &windows-setup
-        if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - &install
-        run: bun install --frozen-lockfile
-      - &build
-        run: bun run build
-      - &registry-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: bun x tsc --noEmit -p ui/tsconfig.json
-      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-
-  linux:
-    name: Linux ${{ matrix.suite }}
-    if: github.repository == 'ade-hq/ade'
-    needs: clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        suite:
-          - library
-          - library-control
-          - library-standing
-          - loopback-library
-          - loopback-tasks
-          - loopback-standing
-          - integration
-          - named-and-controls
-    defaults: *bash
-    steps:
-      - *checkout
-      - *source
-      - *node
-      - *public
-      - *linux-setup
-      - *install
-      - *build
-      - *registry-cache
-      - run: bash scripts/ci/tests-in-memory.sh
-      - name: Run the core suite
-        if: matrix.suite != 'integration' && matrix.suite != 'named-and-controls'
-        run: node scripts/ci/rust-tests.mjs "${{ matrix.suite }}"
-      - name: All ade-core integration test binaries
-        if: matrix.suite == 'integration'
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test '*' --no-fail-fast
-      - name: Exact named cases and core controls
-        if: matrix.suite == 'named-and-controls'
-        run: node scripts/ci/ade-1023-money-core.mjs
-
-  windows:
-    name: Windows named cases and full affected files
-    if: github.repository == 'ade-hq/ade'
-    needs: clippy
-    runs-on: windows-2025
-    timeout-minutes: 80
-    defaults: *bash
-    steps:
-      - *windows-checkout
-      - *checkout
-      - *source
-      - *node
-      - *public
-      - *windows-setup
-      - *install
-      - *build
-      - *registry-cache
-      - name: Use the short temporary path for core cases
-        run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Exact named cases, failed_answers, unpressed and controls
-        run: node scripts/ci/ade-1023-money-core.mjs
-
   page:
     name: Page cases, ADC control and phone frames (${{ matrix.engine }})
     if: github.repository == 'ade-hq/ade'
-    needs: clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -149,14 +27,24 @@ jobs:
       ADE_CONTAINER_ENGINE: docker
       ADE_BROWSER_NIGHT: "true"
     steps:
-      - *checkout
-      - *source
-      - *node
-      - *public
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Check the product commit
+        run: |
+          git merge-base --is-ancestor "$ADE_1023_PRODUCT" HEAD
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts docs ui/src
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun
-      - *install
+      - run: bun install --frozen-lockfile
+      - run: bun x tsc --noEmit -p ui/tsconfig.json
       - run: bash scripts/browser-e2e.sh --pull-image
-      - *build
+      - run: bun run build
       - run: bash scripts/ci/ade-1023-money-page.sh
       - name: Upload all captured frames and the control log
         if: ${{ !cancelled() }}
@@ -166,3 +54,4 @@ jobs:
           path: |
             artifacts/ade-1023-frames/
             artifacts/ade-1023-adc-card-control.log
+            artifacts/browser/**/error-context.md

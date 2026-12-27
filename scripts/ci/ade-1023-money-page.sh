@@ -39,5 +39,7 @@ elif ! grep -F 'the approval explains the Google Cloud billing risk' "$log" ||
      ! grep -E '1 failed$' "$log"; then
   printf 'The approval warning control failed before its own assertion\n'
   failed=1
+else
+  printf 'The approval warning control failed at its expected visibility assertion\n'
 fi
 exit "$failed"
