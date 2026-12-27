@@ -45,5 +45,5 @@ jobs:
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Build the core-library test executable once
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run --message-format=json > "$RUNNER_TEMP/ade-1013-build.jsonl"
-      - name: Measure two clock-off and two clock-on trials
+      - name: Measure ten pairs in alternating order
         run: node scripts/ci/ade-1013-disk-clock-probe.mjs "$RUNNER_TEMP/ade-1013-build.jsonl"

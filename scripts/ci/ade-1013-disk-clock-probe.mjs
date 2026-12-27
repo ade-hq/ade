@@ -144,13 +144,11 @@ if (process.argv[2] === "sample") {
   if (binaries.length !== 1) throw new Error("Expected one core-library test executable");
   console.log(`Measuring ${testName}`);
   const executable = binaries[0].executable;
-  const firstOff = await measure(executable, false, 1);
-  const firstOn = await measure(executable, true, 2);
-  const secondOn = await measure(executable, true, 3);
-  const secondOff = await measure(executable, false, 4);
-  const firstDelta = firstOn - firstOff;
-  const secondDelta = secondOn - secondOff;
-  console.log(
-    `Clock-on minus clock-off seconds: first=${(firstDelta / 1000).toFixed(3)} second=${(secondDelta / 1000).toFixed(3)} mean=${((firstDelta + secondDelta) / 2000).toFixed(3)}`,
-  );
+  for (let pair = 1; pair <= 10; pair += 1) {
+    const clockFirst = pair % 2 === 0;
+    const first = await measure(executable, clockFirst, `${pair}.1`);
+    const second = await measure(executable, !clockFirst, `${pair}.2`);
+    const delta = clockFirst ? first - second : second - first;
+    console.log(`Pair ${pair}: clock-on minus clock-off ms=${delta.toFixed(1)}`);
+  }
 }
