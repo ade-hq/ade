@@ -736,6 +736,7 @@ function HandAgent(props: {
             {(resume) => (
               <form
                 class="core-form"
+                ref={requireFreshEnter}
                 onPointerDown={press.begin}
                 onSubmit={(event) => {
                   event.preventDefault();
