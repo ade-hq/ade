@@ -1,0 +1,108 @@
+name: ADE-1027 and ADE-1023 joined core
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-1023-join"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - name: Clippy standalone core
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  linux:
+    name: Linux ${{ matrix.suite }}
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: core-library
+            command: bun run test:rust:library
+            minutes: 18
+          - suite: core-control
+            command: bun run test:rust:library:control
+            minutes: 20
+          - suite: core-standing
+            command: node scripts/ci/rust-tests.mjs library-standing
+            minutes: 20
+          - suite: loopback-library
+            command: bun run test:rust:loopback:library
+            minutes: 20
+          - suite: loopback-tasks
+            command: bun run test:rust:loopback:tasks
+            minutes: 20
+          - suite: loopback-standing
+            command: node scripts/ci/rust-tests.mjs loopback-standing
+            minutes: 20
+    defaults: *bash
+    steps:
+      - *checkout
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the Quick partition
+        timeout-minutes: ${{ matrix.minutes }}
+        run: ${{ matrix.command }}
+
+  windows:
+    name: Windows account plan
+    needs: clippy
+    runs-on: windows-2025
+    timeout-minutes: 50
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *windows-setup
+      - *install
+      - *build
+      - run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the full account plan suite
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::
