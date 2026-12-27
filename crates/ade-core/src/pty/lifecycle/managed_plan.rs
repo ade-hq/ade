@@ -1921,9 +1921,13 @@ fn choose_with(
     let decision = &made.decision;
     match &decision.outcome {
         pick::Outcome::Selected(selected) => {
-            let agy = (selected.tuple.client == AccountClient::Antigravity)
-                .then(|| pressed.map(|pressed| pressed.antigravity_reading(&selected.account_id)))
-                .flatten();
+            let agy = if selected.tuple.client == AccountClient::Antigravity {
+                pressed
+                    .as_deref_mut()
+                    .map(|pressed| pressed.antigravity_reading(&selected.account_id))
+            } else {
+                None
+            };
             drop(store);
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
