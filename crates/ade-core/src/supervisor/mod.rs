@@ -51,6 +51,8 @@ use crate::{
 
 pub(crate) use recovery::{check_trees, survivor_evidence};
 pub(crate) use views::{project as project_view, snapshot, terminal as terminal_view};
+#[cfg(test)]
+pub(crate) use window_close::HeldOutcome;
 
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.

@@ -1,12 +1,15 @@
 //! Persist the deliberate stop before touching a live role.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::{
-    accounts::moves::no_answer,
+    accounts::moves::{names_key, no_answer},
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
     pty::window_close::{Payer, Returned, active_limit, capture},
@@ -19,8 +22,8 @@ use crate::{
         common::{CoreState, Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{
-            CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
-            WindowCloseRole,
+            CloseBehavior, RestoreEntry, RestoreOutcome, UnavailableReason, WindowCloseFailure,
+            WindowCloseResult, WindowCloseRole,
         },
     },
 };
@@ -50,6 +53,21 @@ pub(super) struct Reopened {
     noticed: bool,
     /// How often the client of an account has said nothing, and when it is asked again.
     silent: HashMap<String, (usize, i64)>,
+    /// The tabs of the agents that adehq itself is starting just now, with the generation that waited.
+    /// Their next generation is no start by the person.
+    returning: HashSet<(String, u64)>,
+    /// A test holds an outcome here before it is stored.
+    #[cfg(test)]
+    held: Option<std::sync::Arc<HeldOutcome>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct HeldOutcome {
+    pub reached: std::sync::atomic::AtomicBool,
+    pub released: std::sync::atomic::AtomicBool,
+    /// The store has taken it, or refused it.
+    pub settled: std::sync::atomic::AtomicBool,
 }
 
 /// What became of one agent, with its line.
@@ -461,7 +479,11 @@ impl Service {
         let Ok(Some(list)) = list else {
             return;
         };
-        if !list.committed || self.window_close_pending() {
+        let Some(opening) = list.opening.as_deref().filter(|_| list.committed) else {
+            return;
+        };
+        // A stop of the core ends the look: no account is asked any more.
+        if self.window_close_pending() || self.pty.check_stopping().is_err() {
             return;
         }
         let mut accounts: Vec<(&str, Vec<&RestoreRole>)> = Vec::new();
@@ -487,7 +509,7 @@ impl Service {
             for (account, roles) in accounts {
                 scope.spawn(move || {
                     let _entered = runtime.enter();
-                    if self.bring_back(store, account, &roles).is_err() {
+                    if self.bring_back(store, opening, account, &roles).is_err() {
                         self.trace("window_close.return_failed");
                     }
                 });
@@ -517,11 +539,17 @@ impl Service {
         since: i64,
     ) -> std::result::Result<(), StoreError> {
         let list = store.lock().expect("store poisoned").restore_list()?;
+        let opening = list.as_ref().and_then(|list| list.opening.as_deref());
         for entry in list.iter().flat_map(|list| &list.roles) {
+            // The list of a close is not this look's.
+            let Some(opening) = opening else { break };
             let row = (store.lock().expect("store poisoned")).terminal(&entry.terminal_id)?;
-            if row.is_none_or(|row| row.generation != entry.generation) {
+            // In this order: adehq marks its own start before the generation changes, and takes the
+            // mark away once the agent is off the list.
+            if row.is_none_or(|row| row.generation != entry.generation) && !self.is_returning(entry)
+            {
                 let line = self.restore_from_close(store, entry, Payer::Unasked)?;
-                self.settle_return(store, entry, line)?;
+                self.settle_return(store, opening, entry, line)?;
             }
         }
         if now() - since >= SILENT_AFTER_MS
@@ -573,6 +601,28 @@ impl Service {
         }
     }
 
+    /// The next outcome that adehq has for an agent that waited is held before it is stored.
+    #[cfg(test)]
+    pub(crate) fn hold_outcome(&self) -> std::sync::Arc<HeldOutcome> {
+        let held = std::sync::Arc::<HeldOutcome>::default();
+        self.reopened.lock().expect("reopened poisoned").held = Some(held.clone());
+        held
+    }
+
+    #[cfg(test)]
+    fn wait_while_held(&self, entry: &RestoreRole) -> Option<std::sync::Arc<HeldOutcome>> {
+        use std::sync::atomic::Ordering;
+        if !self.is_returning(entry) {
+            return None;
+        }
+        let held = (self.reopened.lock().expect("reopened poisoned").held).take()?;
+        held.reached.store(true, Ordering::SeqCst);
+        while !held.released.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Some(held)
+    }
+
     /// The agent goes on by this word on who pays, or it stays down.
     fn judged(
         self: &std::sync::Arc<Self>,
@@ -583,22 +633,53 @@ impl Service {
         if told.is_ok() {
             return self.restore_from_close(store, entry, Payer::Plan);
         }
-        self.restore_line(store, entry, RestoreOutcome::Unavailable)
+        let by_key = told.as_ref().is_err_and(names_key);
+        let reason = by_key.then_some(UnavailableReason::Key);
+        self.restore_line(store, entry, RestoreOutcome::Unavailable { reason })
             .map(Line::Told)
+    }
+
+    fn is_returning(&self, entry: &RestoreRole) -> bool {
+        let reopened = self.reopened.lock().expect("reopened poisoned");
+        reopened
+            .returning
+            .contains(&(entry.terminal_id.clone(), entry.generation))
+    }
+
+    /// `step` can start the agent. The pass over the rows leaves the agent alone until its outcome is
+    /// stored.
+    fn returns(
+        self: &std::sync::Arc<Self>,
+        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        opening: &str,
+        entry: &RestoreRole,
+        step: impl FnOnce() -> std::result::Result<Line, StoreError>,
+    ) -> std::result::Result<bool, StoreError> {
+        let own = (entry.terminal_id.clone(), entry.generation);
+        let marks = || self.reopened.lock().expect("reopened poisoned");
+        marks().returning.insert(own.clone());
+        let settled = step().and_then(|line| {
+            let waits = matches!(line, Line::Waits);
+            self.settle_return(store, opening, entry, line)?;
+            Ok(waits)
+        });
+        marks().returning.remove(&own);
+        settled
     }
 
     fn bring_back(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        opening: &str,
         account: &str,
         roles: &[&RestoreRole],
     ) -> std::result::Result<(), StoreError> {
         // The person can have started, removed or moved some of them, and then nobody is asked.
         let mut waiting = Vec::new();
         for entry in roles {
-            match self.restore_from_close(store, entry, Payer::Unasked)? {
-                Line::Waits => waiting.push(*entry),
-                line => self.settle_return(store, entry, line)?,
+            let step = || self.restore_from_close(store, entry, Payer::Unasked);
+            if self.returns(store, opening, entry, step)? {
+                waiting.push(*entry);
             }
         }
         let Some(first) = waiting.first() else {
@@ -617,8 +698,7 @@ impl Service {
             reopened.silent.remove(account);
         }
         for entry in waiting {
-            let line = self.judged(store, entry, &told)?;
-            self.settle_return(store, entry, line)?;
+            self.returns(store, opening, entry, || self.judged(store, entry, &told))?;
         }
         Ok(())
     }
@@ -626,6 +706,7 @@ impl Service {
     fn settle_return(
         &self,
         store: &std::sync::Mutex<Store>,
+        opening: &str,
         entry: &RestoreRole,
         line: Line,
     ) -> std::result::Result<(), StoreError> {
@@ -639,11 +720,20 @@ impl Service {
             Line::None => None,
             Line::Waits => return Ok(()),
         };
-        store
-            .lock()
-            .expect("store poisoned")
-            .settle_restore(entry, line.as_ref())?;
-        self.publish_reopened();
+        #[cfg(test)]
+        let held = self.wait_while_held(entry);
+        let settled =
+            store
+                .lock()
+                .expect("store poisoned")
+                .settle_restore(opening, entry, line.as_ref())?;
+        #[cfg(test)]
+        if let Some(held) = held {
+            (held.settled).store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if settled {
+            self.publish_reopened();
+        }
         Ok(())
     }
 
@@ -687,7 +777,7 @@ impl Service {
                 Ok(Returned::Told(outcome)) => outcome,
                 Ok(Returned::Untouched) => return Ok(Line::None),
                 Ok(Returned::Waits) => return Ok(Line::Waits),
-                Err(_) => RestoreOutcome::Unavailable,
+                Err(_) => RestoreOutcome::Unavailable { reason: None },
             }
         };
         self.restore_line(store, entry, outcome).map(Line::Told)

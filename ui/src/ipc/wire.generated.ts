@@ -4331,6 +4331,7 @@ export type Session_RestoreEntry = {
     | "unavailable"
     | "checking_payer"
     | "payer_silent";
+  reason?: "key";
   resets_at?: Common_Timestamp | null;
 };
 

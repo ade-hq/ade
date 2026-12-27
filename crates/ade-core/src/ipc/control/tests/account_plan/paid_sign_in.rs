@@ -316,13 +316,22 @@ fn questions(account: &Account) -> usize {
 
 /// In the account's folder: its client hangs when it is asked who pays, for as long as this is there.
 const HANGS: &str = "hangs-when-asked";
+/// The same at the question about its limits, where Claude Code can be renewing the sign-in.
+const HANGS_AT_LIMITS: &str = "hangs-at-limits";
+/// There once a client hangs at that question, and once somebody has ended it there.
+const STANDS_AT_LIMITS: &str = "stands-at-limits";
+const CUT_AT_LIMITS: &str = "cut-at-limits";
 
 /// Whether the client may answer now. It may not once somebody has ended it.
 fn gets_to_answer(ctx: &ProcCtx, home: &str) -> bool {
+    gets_past(ctx, home, HANGS)
+}
+
+fn gets_past(ctx: &ProcCtx, home: &str, mark: &str) -> bool {
     let Some(home) = ctx.environment().get(OsStr::new(home)) else {
         return true;
     };
-    let mark = Path::new(home).join(HANGS);
+    let mark = Path::new(home).join(mark);
     while mark.exists() {
         if matches!(
             ctx.next_event(false, Duration::from_millis(20)),
@@ -332,6 +341,23 @@ fn gets_to_answer(ctx: &ProcCtx, home: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether somebody has ended the client that hung at the question about its limits.
+fn stands_at_limits(ctx: &ProcCtx) -> bool {
+    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    let Some(home) = home.map(PathBuf::from) else {
+        return false;
+    };
+    if !home.join(HANGS_AT_LIMITS).exists() {
+        return false;
+    }
+    fs::write(home.join(STANDS_AT_LIMITS), "").unwrap();
+    let cut = !gets_past(ctx, "CLAUDE_CONFIG_DIR", HANGS_AT_LIMITS);
+    if cut {
+        fs::write(home.join(CUT_AT_LIMITS), "").unwrap();
+    }
+    cut
 }
 
 /// A Claude whose sign-in is `answer`.
@@ -376,6 +402,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                _ if claude_answers::asked(&args) && stands_at_limits(&ctx) => ctx.exit(2),
                 _ if claude_answers::asked(&args) => match told {
                     Some(ORGANISATION) => {
                         if let Some(request) = claude_answers::request(&ctx) {

@@ -477,6 +477,9 @@ fn restored_agents_are_counted_in_the_forms_of_each_language() {
 #[test]
 fn the_restored_summary_says_who_is_checked_and_who_stands() {
     use RestoreOutcome::{CheckingPayer, Continued, PayerSilent, Removed};
+    let by_key = RestoreOutcome::Unavailable {
+        reason: Some(crate::wire::session::UnavailableReason::Key),
+    };
     let core = Core::start(|_| {});
     // Resumed, checked, silent and skipped agents.
     for (counts, english, russian) in [
@@ -533,6 +536,7 @@ fn the_restored_summary_says_who_is_checked_and_who_stands() {
     let entries = [
         back("One", None, CheckingPayer),
         back("Two", None, PayerSilent),
+        back("Three", None, by_key),
     ];
     core.service
         .notifications
@@ -541,7 +545,15 @@ fn the_restored_summary_says_who_is_checked_and_who_stands() {
     assert_eq!(
         text,
         "One: checking who pays: the plan or a key\n\
-         Two: not started: Codex did not say who pays"
+         Two: not started: Codex did not say who pays\n\
+         Three: not started: an API key pays on this account"
+    );
+    save(&core.service, "ru");
+    (core.service.notifications).window_restored(&core.service, &entries);
+    let text = core.shown().remove(0).1;
+    assert_eq!(
+        text.lines().last(),
+        Some("Three: не запущен: на этом аккаунте платит ключ API")
     );
 }
 
@@ -560,7 +572,7 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
         back("Four", None, limit(None)),
         back("Five", None, RestoreOutcome::StartedNew),
         back("Six", None, RestoreOutcome::Removed),
-        back("Seven", None, RestoreOutcome::Unavailable),
+        back("Seven", None, RestoreOutcome::Unavailable { reason: None }),
     ];
     let at = chrono::DateTime::parse_from_rfc3339(reset)
         .unwrap()

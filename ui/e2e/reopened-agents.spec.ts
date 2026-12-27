@@ -48,7 +48,7 @@ const stopped: Common_Terminal = {
 };
 
 const line = (
-  state: "checking_payer" | "payer_silent",
+  state: "checking_payer" | "payer_silent" | "unavailable",
 ): Session_RestoreEntry => ({
   role_id: workerRole,
   project_id: teamId,
@@ -58,13 +58,18 @@ const line = (
   client: stopped.agent!.client,
   account_label: null,
   state,
+  ...(state === "unavailable" ? { reason: "key" as const } : {}),
 });
 
-/** The session of the last one is gone, so its button starts a new one and says no more than that. */
+/**
+ * The session of the third one is gone, so its button starts a new one and says no more than that. The
+ * last one waits for nobody: a key pays on its account.
+ */
 const agents = [
   { state: "checking_payer", resumable: true },
   { state: "payer_silent", resumable: true },
   { state: "payer_silent", resumable: false },
+  { state: "unavailable", resumable: true },
 ] as const;
 
 for (const { width, language } of views)
@@ -77,7 +82,9 @@ for (const { width, language } of views)
         const says =
           state === "checking_payer"
             ? words.checkingPayer
-            : words.payerSilent("Claude Code");
+            : state === "payer_silent"
+              ? words.payerSilent("Claude Code")
+              : words.keyPays;
         const frame = (place: string) =>
           shot(page, {
             path: info.outputPath(
@@ -142,7 +149,10 @@ for (const { width, language } of views)
           tab.locator(".restore-tab-note").getByText(says, { exact: true }),
         ).toBeVisible();
         const button = tab.getByRole("button", {
-          name: resumable ? actions.labels.roleResume : terminal.role.start,
+          name:
+            resumable && state !== "unavailable"
+              ? actions.labels.roleResume
+              : terminal.role.start,
           exact: true,
         });
         await expect(button).toBeEnabled();

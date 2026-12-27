@@ -51,16 +51,14 @@ pub(crate) struct RestoreList {
     pub roles: Vec<RestoreRole>,
     /// A crash during preparation does not opt in to automatic restore.
     pub committed: bool,
+    /// The opening whose agents wait here for their client. `None`: the list of a close.
+    #[serde(default)]
+    pub opening: Option<Uuid7>,
 }
 
-/// The list as it is stored while these agents wait.
-fn still_waiting(roles: Vec<RestoreRole>) -> Result<Option<String>, StoreError> {
-    let list = RestoreList {
-        tabs: Vec::new(),
-        roles,
-        committed: true,
-    };
-    let stored = (!list.roles.is_empty()).then(|| serde_json::to_string(&list));
+/// The list as it is stored while agents wait, and nothing once none does.
+fn still_waiting(list: &RestoreList) -> Result<Option<String>, StoreError> {
+    let stored = (!list.roles.is_empty()).then(|| serde_json::to_string(list));
     Ok(stored.transpose()?)
 }
 
@@ -118,6 +116,12 @@ impl Store {
         summary: &[RestoreEntry],
         waiting: Vec<RestoreRole>,
     ) -> Result<(), StoreError> {
+        let list = RestoreList {
+            tabs: Vec::new(),
+            roles: waiting,
+            committed: true,
+            opening: Some(uuid::Uuid::now_v7().to_string()),
+        };
         let transaction = self.connection.unchecked_transaction()?;
         for entry in summary {
             self.keep_restore_limit(entry)?;
@@ -125,7 +129,7 @@ impl Store {
         transaction.execute(
             "UPDATE window_close SET restore_list = ?1, restore_summary = ?2, summary_dismissed = 0 WHERE singleton = 1",
             params![
-                still_waiting(waiting)?,
+                still_waiting(&list)?,
                 (!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?,
             ],
         )?;
@@ -135,22 +139,44 @@ impl Store {
 
     /// Takes one agent off the list of those that wait, and puts its line in the place of the one that
     /// said so. Its outcome shows a summary again that the person has dismissed.
+    ///
+    /// The client's answer can come late. Then the list is another one, of a close that began since, or
+    /// the agent is no longer on it, and nothing changes: `false`.
     pub(crate) fn settle_restore(
         &self,
+        opening: &str,
         settled: &RestoreRole,
         line: Option<&RestoreEntry>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
-        let mut waiting = self
-            .restore_list()?
-            .map_or_else(Vec::new, |list| list.roles);
-        waiting.retain(|role| {
+        let of_this =
+            |list: &RestoreList| list.committed && list.opening.as_deref() == Some(opening);
+        let Some(mut list) = self.restore_list()?.filter(of_this) else {
+            return Ok(false);
+        };
+        let waited = list.roles.len();
+        list.roles.retain(|role| {
             role.terminal_id != settled.terminal_id || role.generation != settled.generation
         });
+        if list.roles.len() == waited {
+            return Ok(false);
+        }
         transaction.execute(
             "UPDATE window_close SET restore_list = ?1 WHERE singleton = 1",
-            [still_waiting(waiting)?],
+            [still_waiting(&list)?],
         )?;
+        // The person can have started the agent after its line was made that says why it stands.
+        let stands = self
+            .terminal(&settled.terminal_id)?
+            .is_some_and(|row| row.generation == settled.generation);
+        let line = line.filter(|line| {
+            stands
+                || !matches!(
+                    line.outcome,
+                    RestoreOutcome::WaitingLimit { .. }
+                        | RestoreOutcome::Unavailable { reason: Some(_) }
+                )
+        });
         if let Some(line) = line {
             self.keep_restore_limit(line)?;
         }
@@ -168,7 +194,7 @@ impl Store {
         }
         self.save_restore_summary(&summary, dismissed && line.is_none())?;
         transaction.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Says of the agents that still wait that their clients are silent. Whether a line has changed.

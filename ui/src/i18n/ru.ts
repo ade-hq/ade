@@ -358,6 +358,7 @@ export const ru: typeof en = {
     removed: "Роль или проект удалены",
     unavailable: "Не удалось восстановить сессию",
     checkingPayer: "Проверяем, кто платит: подписка или ключ",
+    keyPays: "Не запущен: на этом аккаунте платит ключ API",
     payerSilent: (client: string) =>
       `Не запущен: ${client} не ответил, кто платит`,
     dismissSummary: "Скрыть сводку",
