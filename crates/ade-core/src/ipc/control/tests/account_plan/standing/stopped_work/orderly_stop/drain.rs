@@ -309,3 +309,99 @@ async fn ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset() {
     two_looks(&core).await;
     assert_no_launch(&core);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade_859_a_refused_drain_keeps_the_limit_until_one_recovery() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        WATCHES,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    core.service().pty.test_queue_turn_gates();
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let mut role = Role::limited(&core, &mut owner, &pair, "limited").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = far_reset() / 1000 * 1000;
+    let shown = json!({"session_id": role.launch.session, "prompt_id": "fixture-limit",
+        "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": reset / 1000}}});
+    role.peer
+        .send(&json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal_id(&role), "generation": 1, "source": "claude_statusline",
+            "event": null, "payload": shown, "truncated": false,
+            "payload_bytes": shown.to_string().len()
+        }}))
+        .await;
+    let kept_limit = || {
+        let adapter = adapter(&core, &role.terminal)?;
+        (adapter["binding"]["state"] == "at_limit"
+            && adapter["binding"]["limit"]["resets_at"] == timestamp(reset))
+        .then_some(())
+    };
+    wait("the agent's saved future reset", kept_limit).await;
+    under_lock(&core, || {
+        let terminal = terminal_id(&role);
+        core.db()
+            .execute_batch(&format!(
+                "CREATE TRIGGER deny_one_drain BEFORE INSERT ON recovery_drains
+                 WHEN NEW.terminal_id = '{terminal}' AND NEW.generation = 1
+                 BEGIN SELECT RAISE(ABORT, 'ADE-859 injected drain failure'); END;"
+            ))
+            .unwrap();
+    });
+
+    {
+        let service = core.service();
+        service.pty.begin_stop();
+        assert!(!service.pty.stop_all(&service));
+    }
+    assert!(observe_stop(&core, &role).closed());
+    assert_eq!(saved_end(&core, &role), None);
+    assert_eq!(drain_at_limit(&core, &role), None);
+    assert_eq!(
+        kept_limit(),
+        Some(()),
+        "rolling back the drain keeps the saved limit"
+    );
+
+    core.restart();
+    drop(core.owner().await);
+    assert_eq!(saved_end(&core, &role).as_deref(), Some("core_crash"));
+    wait("reset recovery waiting for the original due time", || {
+        let row: (String, String, i64, Option<i64>) = core
+            .db()
+            .query_row(
+                "SELECT cause, state, attempts, wait_due_at FROM recovery_episodes
+                 WHERE role_id = ?1 AND generation = 1",
+                [role.id.as_str().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .ok()?;
+        (row.0 == "reset" && row.1 == "waiting" && row.2 == 0 && row.3 == Some(reset)).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+
+    let at = reset_comes(&core, reset);
+    five_hour(&core, &pair.first, (2, at + 300 * MINUTE), at);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &role.launch);
+    let terminal = json!({"id": terminal_id(&role), "generation": 2});
+    let _peer = verified_claude(&core, &terminal, &resumed, true).await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+
+    let mut owner = core.owner().await;
+    let receipt = owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id": role.id, "expect_generation": 2, "grace_ms": 0}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let stopped = ok(&receipt);
+    assert_eq!(stopped["terminal"]["agent"]["state"], "ended");
+    assert_eq!(stopped["role"]["state"], "ended");
+}
