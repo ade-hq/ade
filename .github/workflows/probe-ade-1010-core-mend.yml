@@ -8,7 +8,7 @@ env:
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  DELIVERY: 464609e9c8b0da35493fca7b13a9d6bfaa495783
+  DELIVERY: 77825a3c8805cb9af2dd1e9c0734f989e3e49d7d
 jobs:
   clippy:
     name: ADE-1010 Clippy
@@ -91,6 +91,7 @@ jobs:
             overlapping_duty_requests_start_one_resume_and_cancel_nothing
           )
           count=0
+          failed=0
           for case in "${cases[@]}"; do
             if [[ "$RUNNER_OS" == Windows && "$case" == a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading ]]; then
               printf 'Claude limit probe unavailable on Windows: %s\n' "$case"
@@ -101,14 +102,21 @@ jobs:
               binary=(--test claude_adapter)
               test -f crates/ade-core/tests/claude_adapter.rs
             fi
-            cargo test --locked -p ade-core --features test-loopback,sandbox "${binary[@]}" "$case" -- --nocapture | tee "$case.log"
-            passed=$(grep -Ec "test .*::$case.* \.\.\. ok" "$case.log")
             expected=1
             if [[ "$case" == a_stale_full_reading_still_allows_a_confirmed_ ]]; then expected=2; fi
-            test "$passed" = "$expected"
-            count=$((count + passed))
+            if cargo test --locked -p ade-core --features test-loopback,sandbox "${binary[@]}" "$case" -- --nocapture | tee "$case.log"; then
+              passed=$(grep -Ec "test .*::$case.* \.\.\. ok" "$case.log" || true)
+              if [[ "$passed" == "$expected" ]]; then
+                count=$((count + passed))
+                continue
+              fi
+            fi
+            printf '::error::Focused check failed: %s\n' "$case"
+            failed=$((failed + 1))
           done
           printf 'Focused cases passed: %s\n' "$count"
+          printf 'Focused checks failed: %s\n' "$failed"
+          test "$failed" = 0
       - name: Whole account-plan group on Linux
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
         run: |
