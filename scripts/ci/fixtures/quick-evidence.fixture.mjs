@@ -509,7 +509,7 @@ test("the library shares run each test of the whole list once, and the rest take
   assert.throws(() => check(rest.slice(1), control), {
     message: "in neither part: a_later_module::tests::a_test",
   });
-  assert.throws(() => check(whole, []), {
+  assert.throws(() => check([...rest, ...control], []), {
     message: "no test in library-control",
   });
 });
