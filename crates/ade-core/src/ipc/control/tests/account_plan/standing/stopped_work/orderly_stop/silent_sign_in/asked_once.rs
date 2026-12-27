@@ -79,7 +79,7 @@ async fn stays_down_for_good(team: &Team, role: &Role, work: &Work, questions: u
     tokio::time::sleep(PAST_THE_LOOK).await;
     println!("{} questions, {:?}", asked(team), work.told(&team.core));
     stays_down(team, role, work);
-    assert_eq!(asked(team), questions);
+    assert_eq!(asked(team), questions, "questions to the client");
     assert_eq!(person_reads(team, STAYS), 1);
     assert_eq!(person_reads(team, ASKS_AGAIN), 1);
 }
@@ -123,16 +123,36 @@ async fn a_client_that_answers_at_the_one_look_takes_the_agent() {
     }
 }
 
-/// Event: by the time of the look the reading is too old for a move. Nobody can ask for a new one
-/// there, so the look asks nothing and ends the wait.
+/// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old
+/// at the stop. Nobody can ask for a new one there, so the look asks nothing and ends the wait,
+/// whoever is signed in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_too_old_by_the_one_look_ends_the_wait_without_a_question() {
-    let (team, role, work) = stopped_beside_a_silent_client(false).await;
-    under_lock(&team.core, || {
-        let read = now() - 6 * MINUTE;
-        (team.pair.second).reading_at(&team.core, 20, now() + HOUR, read);
-    });
-    stays_down_for_good(&team, &role, &work, 1).await;
+    for key in [false, true] {
+        let (team, role, work) = stopped_beside_a_silent_client(key).await;
+        under_lock(&team.core, || {
+            let read = now() - 6 * MINUTE;
+            (team.pair.second).reading_at(&team.core, 20, now() + HOUR, read);
+        });
+        let before = traced(&team.core, TRIED);
+        within_the_hour("the one look", || traced(&team.core, TRIED) > before).await;
+        println!(
+            "after the look, a key {key}: {:?}",
+            skipped(&team.core, &role.terminal)
+        );
+        assert_eq!(
+            traced(&team.core, ASKED_LAST),
+            1,
+            "the look ends the wait and says so, a key {key}"
+        );
+        let tries = traced(&team.core, TRIED);
+        stays_down_for_good(&team, &role, &work, 1).await;
+        assert_eq!(
+            traced(&team.core, TRIED),
+            tries,
+            "nothing is tried after the end, a key {key}"
+        );
+    }
 }
 
 /// Event: the person does not wait for the look and starts the agent on that account.

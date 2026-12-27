@@ -81,7 +81,12 @@ pub(in crate::pty::lifecycle) fn mark(
     // reading had grown too old for a move, and nobody can ask there for a new one.
     for known in standing.iter().flat_map(|block| &block.skipped) {
         let id = &known.account_id;
-        let waits = |skip: &AccountMoveSkip| skip.account_id == *id && skip.until.is_some();
+        // An account without a reading gets a time too (`move_skips`), which brings no new one here.
+        let waits = |skip: &AccountMoveSkip| {
+            skip.account_id == *id
+                && skip.until.is_some()
+                && skip.reason != MoveSkipReason::ReadingUnknown
+        };
         if known.unanswered.is_some() && known.until.is_some() && !skipped.iter().any(waits) {
             let account = store.account(id).map_err(store_failure)?;
             if account.is_some_and(|account| goes_by_stored(&account)) {
