@@ -27,6 +27,7 @@ use crate::{
 mod again;
 mod down;
 mod own;
+mod press;
 mod warn;
 mod way_on;
 pub(crate) use again::started_again;
@@ -35,6 +36,7 @@ pub(crate) use own::{
     AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, own_stop, reset_follows,
     untold,
 };
+pub(crate) use press::{failed_press, stood};
 use way_on::WayOn;
 pub(crate) use way_on::{account_follows, account_follows_at, limit_account_terms, limit_goes_on};
 
@@ -736,13 +738,27 @@ pub(crate) fn show(service: &Service, store: &Store, task: &str) {
 fn tell(
     service: &Service,
     store: &mut Store,
-    mut task: TaskRecord,
+    task: TaskRecord,
     assignments: &[TaskAssignment],
     assignment: &TaskAssignment,
     stop: &Stop,
     at: Millis,
 ) -> Result<(), TaskFault> {
-    let mut ended = stop.record(at);
+    let ended = stop.record(at);
+    let record = (ended, stop.since, stop.overloaded);
+    tell_record(service, store, task, assignments, assignment, record, at)
+}
+
+/// The same with a record that has its own time. `overloaded` as in `Stop`.
+fn tell_record(
+    service: &Service,
+    store: &mut Store,
+    mut task: TaskRecord,
+    assignments: &[TaskAssignment],
+    assignment: &TaskAssignment,
+    (mut ended, since, overloaded): (TaskWorkerEnded, Millis, bool),
+    at: Millis,
+) -> Result<(), TaskFault> {
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
         TaskHolder::Cli { .. } => None,
@@ -759,20 +775,21 @@ fn tell(
         key: &task.summary.key,
         role: role.as_ref().map_or("the worker", |role| &role.key),
         ended: &ended,
-        since: stop.since,
-        overloaded: stop.overloaded,
+        since,
+        overloaded,
         review,
     }
     .text();
     // The agent has stood since the limit was told, and the windows show that time. The notice above
     // has the time of its own to name a day by.
-    if stop.wait_over
-        && stop.reason == TaskWorkerEndedReason::AtLimit
+    if ended.wait_over == Some(true)
+        && ended.reason == TaskWorkerEndedReason::AtLimit
         && let Some(limit) = &assignment.worker_ended
-        && limit.reason == stop.reason
+        && limit.reason == ended.reason
     {
         ended.at.clone_from(&limit.at);
     }
+    let reason = ended.reason;
     let mut mutation = TaskMutation::default();
     mutation.writes.push(TaskWrite::WorkerEnded(
         assignment.id.clone(),
@@ -795,7 +812,7 @@ fn tell(
         chain::dispatcher(assignments, assignment),
         TaskNoticeEvent::WorkerStopped,
         &assignment.id,
-        Some(&reason_name(stop.reason)),
+        Some(&reason_name(reason)),
         text,
     );
     if let (Some(notice), Some((_, Some(subject)))) = (mutation.notices.last_mut(), review) {

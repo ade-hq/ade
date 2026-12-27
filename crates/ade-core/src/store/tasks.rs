@@ -27,6 +27,7 @@ use crate::{
         TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
         TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
         TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskTarget, TaskWords,
+        TaskWorkerEnded,
     },
 };
 
@@ -397,6 +398,32 @@ impl Store {
             [task_id, assignment],
             event,
         )
+    }
+
+    /// How often whoever gave out this work was told of this very stop, by its time. At a limit the
+    /// notice after the reset is another one.
+    pub(crate) fn times_told(
+        &self,
+        task_id: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+    ) -> Result<i64, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
+                 AND json_extract(data, '$.assignment_id') = ?2
+                 AND json_extract(data, '$.worker_ended.reason') = ?3
+                 AND json_extract(data, '$.worker_ended.at') = ?4
+                 AND (?3 <> 'at_limit'
+                     OR ifnull(json_extract(data, '$.worker_ended.wait_over'), 0) = ?5)",
+            params![
+                task_id,
+                assignment,
+                enum_text(stop.reason)?,
+                stop.at,
+                stop.wait_over == Some(true)
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn latest_task_event(&self, task_id: &str) -> Result<Option<TaskEvent>, StoreError> {

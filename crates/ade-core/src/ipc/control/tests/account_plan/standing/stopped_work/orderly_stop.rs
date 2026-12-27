@@ -9,6 +9,7 @@ use crate::pty::tests_hook::Gate;
 
 mod after_reset;
 mod drain;
+mod failed_press;
 mod silent_sign_in;
 
 const ENDED: &str = "Its process ended and the task is not handed in.";

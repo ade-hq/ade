@@ -2248,18 +2248,19 @@ impl Run {
         service.pty.stays_down(&service, &store, &terminal);
     }
 
-    /// A move that somebody asked for. Unlike after a try of the core (`stays_down`), nobody tells of
-    /// the stop once it has failed, so what stands on the work, which was left alone meanwhile
-    /// (`account_follows`), follows here.
+    /// A move that somebody asked for. Once it has failed and the agent is down, the stop from before
+    /// it stands on the work again (`failed_press`): nobody asks for it later, unlike after a try of
+    /// the core (`stays_down`).
     fn drive_on_request(self, hold: Option<relaunch::InputHold>) {
         let service = self.service.clone();
         let store = self.store.clone();
         let terminal = self.record.terminal_id.clone();
+        let stood = crate::tasks::ended::stood(&store.lock().expect("store poisoned"), &terminal);
         if self.drive_with_hold(hold) || service.pty.check_stopping().is_err() {
             return;
         }
         let mut store = store.lock().expect("store poisoned");
-        crate::tasks::ended::account_follows(&service, &mut store, &terminal);
+        crate::tasks::ended::failed_press(&service, &mut store, &terminal, stood);
     }
 
     fn drive_and_retry(self) {
