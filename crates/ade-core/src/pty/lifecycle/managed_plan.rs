@@ -14,16 +14,16 @@ use crate::{
         Selection, Snapshot,
     },
     store::{
-        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, TerminalRecord,
+        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, StoreError, TerminalRecord,
         account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
     supervisor::duty,
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
-            ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal, MoveSkipReason, Payer,
-            ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountBinding, AccountClient, AccountGateStop, AccountKind, AccountLimitReading,
+            AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, AccountOverage,
+            AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal,
+            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -144,23 +144,21 @@ pub(super) fn source_blocked(
     {
         return Ok(true);
     }
-    let at = now();
+    if stop_stands(store, project, stop, &row)? {
+        return Ok(true);
+    }
     let fresh_ms = service.accounts.limits.fresh_ms;
-    let checks = gate::checks(store, &row, Some(project), at, fresh_ms).map_err(store_failure)?;
-    Ok(stop_stands(store, stop, &row, &checks, at)? || gate::stopping(checks).is_some())
+    let checks = gate::checks(store, &row, Some(project), now(), fresh_ms);
+    Ok(gate::stopping(checks.map_err(store_failure)?).is_some())
 }
 
-/// Whether the limit that stopped this generation still stands on its account, `row`, whatever
-/// became of the numbers since: a client that is too old takes them away. Only room that was asked
-/// for after the stop lifts it. A reading with room from before the stop does not. It ends at the
-/// reset that the stop has named, and with a bound that the person has raised or taken away. Nobody
-/// can take away the limit of the vendor: where its check is missing, nobody knows it now.
+/// Whether the limit that stopped this generation still stands on its account, `row`: until the
+/// reset that the stop has named, unless something has lifted it before.
 fn stop_stands(
     store: &Store,
+    project: &str,
     (terminal, generation): (&str, u64),
     row: &AccountRecord,
-    checks: &[gate::Check],
-    at: i64,
 ) -> Result<bool> {
     let adapter = store
         .claude_generation(terminal, generation)
@@ -169,28 +167,65 @@ fn stop_stands(
         return Ok(false);
     };
     let reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
-    if reset.is_none_or(|reset| reset <= at) {
+    if reset.is_none_or(|reset| reset <= now()) {
         return Ok(false);
     }
+    let since = since_stop(store, project, (terminal, generation), &stop, row);
+    Ok(since.map_err(store_failure)? == SinceStop::Nothing)
+}
+
+/// What has come since a stop that could lift its limit before the reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinceStop {
+    /// The numbers can be gone by now: a client that is too old takes them away.
+    Nothing,
+    /// Room that was asked for after the stop, however long ago. Room from before it is older than
+    /// the limit.
+    Room,
+    /// The person has raised the bound or taken it away.
+    Raised,
+}
+
+fn since_stop(
+    store: &Store,
+    project: &str,
+    (terminal, generation): (&str, u64),
+    stop: &AccountGateStop,
+    row: &AccountRecord,
+) -> std::result::Result<SinceStop, StoreError> {
+    let reading = row.account.limits.as_ref();
+    // The numbers count as they were when they were read: they do not grow too old here.
+    let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
+    let checks = gate::checks(
+        store,
+        row,
+        Some(project),
+        read.unwrap_or_else(now),
+        i64::MAX,
+    )?;
     let bound =
         (checks.iter()).find(|check| check.kind == stop.gate && check.limit <= stop.limit_percent);
     let Some(bound) = bound else {
-        return Ok(stop.gate == gate::GateKind::VendorLimit);
+        // Nobody can take away the limit of the vendor: without its check nobody knows it.
+        return Ok(if stop.gate == gate::GateKind::VendorLimit {
+            SinceStop::Nothing
+        } else {
+            SinceStop::Raised
+        });
     };
-    if bound.gate.state != LimitGateState::Under {
-        return Ok(true);
-    }
+    let Some(reading) = reading.filter(|_| bound.gate.state == LimitGateState::Under) else {
+        return Ok(SinceStop::Nothing);
+    };
+    let asked = store.limit_evidence_at(&row.account.id, reading)?;
     let ended = store
-        .generation(terminal, generation)
-        .map_err(store_failure)?
+        .generation(terminal, generation)?
         .and_then(|record| record.ended_at);
-    let asked = match &row.account.limits {
-        Some(reading) => store
-            .limit_evidence_at(&row.account.id, reading)
-            .map_err(store_failure)?,
-        None => None,
-    };
-    Ok(!asked.zip(ended).is_some_and(|(asked, ended)| asked > ended))
+    let after = asked.zip(ended).is_some_and(|(asked, ended)| asked > ended);
+    Ok(if after {
+        SinceStop::Room
+    } else {
+        SinceStop::Nothing
+    })
 }
 
 /// The account of a start in a project on all accounts where no checked one can do this work: the

@@ -573,13 +573,15 @@ async fn only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_acc
     if !has_a_probe() {
         return;
     }
-    for after in [false, true] {
+    // The last one: that room was read long ago, but still after the stop.
+    for (after, ago) in [(false, 0), (true, 0), (true, 10 * MINUTE)] {
         let (team, role) = stopped_beside_an_old_client().await;
         under_lock(&team.core, || {
-            let ended = "SELECT ended_at FROM generations WHERE terminal_id = ?1";
             let id = role.terminal["id"].as_str();
+            let ended = "UPDATE generations SET ended_at = ended_at - ?2 WHERE terminal_id = ?1
+                         RETURNING ended_at";
             let ended: i64 = (team.core.db())
-                .query_row(ended, [id], |row| row.get(0))
+                .query_row(ended, params![id, ago], |row| row.get(0))
                 .unwrap();
             let read = if after { ended + 1 } else { ended - 1 };
             (team.pair.first).reading_at(&team.core, 20, now() + HOUR, read);
