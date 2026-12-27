@@ -271,6 +271,15 @@ fn probe(
     };
     let until = Instant::now() + timeout;
     home_binding::check(platform.paths.as_ref(), row).ok()?;
+    #[cfg(test)]
+    if request == LIMITS_READ && std::env::var_os("ADE_1072_CODEX_TRACE").is_some() {
+        eprintln!(
+            "ADE-1072 Codex limits dispatch at {} on {:?}\n{}",
+            crate::supervisor::now(),
+            std::thread::current().name(),
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
     let result = ask(platform, &spec, request, until);
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     result

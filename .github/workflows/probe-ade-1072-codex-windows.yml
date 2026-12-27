@@ -30,12 +30,13 @@ jobs:
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Run the Codex recovery assertion three times
+      - name: Trace the Codex recovery assertion
         env:
+          ADE_1072_CODEX_TRACE: "1"
           CASE: ipc::control::tests::account_plan::standing::charge_recovery::a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait
         run: |
           failed=0
-          for round in 1 2 3; do
+          for round in $(seq 1 15); do
             log="round-$round.log"
             echo "Codex recovery round $round"
             if ! cargo test --locked -p ade-core --features test-loopback --lib "$CASE" -- --exact --nocapture 2>&1 | tee "$log" ||

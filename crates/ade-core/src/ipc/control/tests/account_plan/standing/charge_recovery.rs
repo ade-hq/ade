@@ -414,7 +414,8 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
     let seen = requests.clone();
     let launches = fake_codex_with_requests(&core, move |_, method| {
         if method == "account/rateLimits/read" {
-            seen.fetch_add(1, Ordering::SeqCst);
+            let number = seen.fetch_add(1, Ordering::SeqCst) + 1;
+            eprintln!("ADE-1072 Codex stand-in request {number} at {}", now());
         }
     });
     core.service().pty.test_queue_turn_gates();
@@ -440,7 +441,12 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
         )
         .await);
     let before = requests.load(Ordering::SeqCst);
-    restart_and_look(&mut core).await;
+    eprintln!("ADE-1072 Codex baseline {before} at {}", now());
+    core.restart();
+    let _owner = core.owner().await;
+    eprintln!("ADE-1072 Codex core ready at {}", now());
+    look(&core);
+    eprintln!("ADE-1072 Codex explicit recovery look ended at {}", now());
 
     let role = started["role"]["id"].as_str().unwrap();
     let waiting = store(&core).lock().unwrap().open_episode(role);
