@@ -357,29 +357,50 @@ async fn a_persons_spend_approval_does_not_admit_the_automatic_handover() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_or_unverified_codex_payer_cannot_take_a_cut_turn() {
-    for config in [
-        "forced_login_method = 'api'",
-        "profile = 'local'\n[profiles.local]\nmodel_provider = 'local'",
-    ] {
+    for payer in ["apiKey", ANOTHER_PROVIDER] {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-        let launches = fake_codex(&core);
+        let payer_reads = Arc::new(AtomicUsize::new(0));
+        let launches = fake_codex_with_probe(&core, {
+            let payer_reads = payer_reads.clone();
+            move |ctx| {
+                if ctx
+                    .environment()
+                    .get(OsStr::new("CODEX_HOME"))
+                    .is_some_and(|home| Path::new(home).join(SIGNED_IN_WITH).is_file())
+                {
+                    payer_reads.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        });
         let mut owner = core.owner().await;
         let (pair, mut role, target, packs) = setup(&core, &mut owner).await;
-        fs::write(
-            target.home.join("config.toml"),
-            format!("model_catalog_json = 'fixture-models.json'\n{config}\n"),
-        )
-        .unwrap();
-        refused(
+        fs::write(target.home.join(SIGNED_IN_WITH), payer).unwrap();
+        play(&mut role, "menu_open", in_an_hour()).await;
+        let stayed = wait("the payer refusal or a Codex launch", || {
+            if launches.try_recv().is_ok() {
+                return Some(false);
+            }
+            (!blocks(&core, &role).is_empty()).then_some(true)
+        })
+        .await;
+        assert!(
+            stayed,
+            "Codex started without a verified subscription: {payer}"
+        );
+        assert_refusal(
             &core,
-            &mut role,
+            &role,
             &pair,
             &target,
             &packs,
             &launches,
-            (in_an_hour(), "billing_route_unknown"),
+            "billing_route_unknown",
         )
         .await;
+        assert!(
+            payer_reads.load(Ordering::Acquire) > 0,
+            "Codex was asked which payer it would use: {payer}"
+        );
     }
 }
 
