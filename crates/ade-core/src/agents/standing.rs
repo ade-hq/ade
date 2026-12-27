@@ -355,7 +355,11 @@ impl Standing {
                     self.full_at = Some(read_at);
                     // The room after that window is asked for from its reset on.
                     let reset = used_up_reset(reading);
-                    if reset != self.full_until {
+                    // As at the limit, a date that has passed is the old one again: vendors give
+                    // the time of one reset with other fractions of a second.
+                    let passed =
+                        self.full_until.is_some() && reset.is_some_and(|reset| reset <= at);
+                    if reset != self.full_until && !passed {
                         self.full_until = reset;
                         self.due = reset.unwrap_or(self.due);
                         self.asked = 0;
@@ -779,6 +783,9 @@ mod tests {
         standing.asked(RESET, MINUTE);
         standing.answered(None, RESET + 1);
         assert!(!standing.look(Some(&full), RESET + 1));
+        let repeated = five_hour(at + 3, 100, Some(RESET + 7));
+        assert!(!standing.look(Some(&repeated), RESET + 8));
+        assert!(!standing.look(Some(&repeated), RESET + 25 * HOUR));
         assert!(standing.look(Some(&full), RESET + MINUTE));
         assert!(!standing.look(Some(&full), RESET + 25 * HOUR));
         // Without a date there is nothing to ask for.
