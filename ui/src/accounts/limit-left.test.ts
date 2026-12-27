@@ -73,16 +73,19 @@ describe("remaining quota in account choices", () => {
       account([window("five_hour", 40), window("seven_day", 70)]),
       account([window("seven_day", 10), window("five_hour", 10)]),
     ];
-    const hints = () =>
-      readings.map((reading) => accountLimitLeft(reading, "", now));
+    const expectHints = (expected: readonly string[]) => {
+      for (const [index, reading] of readings.entries()) {
+        expect(accountLimitLeft(reading, "", now)).toBe(expected[index]);
+      }
+    };
     useLanguage("en");
-    expect(hints()).toEqual([
+    expectHints([
       "Left: 5 hours 1% (resets at\u00a015:45), week 90%",
       "Left: week 30%, 5 hours 60%",
       "Left: 5 hours 90%, week 90%",
     ]);
     useLanguage("ru");
-    expect(hints()).toEqual([
+    expectHints([
       "Осталось: 5 часов 1\u00a0% (сброс в\u00a015:45), неделя 90\u00a0%",
       "Осталось: неделя 30\u00a0%, 5 часов 60\u00a0%",
       "Осталось: 5 часов 90\u00a0%, неделя 90\u00a0%",

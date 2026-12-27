@@ -24,7 +24,7 @@ jobs:
       - name: Check public content and the reviewed UI tree
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD:ui)" = bb937febb56a5a02e564dbd9959609c9251de2a2
+          test "$(git rev-parse HEAD:ui)" = b15ab8b8309fdde552d2fe9d4e3c63fb22242357
       - name: Install Bun
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Install dependencies
@@ -48,28 +48,28 @@ jobs:
               test: "puts the window with less quota left first",
               before: "remainingPercent(a) - remainingPercent(b) || duration(a) - duration(b)",
               after: "Number(isWeek(b)) - Number(isWeek(a))",
-              wrong: "Left: week 90%, 5 hours 1%",
+              wrong: /Left: week 90%, 5 hours 1%/,
             },
             {
               name: "unmeasured date",
               test: "dates only quota numbers and describes only known account details",
               before: "if (!line) return awaitingReading ? text.awaitingReading : undefined;",
               after: `if (!line) return awaitingReading ? text.asOf(text.awaitingReading, reading.read_at, now) : undefined;`,
-              wrong: "The limit has reset, waiting for new numbers · as of 14:07",
+              wrong: /The limit has reset, waiting for new numbers · as of 14:07/,
             },
             {
               name: "billing by key",
               test: "reports billing by key when the stored subscription is signed in by key",
               before: 'account.kind === "api_key" || paidByKey(account)',
               after: 'account.kind === "api_key"',
-              wrong: "Left: week 90%",
+              wrong: /Left: week 90%/,
             },
             {
               name: "reset at displayed ten percent",
               test: "includes a reset when the displayed remainder rounds down to ten percent",
               before: 'const lowReset = displayedRemaining <= 10 ? reset : "";',
               after: 'const lowReset = remaining <= 10 ? reset : "";',
-              wrong: '"Left: week 10%"',
+              wrong: /(?:^|['"])Left: week 10%(?:['"]|$)/m,
             },
           ];
 
@@ -79,10 +79,16 @@ jobs:
               "run", "test:ui", "ui/src/accounts/limit-left.test.ts",
               "--reporter=default", "--reporter=json", `--outputFile.json=${file}`,
               ...(test ? ["-t", test] : []),
-            ], { stdio: "inherit" });
+            ], { encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
             if (command.error) throw command.error;
+            process.stdout.write(command.stdout);
+            process.stderr.write(command.stderr);
             assert.equal(command.signal, null);
-            return { status: command.status, result: JSON.parse(readFileSync(file, "utf8")) };
+            return {
+              status: command.status,
+              result: JSON.parse(readFileSync(file, "utf8")),
+              output: command.stdout + command.stderr,
+            };
           }
 
           const green = run(0);
@@ -91,9 +97,10 @@ jobs:
           assert.equal(green.result.numTotalTests, 15);
           console.log("Reviewed UI: 15 of 15 quota cases passed");
 
+          const errors = [];
           for (const [index, mutation] of cases.entries()) {
-            assert.equal(original.split(mutation.before).length, 2, mutation.name);
             try {
+              assert.equal(original.split(mutation.before).length, 2, mutation.name);
               writeFileSync(source, original.replace(mutation.before, mutation.after));
               const red = run(index + 1, mutation.test);
               assert.equal(red.status, 1, mutation.name);
@@ -103,11 +110,17 @@ jobs:
                 assertionResults.filter(({ status }) => status === "failed"),
               );
               assert.ok(failure.title.startsWith(mutation.test), mutation.name);
-              const message = stripVTControlCharacters(failure.failureMessages.join("\n"));
-              assert.ok(message.includes(mutation.wrong), message);
-              console.log(`${mutation.name}: expected assertion failed (${mutation.wrong})`);
+              const message = stripVTControlCharacters(
+                [...failure.failureMessages, red.output].join("\n"),
+              );
+              assert.match(message, mutation.wrong);
+              console.log(`${mutation.name}: expected assertion failed`);
+            } catch (error) {
+              console.error(`${mutation.name}: ${error.message}`);
+              errors.push(error);
             } finally {
               writeFileSync(source, original);
             }
           }
+          assert.equal(errors.length, 0, "all four regressions must fail as expected");
           JS
