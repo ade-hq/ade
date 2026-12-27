@@ -1075,6 +1075,59 @@ async fn a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays
     an_agent_asks(AccountClient::Codex, &BY_NOBODY).await;
 }
 
+/// Event: the client does not say for long who is signed in, so the command of the agent that asks is
+/// cut, and the start is asked for again. `ade` sends the same operation once more, and a command that
+/// is typed again has one of its own. One agent starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_is_asked_for_again_while_the_client_is_silent_starts_one_agent() {
+    for road in [Road::NamedForANewAgent, Road::Resumed] {
+        for same in [true, false] {
+            let (case, mut cut, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
+            let seat = case.seat.as_ref().unwrap();
+            let mut again = case.core.capability(seat).await.0;
+            let account = road.account(&case);
+            *case.answer.lock().unwrap() = Some(HELD);
+            let (op, args) = if road == Road::Resumed {
+                ("agent.relaunch", role.args(1, json!({"session": "resume"})))
+            } else {
+                let named = json!({"project_id": case.project, "client": account.client,
+                    "role": {"key": "named", "title": "named"}, "account_id": account.id,
+                    "cwd": {"kind": "project"}, "control": {"set": "worker"}});
+                ("agent.start", named)
+            };
+            let first = Uuid::now_v7();
+            let second = if same { first } else { Uuid::now_v7() };
+            let ask = |id: u32, op_id: Uuid| json!({"t": "req", "id": id, "op": op, "op_id": op_id, "args": args});
+            let before = asked_who(account);
+            cut.send(&ask(cut.id + 1, first)).await;
+            wait("the question to the client", || {
+                (asked_who(account) > before).then_some(())
+            })
+            .await;
+            drop(cut);
+            again.send(&ask(again.id + 1, second)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            case.nobody_launched();
+            *case.answer.lock().unwrap() = Some("claude.ai");
+            let answer = again.read().await;
+            let asked = asked_who(account) - before;
+            println!("{road:?}, the same operation {same}: asked {asked}, {answer}");
+            if same {
+                assert_account(ok(&answer), account);
+            } else {
+                let expected = match road {
+                    Road::Resumed => "generation_mismatch",
+                    _ => "role_running",
+                };
+                assert_eq!(answer["error"]["code"], expected, "{answer}");
+            }
+            case.core.launches.recv_timeout(BOUND).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            case.nobody_launched();
+        }
+    }
+}
+
 /// Event: in a project without a plan the client of the account hangs, an agent asks for a start and
 /// the person allows it. The agent starts, though the client is still silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

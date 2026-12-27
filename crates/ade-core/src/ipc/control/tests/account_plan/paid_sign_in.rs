@@ -103,6 +103,8 @@ struct Case {
     other: Account,
     answer: Answer,
     codex: mpsc::Receiver<Launch>,
+    /// The process of the agent that asks (`lead`).
+    seat: Option<Launch>,
 }
 
 impl Case {
@@ -149,6 +151,7 @@ impl Case {
             other,
             answer,
             codex,
+            seat: None,
         }
     }
 
@@ -243,7 +246,9 @@ impl Case {
         let (_, process) = (self.core)
             .launch(&mut self.owner, &self.project, &seat.id, "pm", "pm")
             .await;
-        self.core.capability(&process).await.0
+        let lead = self.core.capability(&process).await.0;
+        self.seat = Some(process);
+        lead
     }
 
     /// A new agent on the account that the press names.
@@ -295,6 +300,9 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
 const OLD_NUMBERS: &str = "old numbers";
 
+/// The client does not say who is signed in until the case has another answer.
+const HELD: &str = "held";
+
 /// In the account's folder: one byte for each time its Claude was asked who is signed in.
 const ASKED_WHO: &str = "claude-asked-who";
 
@@ -328,6 +336,12 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         all.push(b'.');
                         fs::write(asked, all).unwrap();
                     }
+                    let says = || *answer.lock().unwrap();
+                    while says() == Some(HELD)
+                        && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
+                    {
+                    }
+                    let told = if told == Some(HELD) { says() } else { told };
                     let Some(method) =
                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
                     else {

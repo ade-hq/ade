@@ -21,6 +21,10 @@ const CONNECT_BOUND: Duration = Duration::from_secs(2);
 const HELLO_BOUND: Duration = Duration::from_secs(5);
 const ANSWER_BOUND: Duration = Duration::from_secs(30);
 const RETRY_BOUND: Duration = Duration::from_secs(30);
+/// How long a start waits for its answer before that: the core may be asking the client of the
+/// account who pays (accounts.md 4.4). Both together end before an agent's own command is usually
+/// cut, after two minutes.
+pub(super) const LAUNCH_BOUND: Duration = Duration::from_secs(85);
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 pub(super) struct Client<'a> {
@@ -834,6 +838,15 @@ mod tests {
         words: &[&str],
         ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
     ) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        outside_held(words, false, ready).await
+    }
+
+    /// The same. With `held` a request waits in the core for its second instead of a refusal.
+    async fn outside_held(
+        words: &[&str],
+        held: bool,
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<(), Failure>, Duration, Vec<Value>) {
         let root = tempfile::tempdir().unwrap();
         let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
         let auth = Auth {
@@ -866,6 +879,11 @@ mod tests {
                         return;
                     }
                     while let Some(request) = receive(&mut wire, HELLO_BYTES).await {
+                        requests.lock().unwrap().push(request.clone());
+                        let from = ready(&request).filter(|_| held).map(|(from, _)| from);
+                        if let Some(from) = from {
+                            sleep_until(started + Duration::from_secs(from)).await;
+                        }
                         let mut reply = json!({"t":"res","id":request["id"],"ev":0});
                         match ready(&request) {
                             Some((from, result)) if started.elapsed().as_secs() >= from => {
@@ -881,7 +899,6 @@ mod tests {
                                 });
                             }
                         }
-                        requests.lock().unwrap().push(request);
                         if wire.send(&reply.to_string()).await.is_err() {
                             return;
                         }
@@ -1012,6 +1029,68 @@ mod tests {
             reap.unwrap()["args"]["role_ids"],
             json!(["live", "history"])
         );
+    }
+
+    /// Event: the client of the account does not say for long who pays, so the core answers a start
+    /// late, or not in time at all. An agent's own command is usually cut after two minutes.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_waits_for_a_late_answer_and_ends_before_an_agents_command_is_cut() {
+        let brief = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(brief.path(), "Go on.").unwrap();
+        let brief = brief.path().to_str().unwrap();
+        let start = [
+            "role",
+            "start",
+            "dev",
+            "--project",
+            "alpha",
+            "--main",
+            "--client",
+            "claude_code",
+            "--brief",
+            brief,
+        ];
+        let relaunch = ["role", "relaunch", "dev", "--project", "alpha", "--resume"];
+        for (words, op) in [
+            (&start[..], "agent.start"),
+            (&relaunch[..], "agent.relaunch"),
+        ] {
+            for late in [100, 1_000] {
+                let (ended, waited, asked) = outside_held(words, true, move |request| {
+                    match request["op"].as_str()? {
+                        "project.list" => {
+                            Some((0, json!({"projects":[{"id":"project","key":"alpha"}]})))
+                        }
+                        "role.list" => Some((
+                            0,
+                            json!({"roles":[{"id":"role","key":"dev","terminal_id":"tab"}]}),
+                        )),
+                        "terminal.list" => {
+                            Some((0, json!({"terminals":[{"id":"tab","generation":1}]})))
+                        }
+                        named if named == op => Some((
+                            late,
+                            json!({"role":{"key":"dev","control":{"launch":{"state":"brief_running"}}},
+                                "terminal":{"id":"tab","generation":2,"agent":{}}}),
+                        )),
+                        _ => None,
+                    }
+                })
+                .await;
+                let sent: Vec<_> = asked.iter().filter(|ask| ask["op"] == op).collect();
+                println!("{op}, {late}: {waited:?}, {}", sent.len());
+                assert_eq!(sent.len(), 2, "{op}, {late}");
+                assert_eq!(sent[0]["op_id"], sent[1]["op_id"], "{op}, {late}");
+                match ended {
+                    Ok(()) => assert_eq!((waited.as_secs(), late), (100, 100), "{op}"),
+                    Err(failure) => {
+                        assert_eq!((waited.as_secs(), late), (115, 1_000), "{op}");
+                        assert_eq!(failure.exit, 5, "{op}");
+                        assert_eq!(failure.error.details["op_id"], sent[0]["op_id"], "{op}");
+                    }
+                }
+            }
+        }
     }
 
     const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);
