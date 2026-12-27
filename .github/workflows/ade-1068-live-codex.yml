@@ -1,0 +1,111 @@
+name: ADE-1068 recovery fixture rerun
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1068-recovery-fixtures]
+
+permissions:
+  contents: read
+
+env:
+  ADE_PRODUCT_HEAD: f087a41546107c9246d2cd4550f8b1b6d0d4b50e
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    name: ${{ matrix.os }} two recovery cases and reconcile half
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep checkout line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product head
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
+            ':!.github/workflows/ade-1068-live-codex.yml' ':!.github/workflows/quick.yml'
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run both repaired scenes on the exact head
+        id: cases
+        run: |
+          mkdir -p ci-probe-logs
+          prefix=ipc::control::tests::account_plan::extra_usage::live_codex_scope
+          failed=0
+          for case in a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answer \
+            a_key_named_for_another_roles_move_closes_a_cached_recovery_route; do
+            log="ci-probe-logs/$case.log"
+            printf '::group::%s\n' "$case"
+            cargo test --locked -p ade-core --features test-loopback,sandbox \
+              --lib "$prefix::$case" -- --exact --nocapture > "$log" 2>&1 || failed=1
+            grep -E '^running |^test .* \.\.\. |^test result:' "$log" || true
+            grep -E -A 12 'panicked at|NO START|LATE|NEVER|^error(:|\[)' "$log" || true
+            if ! grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"; then failed=1; fi
+            echo '::endgroup::'
+          done
+          exit "$failed"
+      - name: Verify the reconcile half on the repaired restart scene
+        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
+        run: |
+          scope=crates/ade-core/src/accounts/extra_usage.rs
+          node --input-type=module - "$scope" <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = process.argv[2];
+          const source = readFileSync(path, 'utf8');
+          const before = 'if broken {\n            (AccountOverage::Unknown, None)\n        } else if account.kind';
+          const binding = '        let broken = self.evidence.codex_scope_broken;\n';
+          if (source.split(before).length !== 2 || source.split(binding).length !== 2) {
+            throw new Error('Wrong reconcile mutation site');
+          }
+          writeFileSync(path, source.replace(before, 'if account.kind').replace(binding, ''));
+          NODE
+          trap 'git restore -- "$scope"' EXIT
+          name=ipc::control::tests::account_plan::extra_usage::live_codex_scope::a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answer
+          log=ci-probe-logs/half-reconcile.log
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox \
+            --lib "$name" -- --exact --nocapture > "$log" 2>&1 || status=$?
+          grep -E '^running |^test .* \.\.\. |^test result:' "$log" || true
+          grep -E -A 12 'panicked at|NO START|LATE|NEVER|^error(:|\[)' "$log" || true
+          if [ "$status" -ne 101 ] || ! grep -Fq "thread '$name'" "$log" ||
+            ! grep -Fq "test $name ... FAILED" "$log" ||
+            ! grep -Fq 'the editor must reject a broken charge scope after restart' "$log"; then
+            echo '::error::reconcile did not fail at its expected assertion'
+            exit 1
+          fi
+      - name: Upload the complete case logs
+        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1068-recovery-fixtures-${{ matrix.os }}
+          path: ci-probe-logs/*.log
