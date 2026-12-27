@@ -39,7 +39,11 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - run: mkdir -p ui/dist out
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: mkdir -p out
       - name: Trace natural order and force the selected poll ten times
         run: |
           export RUST_BACKTRACE=1
