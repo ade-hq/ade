@@ -47,7 +47,16 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Measure the unchanged menu and calculate spacing budgets
+      - name: Run the whole terminal launch spec
+        shell: bash
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts | tee "$RUNNER_TEMP/terminal-launch-browser.log"
+          grep -F '61 passed' "$RUNNER_TEMP/terminal-launch-browser.log"
+      - name: Preserve artifacts from the whole spec
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: mv artifacts/browser artifacts/whole
+      - name: Capture the crowded phone menu before and after focus scrolls it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           node --input-type=module <<'LAYOUT'
@@ -60,14 +69,80 @@ jobs:
           const measured = text.replace(old, '${name}${"W".repeat(80 - name.length)}');
           fs.writeFileSync(file, measured + fs.readFileSync(".github/ade-1003-layout.ts", "utf8"));
           LAYOUT
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep "measure agent menu" | tee "$RUNNER_TEMP/terminal-launch-layout.log"
-          test "$(grep -c 'ADE-1003 LAYOUT {' "$RUNNER_TEMP/terminal-launch-layout.log")" = 8
+          trap 'git restore -- ui/e2e/terminal-agent-menu.spec.ts' EXIT
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'the crowded .* agent menu scrolls' | tee "$RUNNER_TEMP/terminal-launch-phone-layout.log"
+          mv artifacts/browser artifacts/phone-layout
+          grep -F '4 passed' "$RUNNER_TEMP/terminal-launch-phone-layout.log"
+      - name: Prove restart consent cannot outlive its terminal
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node .github/ade-1003-browser-controls.mjs terminal
+          trap 'git restore -- ui/src/core/ProjectTerminals.tsx' EXIT
+          bun run build
+          log="$RUNNER_TEMP/terminal-launch-terminal-control.log"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'a late restart answer cannot open a question over another terminal|a paid restart question closes if its terminal is' > "$log" 2>&1; then
+            tail -n 80 "$log"
+            exit 1
+          fi
+          tail -n 90 "$log"
+          mv artifacts/browser artifacts/terminal-control
+          grep -F '4 failed' "$log"
+          for suffix in 'at 390 px' 'at 1200 px'; do
+            grep -F "a late restart answer cannot open a question over another terminal $suffix" "$log"
+          done
+          for change in closed restarted; do
+            grep -F "a paid restart question closes if its terminal is $change elsewhere" "$log"
+          done
+          test "$(grep -Fc 'expect(locator).toBeHidden() failed' "$log")" = 4
+      - name: Prove the second paid press needs its own consent
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node .github/ade-1003-browser-controls.mjs consent
+          trap 'git restore -- ui/src/core/ProjectTerminals.tsx' EXIT
+          bun run build
+          log="$RUNNER_TEMP/terminal-launch-second-consent-control.log"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'each press on the same paid row needs its own confirmation' > "$log" 2>&1; then
+            tail -n 60 "$log"
+            exit 1
+          fi
+          tail -n 60 "$log"
+          mv artifacts/browser artifacts/second-consent-control
+          grep -F '1 failed' "$log"
+          grep -F 'each press on the same paid row needs its own confirmation' "$log"
+          grep -F 'expect(locator).toBeFocused() failed' "$log"
+      - name: Prove the two restart reply cases reject the reviewed behavior
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          git apply --unidiff-zero .github/ade-1003-restart-replies.patch
+          trap 'git restore -- ui/src/core/ProjectTerminals.tsx' EXIT
+          bun run build
+          log="$RUNNER_TEMP/terminal-launch-restart-replies-control.log"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'a refused paid restart can be confirmed again|a confirmed paid restart keeps terminal focus' > "$log" 2>&1; then
+            tail -n 80 "$log"
+            exit 1
+          fi
+          tail -n 90 "$log"
+          mv artifacts/browser artifacts/restart-replies-control
+          grep -F '2 failed' "$log"
+          grep -F 'a refused paid restart can be confirmed again with the same terms' "$log"
+          grep -F 'Expected length: 2' "$log"
+          grep -F 'Received length: 1' "$log"
+          grep -F 'a confirmed paid restart keeps terminal focus when its event comes first' "$log"
+          grep -F 'expect(locator).toBeFocused() failed' "$log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
-          name: terminal-launch-layout-${{ matrix.engine }}
+          name: terminal-launch-${{ matrix.engine }}
           path: |
             artifacts/browser/
-            ${{ runner.temp }}/terminal-launch-layout.log
+            artifacts/whole/
+            artifacts/phone-layout/
+            artifacts/terminal-control/
+            artifacts/second-consent-control/
+            artifacts/restart-replies-control/
+            ${{ runner.temp }}/terminal-launch-*.log
           if-no-files-found: error
           retention-days: 7

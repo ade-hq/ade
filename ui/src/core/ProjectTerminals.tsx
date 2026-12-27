@@ -1899,7 +1899,13 @@ export function ProjectTerminals(props: {
         class={menu.available() ? "terminal-agent-menu" : undefined}
         fitViewport={
           menu.available()
-            ? () => section?.getBoundingClientRect().top ?? 0
+            ? () =>
+                section
+                  ?.closest("[data-project-page]")
+                  ?.querySelector(".project-tabs-frame")
+                  ?.getBoundingClientRect().bottom ??
+                section?.getBoundingClientRect().top ??
+                0
             : undefined
         }
         label={text.withClient}

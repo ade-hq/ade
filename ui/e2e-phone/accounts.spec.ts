@@ -952,6 +952,25 @@ for (const state of ["running", "exited"] as const) {
       const palette = page.getByRole("dialog", { name: "Палитра команд" });
       await palette.getByRole("combobox").fill("Запустить Codex");
       await palette.getByRole("option", { name: "Запустить Codex" }).click();
+      const question = page.getByRole("dialog", {
+        name: "Запустить Codex отдельно от агента проекта?",
+        exact: true,
+      });
+      await expect(
+        question.getByRole("heading", {
+          name: "Запустить Codex отдельно от агента проекта?",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        question.getByText(
+          "Аккаунт может быть платным. Сверх подписки возможна доплата.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await question
+        .getByRole("button", { name: "Запустить Codex", exact: true })
+        .click();
     } else {
       await openLaunches(terminals);
       await terminals
@@ -968,7 +987,9 @@ for (const state of ["running", "exited"] as const) {
     await shots(page, terminals, info, `codex-beside-${state}-role`);
 
     await tabs.locator(`[data-terminal="${roleTab}"]`).click();
-    await expect(role.getByText("Claude Code", { exact: true })).toBeVisible();
+    await expect(
+      role.locator(".role-tab-who").getByText("Claude Code", { exact: true }),
+    ).toBeVisible();
     await expect(roleState).toHaveAttribute(
       "data-state",
       state === "exited" ? "ended" : "running",
@@ -1102,7 +1123,7 @@ test("enables the start button again once the client's program is back", async (
   // ADE-73 review 2, N2: described by the account it uses, no longer by the
   // line saying the program is missing.
   await expect(start).toHaveAccessibleDescription(
-    "«Claude рабочий», по умолчанию",
+    "«Claude рабочий», по умолчанию Аккаунт может быть платным. Сверх подписки возможна доплата.",
   );
 
   // So does the window getting focus back.

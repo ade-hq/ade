@@ -96,7 +96,10 @@ test("phone palette Cancel keeps the role tab and confirmation selects Codex", a
       exact: true,
     });
     await expect(
-      question.getByText("Аккаунт может быть платным.", { exact: true }),
+      question.getByText(
+        "Аккаунт может быть платным. Сверх подписки возможна доплата.",
+        { exact: true },
+      ),
     ).toBeVisible();
     await expect(tabs.getByRole("tab", { includeHidden: true })).toHaveCount(1);
     await question.getByRole("button", { name: answer, exact: true }).click();
@@ -113,17 +116,17 @@ test("phone palette Cancel keeps the role tab and confirmation selects Codex", a
   await expect(role).toHaveCount(0);
 });
 
-for (const [language, terminalsLabel, menuLabel] of [
-  ["ru", "Терминалы", "Терминал с агентом"],
-  ["en", "Terminals", "Terminal with an agent"],
+for (const [language, terminalsLabel, menuLabel, teamLabel] of [
+  ["ru", "Терминалы", "Терминал с агентом", "Собрать команду"],
+  ["en", "Terminals", "Terminal with an agent", "Build a team"],
 ] as const) {
   test(`phone project tabs stay clickable beside the ${language} agent menu`, async ({
     page,
     request,
   }, info) => {
     await pair(page, request);
-    await createAccount(page, "Claude Code", "Claude work");
-    await createAccount(page, "Codex", "Codex work");
+    await createAccount(page, "Claude Code", "Claude work ".padEnd(80, "W"));
+    await createAccount(page, "Codex", "Codex work ".padEnd(80, "W"));
     await page.evaluate(
       (language) => localStorage.setItem("ade.ui.language.v1", language),
       language,
@@ -143,13 +146,39 @@ for (const [language, terminalsLabel, menuLabel] of [
       });
       const menu = page.getByRole("group", { name: menuLabel, exact: true });
       await trigger.click();
-      const clients = menu.locator("button[aria-label]");
+      const clients = menu.locator(":scope > button[aria-label]");
       await expect(clients).toHaveCount(5);
       await expect(clients.first()).toBeEnabled();
+      const team = menu.getByRole("button", { name: teamLabel, exact: true });
       await expect(menu).toBeInViewport({ ratio: 1 });
+      await expect(menu).toHaveAttribute("data-more-below", "");
+      await expect(menu).toHaveCSS("touch-action", "pan-y");
+      expect(
+        await menu
+          .locator(":scope > button")
+          .evaluateAll((rows) =>
+            Math.min(...rows.map((row) => row.getBoundingClientRect().height)),
+          ),
+      ).toBeGreaterThanOrEqual(44);
+      const tabs = page.locator(".project-tabs-frame");
+      const tabBounds = await tabs.boundingBox();
+      const menuBounds = await menu.boundingBox();
+      expect(menuBounds!.y).toBeGreaterThanOrEqual(
+        tabBounds!.y + tabBounds!.height,
+      );
       await page.screenshot({
-        path: info.outputPath(`agent-menu-${language}-${width}.png`),
+        path: info.outputPath(`agent-menu-${language}-${width}-top.png`),
       });
+
+      await menu.locator(":scope > button[aria-label]:enabled").last().focus();
+      await page.keyboard.press("Tab");
+      await expect(team).toBeFocused();
+      await expect(team).toBeInViewport({ ratio: 1 });
+      await expect(menu).not.toHaveAttribute("data-more-below", "");
+      await page.screenshot({
+        path: info.outputPath(`agent-menu-${language}-${width}-end.png`),
+      });
+
       await ciTab.click();
       await expect(ciTab).toHaveAttribute("aria-selected", "true");
       await expect(menu).toBeHidden();
