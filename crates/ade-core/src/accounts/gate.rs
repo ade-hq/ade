@@ -54,6 +54,8 @@ pub(crate) enum Gates {
     AskedOnOwn,
     /// A person did.
     Pressed,
+    /// The person confirmed this unaskable account's saved vendor reading.
+    PressedAtFull(i64),
 }
 
 impl Gates {
@@ -67,7 +69,23 @@ impl Gates {
     }
 
     pub(crate) fn asked(self) -> bool {
-        matches!(self, Self::Asked | Self::AskedOnOwn | Self::Pressed)
+        matches!(self, Self::Asked | Self::AskedOnOwn | Self::Pressed | Self::PressedAtFull(_))
+    }
+
+    pub(crate) fn without_full_confirmation(self) -> Self {
+        match self {
+            Self::PressedAtFull(_) => Self::Pressed,
+            other => other,
+        }
+    }
+
+    pub(crate) fn confirms_full_reading(self, row: &AccountRecord) -> bool {
+        let Self::PressedAtFull(shown_at) = self else {
+            return false;
+        };
+        full_confirmation_reading(row)
+            .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+            == Some(shown_at)
     }
 }
 
@@ -652,6 +670,7 @@ fn asked_checks(
     plan: (Option<&str>, Option<&AccountPlan>),
     at: i64,
     unread: bool,
+    gates: Gates,
 ) -> std::result::Result<Vec<Check>, StoreError> {
     let times = (at, limits.fresh_ms);
     if row.account.payer() == Payer::Key {
@@ -666,7 +685,13 @@ fn asked_checks(
     let held = used_up(&judged, at);
     let mut found = checks_by(store, &judged, plan, times, false)?;
     found.retain_mut(|check| {
-        if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
+        if check.kind != GateKind::VendorLimit {
+            return true;
+        }
+        if gates.confirms_full_reading(row) {
+            return false;
+        }
+        if check.gate.state != LimitGateState::Unknown {
             return true;
         }
         let Some(held) = &held else {
@@ -723,25 +748,48 @@ pub(crate) fn asked_refusal(
     let unread = service.never_numbered(store, row, at, gates)?;
     let limits = &service.accounts.limits;
     Ok(
-        asked_checks(limits, store, row, (project, None), at, unread)?
+        asked_checks(limits, store, row, (project, None), at, unread, gates)?
             .into_iter()
             .find_map(|check| check.refusal(&row.account.id))
-            .map(|refusal| says_unaskable(row, refusal)),
+            .map(|refusal| says_unaskable(row, refusal, gates)),
     )
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
 /// be asked, and where a key pays, which has no such numbers: the window then says what the person
 /// can do (accounts.md 6.4).
-fn says_unaskable(row: &AccountRecord, mut refusal: Error<ErrorCode>) -> Error<ErrorCode> {
+fn full_confirmation_reading(row: &AccountRecord) -> Option<&AccountLimitReading> {
+    (row.account.client == AccountClient::ClaudeCode && duty::cannot_be_asked(row))
+        .then_some(row.account.limits.as_ref())
+        .flatten()
+}
+
+fn says_unaskable(
+    row: &AccountRecord,
+    mut refusal: Error<ErrorCode>,
+    gates: Gates,
+) -> Error<ErrorCode> {
     let reason = refusal
         .details
         .get("reason")
         .and_then(|reason| reason.as_str());
-    if matches!(reason, Some("share_unknown" | "ceiling_unknown"))
-        && (duty::cannot_be_asked(row) || row.account.payer() == Payer::Key)
-    {
-        refusal.details.insert("unaskable".into(), json!(true));
+    match reason {
+        Some("share_unknown" | "ceiling_unknown")
+            if duty::cannot_be_asked(row) || row.account.payer() == Payer::Key =>
+        {
+            refusal.details.insert("unaskable".into(), json!(true));
+        }
+        Some("vendor_limit_reached")
+            if matches!(gates, Gates::Pressed | Gates::PressedAtFull(_)) =>
+        {
+            if let Some(reading) = full_confirmation_reading(row) {
+                refusal.details.insert(
+                    "confirm_full_limit".into(),
+                    json!({"read_at": reading.read_at}),
+                );
+            }
+        }
+        _ => {}
     }
     refusal
 }
@@ -838,7 +886,7 @@ impl Service {
     ) -> std::result::Result<bool, StoreError> {
         let pays = match row.account.payer() {
             Payer::Plan => gates.asked(),
-            Payer::Token => matches!(gates, Gates::Pressed | Gates::AskedOnOwn),
+            Payer::Token => matches!(gates, Gates::Pressed | Gates::PressedAtFull(_) | Gates::AskedOnOwn),
             Payer::Key | Payer::Untold => false,
         };
         let full =
@@ -871,7 +919,7 @@ impl Service {
                         && self
                             .never_numbered(&store, &row, at, gates)
                             .map_err(store_error)?;
-                    asked_checks(limits, &store, &row, (project, None), at, unread)
+                    asked_checks(limits, &store, &row, (project, None), at, unread, gates)
                 } else {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
@@ -884,7 +932,7 @@ impl Service {
                 } else if gates.asked() {
                     check
                         .refusal(id)
-                        .map(|refusal| says_unaskable(&row, refusal))
+                        .map(|refusal| says_unaskable(&row, refusal, gates))
                 } else {
                     check.refusal(id)
                 }
@@ -926,12 +974,12 @@ impl Service {
         let row = get(&store, id)?;
         let unaskable = duty::cannot_be_asked(&row);
         let (limits, plan) = (&self.accounts.limits, (Some(project), Some(draft)));
-        let refusal = asked_checks(limits, &store, &row, plan, now(), false)
+        let refusal = asked_checks(limits, &store, &row, plan, now(), false, Gates::Pressed)
             .map_err(store_error)?
             .into_iter()
             .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
-        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal)))
+        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal, Gates::Pressed)))
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

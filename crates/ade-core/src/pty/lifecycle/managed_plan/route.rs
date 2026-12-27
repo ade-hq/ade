@@ -114,6 +114,8 @@ pub(in crate::pty::lifecycle) struct Press {
     asked: Option<Asked>,
     /// `Gates::Pressed` for a preview: it answers for the person's press.
     gates: Gates,
+    /// The session account shown when the owner confirmed the saved vendor limit.
+    confirmed_account: Option<String>,
     asker: Asker,
     /// An agent asked for the start and no person: the client says first who pays.
     unpressed: bool,
@@ -323,10 +325,13 @@ impl Press {
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
         press.gates = gates;
+        if matches!(gates, Gates::PressedAtFull(_)) {
+            press.confirmed_account.clone_from(&args.expect_account_id);
+        }
         press.asker = match gates {
             // A press that passes as a move takes no account without a number.
             Gates::Strict | Gates::Skipped => Asker::Core,
-            Gates::Asked | Gates::AskedOnOwn | Gates::Pressed => {
+            Gates::Asked | Gates::AskedOnOwn | Gates::Pressed | Gates::PressedAtFull(_) => {
                 Asker::of(store, &request.principal)?
             }
         };
@@ -396,6 +401,7 @@ impl Press {
             by_person: false,
             asked: None,
             gates: Gates::Pressed,
+            confirmed_account: None,
             asker: Asker::Person,
             unpressed: false,
         })
@@ -449,6 +455,19 @@ impl Press {
                 open: false,
             });
         }
+        if let Some(source) = self
+            .source
+            .as_ref()
+            .filter(|source| self.confirmed_account.as_ref() == Some(&source.account_id))
+        {
+            self.own_account(service, db, source, false)?;
+            return Ok(Route {
+                account_id: source.account_id.clone(),
+                client: source.client,
+                pick: None,
+                non_metered: false,
+            });
+        }
         if let Some(chosen) = self.chosen(service, db, false)?
             && chosen.applies
         {
@@ -462,6 +481,9 @@ impl Press {
                     open: false,
                 }),
             };
+        }
+        if matches!(self.gates, Gates::PressedAtFull(_)) {
+            return Err(super::super::invalid("/args/confirm_full_limit"));
         }
         self.by_plan(service, db, false)
     }

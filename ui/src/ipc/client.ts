@@ -280,6 +280,7 @@ export class CoreClient {
       features: [
         "agents",
         "accounts",
+        "confirm_full_limit",
         "account_model_catalog",
         "account_model_catalog_passive",
         "account_profile_recovery",

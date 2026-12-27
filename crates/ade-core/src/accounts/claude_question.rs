@@ -658,6 +658,22 @@ impl Service {
         } else {
             answer
         };
+        if let (Outcome::Reading(_, windows), Some(given), Some(asked_at)) =
+            (&answer.outcome, answer.read_at, answer.asked_at)
+            && super::limits::lowers_full_claude_window(&current, windows, at)
+            && let Some(sample_at) = current
+                .account
+                .limits
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+            && given.min(asked_at)
+                < store
+                    .claude_vendor_stop_since(id, sample_at)
+                    .map_err(store_error)?
+                    .unwrap_or(sample_at)
+        {
+            return Ok(());
+        }
         if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
             self.accounts.proofs.note(&current, given);
         }

@@ -38,11 +38,11 @@ use crate::{
     strictness,
     supervisor::timestamp,
     wire::{
-        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
+        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
-            ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
+            ApplyPermissionDefaultResult, ConfirmFullLimit, RecoveryCause, RecoveryHistoryKind, RecoverySource,
             RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
             SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs, UnreadDispatchAfterReset,
         },
@@ -340,6 +340,32 @@ fn refuse_go_on_arguments(args: &RelaunchArgs) -> Result<()> {
         Some((pointer, _)) => Err(invalid(pointer)),
         None => Ok(()),
     }
+}
+
+fn direct_launch_gates(
+    receipt: &Receipt,
+    confirmation: Option<&ConfirmFullLimit>,
+    named: bool,
+    by_plan_or_move: bool,
+) -> Result<Gates> {
+    let principal = &receipt.request.principal;
+    let Some(confirmation) = confirmation else {
+        return Ok(Gates::of(principal));
+    };
+    if !is_person(principal) {
+        return Err(error(
+            ErrorCode::PermissionDenied,
+            "Only the owner can confirm a start at the last known limit",
+            false,
+            json!({"reason": "owner_only", "pointer": "/args/confirm_full_limit"}),
+        ));
+    }
+    if !named || by_plan_or_move {
+        return Err(invalid("/args/confirm_full_limit"));
+    }
+    let read_at = parse_limit_timestamp(&confirmation.read_at)
+        .ok_or_else(|| invalid("/args/confirm_full_limit/read_at"))?;
+    Ok(Gates::PressedAtFull(read_at))
 }
 
 /// What a relaunch is refused for on any account, with the role, its terminal and the session a
@@ -1021,6 +1047,9 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        if args.confirm_full_limit.is_some() && !is_person(&receipt.request.principal) {
+            direct_launch_gates(receipt, args.confirm_full_limit.as_ref(), false, false)?;
+        }
         if crate::ipc::control::grants::asks_lead_promotion(&receipt.request.principal, args) {
             return self.promote_role(service, store, receipt, caller, args, approval_id);
         }
@@ -1130,7 +1159,12 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
-        let gates = Gates::of(&receipt.request.principal);
+        let gates = direct_launch_gates(
+            receipt,
+            args.confirm_full_limit.as_ref(),
+            args.account_id.is_some() || args.expect_account_id.is_some(),
+            args.by_plan,
+        )?;
         let mut held_client = None;
         let mut unchecked = None;
         let (managed_plan, chosen) = {
@@ -1986,6 +2020,12 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
     ) -> Result<JsonObject> {
+        let gates = direct_launch_gates(
+            receipt,
+            args.confirm_full_limit.as_ref(),
+            args.account_id.is_some() || args.expect_account_id.is_some() || args.go_on.is_some(),
+            args.by_plan || args.handover.is_some() || args.recovery_revision.is_some(),
+        )?;
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
@@ -2013,7 +2053,6 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
-        let gates = Gates::of(&receipt.request.principal);
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2140,6 +2179,9 @@ impl Manager {
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
                     let target = args.account_id.as_deref();
                     if let Some(target) = target.filter(|id| *id != source && !shares) {
+                        if matches!(gates, Gates::PressedAtFull(_)) {
+                            return Err(invalid("/args/confirm_full_limit"));
+                        }
                         if args.managed.is_some() {
                             return Err(invalid("/args/managed"));
                         }

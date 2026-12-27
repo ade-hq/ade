@@ -459,6 +459,7 @@ impl Manager {
             account_id: None,
             by_plan: false,
             expect_account_id: None,
+            confirm_full_limit: None,
             model: None,
             effort: None,
             prompt: None,

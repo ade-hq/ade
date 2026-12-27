@@ -38,7 +38,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) use self::limit_stop::{LimitRefusal, used_up_until};
-use self::limit_stop::{LimitStop, TurnAfterLimit};
+use self::limit_stop::{LimitStop, TurnAfterLimit, VendorQuotaTurn};
 use super::{
     continuation::Cut,
     managed::Permission,
@@ -228,6 +228,15 @@ fn default_move_confirm_ms() -> u64 {
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
+    /// When the core stopped this Claude generation at a vendor window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_gate_stopped_at: Option<i64>,
+    /// The full sample a person confirmed for this launch, until a later sample takes its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_quota_confirmed_at: Option<i64>,
+    /// Only the latest own turn and any status line that arrived before its Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vendor_quota_turn: Option<VendorQuotaTurn>,
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
@@ -402,6 +411,9 @@ impl Generation {
         Self {
             binding,
             generation,
+            vendor_gate_stopped_at: None,
+            vendor_quota_confirmed_at: None,
+            vendor_quota_turn: None,
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,

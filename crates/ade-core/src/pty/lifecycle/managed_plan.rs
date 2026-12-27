@@ -376,7 +376,7 @@ impl Criteria {
         if gates == gate::Gates::Asked && self.admitted_token() == Some(account) {
             gate::Gates::AskedOnOwn
         } else {
-            gates
+            gates.without_full_confirmation()
         }
     }
 
@@ -1611,7 +1611,7 @@ pub(super) enum Asker {
 impl Asker {
     pub(super) fn of(store: &Store, principal: &Principal) -> Result<Self> {
         Ok(match gate::Gates::of(principal) {
-            gate::Gates::Pressed => Self::Person,
+            gate::Gates::Pressed | gate::Gates::PressedAtFull(_) => Self::Person,
             gate::Gates::Asked | gate::Gates::AskedOnOwn => {
                 Self::Agent(own_account(store, principal)?)
             }

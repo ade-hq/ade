@@ -536,6 +536,9 @@ impl Service {
             return Ok(None);
         }
         let (windows, complete) = claude_windows(rate_limits);
+        if lowers_full_claude_window(&row, &windows, at) {
+            return Ok(None);
+        }
         let reading =
             self.accounts
                 .limits
@@ -548,6 +551,34 @@ impl Service {
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }
+}
+
+/// A session can repeat cached figures or omit a window. Keep a full vendor window until
+/// its reset unless a quota answer or a verified later turn establishes newer evidence.
+pub(super) fn lowers_full_claude_window(
+    row: &AccountRecord,
+    windows: &[AccountLimitWindow],
+    at: i64,
+) -> bool {
+    let reset = |window: &AccountLimitWindow| {
+        window
+            .resets_at
+            .as_deref()
+            .and_then(parse_limit_timestamp)
+    };
+    let full = |window: &AccountLimitWindow| window.reached || used(window).is_some_and(|v| v >= 100.0);
+    row.account.limits.iter().flat_map(|one| &one.windows).any(|kept| {
+        matches!(kept.name.as_str(), "five_hour" | "seven_day")
+            && kept.model.is_none()
+            && full(kept)
+            && reset(kept).is_none_or(|reset| reset > at)
+            && !windows.iter().any(|next| {
+                next.name == kept.name
+                    && next.model.is_none()
+                    && full(next)
+                    && reset(kept).is_none_or(|same| reset(next) == Some(same))
+            })
+    })
 }
 
 /// Stores what a session of the account told. It says nothing of the account's plan, so the reason

@@ -17,7 +17,7 @@ use crate::{
     supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
-        accounts::LimitGateState,
+        accounts::{LimitGateKind, LimitGateState},
         agents::{AccountClient, AdapterSession},
     },
 };
@@ -654,7 +654,13 @@ impl Manager {
                                 command: command.is_some(),
                             };
                             if let Some(check) = &check {
-                                adapter.binding.gate_stop = Some(check.stop_record());
+                                let stop = check.stop_record();
+                                if target.client == AccountClient::ClaudeCode
+                                    && stop.gate == LimitGateKind::VendorLimit
+                                {
+                                    adapter.vendor_gate_stopped_at = Some(now());
+                                }
+                                adapter.binding.gate_stop = Some(stop);
                                 adapter.failback_plan = plan
                                     .as_ref()
                                     .filter(|plan| plan.plan.auto_move)
