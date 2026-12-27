@@ -345,6 +345,17 @@ pub(crate) fn paid_elsewhere(
     service.paid_elsewhere(row, session, cwd, &env)
 }
 
+/// Whether the client need not be asked before a turn on the agent's own account, since the plan does
+/// not pay there whatever it says. As `paid_elsewhere`, it asks nobody and does not take the store.
+pub(in crate::pty) fn has_another_payer(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> bool {
+    billing_environment(service, row.account.client)
+        .map_or(true, |env| service.has_another_payer(row, cwd, &env))
+}
+
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form
 /// shows before the press, and what the admission compares with it.
 fn billing_by_hand(

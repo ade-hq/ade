@@ -315,6 +315,19 @@ impl Service {
         }
     }
 
+    /// Whether the plan pays for no work there whatever the client says: by the kind of the account, or
+    /// by its settings, those of the project or the environment.
+    pub(crate) fn has_another_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> bool {
+        let env = &mut env.clone();
+        let shown = self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn);
+        row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_)))
+    }
+
     /// What the account, its settings, those of the project and the environment name in place of the
     /// plan, for a session that goes on under the account it is on. No client is asked.
     pub(crate) fn paid_elsewhere(

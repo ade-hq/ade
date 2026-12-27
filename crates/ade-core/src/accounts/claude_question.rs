@@ -153,7 +153,24 @@ pub(crate) struct Proofs {
     denied: Mutex<HashMap<String, (FileId, AccountSignIn)>>,
     /// Where the client last named the plan, whatever is stored, and the sign-in that was in the
     /// folder when it was asked.
-    plans: Mutex<HashMap<String, (FileId, Option<Mark>)>>,
+    plans: Mutex<HashMap<String, Plan>>,
+}
+
+struct Plan {
+    folder: FileId,
+    at: i64,
+    mark: Option<Mark>,
+}
+
+/// When the client was asked for this answer.
+fn given_at(answer: &AccountSignIn) -> Option<i64> {
+    parse_limit_timestamp(answer.checked_at.as_deref()?)
+}
+
+/// The same for the answer that is stored. `None` where that one says nothing.
+fn stored_at(row: &AccountRecord) -> Option<i64> {
+    let stored = &row.account.sign_in;
+    given_at(stored).filter(|_| stored.state != SignInState::Unknown)
 }
 
 struct ChargeQuestion {
@@ -234,31 +251,57 @@ impl Proofs {
         let mut plans = self.plans.lock().expect("proofs poisoned");
         if plan {
             denied.remove(id);
-            plans.insert(id.clone(), (row.file_id.clone(), mark));
+            let named = Plan {
+                folder: row.file_id.clone(),
+                at: given_at(live).unwrap_or_else(now),
+                mark,
+            };
+            plans.insert(id.clone(), named);
         } else {
             plans.remove(id);
             denied.insert(id.clone(), (row.file_id.clone(), live.clone()));
         }
     }
 
+    /// That other sign-in, unless the client that is signed in now by what is stored said so later. Of
+    /// two answers of the same moment the stricter one counts, which is this one.
     pub(super) fn denied(&self, row: &AccountRecord) -> Option<AccountSignIn> {
         let denied = self.denied.lock().expect("proofs poisoned");
         let (folder, live) = denied.get(&row.account.id)?;
-        (*folder == row.file_id).then(|| live.clone())
+        let given = given_at(live).unwrap_or_else(now);
+        let signed_in = row.account.sign_in.state == SignInState::SignedIn;
+        let stands = !signed_in || stored_at(row).is_none_or(|stored| stored <= given);
+        (*folder == row.file_id && stands).then(|| live.clone())
+    }
+
+    /// The plan by the numbers alone, to be stored. They do not say who is signed in, so they never
+    /// count as newer than another sign-in that the client has named.
+    pub(crate) fn by_numbers(&self, row: &AccountRecord, at: i64) -> AccountSignIn {
+        let named = self.denied(row).as_ref().and_then(given_at);
+        by_answer(named.map_or(at, |named| named.min(at)))
     }
 
     /// Whether the client named the plan when it was last asked who is signed in. Numbers alone do
-    /// not say it.
+    /// not say it. Another sign-in that is stored counts from the same moment on.
     pub(super) fn names_the_plan(&self, row: &AccountRecord) -> bool {
         let plans = self.plans.lock().expect("proofs poisoned");
-        (plans.get(&row.account.id)).is_some_and(|(folder, _)| *folder == row.file_id)
+        (plans.get(&row.account.id)).is_some_and(|named| {
+            named.folder == row.file_id && stored_at(row).is_none_or(|stored| stored < named.at)
+        })
+    }
+
+    /// Whether it did so within the time for which one answer serves others.
+    fn named_the_plan_lately(&self, row: &AccountRecord) -> bool {
+        let plans = self.plans.lock().expect("proofs poisoned");
+        let named = plans.get(&row.account.id);
+        named.is_some_and(|named| (0..=PROOF_MS).contains(&(now() - named.at)))
     }
 
     /// The sign-in in the folder for which the client last named the plan.
     pub(crate) fn plan_mark(&self, row: &AccountRecord) -> Option<Mark> {
         let plans = self.plans.lock().expect("proofs poisoned");
-        let (folder, mark) = plans.get(&row.account.id)?;
-        mark.clone().filter(|_| *folder == row.file_id)
+        let named = plans.get(&row.account.id)?;
+        (named.mark.clone()).filter(|_| named.folder == row.file_id)
     }
 
     /// Whether the client has named a key since it last named the plan, whatever is stored.
@@ -305,6 +348,13 @@ impl Proofs {
     pub(crate) fn age(&self, by: i64) {
         let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.values_mut().for_each(|(_, given, _)| *given -= by);
+    }
+
+    /// As if the clients had last named the plan `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age_plans(&self, by: i64) {
+        let mut plans = self.plans.lock().expect("proofs poisoned");
+        plans.values_mut().for_each(|named| named.at -= by);
     }
 
     /// As if adehq had been started again since: what the clients named before is forgotten.
@@ -424,6 +474,17 @@ impl Service {
             let now = self.sign_in_mark(row);
             !named.any(|then| then.is_still(&now))
         }
+    }
+
+    /// Whether nobody has to ask who pays there right now: the client named the plan a moment ago, and
+    /// the same sign-in is still in the folder. The settings are looked at elsewhere.
+    pub(crate) fn plan_just_named(&self, row: &AccountRecord) -> bool {
+        let proofs = &self.accounts.proofs;
+        proofs.named_the_plan_lately(row)
+            && (row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
+            && proofs
+                .plan_mark(row)
+                .is_some_and(|then| then.is_still(&self.sign_in_mark(row)))
     }
 
     /// The right to run Claude Code in the folder of `row`. `None` when a client of the core is
@@ -1082,7 +1143,7 @@ impl Service {
         let counts = signed_in || row.account.sign_in.state == SignInState::Unknown;
         let Some(turn) = self.claude_turn(row) else {
             let named = counts && self.holds_claude(row, Duration::ZERO);
-            return Ok(named.then(|| by_answer(at)));
+            return Ok(named.then(|| self.accounts.proofs.by_numbers(row, at)));
         };
         let (turn, renews) = if signed_in {
             (turn, false)
@@ -1106,10 +1167,13 @@ impl Service {
                     (turn, true)
                 }
                 Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
-                    return Ok((counts || turn.is_some()).then(|| by_answer(at)));
+                    let numbers = || self.accounts.proofs.by_numbers(row, at);
+                    return Ok((counts || turn.is_some()).then(numbers));
                 }
                 // Proved, and handed over early because the deadline was near.
-                Asked::Said(Some(Said::Fresh), None) => return Ok(Some(by_answer(at))),
+                Asked::Said(Some(Said::Fresh), None) => {
+                    return Ok(Some(self.accounts.proofs.by_numbers(row, at)));
+                }
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
         };

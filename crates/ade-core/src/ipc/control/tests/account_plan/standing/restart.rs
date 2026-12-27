@@ -11,6 +11,7 @@ use crate::{
     wire::agents::RecoveryCause,
 };
 
+mod asked_before_the_line;
 mod claude_reading_time;
 mod in_settings;
 mod reading_time;
