@@ -290,6 +290,9 @@ pub(super) fn on_a_plan_without_numbers(core: &Core, account: &Account, told: bo
 
 const UNREAD: &str = "unread ";
 
+/// In place of a sign-in: the client says that nobody is signed in.
+const NAMES_NOBODY: &str = "none";
+
 /// In the account's folder: this Claude was asked for its limits and gave an answer nobody can read.
 const GAVE_UNREAD: &str = "claude-gave-unread-limits";
 
@@ -421,6 +424,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    if method == NAMES_NOBODY {
+                        ctx.exit(1);
+                    }
                 }
                 ["mcp", "serve"] => claude_answers::answer(&ctx),
                 _ if claude_answers::asked(&args) && stands_at_limits(&ctx) => ctx.exit(2),

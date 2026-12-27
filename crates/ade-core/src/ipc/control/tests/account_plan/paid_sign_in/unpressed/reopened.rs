@@ -1036,9 +1036,9 @@ async fn an_answer_during_the_next_close_leaves_its_list_alone() {
 }
 
 /// Event: the client is asked, the person starts the agent by hand meanwhile, and then the client names
-/// a key. The agent works, so no row says that it was not started. `in_hand`: the press comes when the
-/// answer is there already and only its row is not.
-async fn is_pressed_before_a_key_is_told(in_hand: bool) {
+/// `method`, a key or nobody. The agent works, so no row says that it was not started. `in_hand`: the
+/// press comes when the answer is there already and only its row is not.
+async fn is_pressed_before_the_answer(method: &str, in_hand: bool) {
     let client = AccountClient::ClaudeCode;
     if !events(client).contains(&Now::Key) {
         return;
@@ -1056,17 +1056,13 @@ async fn is_pressed_before_a_key_is_told(in_hand: bool) {
         (questions(&case.own) > before).then_some(())
     })
     .await;
-    let names_a_key = || {
-        fs::write(
-            case.own.home.join(CLAUDE_SIGNED_IN_WITH),
-            methods(client).1[0],
-        )
-        .unwrap();
+    let answers = || {
+        fs::write(case.own.home.join(CLAUDE_SIGNED_IN_WITH), method).unwrap();
         fs::remove_file(case.own.home.join(HANGS)).unwrap();
     };
     if in_hand {
         let held = service.hold_outcome();
-        names_a_key();
+        answers();
         is_held(&held).await;
         let pressed = agent.is_pressed(&case, &case.own).await;
         case.come_back(&[&agent]).await;
@@ -1076,7 +1072,7 @@ async fn is_pressed_before_a_key_is_told(in_hand: bool) {
         let pressed = agent.is_pressed(&case, &case.own).await;
         case.come_back(&[&agent]).await;
         agent.waits_no_more(&mut owner).await;
-        names_a_key();
+        answers();
         ok(&pressed.await.unwrap());
     }
     let until = Instant::now() + Duration::from_secs(3);
@@ -1089,12 +1085,18 @@ async fn is_pressed_before_a_key_is_told(in_hand: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_named_after_the_persons_press_puts_no_row_back() {
-    is_pressed_before_a_key_is_told(false).await;
+    is_pressed_before_the_answer(methods(AccountClient::ClaudeCode).1[0], false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_in_hand_at_the_persons_press_puts_no_row_back() {
-    is_pressed_before_a_key_is_told(true).await;
+    is_pressed_before_the_answer(methods(AccountClient::ClaudeCode).1[0], true).await;
+}
+
+/// Nobody looks at the agent itself after this answer: only the list says that it waits no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_names_nobody_after_the_persons_press_puts_no_row_back() {
+    is_pressed_before_the_answer(NAMES_NOBODY, false).await;
 }
 
 /// Event: adehq has just started the agent again and has not stored that yet, and the look at the rows
