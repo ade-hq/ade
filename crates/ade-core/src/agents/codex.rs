@@ -247,7 +247,7 @@ fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {
 impl LaunchPlan {
     pub(crate) fn install_codex_account_key_helper(&mut self, forwarder: &Path) -> io::Result<()> {
         let [provider, settings] = billing_route::owned_codex_provider(forwarder)?;
-        billing_route::subscription_environment(AccountClient::Codex, &mut self.spec.env);
+        billing_route::owned_key_environment(AccountClient::Codex, &mut self.spec.env);
         self.insert_args(
             0,
             ["-c".into(), provider.into(), "-c".into(), settings.into()],

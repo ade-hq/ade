@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::{CLAUDE_OVERRIDES, gate::Gates},
+    accounts::{CLAUDE_OVERRIDES, billing_route, gate::Gates},
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -679,9 +679,14 @@ impl LaunchPlan {
         deny.as_array_mut()
             .ok_or_else(|| io::Error::other("invalid Claude permissions"))?
             .push(json!("Bash(*account-key*)"));
-        for name in CLAUDE_OVERRIDES {
-            self.spec.env.remove(OsStr::new(name));
-        }
+        billing_route::owned_key_environment(AccountClient::ClaudeCode, &mut self.spec.env);
+        self.recorded["env_names"] = json!(
+            self.spec
+                .env
+                .names()
+                .map(OsStr::to_string_lossy)
+                .collect::<Vec<_>>()
+        );
         Ok(())
     }
 }
