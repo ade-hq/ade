@@ -33,18 +33,26 @@ jobs:
             '2.1.345' = '80e6fb7edc7adc550fb0845e47e0b260ab1b94bd7a32c12e501966723a0da6e2'
             '2.1.358' = '3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454'
           }
+          $failures = [Collections.Generic.List[string]]::new()
           foreach ($release in $releases.GetEnumerator()) {
             $version = $release.Key
             $binary = Join-Path $env:RUNNER_TEMP "ade-1018-claude-$version.exe"
             try {
               $url = "https://downloads.claude.ai/claude-code-releases/$version/win32-x64/claude.exe"
               & curl.exe --fail --location --silent --show-error --proto '=https' $url -o $binary
-              if ($LASTEXITCODE -ne 0) { throw "Download failed for $version" }
-              if ((Get-FileHash -Algorithm SHA256 $binary).Hash -ne $release.Value) {
-                throw "Unexpected executable hash for $version"
+              if ($LASTEXITCODE -ne 0) {
+                $failures.Add("Download failed for $version")
+                continue
               }
-              & scripts/ci/ade-1018-claude-windows-policy.ps1 -Claude $binary -Version $version
+              if ((Get-FileHash -Algorithm SHA256 $binary).Hash -ne $release.Value) {
+                $failures.Add("Unexpected executable hash for $version")
+                continue
+              }
+              & scripts/ci/ade-1018-claude-windows-policy.ps1 -Claude $binary -Version $version -Failures $failures
             } finally {
               Remove-Item -LiteralPath $binary -Force -ErrorAction SilentlyContinue
             }
+          }
+          if ($failures.Count -gt 0) {
+            throw ("Unexpected probe results:`n - " + ($failures -join "`n - "))
           }

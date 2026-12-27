@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Claude,
-    [Parameter(Mandatory)][string]$Version
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[string]]$Failures
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,7 +95,7 @@ function Invoke-ProbeClient(
                 continue
             }
             if ($frame.type -in 'user', 'assistant', 'result') {
-                throw 'Unexpected conversation frame'
+                return 'unexpected-conversation-frame'
             }
             if ($frame.type -eq 'control_response' -and $frame.response.request_id -eq 'ade-usage') {
                 if ($frame.response.subtype -in 'success', 'error') {
@@ -172,10 +173,13 @@ function Measure-PolicyFile([string]$Label, [string]$Folder, [string]$File) {
     }
 }
 
-try {
-    $null = New-Item -ItemType Directory -Path $work -Force
-    $hives = @('LocalMachine', 'CurrentUser')
-    $views = @('Registry64', 'Registry32')
+function Add-Failure([string]$Message) {
+    $failure = "Claude Code ${Version}: $Message"
+    $Failures.Add($failure)
+    Write-Host $failure
+}
+
+function Assert-CleanPolicy {
     foreach ($hive in $hives) {
         foreach ($view in $views) {
             $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
@@ -191,11 +195,29 @@ try {
         }
     }
 
-    $machine = Join-Path $env:ProgramFiles 'ClaudeCode'
-    $legacy = Join-Path $env:ProgramData 'ClaudeCode'
     if ((Test-Path -LiteralPath $machine) -or (Test-Path -LiteralPath $legacy)) {
         throw 'A machine policy folder already exists on the runner'
     }
+}
+
+function Read-PolicyScene([string]$Label, [scriptblock]$Measure) {
+    try {
+        return (& $Measure)
+    } catch {
+        Add-Failure "${Label}: observer failed ($($_.Exception.GetType().Name))"
+        return $null
+    } finally {
+        Assert-CleanPolicy
+    }
+}
+
+try {
+    $null = New-Item -ItemType Directory -Path $work -Force
+    $hives = @('LocalMachine', 'CurrentUser')
+    $views = @('Registry64', 'Registry32')
+    $machine = Join-Path $env:ProgramFiles 'ClaudeCode'
+    $legacy = Join-Path $env:ProgramData 'ClaudeCode'
+    Assert-CleanPolicy
 
     $policy = @{ env = @{ ADE_1018_POLICY_MARKER = $marker } } | ConvertTo-Json -Compress -Depth 5
     $observer = Join-Path $root 'observer.json'
@@ -204,31 +226,49 @@ try {
     @{ hooks = @{ SessionStart = @(@{ matcher = 'startup'; hooks = @($hook) }) } } |
         ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $observer -Encoding utf8NoBOM
 
-    $build = Invoke-ProbeClient @('--version') (New-ProbeEnvironment 'version')
+    try {
+        $build = Invoke-ProbeClient @('--version') (New-ProbeEnvironment 'version')
+    } catch {
+        Add-Failure "Version command failed ($($_.Exception.GetType().Name))"
+        return
+    }
     if ($build.Code -ne 0 -or $build.Output.Trim() -notmatch "^$([regex]::Escape($Version))\s") {
-        throw "The executable did not identify as Claude Code $Version"
+        Add-Failure 'The executable did not identify as the expected version'
+        return
     }
     Write-Host "Claude Code $Version, native Windows x64"
 
-    if (Observe-Policy 'no-policy') { throw 'Baseline saw a marker without synthetic policy' }
+    if (Read-PolicyScene 'no-policy' { Observe-Policy 'no-policy' }) {
+        throw 'Baseline saw a marker without synthetic policy'
+    }
     foreach ($hive in $hives) {
         $found = $false
         foreach ($view in $views) {
-            if (Measure-Registry $hive $view) { $found = $true }
+            if (Read-PolicyScene "$hive-$view" { Measure-Registry $hive $view }) { $found = $true }
         }
-        if (!$found) { throw "${hive}: neither registry view supplied the documented policy" }
+        if (!$found) { Add-Failure "${hive}: neither registry view supplied the documented policy" }
     }
-    if (!(Measure-PolicyFile 'managed-file' $machine 'managed-settings.json')) {
-        throw 'The documented managed settings file did not supply its marker'
+    $file = Read-PolicyScene 'managed-file' { Measure-PolicyFile 'managed-file' $machine 'managed-settings.json' }
+    if ($file -eq $false) {
+        Add-Failure 'The documented managed settings file did not supply its marker'
     }
-    if (!(Measure-PolicyFile 'drop-in' $machine 'managed-settings.d/10-probe.json')) {
-        throw 'The documented drop-in did not supply its marker'
+    $dropIn = Read-PolicyScene 'drop-in' { Measure-PolicyFile 'drop-in' $machine 'managed-settings.d/10-probe.json' }
+    if ($dropIn -eq $false) {
+        Add-Failure 'The documented drop-in did not supply its marker'
     }
-    $null = Measure-PolicyFile 'legacy-program-data' $legacy 'managed-settings.json'
-    if (Observe-Policy 'after-cleanup') { throw 'Synthetic policy remained after cleanup' }
+    $null = Read-PolicyScene 'legacy-program-data' {
+        Measure-PolicyFile 'legacy-program-data' $legacy 'managed-settings.json'
+    }
+    if (Read-PolicyScene 'after-cleanup' { Observe-Policy 'after-cleanup' }) {
+        throw 'Synthetic policy remained after cleanup'
+    }
 
-    $auth = Invoke-ProbeClient @('--safe-mode', 'auth', 'status') (New-ProbeEnvironment 'auth')
-    $status = ConvertFrom-Json -InputObject $auth.Output -AsHashtable
+    try {
+        $auth = Invoke-ProbeClient @('--safe-mode', 'auth', 'status') (New-ProbeEnvironment 'auth')
+        $status = ConvertFrom-Json -InputObject $auth.Output -AsHashtable
+    } catch {
+        throw 'The isolated auth status did not return a usable answer'
+    }
     if ($auth.Code -notin 0, 1 -or $status.loggedIn -ne $false) {
         throw 'The isolated auth status did not confirm that the home is signed out'
     }
@@ -239,23 +279,31 @@ try {
         '--strict-mcp-config', '--tools', '', '--print', '--output-format', 'stream-json',
         '--verbose', '--no-session-persistence', '--input-format', 'stream-json'
     )
+    $usageResults = [ordered]@{}
     foreach ($setting in 'with-SystemRoot', 'without-SystemRoot', 'only-add-SystemRoot') {
-        $isolated = New-ProbeEnvironment $setting
-        if ($setting -eq 'without-SystemRoot') { $isolated.Remove('SystemRoot') }
-        if ($setting -eq 'only-add-SystemRoot') {
-            # Keep the existing ADE probe variables and the explicit empty Claude account home.
-            foreach ($name in 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'CLAUDE_CODE_GIT_BASH_PATH') {
-                $isolated.Remove($name)
-            }
-        }
         try {
+            $isolated = New-ProbeEnvironment $setting
+            if ($setting -eq 'without-SystemRoot') { $isolated.Remove('SystemRoot') }
+            if ($setting -eq 'only-add-SystemRoot') {
+                # Keep the existing ADE probe variables and the explicit empty Claude account home.
+                foreach ($name in 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'CLAUDE_CODE_GIT_BASH_PATH') {
+                    $isolated.Remove($name)
+                }
+            }
             $result = Invoke-ProbeClient $argsForUsage $isolated -Usage
         } catch [System.ComponentModel.Win32Exception], [System.IO.IOException] {
             $result = 'start-or-pipe-failed'
+        } catch {
+            $result = "probe-error ($($_.Exception.GetType().Name))"
         }
+        $usageResults[$setting] = $result
         Write-Host "Signed-out get_usage ${setting}: $result"
-        if ($setting -eq 'with-SystemRoot' -and $result -notin 'matched-success', 'matched-error') {
-            throw 'The proposed environment did not reach a correlated usage response'
+    }
+    foreach ($row in $usageResults.GetEnumerator()) {
+        if ($row.Value -like 'probe-error*' -or
+            $row.Value -eq 'unexpected-conversation-frame' -or
+            ($row.Key -eq 'with-SystemRoot' -and $row.Value -notin 'matched-success', 'matched-error')) {
+            Add-Failure "Signed-out get_usage $($row.Key): $($row.Value)"
         }
     }
 } finally {
