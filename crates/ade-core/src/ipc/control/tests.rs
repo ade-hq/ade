@@ -706,6 +706,9 @@ impl Client {
     }
 
     fn keep_events(&mut self) {
+        if std::env::var_os("ADE_1064_STRICT_CONTROL").is_some() {
+            return;
+        }
         self.pending_events.get_or_insert_default();
     }
 

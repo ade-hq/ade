@@ -555,6 +555,10 @@ impl Hub {
     }
 
     pub(crate) fn publish_if_limit_changed(&self, terminal: Terminal) -> bool {
+        #[cfg(test)]
+        if std::env::var_os("ADE_1064_NO_LIMIT_PUBLICATION").is_some() {
+            return false;
+        }
         self.publish_event(SubscriptionData::TerminalUpdated { terminal }, None, true)
     }
 

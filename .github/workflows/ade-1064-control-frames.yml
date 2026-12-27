@@ -1,0 +1,88 @@
+name: ADE-1064 control test frames
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1064-control-frames]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  frames:
+    name: ${{ matrix.os }} control frames and limit-tab publication
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install the Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+      - name: Named cases and red controls
+        run: |
+          set -euo pipefail
+          root=ipc::control::tests
+          strict="$root::control_call_names_the_operation_and_full_foreign_frame"
+          queued="$root::subscribed_control_call_keeps_events_before_its_reply_in_order"
+          successor="$root::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_the_last_successor_leaving_the_plan"
+          cargo_args=(--locked -p ade-core --features "test-loopback,sandbox" --lib)
+          log=$(mktemp)
+          case_run() {
+            cargo test "${cargo_args[@]}" "$1" -- --exact --nocapture 2>&1 | tee "$log"
+          }
+          for name in "$strict" "$queued" "$successor"; do
+            case_run "$name"
+            grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"
+          done
+          echo 'ADE-1064 control: the subscribed case receives the foreign frame without buffering'
+          if ADE_1064_STRICT_CONTROL=1 case_run "$queued"; then
+            echo 'The strict control unexpectedly passed' >&2
+            exit 1
+          fi
+          grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"
+          grep -Fq 'terminal.list: expected response id 1, received {"data":{"terminal":{"id":"worker","limit_goes_on":null}},"ev":1,"name":"terminal.updated","sub":1,"t":"evt"}' "$log"
+          echo 'ADE-1064 control: the change of limit answer is not published'
+          if ADE_1064_NO_LIMIT_PUBLICATION=1 case_run "$successor"; then
+            echo 'The last-successor case unexpectedly passed without publication' >&2
+            exit 1
+          fi
+          grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"
+          grep -Fq 'removing the last eligible successor sends one manual-start answer' "$log"
+          grep -Fq 'left: []' "$log"
