@@ -55,4 +55,5 @@ jobs:
           exit "$status"
       - name: Run the full account plan suite
         if: steps.clippy.outcome == 'success' && !cancelled()
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::
