@@ -2,7 +2,7 @@
 //! 1.7): what the tab offers, what comes then, and when that word is over.
 use super::{
     changed_payer::{By, asked_who, changed_row, later, reads, some_looks, starts},
-    changed_wait::{at_rest, client_names, queued, still_open, waits},
+    changed_wait::{at_rest, client_names, in_time, queued, still_open, waits},
     *,
 };
 use crate::{
@@ -237,7 +237,7 @@ async fn an_open_wait_hands_over_all_in_order_after_the_press() {
     assert!(still_open(&core, &role), "the wait ended before the press");
     let why = held(&core, &role).await;
     ok(&press(&core, &role, &why).await);
-    let answer = open.read().await;
+    let answer = in_time(&mut open, "what waited, after the press").await;
     let met = ok(&answer);
     assert_eq!(met["state"], "met", "after the press: {answer}");
     let came: Vec<_> = met["messages"].as_array().unwrap().iter().collect();
@@ -301,7 +301,7 @@ async fn held_events_come_once_and_in_order_after_the_lift() {
 
     let why = held(&core, &role).await;
     ok(&press(&core, &role, &why).await);
-    let answer = open.read().await;
+    let answer = in_time(&mut open, "what waited, after the press").await;
     let came = ok(&answer)["messages"].as_array().unwrap().iter();
     let came: Vec<_> = came
         .map(|one| {
@@ -360,7 +360,7 @@ async fn the_tab_says_that_an_event_waits_without_a_letter() {
         assert_eq!(why["paid_elsewhere"], Value::Null, "{why}");
         if lifted {
             ok(&press(&core, &role, &why).await);
-            let answer = waiter.read().await;
+            let answer = in_time(&mut waiter, "the word, after the press").await;
             assert_eq!(ok(&answer)["state"], "met", "after the press: {answer}");
         } else {
             drop(waiter);
@@ -566,7 +566,7 @@ async fn watches(core: &Core) -> Client {
 /// Adds why each letter waited by what the window hears, up to this.
 async fn hears(watcher: &mut Client, said: &mut Vec<Value>, last: impl Fn(&Value) -> bool) {
     loop {
-        let event = watcher.read().await;
+        let event = in_time(watcher, "the news of the letter").await;
         let told = &event["data"]["message"];
         if event["name"] != "mail.updated" || told["text"] != "Read the page" {
             continue;
@@ -638,8 +638,12 @@ async fn after_three_seconds_the_letter_says_once_that_adehq_is_asking() {
 
         let begun = Instant::now();
         let id = sends(&mut owner, &a_letter(&pair, &role), Uuid::now_v7()).await;
-        // This one reads the next answer, which has to be its own.
-        ok(&owner.req("terminal.list", json!({})).await);
+        owner.id += 1;
+        let other = json!({"t": "req", "id": owner.id, "op": "terminal.list", "args": {}});
+        owner.send(&other).await;
+        let next = owner.read().await;
+        assert_eq!(next["id"], other["id"], "the other request comes first");
+        ok(&next);
         let sent = owner.read().await;
         assert_eq!(sent["id"], id, "{sent}");
         assert!(begun.elapsed() >= Duration::from_secs(3), "before its time");

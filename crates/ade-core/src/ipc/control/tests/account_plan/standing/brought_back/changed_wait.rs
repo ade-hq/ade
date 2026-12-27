@@ -73,6 +73,14 @@ pub(super) fn still_open(core: &Core, role: &Role) -> bool {
     !core.service().mail.waits.calls(tab, 1).is_empty()
 }
 
+/// What this connection gets next. A case that waits in vain says for what, so it is waited for a
+/// little less than `Client::read` waits by itself.
+pub(super) async fn in_time(client: &mut Client, what: &str) -> Value {
+    let bound = BOUND - Duration::from_millis(200);
+    let next = tokio::time::timeout(bound, client.read()).await;
+    next.unwrap_or_else(|_| panic!("waited in vain for {what}"))
+}
+
 /// The letters for the agent that nobody has taken yet.
 pub(super) fn queued(core: &Core, role: &Role) -> i64 {
     let queued = "SELECT count(*) FROM messages WHERE to_role_id = ?1 AND state = 'queued'";
