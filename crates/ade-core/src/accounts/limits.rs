@@ -214,6 +214,7 @@ impl Service {
         };
         self.require_account_home(initial)?;
         // Without a running server nothing is asked, and the last answer stays.
+        let asked_at = now();
         let answer = endpoint.map(|endpoint| {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -230,7 +231,7 @@ impl Service {
             && row.file_id == initial.file_id
             && let Some(answer) = answer
             && self
-                .save_opencode_answer(&mut store, &mut row, answer, at)
+                .save_opencode_answer(&mut store, &mut row, answer, asked_at, at)
                 .map_err(store_error)?
         {
             self.publish_account(row.clone(), false);
@@ -244,10 +245,13 @@ impl Service {
         store: &mut Store,
         row: &mut AccountRecord,
         answer: quota::Answer,
+        asked_at: i64,
         at: i64,
     ) -> std::result::Result<bool, StoreError> {
         match answer {
-            quota::Answer::Windows(reading) => store.save_account_limits(row, Some(reading), at),
+            quota::Answer::Windows(reading) => {
+                store.save_limit_answer(row, reading, None, asked_at, at)
+            }
             // The reason stands in place of a reading, so the account's `limits` stays null.
             quota::Answer::NoWindows => {
                 let why = UsageNoneWhy::OpencodeNoWindows;
@@ -357,6 +361,7 @@ impl Service {
         let mut credits = None;
         let mut reset_grants = None;
         self.require_account_home(&row)?;
+        let asked_at = now();
         let windows = codex::read_report(&self.platform, &row, self.accounts.vendor_timeout)
             .and_then(|reading| {
                 let windows = reading.windows;
@@ -387,7 +392,7 @@ impl Service {
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
             if store
-                .save_account_limits(&mut current, Some(reading), at)
+                .save_limit_answer(&mut current, reading, None, asked_at, at)
                 .map_err(store_error)?
             {
                 self.publish_account(current.clone(), false);

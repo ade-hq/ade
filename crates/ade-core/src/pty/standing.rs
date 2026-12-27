@@ -228,21 +228,27 @@ impl Manager {
             .lock()
             .expect("standing roles poisoned")
             .contains_key(&role.terminal);
-        let (reading, held, spent) = {
+        let (reading, answer_at, held, spent) = {
             let store = store.lock().expect("store poisoned");
             let reading = store
                 .account(&role.account)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
+            let answer_at = match &reading {
+                Some(reading) => store
+                    .limit_answer_at(&role.account, reading)
+                    .map_err(store_failure)?,
+                None => None,
+            };
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             let spent = new && spent(&store, role).map_err(store_failure)?;
-            (reading, hold.is_some(), spent)
+            (reading, answer_at, hold.is_some(), spent)
         };
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             one.spent |= spent;
             let before = one.proved();
-            let read = one.look(reading.as_ref(), at);
+            let read = one.observe(reading.as_ref(), answer_at, at);
             let stands = one.still_stands(role.busy, at);
             (read, !before && one.proved(), stands, one.undecided(held))
         });
@@ -707,7 +713,15 @@ impl Manager {
                 .account(&role.account)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
-            if self.with_standing(role, |one| one.starts_over(reading.as_ref(), now())) {
+            let answer_at = match &reading {
+                Some(reading) => guard
+                    .limit_answer_at(&role.account, reading)
+                    .map_err(store_failure)?,
+                None => None,
+            };
+            if self.with_standing(role, |one| {
+                one.starts_over(reading.as_ref(), answer_at, now())
+            }) {
                 self.wait_changed(&role.terminal, role.generation);
                 return Ok(None);
             }

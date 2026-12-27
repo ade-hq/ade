@@ -463,7 +463,7 @@ async fn a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_agai
         window_ends(&core, &away.first, &away.started, 1);
         // The numbers of a session there, which say nothing of the sign-in.
         let source = "UPDATE account_readings
-                      SET reading = json_set(reading, '$.source', 'claude_statusline')
+                      SET reading = json_remove(json_set(reading, '$.source', 'claude_statusline'), '$.asked_at')
                       WHERE account_id = ?1";
         assert_eq!(core.db().execute(source, [&away.first.id]).unwrap(), 1);
     });

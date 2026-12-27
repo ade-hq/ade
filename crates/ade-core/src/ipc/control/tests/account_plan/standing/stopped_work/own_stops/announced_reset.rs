@@ -1176,7 +1176,7 @@ fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
             // Such a plan has its numbers from the status line alone, and only those stay beside
             // the reason that nobody asks.
             let told = "UPDATE account_readings
-                        SET reading = json_set(reading, '$.source', 'claude_statusline')
+                        SET reading = json_remove(json_set(reading, '$.source', 'claude_statusline'), '$.asked_at')
                         WHERE account_id = ?1";
             let changed = under_lock(core, || core.db().execute(told, [&account.id]));
             assert_eq!(changed.unwrap(), 1);

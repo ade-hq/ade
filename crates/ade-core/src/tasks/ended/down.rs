@@ -15,6 +15,7 @@ struct Down {
     /// The recovery still has it in hand.
     goes_on: bool,
     reading: Option<AccountLimitReading>,
+    answer_at: Option<Millis>,
 }
 
 impl Down {
@@ -32,11 +33,18 @@ impl Down {
         if store.running_move(&role)?.is_some() || store.unfinished_handover(&role)?.is_some() {
             return Ok(None);
         }
-        let reading = match store.claude_account(terminal, ended.n)? {
-            Some(bound) => store
-                .account(&bound.account_id)?
-                .and_then(|account| account.account.limits),
-            None => None,
+        let (reading, answer_at) = match store.claude_account(terminal, ended.n)? {
+            Some(bound) => {
+                let reading = store
+                    .account(&bound.account_id)?
+                    .and_then(|account| account.account.limits);
+                let answer_at = match &reading {
+                    Some(reading) => store.limit_answer_at(&bound.account_id, reading)?,
+                    None => None,
+                };
+                (reading, answer_at)
+            }
+            None => (None, None),
         };
         Ok(Some(Self {
             goes_on: duty::brings_back(store, &role, &ended)?,
@@ -44,6 +52,7 @@ impl Down {
             terminal: terminal.into(),
             role,
             reading,
+            answer_at,
         }))
     }
 
@@ -58,7 +67,7 @@ impl Down {
         let proved = self
             .reading
             .as_ref()
-            .is_some_and(|reading| proves_reset(reading, until));
+            .is_some_and(|reading| proves_reset(reading, self.answer_at, until));
         // The recovery starts it after the reset, and not before the core runs again.
         let bound = if self.goes_on {
             until.max(started).saturating_add(DECIDE_BOUND)
@@ -150,6 +159,7 @@ mod tests {
             terminal: "tab".into(),
             generation: 1,
             goes_on,
+            answer_at: proved.then_some(RESET + 1),
             reading: proved.then(|| AccountLimitReading {
                 source: LimitSource::ClaudeUsageControl,
                 read_at: timestamp(RESET + 1),

@@ -60,6 +60,9 @@ const ACCOUNTS: &str = "SELECT a.*, json_remove(r.reading, '$.history') AS readi
 struct StoredLimits {
     #[serde(flatten)]
     reading: AccountLimitReading,
+    /// Start of the question that produced these numbers. Older rows have no such evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked_at: Option<Millis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
     /// The build of adehq that stored the failure.
@@ -204,7 +207,7 @@ impl Store {
         reading: Option<AccountLimitReading>,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        self.save_limit_state(row, reading, None, at)
+        self.save_limit_state(row, reading, None, None, at)
     }
 
     /// The client gave no numbers. The last ones stay with their own time, also where it cannot be
@@ -229,7 +232,7 @@ impl Store {
             row.account.limits.clone().filter(|reading| {
                 passes || plan && reading.source == LimitSource::ClaudeStatusline
             });
-        self.save_limit_state(row, reading, Some(failure), at)
+        self.save_limit_state(row, reading, Some(failure), None, at)
     }
 
     /// `failure` beside a reading: the client gave these numbers, but nothing newer.
@@ -240,7 +243,43 @@ impl Store {
         failure: Option<UsageNoneWhy>,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        self.save_limit_state(row, reading, failure, at)
+        self.save_limit_state(row, reading, failure, None, at)
+    }
+
+    pub(crate) fn save_limit_answer(
+        &mut self,
+        row: &mut AccountRecord,
+        reading: AccountLimitReading,
+        failure: Option<UsageNoneWhy>,
+        asked_at: Millis,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        self.save_limit_state(row, Some(reading), failure, Some(asked_at), at)
+    }
+
+    fn limits_asked_at(&self, id: &str) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT json_extract(reading, '$.asked_at') FROM account_readings WHERE account_id = ?1",
+            [id],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
+    /// A reply knows only what was true when asked, and a cached sample can be older still.
+    pub(crate) fn limit_answer_at(
+        &self,
+        id: &str,
+        reading: &AccountLimitReading,
+    ) -> Result<Option<Millis>, StoreError> {
+        if reading.source == LimitSource::ClaudeStatusline {
+            return Ok(None);
+        }
+        let sample = parse_limit_timestamp(&reading.read_at);
+        Ok(sample
+            .zip(self.limits_asked_at(id)?)
+            .map(|(sample, asked)| sample.min(asked)))
     }
 
     /// When the core last stored what a reading gave, which is later than the reading's own time.
@@ -298,6 +337,7 @@ impl Store {
         row: &mut AccountRecord,
         reading: Option<AccountLimitReading>,
         failure: Option<UsageNoneWhy>,
+        asked_at: Option<Millis>,
         at: Millis,
     ) -> Result<bool, StoreError> {
         if row.profile_retired || !self.account_can_observe(&row.account.id)? {
@@ -308,6 +348,13 @@ impl Store {
         if !changed && failure.is_none() {
             return Ok(false);
         }
+        // Saving a failure beside the same numbers does not give them a new question.
+        let asked_at = match asked_at {
+            None if reading.is_some() && row.account.limits == reading => {
+                self.limits_asked_at(&row.account.id)?
+            }
+            _ => asked_at,
+        };
         let stored = reading.clone().or_else(|| {
             failure.map(|_| AccountLimitReading {
                 codex_credits: None,
@@ -332,6 +379,7 @@ impl Store {
             let build = failure.map(|_| ade_platform::build_id().to_owned());
             let stored = StoredLimits {
                 reading,
+                asked_at,
                 failure,
                 build,
                 numbered,

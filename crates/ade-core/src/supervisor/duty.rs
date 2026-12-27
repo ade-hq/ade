@@ -1551,6 +1551,7 @@ pub(crate) fn reset_proof(
         return Ok(ResetProof::Not);
     };
     let reading = row.account.limits.as_ref();
+    // This vetoes a clock-only try. Even numbers that cannot prove a reset can veto it.
     let read_after = reading
         .and_then(|reading| parse_limit_timestamp(&reading.read_at))
         .is_some_and(|at| at >= since);
@@ -1776,7 +1777,13 @@ fn read_since(
     let Some(reading) = row.account.limits.as_ref() else {
         return Ok(None);
     };
-    let Some(at) = parse_limit_timestamp(&reading.read_at).filter(|at| *at >= since) else {
+    if store
+        .limit_answer_at(account, reading)?
+        .is_none_or(|at| at < since)
+    {
+        return Ok(None);
+    }
+    let Some(at) = parse_limit_timestamp(&reading.read_at) else {
         return Ok(None);
     };
     let limits = &service.accounts.limits;

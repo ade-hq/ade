@@ -14,7 +14,7 @@ fn has_room_again(core: &Core, pair: &Pair, reset: i64) {
         core.db()
             .execute(
                 "UPDATE account_readings
-                 SET reading = json_set(reading, '$.source', 'claude_statusline')
+                 SET reading = json_remove(json_set(reading, '$.source', 'claude_statusline'), '$.asked_at')
                  WHERE account_id = ?1",
                 [&pair.first.id],
             )

@@ -13,6 +13,8 @@ use super::{
     *,
 };
 
+mod reading_time;
+
 /// The role's running agent and its accounts, as the store has them for OpenCode.
 pub(super) fn on_opencode(core: &Core, started: &Value, pair: &Pair) {
     let mut db = core.db();
