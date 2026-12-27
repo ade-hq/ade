@@ -13,7 +13,7 @@ use super::{
 use crate::{
     accounts::{
         ProfileRoleChoice,
-        extra_usage::{Observation, ProgramAnswer},
+        extra_usage::{Evidence, Observation, ProgramAnswer},
     },
     supervisor::timestamp,
     usage::forecast,
@@ -220,6 +220,42 @@ impl Store {
         at: Millis,
     ) -> Result<bool, StoreError> {
         self.save_limit_state(row, reading, None, None, at, None)
+    }
+
+    /// A probe can finish after a session has started or brought its own numbers.
+    pub(crate) fn save_charge_observation(
+        &self,
+        row: &mut AccountRecord,
+        observation: Observation,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        if row.profile_retired
+            || row
+                .charges
+                .evidence
+                .program
+                .is_some_and(|known| known.at >= observation.at)
+            || !self.account_can_observe(&row.account.id)?
+        {
+            return Ok(false);
+        }
+        let mut evidence = row.charges.evidence.clone();
+        evidence.program = Some(observation);
+        let contradicted =
+            row.charges.contradicted || observation.answer == ProgramAnswer::Possible;
+        write_charge_evidence(
+            &self.connection,
+            &row.account.id,
+            at,
+            contradicted,
+            &evidence,
+        )?;
+        row.touch(at);
+        row.charges.evidence = evidence;
+        row.charges.contradicted = contradicted;
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        Ok(true)
     }
 
     /// The client gave no numbers. The last ones stay with their own time, also where it cannot be
@@ -453,11 +489,7 @@ impl Store {
         let mut evidence = row.charges.evidence.clone();
         evidence.program = observation;
         if changed {
-            tx.execute(
-                "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
-                    extra_charge_contradicted = ?3, extra_charge_evidence = ?4 WHERE id = ?1",
-                params![id, at, contradicted, to_json(&evidence)?],
-            )?;
+            write_charge_evidence(&tx, id, at, contradicted, &evidence)?;
         }
         tx.commit()?;
         if changed {
@@ -915,6 +947,21 @@ pub(super) fn set_terminal_accounts(
             params![terminal, enum_text(binding.client)?, binding.account_id, enum_text(binding.resolved_by)?],
         )?;
     }
+    Ok(())
+}
+
+fn write_charge_evidence(
+    connection: &Connection,
+    id: &str,
+    at: Millis,
+    contradicted: bool,
+    evidence: &Evidence,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
+            extra_charge_contradicted = ?3, extra_charge_evidence = ?4 WHERE id = ?1",
+        params![id, at, contradicted, to_json(evidence)?],
+    )?;
     Ok(())
 }
 

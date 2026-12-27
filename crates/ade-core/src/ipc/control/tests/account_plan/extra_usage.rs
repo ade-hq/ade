@@ -18,7 +18,10 @@ enum ClaudeReply {
     Missing,
     Organisation,
     Silent,
-    HeldOn(Arc<AtomicBool>),
+    Held {
+        release: Arc<AtomicBool>,
+        enabled: bool,
+    },
 }
 
 struct ClaudeProbe {
@@ -96,13 +99,13 @@ pub(super) fn recorded_claude_reply(
 
 fn send_claude_reply(ctx: &ProcCtx, request: &Value, reply: ClaudeReply) {
     let reply = match reply {
-        ClaudeReply::HeldOn(release) => {
+        ClaudeReply::Held { release, enabled } => {
             while !release.load(Ordering::SeqCst) {
                 if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                     return;
                 }
             }
-            ClaudeReply::Enabled(json!(true))
+            ClaudeReply::Enabled(json!(enabled))
         }
         reply => reply,
     };
@@ -122,7 +125,7 @@ fn send_claude_reply(ctx: &ProcCtx, request: &Value, reply: ClaudeReply) {
         }
         ClaudeReply::Organisation => body["subscription_type"] = json!("team"),
         ClaudeReply::Silent => return,
-        ClaudeReply::HeldOn(_) => unreachable!("held reply has been released"),
+        ClaudeReply::Held { .. } => unreachable!("held reply has been released"),
     }
     claude_answers::keep(ctx, kept);
     claude_answers::reply(ctx, request, answer);

@@ -709,16 +709,34 @@ impl Service {
         if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
             self.accounts.answers.note(&current, answer.undated);
         }
-        if current.account.limits != row.account.limits
-            || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
-        {
-            return Ok(());
-        }
         let previous = current.account.overage;
         let positive = answer
             .asked_at
             .filter(|_| answer.extra_usage == Some(true))
             .map(|asked| super::extra_usage::Observation::claude(true, asked));
+        if current.account.limits != row.account.limits
+            || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
+        {
+            // The current session owns its numbers. The same sign-in can still have given a
+            // charge answer independently, including after a pressed start stopped waiting.
+            let observation = positive.or_else(|| {
+                let given = answer.read_at?;
+                let asked = answer.asked_at?;
+                (answer.extra_usage == Some(false)
+                    && matches!(&answer.outcome, Outcome::Reading(..))
+                    && at - given <= PROOF_MS)
+                    .then(|| super::extra_usage::Observation::claude(false, given.min(asked)))
+            });
+            if let Some(observation) = observation
+                && store
+                    .save_charge_observation(&mut current, observation, at)
+                    .map_err(store_error)?
+            {
+                self.notify_extra_charges(previous, &current.account);
+                self.publish_account(current, false);
+            }
+            return Ok(());
+        }
         let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
             (Outcome::Reading(source, windows), Some(given), Some(asked_at)) => {
                 let kept = current.account.limits.clone();

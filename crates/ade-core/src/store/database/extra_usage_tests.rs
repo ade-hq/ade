@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::accounts::{AccountOverage, CodexTopUp};
+use crate::wire::accounts::{AccountClient, AccountOverage, CodexTopUp};
 
 #[test]
 fn upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan() {
@@ -7,8 +7,11 @@ fn upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan() 
     let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
     let paths = platform.paths.as_ref();
     let db = populated_profile_store(paths, 41);
-    db.execute("UPDATE accounts SET overage = 'none' WHERE id = 'original'", [])
-        .unwrap();
+    db.execute(
+        "UPDATE accounts SET overage = 'none', adapter_version = ?1 WHERE id = 'original'",
+        [AccountClient::Codex.definition().adapter.version()],
+    )
+    .unwrap();
     let before = table_rows(&db);
     drop(db);
 

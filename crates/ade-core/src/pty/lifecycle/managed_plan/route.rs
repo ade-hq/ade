@@ -1107,8 +1107,18 @@ pub(in crate::pty::lifecycle) fn again(
         new_agent: false,
         new_project: false,
     };
-    // It goes on with the decision the replacement was admitted with.
-    choose_with(service, db, plan, request, review, cwd, (scan, None, None)).map(Some)
+    // The person confirms the same account and model, with a new budget to check that route.
+    let mut pressed = super::PressedCharges::default();
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, None, asked.then_some(&mut pressed)),
+    )
+    .map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads

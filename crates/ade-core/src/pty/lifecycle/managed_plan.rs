@@ -21,8 +21,9 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, LimitVerdict,
-            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
+            ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs,
+            SignInState, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -286,29 +287,42 @@ impl PressedCharges {
     }
 }
 
-/// A read can renew a program's earlier no or a limit reading that has aged out. An earlier yes
-/// still sends the person through the ordinary money decision, and no reading can clear a key.
+/// A read can fill in missing or expired evidence. A yes given by the person still decides, and
+/// an old program yes stays in force until the program gives a new answer.
 fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
-    if row.account.overage == AccountOverage::Possible
-        || row.account.is_metered()
-            && !row
-                .charges
-                .last_known_extra_charges()
-                .is_some_and(|last| last.overage == AccountOverage::None)
+    let account = &row.account;
+    if account.kind != AccountKind::Subscription
+        || account.sign_in.state != SignInState::SignedIn
+        || account.payer() != Payer::Plan
+        || account
+            .client
+            .definition()
+            .capabilities
+            .limit_probe
+            .is_none()
+        || service.accounts.proofs.names_a_key(row)
     {
         return false;
     }
-    row.account.sign_in.state == SignInState::SignedIn
-        && row.account.payer() == Payer::Plan
-        && !service.accounts.proofs.names_a_key(row)
-        && (row.charges.last_known_extra_charges().is_some_and(|last| {
-            last.overage == AccountOverage::None && service.extra_charges_need_reading(row)
-        }) || row
-            .account
-            .limits
-            .as_ref()
-            .and_then(|one| one.age_ms(now()))
-            .is_some_and(|age| age > service.accounts.limits.fresh_ms))
+    let charges_due = service.extra_charges_need_reading(row);
+    if account.overage == AccountOverage::Possible {
+        return charges_due
+            && account.extra_charges.as_ref().is_some_and(|answer| {
+                answer
+                    .source
+                    .is_some_and(|source| source != ExtraChargeSource::Person)
+                    && answer.last_known.is_some()
+            });
+    }
+    let limits_due = account
+        .limits
+        .as_ref()
+        .and_then(|one| one.age_ms(now()))
+        .is_none_or(|age| age > service.accounts.limits.fresh_ms);
+    limits_due
+        || charges_due
+            && (account.overage == AccountOverage::Unknown
+                || row.charges.last_known_extra_charges().is_some())
 }
 
 pub(super) fn kind(role: &AdapterRole) -> Kind {
