@@ -2389,10 +2389,21 @@ impl Manager {
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
             }
-            let antigravity_account = if args.handover.is_none()
+            let can_preflight = args.handover.is_none()
                 && !is_person(&receipt.request.principal)
-                && (!args.by_plan || args.session == AdapterSessionMode::Resume)
-                && client == AccountClient::Antigravity
+                && (!args.by_plan || args.session == AdapterSessionMode::Resume);
+            let saved = if can_preflight
+                && args.session == AdapterSessionMode::New
+                && args.account_id.is_none()
+                && route::concerns(&store, args)?
+            {
+                route::Press::relaunch(service, &store, receipt, args, gates)?
+            } else {
+                None
+            };
+            let saved = saved.as_ref().and_then(route::Press::new_choice);
+            let antigravity_account = if can_preflight
+                && saved.map_or(client, |(client, _)| client) == AccountClient::Antigravity
             {
                 let (role, row, binding, _) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
@@ -2401,11 +2412,7 @@ impl Manager {
                 } else if let Some(binding) = &binding {
                     resume_source(&store, &row, binding)?
                 } else {
-                    store
-                        .role_choice(&role.id)
-                        .map_err(store_failure)?
-                        .filter(|(kept, _)| *kept == client)
-                        .map(|(_, id)| id)
+                    saved.map(|(_, id)| id.to_owned())
                 };
                 // A registered resume follows its own session; unregistered resumes use no account.
                 if binding.is_some() && account_id.is_none() {
@@ -2414,7 +2421,7 @@ impl Manager {
                     selected_antigravity(
                         &store,
                         &ResolveArgs {
-                            client,
+                            client: AccountClient::Antigravity,
                             account_id,
                             role_id: Some(role.id),
                             project_id: Some(role.project_id),

@@ -642,6 +642,13 @@ impl Press {
         self.by_plan(service, db, (false, preflight), rejected.clone(), pressed)
     }
 
+    /// The saved choice a new session can use, before asking the program about payment.
+    pub fn new_choice(&self) -> Option<(AccountClient, &str)> {
+        let (client, account) = self.choice.as_ref()?;
+        (self.source.is_none() && self.client.is_none_or(|wanted| wanted == *client))
+            .then_some((*client, account.as_str()))
+    }
+
     fn chosen(
         &self,
         service: &Service,
@@ -655,7 +662,7 @@ impl Press {
         let project = self.role.project_id.as_str();
         let already_asked = preflight == Some(account_id.as_str());
         let (applies, checked) = match &self.source {
-            None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
+            None if self.new_choice().is_none() => (false, Ok(())),
             None => {
                 let how = (preview, self.gates);
                 let checked = startable_with_read(
@@ -988,7 +995,13 @@ impl Press {
                 &self.plan.plan,
                 bound,
             )?;
-            cold.retain(|row| Some(row.account.id.as_str()) != preflight);
+            // The original session can resume with its proof alone. A new session still
+            // needs the models before the plan can pick the account.
+            if let Some(source) = &self.source
+                && preflight == Some(source.account_id.as_str())
+            {
+                cold.retain(|row| row.account.id != source.account_id);
+            }
             pressed.refresh_antigravity(service, &cold);
         }
         let unchecked = loop {
