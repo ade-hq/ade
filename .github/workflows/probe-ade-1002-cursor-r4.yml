@@ -1,0 +1,157 @@
+name: ADE-1002 round-four cursor review
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-cursor-r4"]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FIX: 5f1f10674ad398cd63ce9286a6d8befb94931257
+  BEFORE: 91c320ea6573091a15810e51f5537e8e2ef04d79
+  TABS: c7288b0c3a1b3ddcfbacf821879986aed6c3d327
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  r4:
+    name: Clippy, paired cursor snapshots and reader timing
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Clippy on the exact candidate
+        run: |
+          bun run build
+          tree="$RUNNER_TEMP/cursor-fixed"
+          git worktree add --detach "$tree" "$FIX"
+          test "$(git -C "$tree" rev-parse HEAD)" = "$FIX"
+          cp -R ui/dist "$tree/ui/dist"
+          cd "$tree"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target" \
+            cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1002-resumed-antigravity-streams
+          run-id: 52087709336
+          github-token: ${{ github.token }}
+          path: artifacts/resume
+      - name: Build the candidate and two baselines
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target"
+          for variant in fixed before tabs; do
+            case "$variant" in fixed) sha=$FIX ;; before) sha=$BEFORE ;; tabs) sha=$TABS ;; esac
+            tree="$RUNNER_TEMP/cursor-$variant"
+            if [[ $variant != fixed ]]; then
+              git worktree add --detach "$tree" "$sha"
+              cp -R ui/dist "$tree/ui/dist"
+            fi
+            test "$(git -C "$tree" rev-parse HEAD)" = "$sha"
+            target="$tree/crates/ade-core/src/pty"
+            cp .github/probe-ade-1002/cursor-review.rs "$target/ade_1002_review.rs"
+            cat >> "$target/screen.rs" <<'RS'
+
+          #[cfg(test)]
+          #[path = "ade_1002_review.rs"]
+          mod ade_1002_review;
+          RS
+            (
+              cd "$tree"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+                --message-format=json-render-diagnostics > "$RUNNER_TEMP/cursor-$variant.json"
+            )
+            exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' \
+              "$RUNNER_TEMP/cursor-$variant.json")
+            test -x "$exe"
+            cp "$exe" "$RUNNER_TEMP/cursor-$variant-screen"
+          done
+      - name: Count the exact Rust screen cases
+        id: rust
+        continue-on-error: true
+        run: |
+          mkdir -p artifacts/results
+          "$RUNNER_TEMP/cursor-fixed-screen" pty::screen::tests:: --nocapture |
+            tee artifacts/results/rust.log
+          grep -F 'test result: ok. 42 passed; 0 failed;' artifacts/results/rust.log
+      - name: Pair live xterm with core snapshots
+        id: xterm
+        continue-on-error: true
+        run: |
+          mkdir -p artifacts/results
+          export ADE_1002_FIXTURES="$GITHUB_WORKSPACE/crates/ade-core/tests/fixtures/terminal"
+          for variant in fixed before; do
+            ADE_1002_SNAPSHOT_DIR="$RUNNER_TEMP/$variant-snapshots" \
+              "$RUNNER_TEMP/cursor-$variant-screen" pty::screen::ade_1002_review::export_review_snapshots --exact --nocapture |
+              tee "artifacts/results/$variant-export.log"
+            grep -F 'test result: ok. 1 passed; 0 failed;' "artifacts/results/$variant-export.log"
+          done
+          if ADE_1002_SNAPSHOT_DIR="$RUNNER_TEMP/before-snapshots" \
+            bun run test:ui src/terminal/cursor-edges.test.ts -t erase_at_pending_wrap_with_inverse --reporter=verbose 2>&1 |
+            sed -E 's/\x1b\[[0-9;]*m//g' | tee artifacts/results/before-xterm.log; then
+            printf '%s\n' 'The inverse erase must fail on the prior cursor head.'
+            exit 1
+          fi
+          grep -F 'AssertionError' artifacts/results/before-xterm.log
+          grep -E '^ *Tests +1 failed' artifacts/results/before-xterm.log
+          ADE_1002_SNAPSHOT_DIR="$RUNNER_TEMP/fixed-snapshots" \
+            bun run test:ui src/terminal/cursor-edges.test.ts --reporter=verbose 2>&1 |
+            sed -E 's/\x1b\[[0-9;]*m//g' | tee artifacts/results/fixed-xterm.log
+          grep -E '^ *Tests +13 passed \(13\)' artifacts/results/fixed-xterm.log
+      - name: Measure the reader beside the tab-only head
+        run: |
+          export ADE_1002_RESUMED_STREAM="$GITHUB_WORKSPACE/artifacts/resume/resumed/antigravity-stream.bin"
+          timings=artifacts/results/timings.tsv
+          for round in {1..7}; do
+            if (( round % 2 )); then order=(tabs fixed); else order=(fixed tabs); fi
+            for variant in "${order[@]}"; do
+              "$RUNNER_TEMP/cursor-$variant-screen" pty::screen::ade_1002_review::measure_review_reader --exact --nocapture |
+                awk -v round="$round" -v variant="$variant" '/^ADE1002_R4_SPEED / {print round, variant, $2, $3, $4}' |
+                tee -a "$timings"
+            done
+          done
+          test "$(wc -l < "$timings")" = 42
+          python3 - "$timings" <<'PY'
+          import json, statistics, sys
+          measured = {}
+          for line in open(sys.argv[1]):
+              round, variant, case, size, nanos = line.split()
+              measured.setdefault(case, {}).setdefault(int(round), {})[variant] = int(nanos) / 1e6
+          for case, intervals in measured.items():
+              rows = list(intervals.values())
+              assert len(rows) == 7
+              print(json.dumps({
+                  "workload": case,
+                  "tab_ms": statistics.median(row["tabs"] for row in rows),
+                  "fixed_ms": statistics.median(row["fixed"] for row in rows),
+                  "paired_change_pct": statistics.median(
+                      (row["fixed"] / row["tabs"] - 1) * 100 for row in rows
+                  ),
+              }))
+          PY
+      - name: Require green Rust and paired xterm cases
+        if: always()
+        env:
+          RUST_OUTCOME: ${{ steps.rust.outcome }}
+          XTERM_OUTCOME: ${{ steps.xterm.outcome }}
+        run: test "$RUST_OUTCOME" = success && test "$XTERM_OUTCOME" = success
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-cursor-r4-results
+          path: artifacts/results
+          if-no-files-found: warn
