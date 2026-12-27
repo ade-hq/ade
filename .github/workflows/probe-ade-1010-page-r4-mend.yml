@@ -1,0 +1,60 @@
+name: ADE-1010 reviewed page mend
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-page-r4-mend"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Account choice surfaces (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the reviewed page
+        id: prepare
+        run: |
+          test "$(git rev-parse HEAD^)" = 548c8193c1fab8e21df3111c39c9b5b92c2cb533
+          test "$(git rev-parse HEAD~2)" = 4cba05bd44f342050b75ac41127a34926b0e4c7b
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+          sed -i 's/{ tag: "@webkit" }/{}/' ui/e2e/full-limit.spec.ts
+          bun run build
+      - name: Both refusal surfaces and restored tabs with and without an offer
+        run: |
+          set -o pipefail
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'ADE-1010 (Add role explains|global agents explain|a restore-limit refusal)|a restored tab offers confirmation' | tee positive.log
+          grep -F '4 passed' positive.log
+      - name: Without the repair both surfaces fail at their own refusal
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          git restore --source=HEAD~2 -- ui/src/core/CoreRoleForm.tsx ui/src/core/StartError.tsx ui/src/team/GlobalRosterActions.tsx
+          bun run build
+          status=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'ADE-1010 (Add role explains|global agents explain)' > negative.log 2>&1 || status=$?
+          cat negative.log
+          test "$status" = 1
+          grep -F '2 failed' negative.log
+          grep -F 'Error: the Add role form shows the full-account refusal' negative.log
+          grep -F 'Error: the global row explains how to choose an account when it has no picker' negative.log
