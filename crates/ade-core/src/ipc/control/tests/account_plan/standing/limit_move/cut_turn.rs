@@ -71,6 +71,26 @@ fn git_with_uncommitted_file(core: &Core) {
                     String::new()
                 }
                 _ => {
+                    let command: Vec<_> = args
+                        .iter()
+                        .filter(|arg| {
+                            matches!(
+                                arg.as_str(),
+                                "worktree"
+                                    | "list"
+                                    | "rev-parse"
+                                    | "symbolic-ref"
+                                    | "rev-list"
+                                    | "config"
+                                    | "status"
+                                    | "-z"
+                                    | "--porcelain"
+                                    | "--verify"
+                                    | "HEAD"
+                            )
+                        })
+                        .collect();
+                    eprintln!("ADE-744 fixture Git refused {command:?}");
                     ctx.exit(1);
                     return;
                 }
@@ -177,8 +197,21 @@ fn print_cut_restart(core: &Core, terminal: &Value, target: &Account, point: &st
     let episode = db.query_row(
         "SELECT json_object('cause', cause, 'state', state, 'reason', reason,
                 'wait_reason', wait_reason, 'attempts', attempts, 'due_at', due_at,
-                'wait_due_at', wait_due_at, 'current_generation', current_generation)
+                'wait_due_at', wait_due_at, 'current_generation', current_generation,
+                'target_generation', target_generation)
          FROM recovery_episodes WHERE terminal_id = ?1 ORDER BY opened_at DESC LIMIT 1",
+        [id],
+        |row| row.get::<_, String>(0),
+    );
+    let current = db.query_row(
+        "SELECT json_object('generation', t.generation, 'state', t.state,
+                'ended_at', g.ended_at, 'end_reason', g.end_reason,
+                'client', json_extract(g.launch, '$.adapter.binding.client'),
+                'model', json_extract(g.launch, '$.adapter.binding.model'),
+                'session', json_extract(g.launch, '$.adapter.binding.session'))
+         FROM terminals AS t
+         LEFT JOIN generations AS g ON g.terminal_id = t.id AND g.n = t.generation
+         WHERE t.id = ?1",
         [id],
         |row| row.get::<_, String>(0),
     );
@@ -197,7 +230,7 @@ fn print_cut_restart(core: &Core, terminal: &Value, target: &Account, point: &st
         }))
     });
     eprintln!(
-        "ADE-744 Codex restart {point} terminal={id} generation={generation:?} episode={episode:?} payer={payer:?} binding={}",
+        "ADE-744 Codex restart {point} terminal={id} generation={generation:?} episode={episode:?} current={current:?} payer={payer:?} binding={}",
         json!({
             "client": state["binding"]["client"],
             "state": state["binding"]["state"],
@@ -434,6 +467,14 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         );
         let launch = launches.recv_timeout(BOUND);
         print_cut_restart(&core, &terminal, &target, "after restart");
+        if launch.is_err() {
+            while let Ok(other) = core.launches.try_recv() {
+                eprintln!(
+                    "ADE-744 restart delivered a Claude fixture launch: pid={} session={}",
+                    other.pid, other.session,
+                );
+            }
+        }
         let resumed = launch.expect("Codex resumes after restart");
         assert_eq!(resumed.session, launched.session);
         assert_eq!(
@@ -1370,6 +1411,7 @@ async fn a_failed_cut_turn_continuation_tells_the_person_once() {
             .then_some(shown)
     })
     .await;
+    eprintln!("ADE-744 continuation failure notice texts: {notices:#?}");
     assert_eq!(notices.len(), 1);
     two_looks(&core).await;
     assert_eq!(traced(&core, "notifications.cut_turn_reset_failed"), 1);

@@ -1111,6 +1111,18 @@ impl Manager {
             ..
         } = &exact;
         let mut replace = |otherwise: Attempt| {
+            #[cfg(test)]
+            if std::env::var_os("ADE_744_TRACE_RESTART").is_some() {
+                let reason = match &otherwise {
+                    Attempt::Wait { reason, .. } => *reason,
+                    Attempt::GiveUp(reason) => reason.code(),
+                    _ => "other outcome",
+                };
+                eprintln!(
+                    "ADE-744 reboot considered a replacement: terminal={} source={} client={:?} resume_supported={} reason={reason}",
+                    row.id, source, binding.client, exact.resume_supported,
+                );
+            }
             if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
                 return Ok(otherwise);
             }
