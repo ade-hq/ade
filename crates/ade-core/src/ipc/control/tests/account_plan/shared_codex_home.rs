@@ -81,12 +81,7 @@ async fn claude_at_its_limit(
     let project = core.project("team");
     pack_git(core, true);
     let source = Account::register(core, owner, "claude", AccountClient::ClaudeCode, false).await;
-    let target = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
-    target.catalogue(&[MODEL]);
-    write_config(&target, CATALOGUE);
-    for account in [&source, &target] {
-        account.reading(core, 20, now() + FIVE_HOURS);
-    }
+    source.reading(core, 20, now() + FIVE_HOURS);
     super::all_accounts::works_on_all(core, &project);
     core.service().pty.test_queue_turn_gates();
 
@@ -96,6 +91,12 @@ async fn claude_at_its_limit(
     let terminal = &started["terminal"];
     let mut peer = verified_claude(core, terminal, &launch, false).await;
     idle(core, &mut peer, terminal, &launch).await;
+
+    // The all-accounts plan includes the second subscription as soon as it is connected.
+    let target = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
+    target.catalogue(&[MODEL]);
+    write_config(&target, CATALOGUE);
+    target.reading(core, 20, now() + FIVE_HOURS);
     source.reading(core, 100, now() + FIVE_HOURS);
     (project, started, launch, peer, target)
 }
