@@ -265,6 +265,23 @@ impl Case {
     }
 }
 
+/// The account is on a plan of an organisation, for which the service gives no numbers. The stored
+/// ones stay only if a session has `told` them by its status line.
+pub(super) fn on_a_plan_without_numbers(core: &Core, account: &Account, told: bool) {
+    let handle = store(core);
+    let mut store = handle.lock().unwrap();
+    if told {
+        let source = "UPDATE account_readings
+                      SET reading = json_set(reading, '$.source', 'claude_statusline')
+                      WHERE account_id = ?1";
+        assert_eq!(core.db().execute(source, [&account.id]).unwrap(), 1);
+    }
+    let mut row = store.account(&account.id).unwrap().unwrap();
+    let why = crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported;
+    (store.save_claude_limit_failure(&mut row, why, now())).unwrap();
+    assert_eq!(row.account.limits.is_some(), told);
+}
+
 const UNREAD: &str = "unread ";
 
 /// In the account's folder: this Claude was asked for its limits and gave an answer nobody can read.

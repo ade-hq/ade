@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{
     Result,
     claude_question::{Live, Start},
+    claude_usage,
     gate::Gates,
     get, invalid,
     launch::plain_home,
@@ -585,8 +586,9 @@ impl Service {
 
     /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
     /// limits goes first here too: the status alone can lose a sign-in that has to be renewed
-    /// (accounts.md 1.5, rule 3). So a folder that gets no such question is asked nothing, and goes
-    /// by what is stored and by the settings.
+    /// (accounts.md 1.5, rule 3). So a folder that gets no such question is not asked here yet, and
+    /// goes by what is stored and by the settings. On a plan without such numbers the status alone is
+    /// asked once a session has told them, since the client has run there (4.1).
     pub(crate) fn check_payer(
         &self,
         row: &AccountRecord,
@@ -614,7 +616,7 @@ impl Service {
         billing: BillingCheck<'_>,
         whose: Whose,
     ) -> Result<()> {
-        if crate::supervisor::duty::cannot_be_asked(row) {
+        if crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row) {
             self.route_stands(row, cwd, billing, whose)
                 .map_err(|cause| left_out(row, cause))?;
             // Another road can have asked, and reading its answer asks nobody.

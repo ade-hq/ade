@@ -1288,6 +1288,37 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
     }
 }
 
+/// Event: the same on a plan of an organisation, whose numbers a session has told. Its client is asked
+/// too right before the restart (docs/contracts/accounts.md 4.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_on_a_plan_whose_numbers_a_session_told_asks_who_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for (method, obstacle) in [
+        ("api_key", Some("metered")),
+        ("silent", Some("no_reading")),
+        ("claude.ai", None),
+    ] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let reset = now() - 30 * MINUTE;
+        let role = held_after_its_reset(&core, &mut owner, &pair, reset).await;
+        super::super::paid_sign_in::on_a_plan_without_numbers(&core, &pair.first, true);
+        *vendor.method.lock().unwrap() = Some(method);
+        println!("the client says {method}");
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        let Some(obstacle) = obstacle else {
+            restarted(&core, role, reset).await;
+            continue;
+        };
+        two_looks(&core).await;
+        let end = ended(&core, &role, 1);
+        assert_eq!(end, None, "the reset sent the agent on: {method}");
+        held_back(&core, &mut owner, &pair, &role, obstacle).await;
+        assert!(lines(&core, &role).is_empty());
+    }
+}
+
 /// Event: the same with the token of the person's own subscription. It pays for the agent that is
 /// there as before, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
