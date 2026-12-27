@@ -202,7 +202,7 @@ export function windowRing(
   return {
     name: windowName(window, among),
     percent: view.percent,
-    reached: window.reached,
+    reached: window.state === "current" && window.reached,
     resetsAt:
       window.ends_by === "reset" && window.state === "current"
         ? window.ends_at

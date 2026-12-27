@@ -26,7 +26,7 @@ import {
   roleGateLine,
   type RoleGate,
 } from "../accounts/gates";
-import { accountLimitPeriod } from "../accounts/limit-left";
+import { accountLimitWindows, windowLabel } from "../accounts/limit-left";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -240,8 +240,9 @@ export function accountLimitLabel(
   account: Common_Account | undefined,
   now: number,
   withPeriod = false,
+  model = "",
 ) {
-  const current = (account?.limits?.windows ?? []).filter(
+  const current = accountLimitWindows(account, model).filter(
     (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
   if (current.some((window) => window.reached)) return text.limitReached;
@@ -255,9 +256,8 @@ export function accountLimitLabel(
   if (highest?.used_percent == null) return undefined;
   const remaining = quotaRemaining(highest.used_percent);
   if (remaining === 0) return text.limitReached;
-  const period = withPeriod ? accountLimitPeriod(highest) : undefined;
   const left = strings.quota.left(remaining);
-  return period ? `${period}: ${left}` : left;
+  return withPeriod ? `${windowLabel(highest)}: ${left}` : left;
 }
 
 export function TerminalDialogueButton(props: {
@@ -824,10 +824,12 @@ export function RoleTabHeader(props: {
   const readingAccount = () =>
     liveAccount() ??
     accounts().find((account) => account.id === currentAccount());
+  const readingWindows = () =>
+    accountLimitWindows(readingAccount(), tabModel() ?? "");
   /** The resets of the limits the session and the account's reading report. */
   const limitResets = () => [
     agent().limit?.resets_at,
-    ...(readingAccount()?.limits?.windows ?? [])
+    ...readingWindows()
       .filter((window) => window.reached)
       .map((window) => window.resets_at),
   ];
@@ -845,7 +847,7 @@ export function RoleTabHeader(props: {
     const own = resetWait() ? undefined : agent().limit;
     const resets = [
       ...(own && current(own.resets_at) ? [own.resets_at] : []),
-      ...(readingAccount()?.limits?.windows ?? [])
+      ...readingWindows()
         .filter(
           (window) =>
             window.reached &&
@@ -1072,7 +1074,7 @@ export function RoleTabHeader(props: {
     if (reachedLimit())
       return badge() === text.state.at_limit ? undefined : text.limitReached;
     if (limitUnread()) return text.limitUnknown;
-    return accountLimitLabel(readingAccount(), clock(), true);
+    return accountLimitLabel(readingAccount(), clock(), true, tabModel() ?? "");
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:

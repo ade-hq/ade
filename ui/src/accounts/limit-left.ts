@@ -46,7 +46,7 @@ function relevant(
   return true;
 }
 
-export function accountLimitPeriod(window: Common_AccountLimitWindow) {
+function accountLimitPeriod(window: Common_AccountLimitWindow) {
   const name = window.name.split(".").at(-1) ?? window.name;
   if (isWeek(window)) return text.week;
   if (
@@ -91,11 +91,23 @@ function duration(window: Common_AccountLimitWindow): number {
 const remainingPercent = (window: Common_AccountLimitWindow) =>
   quotaRemaining(window.used_percent ?? 100, window.reached);
 
-function windowLabel(window: Common_AccountLimitWindow): string {
+export function windowLabel(window: Common_AccountLimitWindow): string {
   const name =
     accountLimitPeriod(window) ?? window.name.split(".").at(-1) ?? window.name;
   const scope = window.model ?? windowGroup(window.name);
   return scope ? `${name} (${scope})` : name;
+}
+
+export function accountLimitWindows(
+  account: LimitAccount | undefined,
+  model: string,
+): Common_AccountLimitWindow[] {
+  if (!account) return [];
+  return (
+    account.limits?.windows.filter((window) =>
+      relevant(account, window, model),
+    ) ?? []
+  );
 }
 
 function limitLeft(
@@ -108,9 +120,7 @@ function limitLeft(
   const reading = account.limits;
   if (!reading) return undefined;
 
-  const relevantWindows = reading.windows.filter((window) =>
-    relevant(account, window, model),
-  );
+  const relevantWindows = accountLimitWindows(account, model);
   const current = relevantWindows.filter(
     ({ resets_at }) => !resets_at || Date.parse(resets_at) > now,
   );

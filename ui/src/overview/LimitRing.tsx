@@ -47,6 +47,12 @@ export function LimitRing(
     props.reached || (props.percent !== null && filled() === 0);
   const note = () =>
     props.note ?? (reached() ? strings.usage.limits.reached : null);
+  const spentNote = () => {
+    if (!reached()) return null;
+    const status = note();
+    const { reached, quotaReached } = strings.usage.limits;
+    return status === reached || status === quotaReached ? status : null;
+  };
   const line = createMemo(() => ringLine({ ...props, note: note() }, now()));
   const left = () => {
     const shown = line();
@@ -128,7 +134,20 @@ export function LimitRing(
               when={left()}
               fallback={
                 <Show when={said()}>
-                  {(text) => <span class="ov-limit-note">{text()}</span>}
+                  {(text) => (
+                    <span class="ov-limit-note">
+                      <Show when={spentNote()} fallback={text()}>
+                        {(status) => (
+                          <>
+                            <span class="ov-limit-reached">{status()}</span>
+                            <Show when={props.end}>
+                              {(end) => strings.usage.list(["", end()])}
+                            </Show>
+                          </>
+                        )}
+                      </Show>
+                    </span>
+                  )}
                 </Show>
               }
             >

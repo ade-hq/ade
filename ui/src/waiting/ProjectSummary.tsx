@@ -280,16 +280,15 @@ function LimitCell(props: {
   /** Beside the value: a phone shows no more than that of the reading. */
   const stale = () =>
     account() && known()?.stale ? strings.usage.limits.stale : null;
+  const isSpent = (window: { reached: boolean; used_percent: number | null }) =>
+    window.reached || (window.used_percent ?? 0) >= 100;
   /** «5 ч», and of a spent window when it resets. */
   const window = () => {
     const limit = known();
     if (!limit || !account()) return null;
     const name = windowName(limit.window);
     const { end } = windowView(limit.window);
-    return (limit.window.reached ||
-      (limit.window.used_percent !== null &&
-        limit.window.used_percent >= 100)) &&
-      end
+    return isSpent(limit.window) && end
       ? strings.usage.list([name, end])
       : name;
   };
@@ -314,9 +313,8 @@ function LimitCell(props: {
     const label: BasisPart = { kind: "account", said: named.label };
     const before: BasisPart[] = first ? [{ kind: "window", said: first }] : [];
     const after: BasisPart[] = last ? [{ kind: "others", said: last }] : [];
-    const rows = limit?.window.reached
-      ? [before, [label]]
-      : [[...before, label]];
+    const rows =
+      limit && isSpent(limit.window) ? [before, [label]] : [[...before, label]];
     if (limit?.unknown) rows.push(after);
     else rows.at(-1)?.push(...after);
     return rows;

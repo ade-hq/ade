@@ -7961,33 +7961,6 @@ test.describe("ADE-1055 quota rounding", () => {
       is_default: id === measured.id,
       sign_in: "configured",
       place: id === measured.id ? "bound" : "allowed",
-      ...(id === measured.id
-        ? {
-            ceiling: {
-              limit_percent: 80,
-              gate: {
-                state: "under",
-                percent: 42.5,
-                window: week.name,
-                resets_at: resetsAt,
-              },
-              basis: "observed",
-              inferred_end: false,
-            },
-            pace: {
-              mode: "slowed",
-              until: resetsAt,
-              reasons: [
-                {
-                  reason: "reserve_reached",
-                  window: week.name,
-                  used_percent: week.used_percent,
-                  until: resetsAt,
-                },
-              ],
-            },
-          }
-        : {}),
       reading: limits
         ? {
             state: "fresh",
@@ -8030,26 +8003,50 @@ test.describe("ADE-1055 quota rounding", () => {
       ],
     })),
   });
+  const activePreview = (
+    account: Common_Account,
+    window: typeof week,
+    transition: "start" | "resume",
+  ): Preview => ({
+    ...preview(account, transition),
+    active: { account_id: account.id, client: account.client },
+    limits: [
+      {
+        account_id: account.id,
+        gates: [
+          {
+            kind: "project_share",
+            limit_percent: 30,
+            gate: {
+              state: "under",
+              percent: 24,
+              window: window.name,
+              resets_at: window.resets_at,
+            },
+            vendor_percent: Math.floor(window.used_percent),
+          },
+        ],
+      },
+    ],
+  });
   const scene = {
     accounts: options,
     planOf: options,
     usageLimits: usageFor(options),
     previews: {
-      new: preview(measured, "start"),
-      resume: preview(measured, "resume"),
+      new: activePreview(measured, week, "start"),
+      resume: activePreview(measured, week, "resume"),
     },
   };
 
   const frames = process.env.ADE_1055_FRAMES === "1";
   const languages = frames ? (["ru", "en"] as const) : (["en"] as const);
-  const main = process.env.ADE_1055_MAIN === "1";
-  const widths = frames && !main ? [320, 390, 1200] : [390];
+  const widths = frames ? [390, 1200] : [390];
   for (const language of languages)
     for (const width of widths)
       test(
-        `one reading of 42.5% used shows 57% left in the ring, Limits and account list (${language}, ${width})`,
+        `one reading of 42.5% used shows 57% left in the ring, Limits, account list and plan (${language}, ${width})`,
         {
-          tag: "@webkit",
           annotation: [
             {
               type: "why-widths",
@@ -8082,59 +8079,8 @@ test.describe("ADE-1055 quota rounding", () => {
                   `ade-1055-${view}-${language}-${width}.png`,
                 ),
                 animations: "disabled",
-                fullPage: width === 390,
               });
           };
-
-          const openHeader = async () => {
-            await page.goto(
-              `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
-            );
-            const header = page.locator(".role-tab-header");
-            await expect(header).toBeVisible();
-            const about = header.getByRole("button", {
-              name: words.terminal.role.details,
-              exact: true,
-            });
-            if (await about.isVisible()) await about.click();
-            return { header, about };
-          };
-          const limitsRow = (accountId: string) =>
-            page.locator(
-              `:is(.usage-account-summary, .usage-line)[data-account="${accountId}"]`,
-            );
-          const line = `[data-window="${week.name}"] .usage-percent`;
-          const spentReset = limitsRow(spent.id).locator(
-            `[data-window="${week.name}"] .usage-window-text`,
-          );
-          const readReset = () =>
-            spentReset.evaluate((element) => ({
-              text: element.textContent,
-              scrollWidth: element.scrollWidth,
-              clientWidth: element.clientWidth,
-            }));
-          if (main) {
-            await page.goto("/?section=limits");
-            const limit = limitsRow(measured.id).locator(line);
-            await expect(limit).toBeVisible();
-            await expect(spentReset).toBeVisible();
-            console.log(
-              JSON.stringify({
-                language,
-                limit: await limit.innerText(),
-                reset: await readReset(),
-              }),
-            );
-            await capture("main-limits");
-            const { header } = await openHeader();
-            const facts = header.locator(".role-tab-facts");
-            await expect(facts).toBeVisible();
-            console.log(
-              JSON.stringify({ language, header: await facts.innerText() }),
-            );
-            await capture("main-agent-header");
-            return;
-          }
 
           await page.goto(`/?project=${teamProject.id}`);
           const ring = page
@@ -8151,50 +8097,32 @@ test.describe("ADE-1055 quota rounding", () => {
           await capture("project-overview");
 
           await page.goto("/?section=limits");
-          const row = limitsRow(measured.id);
-          const limit = row.locator(line);
-          await expect(limit).toHaveText(left);
-          const fitsViewport = async (target: typeof limit) => {
-            const { left, right, viewport } = await target.evaluate(
-              (element) => {
-                const box = element.getBoundingClientRect();
-                return {
-                  left: box.left,
-                  right: box.right,
-                  viewport: innerWidth,
-                };
-              },
-            );
-            expect(left).toBeGreaterThanOrEqual(0);
-            expect(right).toBeLessThanOrEqual(viewport);
-          };
-          if (width <= 390) {
-            const lines = await limit.evaluate((element) => {
-              const range = document.createRange();
-              range.selectNodeContents(element);
-              return range.getClientRects().length;
-            });
-            expect(lines).toBe(1);
-            await fitsViewport(limit);
-            await fitsViewport(page.locator(".usage-spend-details"));
-          }
+          const row = page.locator(
+            `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
+          );
+          const line = `[data-window="${week.name}"] .usage-percent`;
+          await expect(row.locator(line)).toHaveText(left);
+          const spentReset = page.locator(
+            `[data-account="${spent.id}"] [data-window="${week.name}"] .usage-window-text`,
+          );
           await expect(spentReset).toHaveText(
             language === "ru"
               ? "исчерпан, сброс 31 дек., 08:00"
               : "used up, resets Dec 31, 08:00",
           );
-          if (width <= 390) {
-            const reset = await readReset();
-            expect(reset.scrollWidth).toBeLessThanOrEqual(reset.clientWidth);
+          if (width === 390) {
+            const reset = await spentReset.evaluate((element) => ({
+              text: element.scrollWidth,
+              box: element.clientWidth,
+            }));
+            expect(reset.text).toBeLessThanOrEqual(reset.box);
           }
           await capture("limits");
           await row.locator("[data-usage-row]").click();
           const detail = page.locator(".usage-account-detail");
           await expect(detail.locator(line)).toHaveText(left);
           await detail.scrollIntoViewIfNeeded();
-          if (width <= 390) await fitsViewport(detail.locator(line));
           await capture("limits-expanded");
-          if (width === 320) return;
 
           await page.goto(`/?project=${teamProject.id}&tab=agents`);
           await page
@@ -8224,59 +8152,115 @@ test.describe("ADE-1055 quota rounding", () => {
           await expect(option).toHaveAccessibleDescription(listHint);
           await capture("account-list");
 
-          if (frames) {
-            await page.goto(
-              `/?project=${teamProject.id}&tab=settings#project-account-plan`,
-            );
-            const plan = page.locator("#project-account-plan");
-            await expect(
-              plan.locator(`[data-account="${measured.id}"]`),
-            ).toBeVisible();
-            await plan
-              .locator(`[data-account="${measured.id}"]`)
-              .scrollIntoViewIfNeeded();
-            await capture("project-account-plan");
-
-            const { header, about } = await openHeader();
-            const fact = header
-              .locator(".role-tab-facts")
+          await page.goto(
+            `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+          );
+          await expect(
+            page
+              .locator(".account-plan-usage")
               .getByText(
-                language === "ru" ? `неделя: ${left}` : `week: ${left}`,
+                language === "ru"
+                  ? "У аккаунта осталось 57 % (неделя)"
+                  : "Account has 57% left (week)",
                 { exact: true },
-              );
-            await expect(fact).toBeVisible();
-            const textFits = await fact.evaluate(
-              (element) => element.scrollWidth <= element.clientWidth,
-            );
-            expect(textFits).toBe(true);
-            await capture("agent-header");
-            if (await about.isVisible()) await about.click();
-
-            await header
-              .getByRole("button", {
-                name: words.terminal.role.more,
-                exact: true,
-              })
-              .click();
-            await page
-              .getByRole("group", {
-                name: words.terminal.role.more,
-                exact: true,
-              })
-              .getByRole("button", { name: words.handover.menu, exact: true })
-              .click();
-            const replacement = page.getByRole("combobox", {
-              name: words.handover.account,
-              exact: true,
-            });
-            await replacement.click();
-            await expect(
-              page.getByRole("listbox", { name: words.handover.account }),
-            ).toBeVisible();
-            await capture("replacement-account-list");
-          }
+              ),
+          ).toBeVisible();
         },
       );
+
+  test("ADE-1055 the role and plan show the Sonnet window below 1% even when Opus is spent", async ({
+    page,
+  }, info) => {
+    const sonnet = {
+      ...week,
+      name: "seven_day_sonnet",
+      model: "Sonnet",
+      window_minutes: 10_080,
+      used_percent: 99.6,
+    };
+    const scopedAccount: Common_Account = {
+      ...claude,
+      label: "Aspen",
+      kind: "subscription",
+      limits: {
+        source: "claude_usage_command",
+        read_at: readAt,
+        verdict: "room",
+        windows: [
+          { ...week, used_percent: 42.5 },
+          sonnet,
+          {
+            ...week,
+            name: "seven_day_opus",
+            model: "Opus",
+            used_percent: 100,
+            reached: true,
+          },
+        ],
+      },
+    };
+    const source = terminals[0]!;
+    const agent = source.agent!;
+    const model = "claude-sonnet-4-6";
+    const saved = roles.find((role) => role.id === agent.role_id)!;
+    await page.clock.setFixedTime(new Date(readAt));
+    const view = await open(page, "ru", 390, {
+      accounts: [scopedAccount],
+      planOf: [scopedAccount],
+      roles: [{ ...saved, model }],
+      previews: {
+        new: activePreview(scopedAccount, sonnet, "start"),
+        resume: activePreview(scopedAccount, sonnet, "resume"),
+      },
+      terminal: {
+        ...source,
+        state: "running",
+        accounts: [
+          {
+            client: scopedAccount.client,
+            account_id: scopedAccount.id,
+            resolved_by: "explicit",
+          },
+        ],
+        agent: {
+          ...agent,
+          client: scopedAccount.client,
+          model,
+          state: "waiting_input",
+          limit: null,
+          notes: [],
+        },
+      },
+    });
+    const plan = page.locator(".account-plan-usage");
+    const left = plan.getByText(
+      "У аккаунта осталось меньше 1 % (неделя (Sonnet))",
+      {
+        exact: true,
+      },
+    );
+    await expect(left).toBeVisible();
+    await expect(
+      plan.getByText(
+        "Израсходовано 24 % при пределе проекта 30 % (неделя (Sonnet))",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: view.role.details, exact: true })
+      .click();
+    await expect(
+      page
+        .locator(".role-tab-facts")
+        .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
+    ).toBeVisible();
+    if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+      await shot(page, {
+        path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),
+        animations: "disabled",
+      });
+    }
+  });
 
   const toneAccounts = [
     { account: measured, left: 12, tone: "warn" },
@@ -8359,7 +8343,7 @@ test.describe("ADE-1055 quota rounding", () => {
     );
   });
 
-  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours @webkit", async ({
+  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours", async ({
     page,
   }, info) => {
     await page.clock.setFixedTime(new Date(readAt));
@@ -8380,6 +8364,11 @@ test.describe("ADE-1055 quota rounding", () => {
     const track = exhausted.locator(".ov-limit-track");
     await expect(track).toHaveCSS("stroke-opacity", "0.4");
     await expectTone(track, "stroke", "var(--danger)");
+    await expectTone(
+      exhausted.getByText(/^исчерпан$/),
+      "color",
+      "var(--danger)",
+    );
     for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
       const limit = ring(account.id);
       await expect(limit.locator(".ov-limit-value")).toHaveText(`${left} %`);

@@ -126,8 +126,8 @@ const projectUsed = (
 };
 const accountQuotaLeft = (remaining: number, period: string) =>
   remaining > 0
-    ? `Account has ${quota.left(remaining)} (${period.toLowerCase()})`
-    : `Account limit reached (${period.toLowerCase()})`;
+    ? `Account has ${quota.left(remaining)} (${period})`
+    : `Account limit reached (${period})`;
 const weeklyQuotaLeft = (remaining: number, period = "weekly quota") => {
   const amount = quota.amount(remaining);
   return amount === null ? "Limit reached" : `${amount} of ${period} left`;
@@ -6654,8 +6654,8 @@ export const en = {
           : "The session continues if the agent program verifies the move",
       fresh: "Starts a new session with handover",
       start: "Starts a new session",
-      total: (value: number, period = "week") =>
-        accountQuotaLeft(quotaRemaining(value), period),
+      total: (value: number, period = "week", reached = false) =>
+        accountQuotaLeft(quotaRemaining(value, reached), period),
       use: (name: string, value: number, cap: number | null) =>
         projectUsed(value, cap, name || null, true),
       reset: (when: string) => `Reset: ${when}`,

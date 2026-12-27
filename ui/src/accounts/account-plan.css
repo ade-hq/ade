@@ -80,6 +80,10 @@
   align-content: start;
 }
 
+.account-choice-list .ov-limit-reached {
+  color: var(--danger);
+}
+
 .account-choice-tick {
   display: grid;
   place-items: center;
