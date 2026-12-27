@@ -12,7 +12,7 @@ use crate::{
         agents::AccountClient,
         control::{ControlApproval, ControlApprovalState, ControlRequester},
         session::{RestoreEntry, RestoreOutcome},
-        terminals::{WaitReason, Waits},
+        terminals::{RestartObstacle, WaitReason, Waits},
     },
 };
 
@@ -194,21 +194,31 @@ fn an_approval_without_a_project_is_named_after_adehq() {
     );
 }
 
-/// Event: an account shows room again with no announced reset over, and the person would look for
-/// a reset that never happened.
+/// Event: an account shows room again with no announced reset over, or the limit refuses once more
+/// after that room, and the person would look for a reset that never happened.
 #[test]
 fn a_wait_after_room_says_room_and_not_a_reset() {
     let core = Core::start(|_| {});
-    for (by_room, [english, russian]) in [
+    for (by_room, obstacle, [english, russian]) in [
         (
             true,
+            None,
             [
-                "Room again, but the agent did not go on: write to it",
-                "Снова есть место, но агент не продолжил: напишите ему",
+                "The limit has room again, but the agent did not go on: write to it",
+                "Лимит снова свободен, но агент не продолжил: напишите ему",
+            ],
+        ),
+        (
+            true,
+            Some(RestartObstacle::LimitRefusedAgain),
+            [
+                "The limit refused again, write to the agent",
+                "Лимит отказал снова, напишите агенту",
             ],
         ),
         (
             false,
+            None,
             [
                 "The limit has reset, but the agent did not go on: write to it",
                 "Лимит сброшен, но агент не продолжил: напишите ему",
@@ -219,7 +229,7 @@ fn a_wait_after_room_says_room_and_not_a_reset() {
             id: "limit_reset:1:1796720400000".into(),
             reason: WaitReason::LimitReset,
             since: "2026-12-24T10:00:00.000Z".into(),
-            obstacle: None,
+            obstacle,
             by_room,
         };
         core.says(

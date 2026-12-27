@@ -43,6 +43,7 @@ EXPECTED = {
         [],
     ),
     "no-notice": ([ROOM_NOTICE], []),
+    "no-refused": ([ROOM_NOTICE], []),
     "no-turn": ([ONCE, DIALOGUE, CODEX], []),
     "no-done-at": ([CODEX], []),
     "main": (
@@ -85,6 +86,9 @@ elif half == "no-notice":
         "WaitReason::LimitReset if wait.by_room => Self::LimitRoom,",
         "WaitReason::LimitReset if wait.by_room && false => Self::LimitRoom,",
     )
+elif half == "no-refused":
+    arm = "wait.obstacle == Some(RestartObstacle::LimitRefusedAgain)"
+    patch(NOTICE, arm + " => {", arm + " && false => {")
 elif half == "no-until-undated":
     patch(
         ENDED,

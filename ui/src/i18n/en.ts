@@ -1812,11 +1812,12 @@ export const en = {
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       /** The same where the account shows room and no announced reset is over (ADE-987). */
       limitRoom: (account: string | null, restart: boolean) =>
-        `${account ? `Account “${account}”` : "The account"} has room again, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+        `The limit of ${account ? `account “${account}”` : "the account"} has room again, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
       /** adehq went on for such room once, and the limit refused again. */
       limitRefusedAgain: (restart: boolean) =>
         `The limit refused again although the account shows room. ${restart ? "Write to the agent or press “Restart and go on”." : "Write to the agent."}`,
-      limitHasRoom: "Room again",
+      limitHasRoom: "The limit has room again",
+      limitRefused: "The limit refused again",
       notRestarted: (reason: string) =>
         `adehq did not restart it by itself: ${reason}.`,
       goOn: "Restart and go on",
@@ -2178,7 +2179,8 @@ export const en = {
         start_unconfirmed: "The agent's start is not confirmed",
         resumed_idle: "Session resumed, write to the agent",
         limit_reset: "Limit reset, write to the agent",
-        limit_room: "Room again, write to the agent",
+        limit_room: "The limit has room again, write to the agent",
+        limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
       },
       limits: "Agent limits",
@@ -2755,7 +2757,10 @@ export const en = {
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
-    limitRoom: (role: string) => `${role}: room again, write to the agent`,
+    limitRoom: (role: string) =>
+      `${role}: the limit has room again, write to the agent`,
+    limitRefused: (role: string) =>
+      `${role}: the limit refused again, write to the agent`,
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
@@ -4756,7 +4761,8 @@ export const en = {
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
-        limit_room: "room again, needs a message",
+        limit_room: "the limit has room again, needs a message",
+        limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         unread: "has unread messages",
       },
