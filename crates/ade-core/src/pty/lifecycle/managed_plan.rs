@@ -1799,7 +1799,7 @@ pub(super) fn choose_asked(
         request,
         review,
         cwd,
-        (scan, Some(asked), Some((pressed, token))),
+        (scan, Some(asked), Some((pressed, Some(token)))),
     )
 }
 
@@ -1837,10 +1837,11 @@ fn choose_with(
     (mut scan, asked, questions): (
         Scan,
         Option<Asked>,
-        Option<(&mut PressedCharges, &mut TokenQuestion)>,
+        Option<(&mut PressedCharges, Option<&mut TokenQuestion>)>,
     ),
 ) -> Result<Pick> {
-    let (mut pressed, mut token) = questions.unzip();
+    let (mut pressed, token) = questions.unzip();
+    let mut token = token.flatten();
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();

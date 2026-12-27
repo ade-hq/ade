@@ -1,4 +1,5 @@
-//! A start by an agent that nothing but a stored token refuses (accounts.md 3.4).
+//! A start by an agent, of another one or of a new session, that nothing but a stored token refuses
+//! (accounts.md 3.4).
 //!
 //! The person can have signed in with their plan again since, outside adehq, and the stored word is
 //! then an old one. The refusal is the reason to ask the client once more. It names the plan: the
