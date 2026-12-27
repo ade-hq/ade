@@ -311,22 +311,22 @@ impl Manager {
         question.wanted = Some((terminal.into(), adapter.generation));
     }
 
-    /// Whether the end of an open wait of this generation may begin a turn now. `brings`: it ends with
-    /// something that has come, so the client may have to be asked first. A wait that only runs out is
-    /// held where another payer is known already.
+    /// Whether the end of an open wait of this generation may begin a turn now. `ends`: it brings what
+    /// has come, or the agent's own time for it is over, so the client may have to be asked first. Any
+    /// other answer is held only where another payer is known already.
     pub(crate) fn wait_may_end(
         &self,
         service: &Service,
         store: &Store,
         (terminal, generation): (&str, u64),
-        brings: bool,
+        ends: bool,
     ) -> bool {
         let process = self.get(terminal).and_then(|session| session.running());
         let Some(process) = process.filter(|process| process.generation == generation) else {
             return true;
         };
         match store.claude_generation(terminal, generation) {
-            Ok(Some(adapter)) if brings => {
+            Ok(Some(adapter)) if ends => {
                 may_begin(service, store, terminal, &process, &adapter, true)
             }
             Ok(Some(adapter)) => {

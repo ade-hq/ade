@@ -3771,6 +3771,7 @@ export type Common_mail_list_result = {
 export type Common_event_wait_args = {
   for: Common_TaskWaitFor[];
   wait_ms: number;
+  ends_in_ms?: number;
 };
 
 export type Common_event_wait_result = {

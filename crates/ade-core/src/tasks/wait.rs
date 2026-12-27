@@ -534,6 +534,8 @@ pub(crate) struct EventWait {
     conditions: Vec<(u64, Condition)>,
     ci: ci_receipts::CiWait,
     deadline: Instant,
+    /// When the caller itself stops waiting, which begins a turn of its agent.
+    end: Option<Instant>,
     place: Option<Place>,
     _slot: WaitSlot,
 }
@@ -570,7 +572,9 @@ pub(crate) fn prepare(
     args: &EventWaitArgs,
 ) -> Result<EventWait, TaskFault> {
     const OP: &str = "event.wait";
-    let deadline = Instant::now() + Duration::from_millis(args.wait_ms);
+    let begun = Instant::now();
+    let deadline = begun + Duration::from_millis(args.wait_ms);
+    let end = (args.ends_in_ms).map(|ms| deadline.min(begun + Duration::from_millis(ms)));
     // The request's scope allowed each target already.
     let ci = ci_receipts::prepare_wait(service, &Caller::Owner, args)?;
     let store = service.store_handle().ok_or_else(internal)?;
@@ -648,6 +652,7 @@ pub(crate) fn prepare(
         conditions,
         ci,
         deadline,
+        end,
         place: Some(place),
         _slot: slot,
     })
@@ -674,10 +679,12 @@ impl EventWait {
                     return Ok(finished);
                 }
             }
+            let at = Instant::now();
+            let next = self.end.filter(|end| at < *end).unwrap_or(self.deadline);
             tokio::select! {
                 _ = changed => {}
                 _ = read => {}
-                _ = sleep_until(self.deadline.min(Instant::now() + LOOK_AGAIN)) => {}
+                _ = sleep_until(next.min(at + LOOK_AGAIN)) => {}
             }
         }
     }
@@ -777,8 +784,10 @@ impl EventWait {
                 });
             }
         }
-        let over = Instant::now() >= self.deadline;
-        if met.is_empty() && !over {
+        let at = Instant::now();
+        let over = at >= self.deadline;
+        let ends = self.end.is_some_and(|end| at >= end);
+        if met.is_empty() && !over && !ends {
             return Ok(None);
         }
         // Its end begins a turn, which only a person may do once another payer has come
@@ -786,7 +795,7 @@ impl EventWait {
         let held = self.tab().is_some_and(|(terminal, generation)| {
             let tab = (terminal.as_str(), generation);
             let pty = &self.service.pty;
-            !pty.wait_may_end(&self.service, store, tab, !met.is_empty())
+            !pty.wait_may_end(&self.service, store, tab, ends || !met.is_empty())
         });
         if held {
             let mut later = answer(EventWaitResultState::Timeout, Vec::new(), Vec::new());

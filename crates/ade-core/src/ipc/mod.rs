@@ -395,6 +395,7 @@ struct Features {
     tasks: bool,
     task_diff: bool,
     not_done: bool,
+    wait_end: bool,
     strictness: bool,
     window_close: bool,
     project_run: bool,
@@ -429,6 +430,7 @@ impl Features {
             tasks: has(crate::wire::tasks::FEATURE),
             task_diff: has(crate::wire::tasks::DIFF_FEATURE),
             not_done: has(crate::wire::tasks::NOT_DONE_FEATURE),
+            wait_end: has(crate::wire::tasks::WAIT_END_FEATURE),
             strictness: has(crate::wire::strictness::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
@@ -465,6 +467,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         tasks,
         task_diff,
         not_done,
+        wait_end: _,
         strictness,
         control,
         window_close,
@@ -612,6 +615,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let tasks = requested.tasks && agents;
     let task_diff = tasks && requested.task_diff;
     let not_done = tasks && requested.not_done;
+    let wait_end = tasks && requested.wait_end;
     let strictness = tasks && requested.strictness;
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
@@ -672,6 +676,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(task_diff.then(|| crate::wire::tasks::DIFF_FEATURE.to_owned()))
             .chain(not_done.then(|| crate::wire::tasks::NOT_DONE_FEATURE.to_owned()))
+            .chain(wait_end.then(|| crate::wire::tasks::WAIT_END_FEATURE.to_owned()))
             .chain(strictness.then(|| crate::wire::strictness::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
@@ -719,6 +724,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 tasks,
                 task_diff,
                 not_done,
+                wait_end,
                 strictness,
                 control,
                 window_close,

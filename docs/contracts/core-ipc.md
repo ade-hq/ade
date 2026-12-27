@@ -243,6 +243,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `try_failed_wait` adds the value `try_failed` to the same list (waiting.md 2), for the same two kinds of connection and in the same way: without it such a tab comes without `waits`. Event: a page of the version before has no words for the reason.
 
+`wait_end` requires `tasks`. It adds the argument `ends_in_ms` of `event.wait` (tasks.md 4.2). Every caller of that operation can negotiate it. Event: `ade` was replaced with an update, and the core of the version before still runs.
+
 `limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature.
 
 ### 2.8 Operation ids: admission, idempotency, expiry

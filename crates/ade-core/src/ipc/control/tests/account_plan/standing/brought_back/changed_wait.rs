@@ -40,6 +40,17 @@ async fn waits(core: &Core, role: &Role, wait_ms: u64) -> Client {
     client
 }
 
+/// The slice of a wait in which the command itself ends after `ends_in_ms`, as `ade` asks for it.
+async fn last_slice(core: &Core, role: &Role, wait_ms: u64, ends_in_ms: u64) -> Client {
+    let features = [FEATURES, &["wait_end"]].concat();
+    let auth = json!({"scheme": "role-capability", "proof": read_proof(&role.launch)});
+    let (mut client, _) = core.hello(role.launch.pid, Some(auth), &features).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": wait_ms, "ends_in_ms": ends_in_ms});
+    let request = json!({"t": "req", "id": 1, "op": "event.wait", "args": args});
+    client.send(&request).await;
+    client
+}
+
 fn still_open(core: &Core, role: &Role) -> bool {
     let tab = role.terminal["id"].as_str().unwrap();
     !core.service().mail.waits.calls(tab, 1).is_empty()
@@ -94,6 +105,11 @@ async fn an_open_wait_hands_over_no_letter_after_the_change() {
             1,
             "{by:?}: the letter is nobody's yet"
         );
+        let said = row(&core, &role).await;
+        assert_eq!(
+            said["reason"], "unread",
+            "{by:?}: the row is silent: {said}"
+        );
 
         *vendor.method.lock().unwrap() = None;
         if let Some(file) = file {
@@ -120,7 +136,7 @@ async fn a_wait_that_runs_out_says_whether_its_end_is_held() {
         (Some("api_key"), true, true),
         (Some("api_key"), false, true),
         (Some("silent"), true, true),
-        // Without something to hand over nobody asks the client, so nothing is known.
+        // A command that does not name its end brings no question by it, so nothing is known.
         (Some("silent"), false, false),
     ] {
         let (core, vendor, mut owner, pair) = fixture().await;
@@ -137,7 +153,10 @@ async fn a_wait_that_runs_out_says_whether_its_end_is_held() {
         let answer = waits(&core, &role, 700).await.read().await;
         println!("{method:?}, a letter {with_a_letter}: {answer}");
         let over = ok(&answer);
-        assert_eq!(over["state"], "timeout");
+        assert_eq!(
+            over["state"], "timeout",
+            "something was handed over: {answer}"
+        );
         assert_eq!(over["held"] == true, held, "the end is held: {answer}");
         assert_eq!(over["messages"], json!([]));
         assert_eq!(over["met"], json!([]));
@@ -160,4 +179,44 @@ async fn an_open_wait_asks_the_client_once_for_a_letter() {
     let answer = open.read().await;
     assert_eq!(ok(&answer)["state"], "met", "{answer}");
     assert_eq!(asked_who(&vendor) - before, 1, "questions");
+}
+
+/// Events: the payer has changed and nobody knows it yet, or the client does not answer, and the wait
+/// of an agent runs out by itself with nothing to bring. The client is asked once before that end, and
+/// the wait goes on past it until the plan pays. Where the plan pays from the start it ends at the
+/// answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_asks_once_who_pays_before_it_runs_out() {
+    for method in [None, Some("api_key"), Some("oauth_token"), Some("silent")] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        println!("{method:?}");
+        *vendor.method.lock().unwrap() = method;
+        later(&core, 2 * MINUTE);
+        let before = asked_who(&vendor);
+        let answer = last_slice(&core, &role, 700, 700).await.read().await;
+        let over = ok(&answer);
+        assert_eq!(over["state"], "timeout");
+        assert_eq!(over["held"], true, "it ended before the answer: {answer}");
+
+        let mut next = last_slice(&core, &role, 20_000, 0).await;
+        if method.is_some() {
+            wait("the question", || {
+                (asked_who(&vendor) > before).then_some(())
+            })
+            .await;
+            some_looks().await;
+            assert!(still_open(&core, &role), "the wait ran out on {method:?}");
+            assert_eq!(asked_who(&vendor) - before, 1, "{method:?}: questions");
+            *vendor.method.lock().unwrap() = None;
+            fs::write(pair.first.home.join(".credentials.json"), "{ }").unwrap();
+            later(&core, 2 * MINUTE);
+        }
+        let answer = next.read().await;
+        let over = ok(&answer);
+        assert_eq!(over["state"], "timeout", "{answer}");
+        assert_eq!(over["held"], Value::Null, "{answer}");
+        let questions = 1 + usize::from(method.is_some());
+        assert_eq!(asked_who(&vendor) - before, questions, "{method:?}: in all");
+    }
 }

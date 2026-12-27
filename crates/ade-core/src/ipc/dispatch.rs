@@ -360,6 +360,15 @@ impl Service {
                             pointer: "/args/not_done".into(),
                         });
                     }
+                    if !features.wait_end
+                        && matches!(&request,
+                            Request::EventWait(call) if call.args.ends_in_ms.is_some())
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/ends_in_ms".into(),
+                        });
+                    }
                     if !features.strictness
                         && match &request {
                             Request::TaskCreate(call) => call.args.target.is_some(),

@@ -16,6 +16,8 @@ pub const DIFF_OP: &str = "task.diff";
 /// the person's «seen».
 pub const NOT_DONE_FEATURE: &str = "not_done";
 pub const NOT_DONE_OP: &str = "task.not_done.seen";
+/// The end that an `event.wait` was given by its caller (tasks.md 4.2).
+pub const WAIT_END_FEATURE: &str = "wait_end";
 pub const TOPIC: Topic = Topic::Tasks;
 pub const OPS: &[&str] = &[
     "task.list",
@@ -1903,6 +1905,9 @@ pub struct MailListResult {
 pub struct EventWaitArgs {
     pub r#for: Vec<TaskWaitFor>,
     pub wait_ms: u64,
+    /// In how many milliseconds the caller itself stops waiting, where that comes within `wait_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_in_ms: Option<u64>,
 }
 
 wire_enum!(EventWaitResultState {

@@ -100,6 +100,7 @@ impl<'a> Client<'a> {
                 "owner_pages",
                 crate::wire::worktrees::CLEANUP_FEATURE,
                 crate::wire::tasks::NOT_DONE_FEATURE,
+                crate::wire::tasks::WAIT_END_FEATURE,
                 crate::wire::strictness::FEATURE,
             ]
             .map(String::from)
