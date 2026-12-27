@@ -1,0 +1,74 @@
+name: ADE-1027 stopped row charge transition
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-row-charge"]
+permissions:
+  contents: read
+jobs:
+  page:
+    name: Row charge (${{ matrix.engine }}, ${{ matrix.answer }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            answer: confirmed
+          - engine: webkit
+            answer: confirmed
+          - engine: chromium
+            answer: ignored
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      ADE_BROWSER_NIGHT: "true"
+      PROBE_BROWSER: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Keep the charge label when an answer arrives
+        if: matrix.answer == 'ignored'
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/src/core/launch-charge-check.ts";
+          const source = readFileSync(path, "utf8");
+          const clear = "if (confirmed) clear();";
+          if (source.split(clear).length !== 2) {
+            throw new Error("Expected one clear on confirmed account evidence");
+          }
+          writeFileSync(path, source.replace(clear, "if (confirmed) return;"));
+          JS
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the stopped-row transition case
+        run: |
+          set -e -o pipefail
+          if [ "$PROBE_BROWSER" = webkit ]; then
+            node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/playwright.config.ts";
+          const config = readFileSync(path, "utf8");
+          const exclude = "      grepInvert: /@chromium\\b/,\n";
+          if (config.split(exclude).length !== 2) {
+            throw new Error("Expected one Chromium-only exclusion for WebKit");
+          }
+          writeFileSync(path, config.replace(exclude, ""));
+          JS
+          fi
+          log="$(mktemp)"
+          bun run e2e:browser --project="$PROBE_BROWSER" --workers=1 --reporter=list \
+            roster-start.spec.ts \
+            --grep 'a stopped roster row shows launch progress when its charge check confirms no extra charges' 2>&1 | tee "$log"
+          grep -Eq '^[[:space:]]*1 passed' "$log"
