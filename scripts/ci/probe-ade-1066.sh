@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Probe for ADE-1066, on its own branch only.
+set -uo pipefail
+failed=0
+F="--features test-loopback,sandbox"
+run() {
+  echo "=== $*"
+  cargo test --locked -p ade-core $F "$@" > run.log 2>&1; local status=$?
+  echo "exit $status"
+  grep -aA14 -E '^error(\[|: could not compile)' run.log | head -150
+  grep -aE "^test result|^test .*(ok|FAILED)$|^     Running" run.log
+  if ((status)); then echo "--- panics"; grep -aA8 "panicked at" run.log | cut -c1-900 | head -160; failed=1; fi
+}
+change() {
+  python3 - "$1" "$2" "$3" <<'PY' || exit 1
+import sys
+name, old, new = sys.argv[1:]
+text = open(name, encoding="utf8").read()
+assert text.count(old) == 1, (text.count(old), old)
+open(name, "w", encoding="utf8").write(text.replace(old, new))
+PY
+}
+# half <what> <case=words of its panic>...: exactly these cases of $only fall, each on the words named.
+half() {
+  local what=$1; shift
+  echo "=== HALF $what"; git diff -U0 -- crates | grep -a "^[-+@]"
+  [ -n "${DRY:-}" ] && { git checkout -q HEAD -- crates; return; }
+  local before=$failed
+  run --no-fail-fast --lib -- $only
+  if python3 - "$@" <<'PY'
+import re, sys
+due = dict(one.split("=", 1) for one in sys.argv[1:])
+log = open("run.log", encoding="utf8", errors="replace").read()
+fell = {m[1].split("::")[-1]: m[2] for m in
+        re.finditer(r"^---- (\S+) stdout ----\n(.*?)(?=^---- |^failures:$)", log, re.S | re.M)}
+good = bool(fell) and set(fell) == set(due)
+for case, said in fell.items():
+    panic = said[said.find("panicked at"):]
+    named = case in due and due[case] in panic
+    good &= named
+    print("FELL", case, "on the named words" if named else "ON OTHER WORDS:\n" + panic[:900])
+print("never fell:", sorted(set(due) - set(fell)))
+sys.exit(not good)
+PY
+  then echo "HALF RED: exactly the named cases fell, on the named words"; failed=$before
+  else echo "HALF PROVES NOTHING"; failed=1; fi
+  git checkout -q HEAD -- crates
+}
+C=crates/ade-core/src
+P=ipc::control::tests::account_plan
+B=$C/pty/brought_back.rs
+only=standing::brought_back
+W=$C/tasks/wait.rs
+E=$C/cli/events.rs
+opened=a_letter_begins_no_turn_there_until_the_person_writes
+changed=no_letter_begins_a_turn_once_the_payer_has_changed_during_the_work
+known=an_agent_that_was_started_on_another_payer_gets_its_letters
+other=another_payer_than_the_one_from_the_start_keeps_the_letters
+silent=a_silent_client_keeps_the_letter_until_it_names_the_plan
+minute=one_answer_serves_the_letters_of_its_minute
+same=an_answer_counts_only_for_the_sign_in_that_it_was_given_for
+case $PART in
+compile)
+  cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1
+  bun run types || failed=1 ;;
+cases)
+  for round in 1 2 3; do
+    echo "=== ROUND $round"
+    run --no-fail-fast --lib -- $only mail_wake open_wait dispatch_wake unread dialogue asked_before_the_line
+  done ;;
+waits)
+  for round in 1 2 3; do
+    echo "=== ROUND $round"
+    run --no-fail-fast --lib -- brought_back::changed_wait cli::events tasks::ci_receipts::tests::event_wait tasks::tests::mail
+  done ;;
+wait-halves)
+  only="brought_back::changed_wait cli::events"
+  over=an_open_wait_hands_over_no_letter_after_the_change
+  says=a_wait_that_runs_out_says_whether_its_end_is_held
+  once=an_open_wait_asks_the_client_once_for_a_letter
+  last=a_wait_asks_once_who_pays_before_it_runs_out
+  past=a_held_wait_goes_on_past_its_own_end
+  names=the_last_slice_of_a_wait_names_its_end
+  change $W '!pty.wait_may_end(&self.service, store, tab, ends || !met.is_empty())' '{ let _ = (pty, tab, ends); false }'
+  half "the wait asks nobody whether it may end" "$over=the wait handed a letter over" "$says=something was handed over" "$once=questions" "$last=it ended before the answer"
+  change $W 'store, tab, ends || !met.is_empty())' 'store, tab, { let _ = ends; !met.is_empty() })'
+  half "the client is not asked where nothing is brought" "$last=it ended before the answer"
+  change $W 'later.held = Some(true);' 'later.held = None;'
+  half "the answer does not say that the end is held" "$says=the end is held" "$last=it ended before the answer"
+  change $C/pty/unread.rs '        // An open wait hands nothing over there either.
+        return false;' '        let waits = &service.mail.waits;
+        return waits.takes_notice_now(&adapter.binding.role_id, terminal, process.generation, task);'
+  half "a held wait counts as a reader" "$over=the row is silent"
+  change $E '.filter(|end| !held || now < *end)' '.filter(|_| { let _ = held; true })'
+  half "the command ends at its own end though it is held" "$past=past its own end"
+  change $E '(left <= u128::from(wait_ms))' '(left <= u128::from(wait_ms) || left > 0)'
+  half "every slice names the end" "$names=an earlier slice" ;;
+halves)
+  # The cases of the open wait have halves of their own.
+  only="$only --skip changed_wait"
+  change $B 'paid_elsewhere(service, &row, None, cwd)),' 'paid_elsewhere(service, &row, None, cwd)).filter(|_| false),'
+  half "nothing is known at the start" "$known=the message" "$other=the message" "$opened=the message"
+  change $B 'known == elsewhere || confirmed' 'let _ = confirmed; true'
+  half "anything known at the start is enough" "$other=a letter on"
+  change $B 'known == elsewhere || confirmed' 'let _ = confirmed; known == elsewhere'
+  half "the client that confirms the key of the settings names another one" "$known=the message"
+  change $B '                Some((None, None))' '                Some((None, Some(SignedIn::answered(service, &row, before))))'
+  half "silence counts as the plan" "$silent=a letter began a turn on silence"
+  change $B '.filter(|(_, question)| !question.asked_at.is_some_and(lately))' ''
+  half "the client is asked at every look" "$silent=not before the minute is over"
+  change $B 'if !service.pty.plan_pays(service, &row) {' 'if false {'
+  half "nobody is asked before a letter" "$changed=a letter began a turn on SignIn" "$silent=a letter began a turn on silence" "$minute=questions, letter 1" "$same=a letter on an answer for another sign-in"
+  change $B 'lately(*at) && signed_in.still_stands(service, Some(row))' '{ let _ = signed_in; lately(*at) }'
+  half "an answer counts for any sign-in" "$same=a letter on an answer for another sign-in"
+  change $B 'if stands && !service.pty.asked_about(service, &row) {' 'if false {'
+  half "another sign-in is no reason to ask again" "$changed=the message"
+  change $B '            drop(questions);
+            self.reads_the_payer_again();' ''
+  half "the row does not learn of the answer" "$changed=SignIn(\"api_key\"): "
+  change $B 'is_some_and(|(_, changed)| *changed);' 'is_some_and(|(_, changed)| *changed && !process.person_wrote());'
+  half "a plain message lifts the hold" "$changed=a plain message let a letter through" ;;
+standing) run --no-fail-fast --lib -- $P::standing ;;
+paid) run --no-fail-fast --lib -- $P::paid_sign_in ;;
+plan) run --no-fail-fast --lib -- $P --skip $P::standing --skip $P::paid_sign_in ;;
+control) run --no-fail-fast --lib -- ipc::control --skip $P ;;
+files) run --no-fail-fast --test '*' ;;
+*) echo "no such part: $PART"; failed=1 ;;
+esac
+exit "$failed"
