@@ -159,6 +159,55 @@ async fn a_refused_cut_turn_return_stays_due_through_a_core_restart() {
     pack_and_return(Some("claude-opus-5-5"), true).await;
 }
 
+fn print_cut_restart(core: &Core, terminal: &Value, target: &Account, point: &str) {
+    let db = core.db();
+    let id = terminal["id"].as_str().unwrap();
+    let state = adapter(core, terminal).unwrap_or(Value::Null);
+    let generation = db.query_row(
+        "SELECT json_object('end_reason', g.end_reason, 'ended_at', g.ended_at,
+                'survivors', g.survivors, 'stop', m.stop_reason, 'at_limit', m.at_limit,
+                'reset', m.resets_at, 'drained_at', d.recorded_at, 'drained_at_limit', d.at_limit)
+         FROM generations AS g
+         LEFT JOIN recovery_marks AS m ON m.terminal_id = g.terminal_id AND m.generation = g.n
+         LEFT JOIN recovery_drains AS d ON d.terminal_id = g.terminal_id AND d.generation = g.n
+         WHERE g.terminal_id = ?1 AND g.n = 2",
+        [id],
+        |row| row.get::<_, String>(0),
+    );
+    let episode = db.query_row(
+        "SELECT json_object('cause', cause, 'state', state, 'reason', reason,
+                'wait_reason', wait_reason, 'attempts', attempts, 'due_at', due_at,
+                'wait_due_at', wait_due_at, 'current_generation', current_generation)
+         FROM recovery_episodes WHERE terminal_id = ?1 ORDER BY opened_at DESC LIMIT 1",
+        [id],
+        |row| row.get::<_, String>(0),
+    );
+    let payer = core.service().store_handle().and_then(|store| {
+        let record = store.lock().ok()?.account(&target.id).ok()??;
+        let account = &record.account;
+        let sign_in = &account.sign_in;
+        Some(json!({
+            "state": sign_in.state,
+            "method": sign_in.method,
+            "plan": sign_in.plan,
+            "checked_at": sign_in.checked_at,
+            "overage": account.overage,
+            "charges": account.extra_charges,
+            "last_program_answer": record.charges.last_known_extra_charges(),
+        }))
+    });
+    eprintln!(
+        "ADE-744 Codex restart {point} terminal={id} generation={generation:?} episode={episode:?} payer={payer:?} binding={}",
+        json!({
+            "client": state["binding"]["client"],
+            "state": state["binding"]["state"],
+            "session": state["binding"]["session"],
+            "model": state["binding"]["model"],
+            "gate_stop": state["binding"]["gate_stop"],
+        }),
+    );
+}
+
 async fn pack_and_return(observed: Option<&str>, restart: bool) {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let processes = restart.then(|| {
@@ -334,8 +383,24 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
                 if core.launches.try_recv().is_ok() {
                     return Some(false);
                 }
-                (traced(&core, "account.return_refused") > 0 || !pending_failback(&core, &started))
-                    .then_some(true)
+                if traced(&core, "account.return_refused") > 0 {
+                    return Some(true);
+                }
+                if pending_failback(&core, &started) {
+                    return None;
+                }
+                // An admitted return consumes the marker before the launch appears.
+                // Keep waiting for that launch if the return was already recorded.
+                let admitted: bool = core
+                    .db()
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM role_handovers
+                         WHERE role_id = ?1 AND from_generation = 2)",
+                        [role.id.as_str()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                (!admitted).then_some(true)
             },
         )
         .await;
@@ -361,14 +426,15 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         .unwrap();
         drop(owner);
         drop(role.peer);
+        print_cut_restart(&core, &terminal, &target, "before shutdown");
         core.restart_with_codex_processes(Some(processes.clone()));
         assert!(
             pending_failback(&core, &started),
             "the refused return marker did not survive restart"
         );
-        let resumed = launches
-            .recv_timeout(BOUND)
-            .expect("Codex resumes after restart");
+        let launch = launches.recv_timeout(BOUND);
+        print_cut_restart(&core, &terminal, &target, "after restart");
+        let resumed = launch.expect("Codex resumes after restart");
         assert_eq!(resumed.session, launched.session);
         assert_eq!(
             resumed.env.get(OsStr::new("CODEX_HOME")),
@@ -807,7 +873,8 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
     assert_eq!(skipped[0]["account_id"], antigravity.id);
     assert_eq!(skipped[0]["reason"], "billing_route_unknown");
     assert!(
-        skipped.iter().all(|skip| skip["account_id"] != qwen.id),
+        traced(&core, "account.cut_turn_qwen_considered") == 0
+            && skipped.iter().all(|skip| skip["account_id"] != qwen.id),
         "Qwen was considered for the cut turn"
     );
     stays_where_it_is(&core, &role);
@@ -1299,7 +1366,8 @@ async fn a_failed_cut_turn_continuation_tells_the_person_once() {
     after_stop.open();
     let notices = wait("the failed continuation notice", || {
         let shown = service.notifications.test_shown();
-        (!shown.is_empty()).then_some(shown)
+        (traced(&core, "notifications.cut_turn_reset_failed") != 0 && !shown.is_empty())
+            .then_some(shown)
     })
     .await;
     assert_eq!(notices.len(), 1);
@@ -1326,7 +1394,7 @@ async fn a_crash_after_the_cut_reset_stop_does_not_retry_the_continuation() {
     before_stop.open();
     assert!(after_stop.parks_within(BOUND));
     let saved = core.db().query_row(
-        "SELECT generations.ended_at IS NOT NULL, json_extract(request, '$.cut_reset_attempted')
+        "SELECT generations.ended_at IS NOT NULL, COALESCE(json_extract(request, '$.cut_reset_attempted'), 0)
          FROM generations JOIN role_handovers USING (terminal_id)
          WHERE terminal_id = ?1 AND n = 3",
         [terminal],

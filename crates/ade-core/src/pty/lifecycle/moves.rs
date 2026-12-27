@@ -1619,7 +1619,18 @@ impl Manager {
                 seen = asked.seen();
                 let (other_clients, targets) = if stays {
                     let db = store.lock().expect("store poisoned");
-                    super::limit_handover::candidates(&db, &plan)?
+                    let (other_clients, targets) = super::limit_handover::candidates(&db, &plan)?;
+                    #[cfg(test)]
+                    for id in &targets {
+                        if db
+                            .account(id)
+                            .map_err(store_failure)?
+                            .is_some_and(|row| row.account.client == AccountClient::QwenCode)
+                        {
+                            service.trace("account.cut_turn_qwen_considered");
+                        }
+                    }
+                    (other_clients, targets)
                 } else {
                     (BTreeSet::new(), BTreeSet::new())
                 };

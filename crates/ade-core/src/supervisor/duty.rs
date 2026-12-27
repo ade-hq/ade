@@ -170,6 +170,10 @@ pub(super) fn reconcile(service: &Arc<Service>, store: &Arc<Mutex<Store>>) -> Re
     {
         let mut guard = store.lock().expect("store poisoned");
         let drains = guard.drains()?;
+        #[cfg(test)]
+        if std::env::var_os("ADE_744_TRACE_RESTART").is_some() {
+            eprintln!("ADE-744 reboot drain marks before reconciliation: {drains:?}");
+        }
         for episode in guard.open_episodes()? {
             roles.insert((episode.project_id.clone(), episode.role_id.clone()));
             settle_after_restart(service, &mut guard, episode, &drains)?;
