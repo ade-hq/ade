@@ -275,7 +275,16 @@ async fn confirming_a_replacement_back_to_the_plan_renews_its_expired_answer() {
         (now() > checked + FRESH_MS).then_some(())
     })
     .await;
-    assert!(terminal_generation(&core, terminal, 1).is_some());
+    // The pack is built after the outgoing generation ends. Confirmation has yet to spawn.
+    let current: (String, i64) = core
+        .db()
+        .query_row(
+            "SELECT state, generation FROM terminals WHERE id = ?1",
+            [terminal["id"].as_str().unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(current, ("exited".into(), 1));
     assert_no_launch(&core);
     let before = vendor.asked_of(&pair.second);
 
