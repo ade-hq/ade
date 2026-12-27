@@ -472,6 +472,7 @@ async fn the_limit_tab_distinguishes_a_successor_retry_from_a_manual_start() {
     );
     assert!(
         tab_after_limit(&mut owner, &pair, &worker)
+            .await
             .get("limit_goes_on")
             .is_none()
     );
@@ -509,6 +510,7 @@ async fn the_limit_tab_knows_which_saved_terms_prevent_recovery() {
     );
     assert!(
         tab_after_limit(&mut window, &pair, &worker)
+            .await
             .get("limit_goes_on")
             .is_none(),
         "a payer the client has not reported is still unanswered"

@@ -1,6 +1,7 @@
 // What the role header says about a ceiling or a project share (ADE-75 B8,
 // accounts.md 4.4). A wrong line names a limit the core did not stop the role
 // for, or keeps a stop on screen after its window reset.
+import { flush } from "solid-js";
 import { describe, expect, test } from "vitest";
 import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
@@ -52,6 +53,7 @@ describe("the role header's gate line", () => {
     (locale, afterReset, whenFree) => {
       const previous = language();
       setLanguage(locale);
+      flush();
       try {
         const dated = { ...shareStop, gate: "vendor_limit" as const };
         const undated = { ...dated, resets_at: null };
@@ -69,6 +71,7 @@ describe("the role header's gate line", () => {
         );
       } finally {
         setLanguage(previous);
+        flush();
       }
     },
   );

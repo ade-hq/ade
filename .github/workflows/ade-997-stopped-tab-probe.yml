@@ -76,7 +76,7 @@ jobs:
               exit 1
             fi
             grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"
-            grep -F "no_account::$test_name' panicked at " "$log" | grep -F 'stopped_work/no_account.rs:'
+            grep -E "no_account::$test_name' \([0-9]+\) panicked at .*stopped_work/no_account\.rs:" "$log"
             grep -F "${assertions[$index]}" "$log"
           done
 
