@@ -9387,11 +9387,9 @@ for (const [language, width] of liveChargeSizes) {
         new RegExp(`#account-${spare.id}$`),
       );
       await expect(
-        status
-          .getByRole("status")
-          .filter({
-            hasText: words.accounts.plan.signInToAccount(spare.label),
-          }),
+        status.getByRole("status").filter({
+          hasText: words.accounts.plan.signInToAccount(spare.label),
+        }),
         "The sign-in status must name the blocked account",
       ).toBeVisible();
       await shot(page, {
