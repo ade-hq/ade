@@ -3,6 +3,12 @@ export function quotaRemaining(used: number, reached = false): number {
   return reached ? 0 : Math.max(0, Math.min(100, 100 - used));
 }
 
+/** A vendor window warns at 30% left and is in danger at 10% left. */
+export function quotaTone(remaining: number): "warn" | "danger" | undefined {
+  if (remaining <= 10) return "danger";
+  return remaining <= 30 ? "warn" : undefined;
+}
+
 export function createQuotaText(
   percentOf: (value: number) => string,
   words: {

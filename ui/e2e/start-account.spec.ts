@@ -7947,11 +7947,13 @@ test.describe("ADE-1055 quota rounding", () => {
     limits: null,
   };
   const options = [measured, spent, unknown];
-  const usageLimits: Result<"usage.limits"> = {
+  const usageFor = (
+    accounts: readonly Common_Account[],
+  ): Result<"usage.limits"> => ({
     as_of: readAt,
     fresh_ms: 600_000,
     next_change_at: null,
-    accounts: options.map(({ id, client, label, kind, limits }) => ({
+    accounts: accounts.map(({ id, client, label, kind, limits }) => ({
       account_id: id,
       client,
       label,
@@ -8027,11 +8029,11 @@ test.describe("ADE-1055 quota rounding", () => {
         },
       ],
     })),
-  };
+  });
   const scene = {
     accounts: options,
     planOf: options,
-    usageLimits,
+    usageLimits: usageFor(options),
     previews: {
       new: preview(measured, "start"),
       resume: preview(measured, "resume"),
@@ -8275,4 +8277,123 @@ test.describe("ADE-1055 quota rounding", () => {
           }
         },
       );
+
+  const toneAccounts = [
+    { account: measured, left: 12, tone: "warn" },
+    { account: unknown, left: 4, tone: "danger" },
+    { account: spent, left: 0, tone: "danger" },
+  ] as const;
+  const accounts = toneAccounts.map(({ account, left }): Common_Account => ({
+    ...account,
+    limits: {
+      source: "codex_app_server",
+      verdict: left === 0 ? "full" : "room",
+      read_at: readAt,
+      windows: [{ ...week, used_percent: 100 - left, reached: left === 0 }],
+    },
+  }));
+  const toneScene = {
+    ...scene,
+    accounts,
+    planOf: accounts,
+    usageLimits: usageFor(accounts),
+  };
+
+  async function expectTone(
+    target: Locator,
+    property: "color" | "background-color" | "stroke",
+    value: string,
+  ) {
+    const color = await target.evaluate((element, value) => {
+      const probe = document.createElement("span");
+      probe.hidden = true;
+      probe.style.color = value;
+      element.ownerDocument.body.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, value);
+    await expect(target).toHaveCSS(property, color);
+  }
+
+  test("ADE-1055 Limits has an empty danger bar and consistent warning colours @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    await open(page, "ru", 390, toneScene, "agents");
+    await page.goto("/?section=limits");
+    const row = (id: string) =>
+      page.locator(`.usage-account-summary[data-account="${id}"]`);
+    const exhausted = row(spent.id);
+    const bar = exhausted.locator(".ov-bar");
+    await expect(bar.locator(".ov-bar-fill")).toHaveCSS("width", "0px");
+    await expectTone(
+      bar,
+      "background-color",
+      "color-mix(in srgb, var(--danger) 40%, transparent)",
+    );
+    const note = exhausted.getByText("исчерпан", { exact: true });
+    await expect(note).toBeVisible();
+    await expectTone(note, "color", "var(--danger)");
+    await expect(exhausted.locator(".usage-window-text")).toHaveText(
+      "исчерпан, сброс 31 дек., 08:00",
+    );
+    for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
+      const limit = row(account.id);
+      await expect(limit.locator(".usage-percent")).toHaveText(
+        `осталось ${left} %`,
+      );
+      await expectTone(
+        limit.locator(".ov-bar-fill"),
+        "background-color",
+        `var(--${tone})`,
+      );
+    }
+    await shot(page, {
+      path: info.outputPath("ade-1055-quota-tones-limits-ru-390.png"),
+      animations: "disabled",
+    });
+    await row(measured.id).locator("[data-usage-row]").click();
+    await expect(page.locator(".usage-account-detail")).toContainText(
+      /расход за 30\u00a0д/u,
+    );
+  });
+
+  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    await open(page, "ru", 390, toneScene, "agents");
+    await page.goto(
+      `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+    );
+    const plan = page.locator("#project-account-plan");
+    const ring = (id: string) =>
+      plan.locator(`[data-account="${id}"] .ov-limit-window`);
+    const exhausted = ring(spent.id);
+    await expect(exhausted).toHaveAccessibleName(
+      "Неделя, исчерпан, сброс 31 дек., 08:00",
+    );
+    const fill = exhausted.locator(".ov-limit-fill");
+    await expect(fill).toHaveAttribute("stroke-dasharray", "0 100");
+    await expect(fill).toHaveCSS("visibility", "hidden");
+    const track = exhausted.locator(".ov-limit-track");
+    await expect(track).toHaveCSS("stroke-opacity", "0.4");
+    await expectTone(track, "stroke", "var(--danger)");
+    for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
+      const limit = ring(account.id);
+      await expect(limit.locator(".ov-limit-value")).toHaveText(`${left} %`);
+      await expectTone(
+        limit.locator(".ov-limit-fill"),
+        "stroke",
+        `var(--${tone})`,
+      );
+    }
+    await ring(measured.id).scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("ade-1055-quota-tones-plan-ru-390.png"),
+      animations: "disabled",
+      fullPage: true,
+    });
+  });
 });

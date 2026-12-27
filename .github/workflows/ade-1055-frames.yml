@@ -1,4 +1,4 @@
-name: ADE-1055 quota frames
+name: ADE-1055 quota warning colours
 
 on:
   push:
@@ -10,11 +10,12 @@ permissions:
 jobs:
   frames:
     if: github.repository == 'ade-hq/ade'
-    name: Limits frames at 320, 390 and 1200 pixels
+    name: Quota warning colours in WebKit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ADE_PRODUCT_HEAD: 024f0a4be99b5fb9426492fd9513bd2439c91d3e
+      ADE_PRODUCT_HEAD: ea163fc1a440f3549f82610581146b0862250037
+      ADE_BASE_HEAD: 024f0a4be99b5fb9426492fd9513bd2439c91d3e
       ADE_CONTAINER_ENGINE: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -34,36 +35,52 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check one quota reading in all three places and capture the screens
+      - name: Check both surfaces and capture the two frames
         run: |
-          mkdir -p artifacts/ade-1055-frames artifacts/browser
+          mkdir -p artifacts/ade-1055-tones artifacts/browser
           image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
           status=0
           docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
             --shm-size=1g --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-            --env ADE_1055_FRAMES=1 --volume "$PWD:/work" --workdir /work \
+            --volume "$PWD:/work" --workdir /work \
             "$image" node node_modules/@playwright/test/cli.js test \
               --config ui/playwright.config.ts --project=webkit --workers=2 --retries=0 \
-              --grep 'one reading of 42.5% used shows 57% left' --reporter=json \
-              ui/e2e/start-account.spec.ts > artifacts/ade-1055-frames/results.json || status=$?
-          find artifacts/browser -type f -name 'ade-1055-*.png' \
-            -exec cp '{}' artifacts/ade-1055-frames/ \;
-          find artifacts/browser -type f -name error-context.md -exec sh -c '
-            for snapshot do
-              scene=${snapshot%/*}
-              cp "$snapshot" "artifacts/ade-1055-frames/${scene##*/}.md"
-            done
-          ' sh '{}' +
+              --grep 'ADE-1055.*empty danger' --reporter=json \
+              ui/e2e/start-account.spec.ts > artifacts/ade-1055-tones/fixed.json || status=$?
+          find artifacts/browser -type f -name 'ade-1055-quota-tones-*.png' \
+            -exec cp '{}' artifacts/ade-1055-tones/ \;
           if (( status != 0 )); then
-            jq -r '.. | objects | .message? // empty' artifacts/ade-1055-frames/results.json | tail -n 36
+            jq -r '.. | objects | .message? // empty' artifacts/ade-1055-tones/fixed.json | tail -n 48
             exit "$status"
           fi
-          jq -e '.stats | .expected == 6 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1055-frames/results.json
-          test "$(find artifacts/ade-1055-frames -type f -name '*.png' | wc -l)" -eq 34
+          jq -e '.stats | .expected == 2 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1055-tones/fixed.json
+          test "$(find artifacts/ade-1055-tones -type f -name '*.png' | wc -l)" -eq 2
+      - name: Check the two failures against the previous product source
+        run: |
+          git restore --source="$ADE_BASE_HEAD" --worktree -- ui/src
+          bun run build
+          image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
+          status=0
+          docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
+            --shm-size=1g --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
+            --volume "$PWD:/work" --workdir /work \
+            "$image" node node_modules/@playwright/test/cli.js test \
+              --config ui/playwright.config.ts --project=webkit --workers=2 --retries=0 \
+              --grep 'ADE-1055.*empty danger' --reporter=json \
+              ui/e2e/start-account.spec.ts > artifacts/ade-1055-tones/baseline.json || status=$?
+          test "$status" -eq 1
+          jq -r '.. | objects | .message? // empty' artifacts/ade-1055-tones/baseline.json | tail -n 48
+          jq -e '.stats | .expected == 0 and .unexpected == 2 and .flaky == 0 and .skipped == 0' artifacts/ade-1055-tones/baseline.json
+          jq -e '[.. | objects | .message? // empty |
+            select(contains("background-color") and contains(".ov-bar"))
+          ] | length > 0' artifacts/ade-1055-tones/baseline.json
+          jq -e '[.. | objects | .message? // empty |
+            select(contains("stroke-opacity") and contains("0.4"))
+          ] | length > 0' artifacts/ade-1055-tones/baseline.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: ade-1055-current-frames
-          path: artifacts/ade-1055-frames/
+          name: ade-1055-quota-tones
+          path: artifacts/ade-1055-tones/
           if-no-files-found: error
           retention-days: 7
