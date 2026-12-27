@@ -8041,6 +8041,10 @@ test.describe("ADE-1055 quota rounding", () => {
           const left = language === "ru" ? "осталось 57 %" : "57% left";
           const listHint =
             language === "ru" ? "Осталось: неделя 57 %" : "Left: week 57%";
+          const ringName =
+            language === "ru"
+              ? "Неделя, осталось 57 %, сброс 31 дек., 08:00"
+              : "Week, 57% left, resets Dec 31, 08:00";
           const capture = async (view: string) => {
             if (frames)
               await shot(page, {
@@ -8054,9 +8058,10 @@ test.describe("ADE-1055 quota rounding", () => {
           await page.goto(`/?project=${teamProject.id}`);
           const ring = page
             .getByRole("region", { name: words.overview.limits.title })
-            .locator(`[data-account="${measured.id}"] .ov-limit-window`);
+            .locator(`[data-account="${measured.id}"]`)
+            .getByRole("img", { name: ringName, exact: true });
+          await expect(ring).toHaveCount(1);
           await expect(ring.locator(".ov-limit-value")).toHaveText(amount);
-          await expect(ring.locator(".visually-hidden")).toHaveText(left);
           await expect(ring.locator(".ov-limit-fill")).toHaveAttribute(
             "stroke-dasharray",
             "57.5 100",
