@@ -714,6 +714,10 @@ declare global {
       goLive(projectId: string): void;
       /** The project's run ends by itself. */
       finish(projectId: string): void;
+      /** The project's button gets another command. */
+      rebind(projectId: string, label: string): void;
+      /** The core tells of a tab as it is now. */
+      tell(terminal: Common_Terminal): void;
       /** The held answers go out, and the next ones at once. */
       release(): void;
       search?: {
@@ -840,6 +844,30 @@ function runBridge(setup: RunSetup) {
           finished_at: Date.parse(setup.at) + 60_000,
         });
       updated(projectId);
+    },
+    rebind(projectId, label) {
+      const binding = bindings.get(projectId);
+      if (binding)
+        bindings.set(projectId, {
+          ...binding,
+          label,
+          revision: binding.revision.replace("-7003-", "-7004-"),
+        });
+      updated(projectId);
+    },
+    tell(terminal) {
+      setup.terminals = (setup.terminals ?? []).map((each) =>
+        each.id === terminal.id ? terminal : each,
+      );
+      ++ev;
+      for (const sub of subscriptions)
+        send({
+          t: "evt",
+          sub,
+          ev,
+          name: "terminal.updated",
+          data: { terminal },
+        });
     },
     release() {
       held = false;
@@ -1144,6 +1172,7 @@ function runBridge(setup: RunSetup) {
             window.adePaletteRun.closes.push(data.args);
             break;
           case "agent.start":
+          case "agent.stop":
           case "agent.relaunch":
             window.adePaletteRun.agents.push({ op: data.op, args: data.args });
             if (setup.agentStarts === "refuse") refuse("unavailable", false);
@@ -1533,6 +1562,258 @@ for (const language of ["ru", "en"] as const) {
           }),
         ).toBeFocused();
         expect(await sent()).toEqual([0, 0]);
+      });
+    });
+
+  // ADE-1024: a row of the open palette stays as it was read. A press on one
+  // that is old by now does nothing and says why, and the next opening has
+  // the new state.
+  const late = [
+    {
+      name: "a stop of a run that has ended",
+      live: true,
+      since: ["finish"],
+      row: ru ? "Остановить: Build" : "Stop: Build",
+      next: ru ? "Запустить: Build" : "Run: Build",
+      line: ru ? "Команда уже завершилась." : "The command has already ended.",
+      button: "Build",
+    },
+    {
+      name: "a stop of a run that another one has followed",
+      live: true,
+      since: ["finish", "goLive"],
+      row: ru ? "Остановить: Build" : "Stop: Build",
+      next: ru ? "Остановить: Build" : "Stop: Build",
+      line: ru
+        ? "Тот запуск уже завершился. Сейчас идёт новый, он не остановлен."
+        : "That run has already ended. A new one is running and was not stopped.",
+      button: ru ? "Остановить" : "Stop",
+    },
+    {
+      name: "a start of what runs already",
+      live: false,
+      since: ["goLive"],
+      row: ru ? "Запустить: Build" : "Run: Build",
+      next: ru ? "Остановить: Build" : "Stop: Build",
+      line: ru ? "Команда уже выполняется." : "The command is already running.",
+      button: ru ? "Остановить" : "Stop",
+    },
+    {
+      name: "a start of a command that was changed",
+      live: false,
+      since: ["rebind"],
+      row: ru ? "Запустить: Build" : "Run: Build",
+      next: ru ? "Запустить: Test" : "Run: Test",
+      line: ru
+        ? "Команду этой кнопки изменили. Ничего не запущено."
+        : "This button’s command has changed. Nothing was started.",
+      button: "Test",
+    },
+  ] as const;
+  for (const width of [390, 1440])
+    test.describe(`an old row of the palette in ${language} at ${width}px (ADE-1024)`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 900 },
+      });
+      for (const [index, each] of late.entries())
+        test(`${each.name} says so and does nothing`, async ({
+          page,
+        }, info) => {
+          const at = "2026-12-18T02:00:00.000Z";
+          const reverie = runProject(
+            "01a254bc-f780-7001-8001-b22000000001",
+            "reverie",
+            "Reverie",
+            at,
+          );
+          const cobalt = runProject(
+            "01a254bc-f780-7001-8001-b22000000003",
+            "cobalt",
+            "Cobalt",
+            at,
+          );
+          await addCoreBridge(page, runBridge, {
+            locale: language,
+            at,
+            projects: [reverie, cobalt],
+            bindings: { [cobalt.id]: runBinding(cobalt, "Build", at, true) },
+            live: each.live ? [cobalt.id] : [],
+          });
+          await page.goto("/?section=settings");
+          await expect(page.locator("[data-ui-ready]")).toBeVisible();
+          const palette = page.getByRole("dialog", { name: text.palette });
+          const field = palette.getByRole("combobox");
+          const where = palette.getByRole("group", {
+            name: run.where,
+            exact: true,
+          });
+          const rowOf = (name: string) =>
+            where.getByRole("option", { name, exact: true });
+          const opens = async (name: string) => {
+            await page.keyboard.press("Control+K");
+            await expect(field).toBeFocused();
+            await field.fill(run.unbound);
+            await palette
+              .getByRole("option", { name: run.unbound, exact: true })
+              .click();
+            await expect(rowOf(name)).toBeVisible();
+          };
+          const changes = () =>
+            page.evaluate(
+              ([id, since]) => {
+                for (const step of since)
+                  if (step === "rebind")
+                    window.adePaletteRun.rebind(id, "Test");
+                  else window.adePaletteRun[step](id);
+              },
+              [cobalt.id, each.since] as const,
+            );
+
+          await opens(each.row);
+          await changes();
+          await expect(rowOf(each.row), "the row stays").toBeVisible();
+          await rowOf(each.row).click();
+          await expect(palette).toBeHidden();
+          const said = page.locator(".run-notice[aria-live=polite] > .notice");
+          await expect(said, "the press is silent").toHaveText(each.line);
+          await expect(said).toBeInViewport({ ratio: 1 });
+          await expect(
+            page
+              .locator(".run-control")
+              .getByRole("button", { name: each.button, exact: true }),
+          ).toBeFocused();
+          expect(
+            await page.evaluate(() => [
+              window.adePaletteRun.starts.length,
+              window.adePaletteRun.stops.length,
+            ]),
+            "nothing starts or stops",
+          ).toEqual([0, 0]);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await shot(page, {
+            path: info.outputPath(`late-${index + 1}-${language}-${width}.png`),
+            animations: "disabled",
+          });
+          if (index === 0)
+            await expect(said, "the line goes after ten seconds").toHaveCount(
+              0,
+              { timeout: 12_000 },
+            );
+        });
+
+      test("the next opening has the new state", async ({ page }) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        const cobalt = runProject(
+          "01a254bc-f780-7001-8001-b22000000003",
+          "cobalt",
+          "Cobalt",
+          at,
+        );
+        const reverie = runProject(
+          "01a254bc-f780-7001-8001-b22000000001",
+          "reverie",
+          "Reverie",
+          at,
+        );
+        await addCoreBridge(page, runBridge, {
+          locale: language,
+          at,
+          projects: [reverie, cobalt],
+          bindings: { [cobalt.id]: runBinding(cobalt, "Build", at, true) },
+          live: [cobalt.id],
+        });
+        await page.goto("/?section=settings");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        const field = palette.getByRole("combobox");
+        const opens = async () => {
+          await page.keyboard.press("Control+K");
+          await expect(field).toBeFocused();
+          await field.fill(run.unbound);
+          await palette
+            .getByRole("option", { name: run.unbound, exact: true })
+            .click();
+        };
+        const row = (name: string) =>
+          palette
+            .getByRole("group", { name: run.where, exact: true })
+            .getByRole("option", { name, exact: true });
+        const ended = late[0];
+        await opens();
+        await expect(row(ended.row)).toBeVisible();
+        await page.evaluate((id) => window.adePaletteRun.finish(id), cobalt.id);
+        await expect(row(ended.row), "the row stays").toBeVisible();
+        await page.keyboard.press("Control+K");
+        await expect(palette).toBeHidden();
+        await opens();
+        await expect(
+          row(ended.next),
+          "the next opening is as old as the last one",
+        ).toBeVisible();
+        await expect(row(ended.row)).toHaveCount(0);
+      });
+
+      test("an agent that stops right after the press says so", async ({
+        page,
+      }) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        const reverie = runProject(
+          "01a254bc-f780-7001-8001-b22000000001",
+          "reverie",
+          "Reverie",
+          at,
+        );
+        const { roles, tab } = reverieRoles(reverie, at);
+        const works: Common_Terminal = {
+          ...tab,
+          state: "running",
+          exit: null,
+          ...(tab.agent
+            ? { agent: { ...tab.agent, state: "waiting_input" } }
+            : {}),
+        };
+        await addCoreBridge(page, runBridge, {
+          locale: language,
+          at,
+          projects: [reverie],
+          bindings: {},
+          terminals: [works],
+          roles: roles.map((role) =>
+            role.id === reviewerRole
+              ? { ...role, state: "waiting_input" }
+              : role,
+          ),
+        });
+        await page.goto("/?section=settings");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        const field = palette.getByRole("combobox");
+        await page.keyboard.press("Control+K");
+        await expect(field).toBeFocused();
+        const stop = ru ? "Остановить агента" : "Stop agent";
+        await field.fill(stop);
+        const row = palette.getByRole("option", { name: stop, exact: true });
+        await row.click();
+        // The agents' rows carry the action's name; the agent is their text.
+        const agent = row.filter({ hasText: "Ревьюер" });
+        await expect(agent).not.toHaveAttribute("aria-disabled", "true");
+        // The press and the end of the agent, before its page is drawn.
+        await agent.evaluate((option: HTMLElement, ended) => {
+          option.click();
+          window.adePaletteRun.tell(ended);
+        }, tab);
+        await expect(palette).toBeHidden();
+        await expect(
+          page.locator(".notice-region[role=status] > p.notice"),
+          "the press is silent",
+        ).toHaveText(ru ? "Агент уже остановлен." : "The agent has stopped.");
+        expect(
+          await page.evaluate(() => window.adePaletteRun.agents),
+          "nothing is sent",
+        ).toEqual([]);
       });
     });
 

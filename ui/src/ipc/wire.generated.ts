@@ -1940,6 +1940,20 @@ export type Common_Terminal = {
     from_account_id: Common_Uuid7;
     resets_at: Common_Timestamp;
   };
+  account_return_delay?: {
+    account_id: Common_Uuid7;
+    show_at: Common_Timestamp;
+    reason:
+      | {
+          kind:
+            "no_reading" | "working" | "unfinished_task" | "unsent" | "retry";
+        }
+      | {
+          kind: "blocked";
+          reason: Common_AccountMoveSkipReason;
+          until?: Common_Timestamp;
+        };
+  };
   waits?: Common_Waits;
   restore_limit?: {
     resets_at: Common_Timestamp | null;
@@ -4491,6 +4505,20 @@ export type Common_AccountMoveBlocked = {
   skipped: Common_AccountMoveSkip[];
   created_at: Common_Timestamp;
 };
+
+export type Common_AccountMoveSkipReason =
+  | "home"
+  | "signed_out"
+  | "left_on_limit"
+  | "reading_full"
+  | "reading_unknown"
+  | "metered"
+  | "billing_route_unknown"
+  | "codex_trust_pending"
+  | "account_held"
+  | "slowed"
+  | "model_overloaded"
+  | "unavailable";
 
 export type Common_Waits = {
   id: string;
@@ -7282,19 +7310,7 @@ export type Common_AccountMoveEvidence = {
 
 export type Common_AccountMoveSkip = {
   account_id: Common_Uuid7;
-  reason:
-    | "home"
-    | "signed_out"
-    | "left_on_limit"
-    | "reading_full"
-    | "reading_unknown"
-    | "metered"
-    | "billing_route_unknown"
-    | "codex_trust_pending"
-    | "account_held"
-    | "slowed"
-    | "model_overloaded"
-    | "unavailable";
+  reason: Common_AccountMoveSkipReason;
   until?: Common_Timestamp;
   unanswered?: {
     client: Common_AccountClient;

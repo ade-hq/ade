@@ -6,6 +6,7 @@ mod continuation;
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
 mod machine;
+mod reads;
 mod recovery;
 pub(crate) mod recovery_reason;
 pub(crate) mod settings;
@@ -150,6 +151,7 @@ pub(crate) struct Service {
     // The slot controls the connection's lifetime. Modules share the inner
     // mutex and acquire it only for their store transactions.
     pub(crate) store: RwLock<Option<Arc<Mutex<Store>>>>,
+    reads: reads::Reads,
     // Dispatchers share read permits. The supervisor drains them after setting Stopping.
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
     settings_change: Mutex<()>,
@@ -333,6 +335,7 @@ impl Service {
             hub: Hub::new(instance_id, limits.clone()),
             limits,
             store: RwLock::new(None),
+            reads: Default::default(),
             active_requests: Arc::default(),
             settings_change: Mutex::new(()),
             window_close_pending: Default::default(),
@@ -685,6 +688,7 @@ impl Service {
                 let mut slot = self.store.write().expect("store slot poisoned");
                 *slot = Some(store.clone());
                 drop(slot);
+                self.open_reader(&store.lock().expect("store poisoned"));
                 if self.restore_window_close(&store, false).is_err() {
                     self.trace("window_close.restore_failed");
                 }
@@ -707,6 +711,7 @@ impl Service {
                     crate::projects::create::resume_cancels(self);
                     Some(backup)
                 } else {
+                    self.close_reader();
                     self.store.write().expect("store slot poisoned").take();
                     None
                 }
@@ -1502,6 +1507,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         let prepared = prepared && notified.is_ok() && result.is_ok();
         tokio::task::spawn_blocking(move || {
             drop(io);
+            closing.close_reader();
             let store = closing.store.write().expect("store slot poisoned").take();
             let closed = match store {
                 None => true,

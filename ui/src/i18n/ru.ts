@@ -1093,6 +1093,8 @@ export const ru: typeof en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>
@@ -1965,6 +1967,32 @@ export const ru: typeof en = {
       stop: "Остановить",
       stopNow: "Остановить сейчас",
       returnStopPending: "Ожидает остановки",
+      onSpare: (reason: string) =>
+        `Агент пока на запасном аккаунте: ${reason}.`,
+      returnDelay: {
+        working: "агент ещё работает",
+        unfinished_task: "у агента есть незаконченная задача",
+        unsent: "в поле ввода есть неотправленный текст",
+        noReading: (account: string) =>
+          `свежих данных о свободном лимите на «${account}» ещё нет`,
+        noRoom: (account: string, until?: string) =>
+          `на «${account}» снова нет места${until ? `, сброс ${moment(until)}` : ""}`,
+        held: (account: string, until?: string) =>
+          `аккаунт «${account}» на паузе${until ? ` до ${moment(until)}` : ""}`,
+        billing: (account: string) =>
+          `не подтверждено, что запуск на «${account}» без доплаты`,
+        signIn: (account: string) => `на «${account}» нужен вход`,
+        home: (account: string) => `папка аккаунта «${account}» недоступна`,
+        leftOnLimit: (account: string) => `лимит «${account}» ещё не сбросился`,
+        codexTrust: (account: string) =>
+          `Codex на «${account}» ещё не подтвердил хуки adehq`,
+        slowed: (account: string) =>
+          `лимит «${account}» на исходе, остаток сохранён`,
+        overloaded: (account: string) =>
+          `модель на «${account}» сейчас перегружена у поставщика`,
+        retry: (account: string) =>
+          `adehq ещё раз проверит, можно ли вернуться на «${account}»`,
+      },
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
       /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
@@ -2838,6 +2866,14 @@ export const ru: typeof en = {
     startAgent: "Запустить агента",
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "Команда уже завершилась.",
+      another:
+        "Тот запуск уже завершился. Сейчас идёт новый, он не остановлен.",
+      running: "Команда уже выполняется.",
+      changed: "Команду этой кнопки изменили. Ничего не запущено.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {

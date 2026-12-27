@@ -376,6 +376,7 @@ async function open(
     reviewerTab?: boolean;
     /** The only other account of the plan is on hold until this moment. */
     heldUntil?: string;
+    returnDelay?: Common_Terminal["account_return_delay"];
   } = {},
 ) {
   const source = terminals[0];
@@ -386,6 +387,9 @@ async function open(
     state: "running",
     generation: 2,
     title: "Worker 1",
+    ...(options.returnDelay
+      ? { account_return_delay: options.returnDelay }
+      : {}),
     accounts: [
       { client: "codex", account_id: active.id, resolved_by: "explicit" },
     ],
@@ -534,6 +538,56 @@ const projectSettings = `/?project=${teamProject.id}&tab=settings`;
 const reviewerTerminal = "01a254bc-f780-7002-8002-5eed00000088";
 const agentTab = (terminal: string) =>
   `/?project=${teamProject.id}&tab=terminals&terminal=${terminal}`;
+
+for (const language of ["en", "ru"] as const) {
+  test(`@webkit the spare-account line appears after the return has waited 30 minutes (${language})`, async ({
+    page,
+  }, info) => {
+    const showAt = new Date("2026-12-27T10:30:00.000Z");
+    await page.clock.install({ time: new Date(showAt.valueOf() - 60_000) });
+    await open(page, language, agentTab(workerTerminal), {
+      returnDelay: {
+        account_id: next.id,
+        show_at: showAt.toISOString(),
+        reason: { kind: "no_reading" },
+      },
+    });
+    const expected =
+      language === "ru"
+        ? `Агент пока на запасном аккаунте: свежих данных о свободном лимите на «${next.label}» ещё нет.`
+        : `Still on the spare account: no fresh reading of free limit on “${next.label}” yet.`;
+    const switched = catalogs[language].accounts.plan.switched(
+      active.label,
+      next.label,
+    );
+    const line = page.locator(".role-tab-notice").filter({ hasText: expected });
+    await expect(page.locator(".account-plan-status:visible")).toBeVisible();
+    await expect(
+      page.locator(".role-tab-header").getByText(switched, { exact: true }),
+    ).toBeVisible();
+    await expect(line).toHaveCount(0);
+    await page.clock.fastForward(60_001);
+    await expect(line).toBeVisible();
+    for (const [width, height] of [
+      [390, 844],
+      [1024, 768],
+      [1200, 800],
+      [1440, 960],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await line.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(`ade-1062-return-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+}
+
 const rowOf = (page: Page, id: string) =>
   page.locator(`.account-plan li[data-account="${id}"]`);
 const tickOf = (page: Page, account: Common_Account) =>

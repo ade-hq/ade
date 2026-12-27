@@ -1092,6 +1092,8 @@ export const en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `The conversation changed while ${appName} was copying it. Start it again. If it is open somewhere else, stop it there first.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>
@@ -1968,6 +1970,33 @@ export const en = {
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
+      onSpare: (reason: string) => `Still on the spare account: ${reason}.`,
+      returnDelay: {
+        working: "the agent is still working",
+        unfinished_task: "the agent has an unfinished task",
+        unsent: "there is unsent text in the input",
+        noReading: (account: string) =>
+          `no fresh reading of free limit on “${account}” yet`,
+        noRoom: (account: string, until?: string) =>
+          `no room on “${account}” again${until ? `, resets ${moment(until)}` : ""}`,
+        held: (account: string, until?: string) =>
+          `account “${account}” is on hold${until ? ` until ${moment(until)}` : ""}`,
+        billing: (account: string) =>
+          `starting on “${account}” has not been verified to be free of extra charges`,
+        signIn: (account: string) => `sign-in is needed on “${account}”`,
+        home: (account: string) =>
+          `the folder for account “${account}” is unavailable`,
+        leftOnLimit: (account: string) =>
+          `the limit on “${account}” has not reset yet`,
+        codexTrust: (account: string) =>
+          `Codex on “${account}” has not approved adehq's hooks yet`,
+        slowed: (account: string) =>
+          `“${account}” is close to its limit, and the rest is kept`,
+        overloaded: (account: string) =>
+          `the provider's model on “${account}” is overloaded right now`,
+        retry: (account: string) =>
+          `adehq will check again whether it can return to “${account}”`,
+      },
       /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
@@ -2850,6 +2879,14 @@ export const en = {
     startAgent: "Start agent",
     dismissResult: "Dismiss run status",
     openOutput: "Open last run output",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "The command has already ended.",
+      another:
+        "That run has already ended. A new one is running and was not stopped.",
+      running: "The command is already running.",
+      changed: "This button’s command has changed. Nothing was started.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {

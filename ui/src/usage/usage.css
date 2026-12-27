@@ -813,8 +813,9 @@
   }
 
   .usage-summary-windows {
+    container: usage-summary / inline-size;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
+    gap: calc(var(--space-1) / 2);
   }
 
   .usage-summary-windows .usage-window-cell {
@@ -822,6 +823,7 @@
   }
 
   .usage-summary-windows .usage-window-value {
+    grid-template-columns: minmax(0, 1fr) auto;
     max-inline-size: none;
   }
 
@@ -835,9 +837,7 @@
   }
 
   .usage-summary-windows :is(.usage-window-name, .usage-forecast) {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: normal;
   }
 
   .usage-summary-read,
@@ -849,6 +849,43 @@
 
   .usage-forecast[data-summary] .usage-forecast-short {
     display: inline;
+  }
+}
+
+/* Keep two lines per window when there is room at the current text size. */
+@container usage-summary (min-width: 18em) {
+  .usage-summary-windows .usage-window-cell {
+    grid-template-columns: minmax(min-content, 3fr) minmax(min-content, 2fr);
+    column-gap: var(--space-2);
+    align-items: center;
+    padding-block: calc(var(--space-1) / 2);
+  }
+
+  .usage-summary-windows .usage-window {
+    display: contents;
+  }
+
+  .usage-summary-windows .usage-window-name {
+    grid-area: 1 / 1;
+  }
+
+  .usage-summary-windows .usage-window-value {
+    grid-area: 1 / 2;
+    grid-template-columns: minmax(2rem, 1fr) auto;
+  }
+
+  .usage-summary-windows .usage-window-text {
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .usage-summary-windows
+    .usage-window-cell:has(.usage-forecast)
+    .usage-window-text {
+    grid-column-end: 2;
+  }
+
+  .usage-summary-windows .usage-forecast {
+    grid-area: 2 / 2;
   }
 }
 

@@ -1,9 +1,8 @@
 //! The rows `search.query` reads (docs/contracts/search.md); `crate::search` ranks them.
 
 use std::ops::ControlFlow;
-use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Row, params};
+use rusqlite::{Connection, Row, params};
 
 use super::{Store, StoreError};
 use crate::wire::search::SearchKind;
@@ -11,10 +10,6 @@ use crate::wire::search::SearchKind;
 /// What a body is matched on: its first 4 KiB. SQLite cuts in characters, the
 /// visitor in bytes.
 const BODY_BYTES: usize = 4096;
-
-/// How long the reader waits for SQLite's WAL index, which a checkpoint holds briefly. It holds
-/// no lock of the core's while it waits.
-const READER_BUSY: Duration = Duration::from_secs(1);
 
 pub(crate) struct SearchRow {
     pub(crate) project_id: String,
@@ -39,15 +34,9 @@ impl Store {
     /// so a search reads its snapshot while the core goes on writing, and never takes the
     /// store's lock.
     pub(crate) fn search_reader(&self) -> Result<SearchReader, StoreError> {
-        let path = ade_platform::sqlite_nofollow_path(&self.path)?;
-        let connection = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        connection.busy_timeout(READER_BUSY)?;
-        Ok(SearchReader { connection })
+        Ok(SearchReader {
+            connection: super::reader::connect(&self.path)?,
+        })
     }
 }
 
