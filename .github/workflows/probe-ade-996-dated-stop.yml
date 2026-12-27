@@ -1,0 +1,133 @@
+name: ADE-996 standing and recovery on the joined tree
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-dated-stop"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_996_JOIN: 485329be04b712271b90b41f473bfdfa4869d79f
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  native:
+    name: Joined Clippy and selected core cases on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the joined delivery tree
+        run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        id: clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Whole standing, dispatch and native core groups
+        run: |
+          mkdir -p artifacts/ade-996
+          failed=0
+          suite() {
+            local name="$1"
+            shift
+            local log="artifacts/ade-996/$name.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$@" --show-output > "$log" 2>&1 || failed=1
+            grep -aE '^running [1-9][0-9]* tests?$' "$log" || failed=1
+            grep -aE '^test result:|FAILED|panicked at|^error|quota probing is unavailable' "$log" || true
+          }
+          for part in library library-control library-standing loopback-library loopback-tasks loopback-standing; do
+            log="artifacts/ade-996/$part.log"
+            node scripts/ci/rust-tests.mjs "$part" > "$log" 2>&1 || failed=1
+            grep -aE '^running [1-9][0-9]* tests?$' "$log" || failed=1
+            grep -aE '^test result:|FAILED|panicked at|^error|quota probing is unavailable' "$log" || true
+          done
+          suite dispatch ipc::control::tests::account_plan::dispatch_wake::
+          test "$failed" = 0
+      - name: Remove each fix in isolation
+        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
+        run: |
+          mkdir -p artifacts/ade-996
+          failed=0
+          control() {
+            local case="$1" file="$2" before="$3" after="$4" expected="$5"
+            local log="artifacts/ade-996/without-$case${6:+-$6}.log"
+            node --input-type=module - "$file" "$before" "$after" <<'JS' || return 1
+          import { readFileSync, writeFileSync } from "node:fs";
+          const [file, before, after] = process.argv.slice(2);
+          const text = readFileSync(file, "utf8");
+          if (text.split(before).length !== 2) throw new Error(`Expected precisely one change in ${file}`);
+          writeFileSync(file, text.replace(before, after));
+          JS
+            local status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$log" 2>&1 || status=$?
+            git restore --source=HEAD -- "$file" || return 1
+            tail -n 55 "$log"
+            test "$status" != 0 || return 1
+            grep -aE '^running 1 test$' "$log" || return 1
+            grep -aE '^test result: FAILED\. 0 passed; 1 failed;' "$log" || return 1
+            grep -aF -- "$expected" "$log"
+          }
+          if [ "$RUNNER_OS" != Windows ]; then
+          control claude_without_a_quota_reader_offers_a_personal_resume_with_mail \
+            crates/ade-core/src/store/undated_limits.rs \
+            ' && limits::claude_probe_unavailable(self).is_none()' '' 'sign-in signed_in, Some("oauth_token")' || failed=1
+          else
+            printf '%s\n' 'Claude quota probe eligibility control runs on Linux; Windows does not have that reader.'
+          fi
+          control unknown_billing_keeps_an_undated_stop_until_a_key_is_known \
+            crates/ade-core/src/store/undated_limits.rs \
+            '!self.account.has_no_plan()' 'self.account.kind != crate::wire::accounts::AccountKind::ApiKey && self.account.payer() != crate::wire::accounts::Payer::Key' 'Prepaid' || failed=1
+          control a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+            crates/ade-core/src/agents/standing.rs \
+            $'.or_else(|| used_up_reset(reading))\n        .filter(|reset| *reset > at)' '.or_else(|| used_up_reset(reading).filter(|reset| *reset > at))' \
+            'a reached reply with a past reset must keep the letter out of the first prompt' || failed=1
+          control a_pm_resume_does_not_promise_automatic_mail_without_a_quota_reader \
+            crates/ade-core/src/pty/lifecycle/roles.rs \
+            $'(limit.resets_at.is_some() || record.reads_undated_limits())\n                                    && crate::accounts::moves::metered_refusal' 'crate::accounts::moves::metered_refusal' \
+            'a resume without a quota reader must not promise automatic dispatch' || failed=1
+          control claude_full_window_dates_only_a_stop_inside_the_window \
+            crates/ade-core/src/agents/standing.rs \
+            'used_up_reset(reading).filter(|reset| *reset > at.max(since))' 'used_up_reset(reading).filter(|reset| *reset > at)' 'sample 1000, reset 1500' old-reset || failed=1
+          control claude_full_window_dates_only_a_stop_inside_the_window \
+            crates/ade-core/src/agents/standing.rs \
+            'used_up_reset(reading).filter(|reset| *reset > at.max(since))' 'None' 'sample 1000, reset 5000' spanning-reset || failed=1
+          control a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_stop \
+            crates/ade-core/src/pty/lifecycle/roles/recovery.rs \
+            'mark.resets_at.is_some_and(|reset| reset <= now())' 'mark.resets_at.is_some()' 'waiting for the recovery to wait' old-room || failed=1
+          test "$failed" = 0
+      - name: Upload native results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-join-${{ matrix.os }}
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
