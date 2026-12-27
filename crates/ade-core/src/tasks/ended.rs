@@ -36,7 +36,7 @@ pub(crate) use own::{
     untold,
 };
 use way_on::WayOn;
-pub(crate) use way_on::account_follows;
+pub(crate) use way_on::{account_follows, limit_account_terms, limit_goes_on};
 
 /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
 const PERSON_BOUND: Millis = 60_000;
@@ -812,13 +812,15 @@ fn tell(
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
 /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
 /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
-/// no block where it waits for no account.
+/// no block where it waits for no account. `questions_over`: a silent client is asked no more, which
+/// ends what the first notice promised.
 pub(crate) fn no_account(
     service: &Service,
     store: &mut Store,
     role: &str,
     (terminal, generation): (&str, u64),
     block: Option<&AccountMoveBlocked>,
+    questions_over: bool,
     at: Millis,
 ) -> Result<(), TaskFault> {
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
@@ -848,14 +850,15 @@ pub(crate) fn no_account(
                 at,
             )
         };
+        // Only the end of the questions to a silent client is told once more, also where it has named
+        // a key at last, or where the first notice spoke of another account's reserve.
+        let once_more = |previous: &TaskWorkerEnded| {
+            let silent = stop.unanswered.is_some() || previous.unanswered.is_some();
+            !stop.goes_on && (questions_over || (silent && previous.wait != stop.wait))
+        };
         match &assignment.worker_ended {
-            // Only the end of the questions to a silent client is told once more, also where it has
-            // named a key at last.
             Some(previous)
-                if previous.reason == TaskWorkerEndedReason::NoAccount
-                    && !((stop.unanswered.is_some() || previous.unanswered.is_some())
-                        && !stop.goes_on
-                        && previous.wait != stop.wait) =>
+                if previous.reason == TaskWorkerEndedReason::NoAccount && !once_more(previous) =>
             {
                 let now = TaskWorkerEnded {
                     at: previous.at.clone(),

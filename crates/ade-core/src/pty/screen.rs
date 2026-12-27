@@ -68,6 +68,7 @@ struct Callbacks {
     /// Mode 2026, synchronized output. The views draw by it; the emulator
     /// only keeps it for the answer to the question below.
     synchronized: bool,
+    autowrap: bool,
     codex_hook_review: Option<bool>,
     /// Rows the history has dropped at its start.
     dropped: usize,
@@ -84,6 +85,7 @@ impl Callbacks {
             replies: VecDeque::new(),
             title: None,
             synchronized: false,
+            autowrap: true,
             codex_hook_review: None,
             dropped: 0,
             tabs: [TabStops::new(cols), TabStops::new(cols)],
@@ -198,6 +200,11 @@ impl vt100::Callbacks for Callbacks {
             return;
         }
         let response = match (prefix, intermediate, params, command) {
+            (Some(b'!'), None, _, 'p') => {
+                self.autowrap = true;
+                self.warn_once(UnknownCommand::Csi(prefix, intermediate, command));
+                return;
+            }
             (None, None, [[5]], 'n') => b"\x1b[0n".to_vec(),
             (None, None, [[6]], 'n') => {
                 let (row, col) = screen.cursor_position();
@@ -206,15 +213,21 @@ impl vt100::Callbacks for Callbacks {
             (None, None, [[]] | [[0]] | [], 'c') => b"\x1b[?1;2c".to_vec(),
             (Some(b'>'), None, [[]] | [[0]] | [], 'c') => b"\x1b[>0;0;0c".to_vec(),
             // DECRQM: 1 is set and 2 is reset, and both say the mode is known.
-            (Some(b'?'), Some(b'$'), [[2026]], 'p') => {
-                let state = if self.synchronized { 1 } else { 2 };
-                format!("\x1b[?2026;{state}$y").into_bytes()
+            (Some(b'?'), Some(b'$'), [[mode @ (7 | 2026)]], 'p') => {
+                let enabled = if *mode == 7 {
+                    self.autowrap
+                } else {
+                    self.synchronized
+                };
+                let state = if enabled { 1 } else { 2 };
+                format!("\x1b[?{mode};{state}$y").into_bytes()
             }
             (None | Some(b'?'), None, modes, 'h' | 'l') => {
                 let private = prefix.is_some();
                 for mode in modes {
                     let [number] = **mode else { continue };
                     match (private, number) {
+                        (true, 7) => self.autowrap = command == 'h',
                         (true, 2026) => self.synchronized = command == 'h',
                         (
                             true,
@@ -328,6 +341,7 @@ impl Screen {
         // `seen`: no character takes more cells than bytes. Only a wide
         // character asks for it, so that other output pays nothing.
         let (mut near, mut seen) = (0, 0);
+        let mut autowrap = self.parser.callbacks().autowrap;
         let mut input = bytes.iter().enumerate();
         while let Some((index, &byte)) = input.next() {
             // Most of the output is text without a link, which changes nothing
@@ -335,6 +349,7 @@ impl Screen {
             if self.boundary == Boundary::Ground
                 && matches!(byte, b' '..=b'~')
                 && self.links.mark().is_empty()
+                && autowrap
             {
                 end = index + 1;
                 continue;
@@ -346,6 +361,15 @@ impl Screen {
             }
             let sign = self.read_sign(before, byte);
             match sign {
+                Some(links::VS16) => {
+                    self.pending.extend_from_slice(&bytes[done..=index]);
+                    self.pending
+                        .truncate(self.pending.len() - links::VS16.len_utf8());
+                    let mut encoded = [0; 4];
+                    self.pending
+                        .extend_from_slice(links::VS16_MARK.encode_utf8(&mut encoded).as_bytes());
+                    done = index + 1;
+                }
                 Some(sign) if links::is_mark(sign) => {
                     self.pending.extend_from_slice(&bytes[done..=index]);
                     self.pending.truncate(self.pending.len() - sign.len_utf8());
@@ -368,7 +392,16 @@ impl Screen {
                 }
                 _ => {}
             }
-            if let Some(sign) = sign
+            if !autowrap
+                && let Some(sign) = sign
+                && sign.width() > Some(0)
+            {
+                self.pending.extend_from_slice(&bytes[done..=index]);
+                done = index + 1;
+                if !self.place_without_wrap(sign) {
+                    unmarked = false;
+                }
+            } else if let Some(sign) = sign
                 && links::is_wide(sign)
             {
                 let length = sign.len_utf8();
@@ -398,7 +431,10 @@ impl Screen {
                     self.feed(&bytes[done..end]);
                     done = end;
                     let cols = self.parser.screen().size().1.get();
-                    self.parser.callbacks_mut().tabs = [TabStops::new(cols), TabStops::new(cols)];
+                    let callbacks = self.parser.callbacks_mut();
+                    callbacks.tabs = [TabStops::new(cols), TabStops::new(cols)];
+                    callbacks.autowrap = true;
+                    autowrap = true;
                 }
                 (OSC, 0x07 | 0x1b) => self.links.end_sequence(),
                 (OSC, _) => self.links.push(byte),
@@ -422,7 +458,7 @@ impl Screen {
                     let col = screen.cursor_position().1;
                     let cols = screen.size().1.get();
                     if !tabs.is_custom() && col < cols {
-                        if self.links.mark().is_empty() {
+                        if autowrap && self.links.mark().is_empty() {
                             let count = default_tab_chunk(&bytes[index..], col, cols);
                             debug_assert!(count > 0);
                             end = index + count;
@@ -433,7 +469,7 @@ impl Screen {
                         }
                         self.parser.process(&bytes[index..end]);
                     } else if let Some(target) = tabs.destination(col, cols, 1, true) {
-                        self.move_to_tab(target);
+                        self.move_to_column(target);
                     }
                 }
                 (Boundary::Csi, b'I' | b'Z') => {
@@ -442,7 +478,21 @@ impl Screen {
                     // vt100's callback can inspect the cursor. It takes a
                     // separate command to move it once the parser is idle.
                     if let Some(target) = self.parser.callbacks_mut().tab_target.take() {
-                        self.move_to_tab(target);
+                        self.move_to_column(target);
+                    }
+                }
+                (Boundary::Ground, 0x08) | (Boundary::Csi, b'D') => {
+                    self.feed(&bytes[done..index]);
+                    done = end;
+                    let screen = self.parser.screen();
+                    let cols = screen.size().1.get();
+                    let pending_wrap = screen.cursor_position().1 >= cols;
+                    self.parser.process(&bytes[index..end]);
+                    let column = self.parser.screen().cursor_position().1;
+                    if pending_wrap && column < cols && column > 0 {
+                        // xterm starts the backward motion on the last
+                        // column, so pending wrap costs one extra step.
+                        self.move_to_column(column - 1);
                     }
                 }
                 (Boundary::Escape | Boundary::String { escaped: true, .. }, b'H')
@@ -457,10 +507,14 @@ impl Screen {
                     self.feed(&bytes[done..end]);
                     done = end;
                 }
-                (Boundary::Csi, b'l') if self.parser.callbacks().tabs[1].is_custom() => {
+                (Boundary::Csi, b'h' | b'l' | b'p') => {
                     self.feed(&bytes[done..end]);
                     done = end;
-                    if !self.parser.screen().alternate_screen() {
+                    autowrap = self.parser.callbacks().autowrap;
+                    if byte == b'l'
+                        && self.parser.callbacks().tabs[1].is_custom()
+                        && !self.parser.screen().alternate_screen()
+                    {
                         let cols = self.parser.screen().size().1.get();
                         self.parser.callbacks_mut().tabs[1] = TabStops::new(cols);
                     }
@@ -468,9 +522,37 @@ impl Screen {
                 (Boundary::Csi, b'J' | b'K') => {
                     self.feed(&bytes[done..end]);
                     done = end;
-                    let column = self.parser.screen().cursor_position().1;
-                    if self.parameter == 0 && column == 0 || self.parameter == 2 && byte == b'K' {
-                        self.end_line(1);
+                    let screen = self.parser.screen();
+                    let (row, column) = screen.cursor_position();
+                    let cols = screen.size().1.get();
+                    let erase_line = self.parameter == 2 && byte == b'K';
+                    let erased = screen
+                        .cell(row, cols - 1)
+                        .filter(|cell| {
+                            erase_line
+                                && column >= cols
+                                && !cell.has_contents()
+                                && !cell.is_wide_continuation()
+                        })
+                        .map(Style::of);
+                    let moved =
+                        (self.parameter == 0 && column == 0 || erase_line) && self.end_line(1);
+                    if let Some(erased) = erased {
+                        let style = Style::erased(erased.background);
+                        if moved || erased != style {
+                            // EL2 leaves pending wrap and keeps only the background.
+                            // Re-enter pending wrap only if end_line moved the cursor.
+                            if moved {
+                                self.move_to_column(cols - 1);
+                                self.parser.process(b" ");
+                            }
+                            let mut command = String::new();
+                            style.erase_row(
+                                &mut command,
+                                &self.parser.screen().attributes_formatted(),
+                            );
+                            self.parser.process(command.as_bytes());
+                        }
                     }
                 }
                 _ => {}
@@ -531,6 +613,27 @@ impl Screen {
         usize::from(cols.saturating_sub(column + 2))
     }
 
+    /// vt100 has no DECAWM. At the right margin xterm overwrites the last
+    /// cell with a narrow glyph and discards a wide glyph that cannot fit.
+    fn place_without_wrap(&mut self, sign: char) -> bool {
+        let start = self.pending.len() - sign.len_utf8();
+        self.parser.process(&self.pending[..start]);
+        let screen = self.parser.screen();
+        let cols = screen.size().1.get();
+        let column = screen.cursor_position().1;
+        let width = 1 + u16::from(links::is_wide(sign));
+        let fits = column.saturating_add(width) <= cols;
+        if !fits {
+            self.move_to_column(cols - 1);
+        }
+        let placed = fits || width == 1;
+        if placed {
+            self.parser.process(&self.pending[start..]);
+        }
+        self.pending.clear();
+        placed
+    }
+
     /// Holds text back for the emulator and marks the end of it as a link.
     fn mark(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
@@ -545,7 +648,7 @@ impl Screen {
         self.parser.process(bytes);
     }
 
-    fn move_to_tab(&mut self, col: u16) {
+    fn move_to_column(&mut self, col: u16) {
         use std::io::Write as _;
 
         let mut command = [0_u8; 8];
@@ -562,7 +665,7 @@ impl Screen {
     /// when a program that draws in place moves up and writes other lines.
     /// xterm takes it off at a line feed into the lower row and when that row
     /// is erased from its start.
-    fn end_line(&mut self, above: u16) {
+    fn end_line(&mut self, above: u16) -> bool {
         let screen = self.parser.screen();
         let (at, column) = screen.cursor_position();
         let (_, cols) = screen.size();
@@ -570,7 +673,7 @@ impl Screen {
             // A full-screen program's lines never wrap again.
             screen.row_wrapped(row) && !screen.alternate_screen()
         }) else {
-            return;
+            return false;
         };
         let mut text = String::new();
         // Deleting characters behind the last column takes only the mark. The
@@ -599,6 +702,7 @@ impl Screen {
             text.push_str("\x1b[P");
         }
         self.parser.process(text.as_bytes());
+        true
     }
 
     pub fn take_replies(&mut self) -> VecDeque<Vec<u8>> {
@@ -648,7 +752,7 @@ impl Screen {
         *normal.screen_mut() = active.clone();
         normal.process(b"\x1b[?47l");
         let tabs = &self.parser.callbacks().tabs;
-        let drawn = if active.alternate_screen() {
+        let mut drawn = if active.alternate_screen() {
             let mut drawn = String::new();
             tabs[0].write(&mut drawn, cols.get());
             drawn.push_str(&normal.screen().contents_formatted());
@@ -664,6 +768,22 @@ impl Screen {
         } else {
             active_state
         };
+        let (row, column) = active.cursor_position();
+        if column >= cols.get()
+            && let Some(last) = active.cell(row, cols.get() - 1)
+            && !last.has_contents()
+            && !last.is_wide_continuation()
+            && (0..cols.get()).all(|col| active.cell(row, col) == Some(last))
+        {
+            // Re-enter pending wrap on a blank row, then erase the space.
+            // The library can lose this position by backspacing during replay.
+            write!(drawn, "\x1b[{};{}H ", row + 1, cols.get())
+                .expect("writing to a String cannot fail");
+            Style::erased(last.bgcolor()).erase_row(&mut drawn, &active.attributes_formatted());
+        }
+        if !self.parser.callbacks().autowrap {
+            drawn.push_str("\x1b[?7l");
+        }
         let drawn = links::draw_gaps(drawn);
         let linked = self.links.write(&drawn, limit).map(|drawn| {
             let mut linked = drawn.into_owned();
@@ -928,6 +1048,21 @@ pub(super) struct Style {
 }
 
 impl Style {
+    fn erased(background: vt100::Color) -> Self {
+        Self {
+            background,
+            ..Self::default()
+        }
+    }
+
+    fn erase_row(self, text: &mut String, restore: &str) {
+        text.push_str("\x1b[m");
+        self.follow(&mut Self::default(), text);
+        text.push_str("\x1b[2K");
+        text.push_str("\x1b[m");
+        text.push_str(restore);
+    }
+
     pub fn of(cell: &vt100::Cell) -> Self {
         Self {
             foreground: cell.fgcolor(),
@@ -1424,6 +1559,241 @@ mod tests {
         );
         assert!(log.contains("CSI ?3063h"));
         assert!(!log.contains("CSI ?3064h"));
+    }
+
+    fn check_cursor_edge_case(name: &str) {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Row {
+            Ascii(String),
+            Glyphs(Vec<String>),
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Step {
+            output: String,
+            cursor: (u16, u16),
+            rows: Vec<Row>,
+            #[serde(default)]
+            erased_rows: Vec<u16>,
+            #[serde(default)]
+            alternate: bool,
+            #[serde(default = "enabled")]
+            autowrap: bool,
+            plain: Option<Vec<String>>,
+            inverse: Option<(u16, u16)>,
+            next: Option<Box<Step>>,
+        }
+
+        fn enabled() -> bool {
+            true
+        }
+
+        fn check(screen: &mut Screen, step: &Step, context: &str) {
+            let native = screen.parser.screen();
+            let (rows, cols) = native.size();
+            for row in 0..rows.get() {
+                for col in 0..cols.get() {
+                    let cell = native.cell(row, col).unwrap();
+                    let text = links::bare(cell.contents().to_owned());
+                    let col_index = usize::from(col);
+                    let expected = match step.rows.get(usize::from(row)) {
+                        Some(Row::Ascii(line)) => line.get(col_index..=col_index).unwrap_or(""),
+                        Some(Row::Glyphs(line)) => line.get(col_index).map_or("", String::as_str),
+                        None => "",
+                    };
+                    assert_eq!(text, expected, "{context} cell ({row}, {col})");
+                    if step.erased_rows.contains(&row) {
+                        assert_eq!(cell.contents(), "", "{context} erased cell ({row}, {col})");
+                        assert!(!cell.inverse(), "{context} inverse erase ({row}, {col})");
+                    }
+                }
+            }
+            assert_eq!(native.cursor_position(), step.cursor, "{context}");
+            assert_eq!(native.alternate_screen(), step.alternate, "{context}");
+            assert_eq!(
+                screen.parser.callbacks().autowrap,
+                step.autowrap,
+                "{context}"
+            );
+            if let Some((row, col)) = step.inverse {
+                assert!(native.cell(row, col).unwrap().inverse(), "{context}");
+            }
+            if let Some(expected) = &step.plain {
+                assert_eq!(
+                    &screen.plain_lines(MAX_HISTORY).1,
+                    expected,
+                    "{context} plain text"
+                );
+            }
+        }
+
+        let fixture = include_str!("../../tests/fixtures/terminal/cursor-edges.json");
+        let cases: std::collections::BTreeMap<String, Vec<Step>> =
+            serde_json::from_str(fixture).unwrap();
+        let size = Size { cols: 8, rows: 4 };
+        let mut screen = Screen::new(size, MAX_HISTORY);
+        for (index, step) in cases[name].iter().enumerate() {
+            // Include sequences split inside a CSI or a UTF-8 character.
+            for bytes in step.output.as_bytes().chunks(2) {
+                replies(&mut screen, bytes);
+            }
+            check(&mut screen, step, &format!("{name} live step {index}"));
+            let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+            assert!(!snapshot.contains(links::VS16_MARK));
+            for row in &step.rows {
+                if let Row::Glyphs(glyphs) = row {
+                    for glyph in glyphs.iter().filter(|glyph| glyph.contains(links::VS16)) {
+                        assert!(snapshot.contains(glyph), "{name} snapshot step {index}");
+                        assert!(
+                            screen
+                                .plain_lines(MAX_HISTORY)
+                                .1
+                                .iter()
+                                .any(|line| line.contains(glyph)),
+                            "{name} plain text step {index}"
+                        );
+                    }
+                }
+            }
+            if name == "linked_variation_selector_keeps_the_base_width" {
+                assert!(snapshot.contains("\x1b]8;;https://example.com/report\x1b\\"));
+            }
+            let mut returned = printed(size, &snapshot);
+            check(&mut returned, step, &format!("{name} replay step {index}"));
+            if let Some(next) = &step.next {
+                replies(&mut returned, next.output.as_bytes());
+                check(
+                    &mut returned,
+                    next,
+                    &format!("{name} after replay step {index}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answers_the_question_for_autowrap_across_changes_and_reset() {
+        let mut screen = Screen::new(SIZE, 0);
+        let enabled = b"\x1b[?7;1$y";
+        let disabled = b"\x1b[?7;2$y";
+        assert_eq!(replies(&mut screen, b"\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1b[?7$p"), disabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7h\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1b[!p\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1bc\x1b[?7$p"), enabled);
+        replies(&mut screen, b"\x1b[?7l");
+        screen.new_generation(screen.scan(), SIZE);
+        assert_eq!(replies(&mut screen, b"\x1b[?7$p"), enabled);
+    }
+
+    #[test]
+    fn dense_backward_tabs_from_the_right_edge() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            size: Size,
+            output_lines: Vec<String>,
+            expected_lines: Vec<String>,
+        }
+
+        let Fixture {
+            size,
+            output_lines,
+            expected_lines,
+        } = serde_json::from_str(include_str!(
+            "../../tests/fixtures/terminal/cursor-dense-tabs.json"
+        ))
+        .unwrap();
+        let mut screen = Screen::new(size, MAX_HISTORY);
+        for output in output_lines {
+            replies(&mut screen, output.as_bytes());
+        }
+        assert_eq!(screen.parser.screen().cursor_position(), (53, 0));
+        assert_eq!(screen.plain_lines(MAX_HISTORY).1, expected_lines);
+        let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+        let mut returned = printed(size, &snapshot);
+        assert_eq!(returned.parser.screen().cursor_position(), (53, 0));
+        assert_eq!(returned.plain_lines(MAX_HISTORY).1, expected_lines);
+    }
+
+    #[test]
+    fn cursor_back_at_pending_wrap() {
+        check_cursor_edge_case("cursor_back_at_pending_wrap");
+    }
+
+    #[test]
+    fn backspace_at_pending_wrap() {
+        check_cursor_edge_case("backspace_at_pending_wrap");
+    }
+
+    #[test]
+    fn erase_preserves_pending_wrap() {
+        check_cursor_edge_case("erase_preserves_pending_wrap");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_on_first_row() {
+        check_cursor_edge_case("erase_at_pending_wrap_on_first_row");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_in_alternate_screen() {
+        check_cursor_edge_case("erase_at_pending_wrap_in_alternate_screen");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_with_inverse() {
+        check_cursor_edge_case("erase_at_pending_wrap_with_inverse");
+    }
+
+    #[test]
+    fn disabled_autowrap_discards_a_wide_glyph_at_the_edge() {
+        check_cursor_edge_case("disabled_autowrap_discards_a_wide_glyph_at_the_edge");
+    }
+
+    #[test]
+    fn soft_reset_reenables_autowrap() {
+        check_cursor_edge_case("soft_reset_reenables_autowrap");
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = file.reopen().unwrap();
+        let subscriber =
+            crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+                writer.try_clone().unwrap()
+            });
+        tracing::subscriber::with_default(subscriber, || {
+            let mut screen = Screen::new(NARROW, 0);
+            for _ in 0..2 {
+                replies(&mut screen, b"\x1b[?7l");
+                assert!(!screen.parser.callbacks().autowrap);
+                replies(&mut screen, b"\x1b[!p");
+                assert!(screen.parser.callbacks().autowrap);
+            }
+        });
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(
+            log.matches("unhandled terminal command").count(),
+            1,
+            "{log}"
+        );
+        assert!(log.contains("CSI !p"), "{log}");
+    }
+
+    #[test]
+    fn variation_selector_keeps_the_base_width() {
+        check_cursor_edge_case("variation_selector_keeps_the_base_width");
+    }
+
+    #[test]
+    fn linked_variation_selector_keeps_the_base_width() {
+        check_cursor_edge_case("linked_variation_selector_keeps_the_base_width");
+    }
+
+    #[test]
+    fn disabled_autowrap_overwrites_the_edge() {
+        check_cursor_edge_case("disabled_autowrap_overwrites_the_edge");
     }
 
     #[test]

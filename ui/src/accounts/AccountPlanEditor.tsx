@@ -48,6 +48,7 @@ import {
 import { AccountChoiceRow } from "./AccountChoiceRow";
 import {
   PLAN_RETRY_MS,
+  SLOW_CHECK_MS,
   planReadRefusal,
   usePlanPreview,
 } from "./AccountPlanStatus";
@@ -63,7 +64,6 @@ const words = strings.accounts.choice;
 /** More rows than this fold behind «Показать все» where the list is only to read. */
 const foldFrom = 4;
 const idleShown = 3;
-const SLOW_CHECK_MS = 500;
 
 export function PercentField(props: {
   label: string;

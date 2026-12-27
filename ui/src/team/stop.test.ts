@@ -288,8 +288,8 @@ const ownStops = (time: string): [HolderStop, { ru: string; en: string }][] => [
   [
     stop("account_removed"),
     {
-      ru: "аккаунт убран из плана проекта",
-      en: "its account was taken out of the project's plan",
+      ru: "аккаунт убран из проекта",
+      en: "its account was removed from the project",
     },
   ],
   [

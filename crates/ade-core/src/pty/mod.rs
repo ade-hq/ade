@@ -1253,6 +1253,24 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
+            if matches!(terminal.state, State::Exited | State::Lost)
+                && binding.gate_stop.as_ref().is_some_and(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                })
+            {
+                let account = terminal
+                    .accounts
+                    .as_deref()
+                    .and_then(|accounts| accounts.first());
+                terminal.limit_goes_on = crate::tasks::ended::limit_goes_on(
+                    service,
+                    store,
+                    &binding.role_id,
+                    &terminal.id,
+                    terminal.account_move_blocked.as_ref(),
+                    account.map(|account| account.account_id.as_str()),
+                )?;
+            }
             let model_change = adapter
                 .session_model
                 .as_ref()
@@ -1781,6 +1799,98 @@ impl Manager {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
         self.view(service, store, row, &generations)
             .map_err(store_failure)
+    }
+
+    fn stopped_limit_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<Option<Terminal>> {
+        if row.closed_at.is_some() || !matches!(row.state, State::Exited | State::Lost) {
+            return Ok(None);
+        }
+        let view = self.load_view(service, store, row.clone())?;
+        Ok(view.stopped_at_vendor_limit().then_some(view))
+    }
+
+    pub(crate) fn publish_limit_answer_change(
+        &self,
+        service: &Service,
+        store: &Store,
+        terminal: &str,
+    ) {
+        let send = || -> Result<()> {
+            if let Some(row) = store.terminal(terminal).map_err(store_failure)? {
+                self.refresh_stopped_limit(service, store, &row)?;
+            }
+            Ok(())
+        };
+        if send().is_err() {
+            service.trace("terminal.limit_answer_follow_failed");
+        }
+    }
+
+    fn refresh_stopped_limit(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<bool> {
+        let Some(view) = self.stopped_limit_view(service, store, row)? else {
+            return Ok(false);
+        };
+        if service.hub.publish_if_limit_changed(view) {
+            crate::tasks::status::terminal_changed(service, store, row);
+            self.wait_changed.notify_waiters();
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn limit_tabs_for_account(
+        &self,
+        store: &Store,
+        account: &str,
+    ) -> std::result::Result<Vec<TerminalRecord>, StoreError> {
+        let mut projects = HashMap::new();
+        let mut tabs = Vec::new();
+        for row in store.stopped_terminals(None)? {
+            let in_plan = row.project_id.as_deref().is_some_and(|project| {
+                *projects.entry(project.to_owned()).or_insert_with(|| {
+                    crate::supervisor::duty::plan_accounts(store, project)
+                        .iter()
+                        .any(|id| id == account)
+                })
+            });
+            if in_plan
+                || store
+                    .claude_account(&row.id, row.generation)?
+                    .is_some_and(|binding| binding.account_id == account)
+            {
+                tabs.push(row);
+            }
+        }
+        Ok(tabs)
+    }
+
+    pub(crate) fn follow_limit_account(&self, service: &Service, store: &Store, account: &str) {
+        match self.limit_tabs_for_account(store, account) {
+            Ok(tabs) => self.refresh_limit_tabs(service, store, &tabs),
+            Err(_) => service.trace("account.limit_notice_follow_failed"),
+        }
+    }
+
+    pub(crate) fn refresh_limit_tabs(
+        &self,
+        service: &Service,
+        store: &Store,
+        tabs: &[TerminalRecord],
+    ) {
+        for row in tabs {
+            if self.refresh_stopped_limit(service, store, row).is_err() {
+                service.trace("terminal.limit_answer_follow_failed");
+            }
+        }
     }
 
     pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {

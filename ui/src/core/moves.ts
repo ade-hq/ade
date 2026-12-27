@@ -243,8 +243,10 @@ export function blockedByReserve(
 export function stoppedByPlan(terminal: Common_Terminal): string | undefined {
   const bound = boundReached(terminal.agent?.gate_stop?.gate);
   if (bound || terminal.agent?.gate_stop) return bound;
-  // Without a bound or a limit the plan stops only an agent whose account left it.
-  return terminal.account_move_blocked?.evidence?.signal === "slowed"
+  // A version that cannot read limits also reports "slowed" without a gate stop.
+  const block = terminal.account_move_blocked;
+  return block?.evidence?.signal === "slowed" &&
+    !block.skipped.some((skip) => skip.client_version)
     ? strings.team.stop.accountRemoved
     : undefined;
 }
