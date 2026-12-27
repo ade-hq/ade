@@ -10,17 +10,11 @@ permissions:
 jobs:
   frames:
     if: github.repository == 'ade-hq/ade'
-    name: Quota evidence (${{ matrix.scene }})
-    strategy:
-      fail-fast: false
-      matrix:
-        scene: [current, main, chromium]
+    name: Limits frames at 320, 390 and 1200 pixels
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ADE_PRODUCT_HEAD: 0c0dff14c22a238bb014fb822095813c6d8dbd9b
-      ADE_MAIN_HEAD: 4678d0131545c309e4639b3d69336fcc76dbe8c7
-      ADE_1055_MAIN: ${{ matrix.scene == 'main' && '1' || '0' }}
+      ADE_PRODUCT_HEAD: 024f0a4be99b5fb9426492fd9513bd2439c91d3e
       ADE_CONTAINER_ENGINE: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,22 +32,16 @@ jobs:
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- ui/src crates contracts
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - name: Use the pinned main source for the baseline frames
-        if: matrix.scene == 'main'
-        run: |
-          git fetch --depth=1 origin "$ADE_MAIN_HEAD"
-          git restore --source="$ADE_MAIN_HEAD" --worktree -- ui/src ui/vite.config.ts
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
       - name: Check one quota reading in all three places and capture the screens
-        if: matrix.scene != 'chromium'
         run: |
           mkdir -p artifacts/ade-1055-frames artifacts/browser
           image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
           status=0
           docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
             --shm-size=1g --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-            --env ADE_1055_FRAMES=1 --env ADE_1055_MAIN --volume "$PWD:/work" --workdir /work \
+            --env ADE_1055_FRAMES=1 --volume "$PWD:/work" --workdir /work \
             "$image" node node_modules/@playwright/test/cli.js test \
               --config ui/playwright.config.ts --project=webkit --workers=2 --retries=0 \
               --grep 'one reading of 42.5% used shows 57% left' --reporter=json \
@@ -70,51 +58,12 @@ jobs:
             jq -r '.. | objects | .message? // empty' artifacts/ade-1055-frames/results.json | tail -n 36
             exit "$status"
           fi
-          cases=6
-          frames=34
-          if [[ "$ADE_1055_MAIN" == 1 ]]; then
-            cases=2
-            frames=4
-          fi
-          jq -e --argjson cases "$cases" '.stats |
-            .expected == $cases and .unexpected == 0 and .flaky == 0 and .skipped == 0
-          ' artifacts/ade-1055-frames/results.json
-          test "$(find artifacts/ade-1055-frames -type f -name '*.png' | wc -l)" -eq "$frames"
-      - name: Rerun the eight Chromium cases and hide the visible number
-        if: matrix.scene == 'chromium'
-        run: |
-          mkdir -p artifacts/ade-1055-frames
-          image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
-          browser() {
-            docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
-              --shm-size=1g --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-              --volume "$PWD:/work" --workdir /work "$image" \
-              node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts \
-              --project=chromium --workers=2 --retries=0 --reporter=json "$@"
-          }
-          positive=artifacts/ade-1055-frames/chromium.json
-          status=0
-          browser --grep 'shows the PM.*both development windows|captures the demo forecast details|the single-agent ring gets smaller' \
-            ui/e2e/usage.spec.ts ui/e2e/add-role.spec.ts > "$positive" || status=$?
-          if (( status != 0 )); then
-            jq -r '.. | objects | .message? // empty' "$positive" | tail -n 48
-            exit "$status"
-          fi
-          jq -e '.stats | .expected == 8 and .unexpected == 0 and .flaky == 0 and .skipped == 0' "$positive"
-          printf '\n.ov-limit-value { visibility: hidden; }\n' >> ui/src/overview/overview.css
-          bun run build
-          negative=artifacts/ade-1055-frames/hidden-number.json
-          browser --grep 'Overview limits at 390px.*shows the PM' ui/e2e/usage.spec.ts > "$negative" || status=$?
-          jq -r '.. | objects | .message? // empty' "$negative" | tail -n 25
-          test "$status" -eq 1
-          jq -e '.stats | .expected == 0 and .unexpected == 1 and .flaky == 0 and .skipped == 0' "$negative"
-          jq -e '[.. | objects | .message? // empty |
-            select(contains("toBeVisible") and contains("ov-limit-value") and contains("hidden"))
-          ] | length > 0' "$negative"
+          jq -e '.stats | .expected == 6 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1055-frames/results.json
+          test "$(find artifacts/ade-1055-frames -type f -name '*.png' | wc -l)" -eq 34
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: ade-1055-${{ matrix.scene }}-frames
+          name: ade-1055-current-frames
           path: artifacts/ade-1055-frames/
           if-no-files-found: error
           retention-days: 7

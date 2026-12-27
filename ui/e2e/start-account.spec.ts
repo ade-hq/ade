@@ -8152,6 +8152,20 @@ test.describe("ADE-1055 quota rounding", () => {
           const row = limitsRow(measured.id);
           const limit = row.locator(line);
           await expect(limit).toHaveText(left);
+          const fitsViewport = async (target: typeof limit) => {
+            const { left, right, viewport } = await target.evaluate(
+              (element) => {
+                const box = element.getBoundingClientRect();
+                return {
+                  left: box.left,
+                  right: box.right,
+                  viewport: innerWidth,
+                };
+              },
+            );
+            expect(left).toBeGreaterThanOrEqual(0);
+            expect(right).toBeLessThanOrEqual(viewport);
+          };
           if (width <= 390) {
             const lines = await limit.evaluate((element) => {
               const range = document.createRange();
@@ -8159,6 +8173,8 @@ test.describe("ADE-1055 quota rounding", () => {
               return range.getClientRects().length;
             });
             expect(lines).toBe(1);
+            await fitsViewport(limit);
+            await fitsViewport(page.locator(".usage-spend-details"));
           }
           await expect(spentReset).toHaveText(
             language === "ru"
@@ -8174,6 +8190,7 @@ test.describe("ADE-1055 quota rounding", () => {
           const detail = page.locator(".usage-account-detail");
           await expect(detail.locator(line)).toHaveText(left);
           await detail.scrollIntoViewIfNeeded();
+          if (width <= 390) await fitsViewport(detail.locator(line));
           await capture("limits-expanded");
           if (width === 320) return;
 
