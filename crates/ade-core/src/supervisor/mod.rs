@@ -1410,7 +1410,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 // Each on a thread of its own: a vendor's reader can take seconds.
                 limits.pass(&mut clients, &service, |service| service.pty.look_at_limits(service));
                 payers.pass(&mut clients, &service, |service| service.pty.ask_who_pays(service));
-                asked.pass(&mut clients, &service, |service| service.pty.says_who_is_asked(service));
+                asked.pass(&mut clients, &service, |service| {
+                    service.pty.says_who_is_asked(service);
+                    service.pty.tells_of_silence(service);
+                });
                 blocks.pass(&mut clients, &service, |service| {
                     crate::pty::lifecycle::managed_plan::follow_holds(service);
                     crate::pty::lifecycle::managed_plan::follow_ends(service);
