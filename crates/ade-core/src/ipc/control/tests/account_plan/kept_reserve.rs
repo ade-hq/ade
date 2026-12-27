@@ -598,7 +598,7 @@ fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl F
             unread += 1;
         }
     }
-    assert!(unread > 0, "{skipped:?}");
+    assert!(unread > 0, "no first look is kept: {skipped:?}");
     let changed = core
         .db()
         .execute(
@@ -793,6 +793,55 @@ async fn a_restart_neither_begins_the_hour_again_nor_tells_of_its_end_twice() {
         assert_eq!(traced(&core, &[TRIED]), tries);
         assert_no_launch(&core);
     }
+}
+
+/// Event: the core stops within a look. The time of the next one is written before the look, so the
+/// core that starts then goes on with the same hour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_that_is_cut_does_not_lose_the_wait() {
+    let mut core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let second = &agent.pair.second;
+    agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+    let from = now();
+    ends(&core, agent.terminal(), || unread(&core, second));
+    agent.tried(&mut owner, "reading_unknown", from).await;
+    failed_tries(&core, 1).await;
+
+    let id = agent.terminal()["id"].as_str().unwrap();
+    let gate = core.service().pty.park_try_of(id);
+    let from = now();
+    later(&core, agent.terminal(), (30, 30), || {});
+    let parked = gate.parks_within(BOUND);
+    let within = kept(&core, agent.terminal());
+    gate.open();
+    assert!(parked, "no try");
+    let next = within[0]["until"].as_str().and_then(parse_limit_timestamp);
+    assert!(
+        next.is_some_and(|next| next > from && next <= now() + 5 * MINUTE),
+        "the wait is lost within the look: {within:?}"
+    );
+    failed_tries(&core, 2).await;
+
+    // What stood in the store when the core stopped within that look.
+    let write = "UPDATE account_move_blocks SET skipped = ?2
+                 WHERE terminal_id = ?1 AND cleared_at IS NULL";
+    let stood = json!(within).to_string();
+    {
+        let store = store(&core);
+        let _held = store.lock().unwrap();
+        assert_eq!(core.db().execute(write, params![id, stood]).unwrap(), 1);
+    }
+    drop(owner);
+    core.restart();
+    looks(&core).await;
+    assert_eq!(kept(&core, agent.terminal()), within);
+    ends(&core, agent.terminal(), || {
+        second.reading(&core, 20, now() + HOUR);
+    });
+    agent.goes_on(&core).await;
+    assert_eq!(traced(&core, &[UNKNOWN]), 0);
 }
 
 /// Event: a third account has room, and its client does not say who is signed in, to the end of an

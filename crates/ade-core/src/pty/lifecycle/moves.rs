@@ -1204,6 +1204,8 @@ impl Manager {
         let id = row.id.clone();
         let generation = row.generation;
         drop(tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            service.pty.pass_gate(&format!("{id}/tries"));
             let tried = match prompt {
                 Some(prompt) => {
                     let automatic = Some((prompt, apart));
