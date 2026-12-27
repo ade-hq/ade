@@ -36,6 +36,7 @@ import {
   leaving,
   moved,
   outsideBefore,
+  pickable,
   planOf,
   rowOrder,
   samePlan,
@@ -668,20 +669,33 @@ export function AccountPlanEditor(props: {
       : undefined;
   };
 
+  const paused = () =>
+    automaticAccounts()?.some(({ reason }) => reason === "project_paused");
   const few = () => {
     const rows = automaticAccounts();
-    if (!rows || rows.some(({ reason }) => reason === "project_paused"))
-      return null;
-    return chargesLine(accounts(), rows, strings.accounts);
+    return rows && !paused()
+      ? chargesLine(accounts(), rows, strings.accounts)
+      : null;
   };
   const checkCharges = () =>
     automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
+    if (paused()) return null;
+    if (!projectId()) {
+      const open = accountsOf(choice(), accounts()).filter(
+        (account) => pickable(account) && !heldUntil(account.id),
+      );
+      return open.length > 1 ? words.moveHint : words.nowhere;
+    }
     const rows = automaticAccounts();
-    const open = rows ? automaticCount(rows) : null;
+    if (!rows) return null;
+    const open = automaticCount(rows);
     if (open === null) return null;
-    return open > 1 ? words.moveHint : words.nowhere;
+    if (open > 1) return words.moveHint;
+    return rows.some(({ reason }) => reason === "limits_unknown")
+      ? null
+      : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>
@@ -882,7 +896,9 @@ export function AccountPlanEditor(props: {
                   <Show when={dirty() && choice().autoMove && !movesNow()}>
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
-                  <span class="muted">{moveHint()}</span>
+                  <Show when={moveHint()}>
+                    {(hint) => <span class="muted">{hint()}</span>}
+                  </Show>
                   <Show when={choice().autoMove && staysWithClient()}>
                     <span class="muted">{text.staysWithClient}</span>
                   </Show>
