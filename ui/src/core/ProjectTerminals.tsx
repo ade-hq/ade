@@ -1684,6 +1684,11 @@ export function ProjectTerminals(props: {
 
   // The launchers close the header actions, or stand on their own before
   // a project has any terminals.
+  let launchTrigger: HTMLButtonElement | undefined;
+  const restoreLaunchFocus = () => {
+    const trigger = launchTrigger;
+    onSettled(() => trigger?.focus({ preventScroll: true }));
+  };
   const newBar = (showRoleEntry = false) => (
     <div class="terminals-bar">
       <Show when={compact() && !showRoleEntry}>
@@ -1743,11 +1748,20 @@ export function ProjectTerminals(props: {
                 ? current.state !== "ready" && current.state !== "setup"
                 : Boolean(legacy && launchBlocked(legacy));
             };
-            const press = (event: MouseEvent) => {
+            const press: JSX.EventHandler<HTMLButtonElement, MouseEvent> = (
+              event,
+            ) => {
               const current = choice();
               if (current?.state === "setup") {
                 followInApp(event, settingsHref("accounts"));
-              } else if (legacy) setChoosing(legacy);
+                return;
+              }
+              launchTrigger =
+                event.currentTarget
+                  .closest(".more-menu")
+                  ?.querySelector<HTMLButtonElement>(":scope > button") ??
+                undefined;
+              if (legacy) setChoosing(legacy);
               else if (program === "opencode2" || current?.confirmKey)
                 setPrompt(program);
               else void launchFresh(program);
@@ -2201,6 +2215,7 @@ export function ProjectTerminals(props: {
                         return menu.choice(program).state !== "ready";
                       },
                       launch: () => launchFresh(program),
+                      restoreFocus: restoreLaunchFocus,
                     }
                   : undefined
               }
@@ -2222,6 +2237,7 @@ export function ProjectTerminals(props: {
               start={(model) => launchFresh(program, model)}
               operationError={() => operationError()}
               close={() => setPrompt(undefined)}
+              restoreFocus={restoreLaunchFocus}
             />
           )}
         </Show>

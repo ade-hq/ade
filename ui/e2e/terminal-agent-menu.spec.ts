@@ -159,33 +159,41 @@ const creates = async (page: Page) =>
     (request) => request.op === "terminal.create",
   );
 
-test(
-  "the terminal menu keeps missing programs and points OpenCode to its account setup",
-  { tag: ["@chromium", "@nightly-webkit"] },
-  async ({ page }) => {
-    const menu = await openMenu(page, {
-      width: 1200,
-      missingAccount: true,
-      missingProgram: true,
-    });
-    const qwen = menu.getByRole("button", {
-      name: launchButton("Qwen Code"),
-      exact: true,
-    });
-    await expect(qwen).toBeDisabled();
-    await expect(qwen).toHaveAccessibleDescription(/not installed/i);
-    const openCode = menu.getByRole("button", {
-      name: launchButton("OpenCode 2"),
-      exact: true,
-    });
-    await expect(openCode).toHaveAccessibleDescription(
-      "No account in adehq. Add one",
-    );
-    await openCode.click();
-    await expect(page).toHaveURL(/[?&]settings=accounts/);
-    expect(await creates(page)).toEqual([]);
-  },
-);
+for (const [language, notInstalled, addAccount] of [
+  ["en", /not installed/i, "No account in adehq. Add one"],
+  ["ru", /не установлен/i, "Нет аккаунта в adehq. Добавить"],
+] as const) {
+  test(
+    `the terminal menu keeps missing programs and points OpenCode to its account setup in ${language}`,
+    { tag: ["@chromium", "@nightly-webkit"] },
+    async ({ page }) => {
+      const menu = await openMenu(page, {
+        width: 1200,
+        language,
+        missingAccount: true,
+        missingProgram: true,
+      });
+      const label = (name: string) =>
+        language === "ru"
+          ? `Запустить ${name} отдельно от агента проекта`
+          : launchButton(name);
+      const qwen = menu.getByRole("button", {
+        name: label("Qwen Code"),
+        exact: true,
+      });
+      await expect(qwen).toBeDisabled();
+      await expect(qwen).toHaveAccessibleDescription(notInstalled);
+      const openCode = menu.getByRole("button", {
+        name: label("OpenCode 2"),
+        exact: true,
+      });
+      await expect(openCode).toHaveAccessibleDescription(addAccount);
+      await openCode.click();
+      await expect(page).toHaveURL(/[?&]settings=accounts/);
+      expect(await creates(page)).toEqual([]);
+    },
+  );
+}
 
 test(
   "a checked key asks again and a possible overage starts the named account",
@@ -273,6 +281,26 @@ test("@webkit the Russian paid launch leaves the money sentence below the accoun
   ).toBeEnabled();
   expect(await creates(page)).toEqual([]);
 });
+
+test(
+  "Enter cancels a fresh paid key launch and returns focus to the terminal menu trigger",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const menu = await openMenu(page, { language: "ru", key: true });
+    const label = "Запустить Codex отдельно от агента проекта";
+    await menu.getByRole("button", { name: label, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `${label}?` });
+    const cancel = dialog.getByRole("button", { name: "Отмена", exact: true });
+    await expect(cancel).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Терминал с агентом", exact: true }),
+    ).toBeFocused();
+    expect(await creates(page)).toEqual([]);
+  },
+);
 
 test(
   "the OpenCode tab waits for the person's model",
