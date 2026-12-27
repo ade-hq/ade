@@ -11,6 +11,7 @@ use crate::{
 };
 
 mod in_settings;
+mod other_folders;
 mod unpressed;
 
 const HOUR: i64 = 3_600_000;

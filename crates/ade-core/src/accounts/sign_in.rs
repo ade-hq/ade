@@ -421,6 +421,7 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
+        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         row.account.sign_in = sign_in;
         // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
         // owner's `none`: the file says the opposite of what that answer assumed.
@@ -460,7 +461,7 @@ impl Service {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
         Ok(Some(AccountResult {
-            account: self.publish_account(row, false),
+            account: self.publish_account_with_limit_answer(&store, row, limit_terms),
         }))
     }
 

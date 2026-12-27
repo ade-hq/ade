@@ -95,7 +95,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       id: id + index,
       name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
     }));
-  const webkitChecks = shardChecks("WebKit", 6, 30);
+  const webkitChecks = shardChecks("WebKit", browserShards.webkit, 30);
   const chromiumChecks = shardChecks("Chromium", browserShards.chromium, 40);
   const browserChecks = [...webkitChecks, ...chromiumChecks];
   const nativeChecks = [
@@ -265,7 +265,17 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
         ...shardChecks("WebKit", 5, 30),
         ...chromiumChecks,
       ],
-      lacks("Browser e2e (WebKit) shard 1/6"),
+      lacks(`Browser e2e (WebKit) shard 1/${browserShards.webkit}`),
+    ],
+    [
+      "a gate run with the previous WebKit shard count",
+      [
+        gateCheck,
+        ...unitChecks,
+        ...shardChecks("WebKit", browserShards.webkit - 1, 30),
+        ...chromiumChecks,
+      ],
+      lacks(`Browser e2e (WebKit) shard 1/${browserShards.webkit}`),
     ],
   );
   for (const native of nativeChecks) {

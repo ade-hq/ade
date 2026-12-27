@@ -143,8 +143,8 @@ pub(crate) fn words(
         "checkout" => ("the worktree is gone", "рабочей копии больше нет"),
         "identity_mismatch" => ("another session answered", "ответила другая сессия"),
         "billing_route" => (
-            "the account would not bill its subscription",
-            "аккаунт не будет списывать с подписки",
+            "subscription billing could not be verified",
+            "не удалось подтвердить оплату по подписке",
         ),
         "home" => (
             "the account's folder is not usable",

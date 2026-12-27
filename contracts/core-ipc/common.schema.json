@@ -2201,6 +2201,10 @@
           "description": "A reached ceiling or share waits for a command of the agent's own and stops the agent at this time at the latest (accounts.md 4.4). Present only while it waits, with the accounts feature.",
           "$ref": "#/$defs/Timestamp"
         },
+        "limit_goes_on": {
+          "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
+          "type": "boolean"
+        },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",

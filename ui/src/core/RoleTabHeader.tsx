@@ -832,7 +832,12 @@ export function RoleTabHeader(props: {
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () =>
     commandWaitLine(
-      roleGateLine(agent().gate_stop, gates(), clock()),
+      roleGateLine(
+        agent().gate_stop,
+        gates(),
+        clock(),
+        props.terminal.limit_goes_on,
+      ),
       props.terminal.gate_waits_until,
       clock(),
     );

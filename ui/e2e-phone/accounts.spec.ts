@@ -473,7 +473,7 @@ test("creates an account in a folder adehq makes for it", async ({
   await openDetails(created);
   await expect(created.getByText("папка, созданная adehq")).toBeVisible();
   await expect(
-    created.getByText("Подписка, сверх плана не тратит", { exact: true }),
+    created.getByText("Подписка, сверх подписки не тратит", { exact: true }),
   ).toBeVisible();
   await expect(created.locator(".path")).toContainText("/accounts/codex/");
   await expect(defaultBadge(created)).toBeVisible();
@@ -623,7 +623,7 @@ test("removes an account from the list and keeps its folder", async ({
   await expect(
     codex.getByRole("status").filter({
       hasText:
-        "Аккаунт «Codex временный» снова в списке. Оплата: Подписка, траты сверх плана не проверены. Навыки и правила: ведёте вы сами, adehq туда не пишет.",
+        "Аккаунт «Codex временный» снова в списке. Оплата: Подписка, траты сверх подписки не проверены. Навыки и правила: ведёте вы сами, adehq туда не пишет.",
     }),
   ).toBeVisible();
   const back = account(codex, "Codex временный");
