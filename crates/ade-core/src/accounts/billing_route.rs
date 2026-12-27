@@ -50,6 +50,7 @@ const CLAUDE_ROUTE: &[&str] = &[
 const CLAUDE_FEDERATION: &[&str] = &["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_CONFIG_DIR"];
 /// What a launch takes out of the environment before Codex starts is not here.
 const CODEX_ROUTE: &[&str] = &["OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+const CODEX_OWNED_OVERRIDES: &[&str] = &["OPENAI_API_KEY", "CODEX_PROFILE", "CODEX_CONFIG"];
 const CODEX_OWNED_PROVIDER: &str = "adehq_key";
 
 /// Why the plan is not shown to pay for a session.
@@ -271,12 +272,8 @@ pub(crate) fn owned_key_environment(client: AccountClient, env: &mut Environment
             }
         }
         AccountClient::Codex => {
-            for name in CODEX_ROUTE.iter().copied().chain([
-                "OPENAI_API_KEY",
-                "CODEX_PROFILE",
-                "CODEX_CONFIG",
-            ]) {
-                env.remove(OsStr::new(name));
+            for name in CODEX_ROUTE.iter().chain(CODEX_OWNED_OVERRIDES) {
+                env.remove(OsStr::new(*name));
             }
         }
         _ => {}
@@ -349,7 +346,7 @@ fn owned_key_settings(
             first_of(claude_environment(env).into_iter().chain(found))
         }
         AccountClient::Codex => first_of(
-            codex_environment(env)
+            codex_environment(env, CODEX_OWNED_OVERRIDES)
                 .chain(system.iter().map(|path| owned_key_system_layer(fs, path)))
                 .chain(
                     std::iter::once((home, "config.toml"))
@@ -533,11 +530,15 @@ fn in_environment_with_host(kind: Kind, name: &str, env: &Environment, address: 
     failure
 }
 
-fn codex_environment(env: &Environment) -> impl Iterator<Item = Shown> + '_ {
+fn codex_environment<'a>(
+    env: &'a Environment,
+    overrides: &'a [&str],
+) -> impl Iterator<Item = Shown> + 'a {
     CODEX_ROUTE
         .iter()
-        .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| {
+        .chain(overrides)
+        .filter(move |name| env.get(OsStr::new(name)).is_some())
+        .map(move |name| {
             Err(in_environment_with_host(
                 Kind::Way,
                 name,
@@ -570,7 +571,7 @@ fn prepare_codex(
     env: &mut Environment,
     codex: CodexBilling<'_>,
 ) -> Shown {
-    let mut found: Vec<Shown> = codex_environment(env).collect();
+    let mut found: Vec<Shown> = codex_environment(env, &[]).collect();
     let mut names = Vec::new();
     let check = |root: &Path, file, names: &mut Vec<String>, allow_sqlite| {
         if allow_sqlite {

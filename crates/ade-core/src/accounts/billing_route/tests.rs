@@ -57,16 +57,20 @@ fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
 
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    for (client, mut names) in [
+    for (client, names) in [
         (
             AccountClient::ClaudeCode,
             claude_names().collect::<Vec<_>>(),
         ),
-        (AccountClient::Codex, CODEX_ROUTE.to_vec()),
+        (
+            AccountClient::Codex,
+            CODEX_ROUTE
+                .iter()
+                .chain(CODEX_OWNED_OVERRIDES)
+                .copied()
+                .collect(),
+        ),
     ] {
-        if client == AccountClient::Codex {
-            names.push("OPENAI_API_KEY");
-        }
         let account = LaunchAccount {
             account_id: "fixture".into(),
             resolved_by: ResolvedBy::Explicit,
@@ -335,7 +339,7 @@ fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
 fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
     let mut env = Environment::new();
     env.set("OPENAI_BASE_URL", "https://elsewhere.invalid");
-    let shown = first_of(codex_environment(&env));
+    let shown = first_of(codex_environment(&env, CODEX_OWNED_OVERRIDES));
     let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
     assert_eq!(
         json!(refusal.details),
@@ -347,6 +351,25 @@ fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
             "vendor": "OpenAI"
         })
     );
+}
+
+#[test]
+fn a_codex_owned_key_route_refuses_shell_overrides_left_after_sanitizing() {
+    let files = Files::new();
+    let root = files.root.path();
+    for name in ["OPENAI_API_KEY", "CODEX_PROFILE", "CODEX_CONFIG"] {
+        let mut env = Environment::new();
+        env.set(name, VALUE);
+        assert_eq!(
+            owned_key_settings(&files.fs, AccountClient::Codex, root, root, &env, &[]),
+            Err(in_environment(Kind::Way, name)),
+        );
+        owned_key_environment(AccountClient::Codex, &mut env);
+        assert_eq!(
+            owned_key_settings(&files.fs, AccountClient::Codex, root, root, &env, &[]),
+            Ok(())
+        );
+    }
 }
 
 fn codex_system_layer(file: &str, content: Option<&str>, host: Option<&str>) {
