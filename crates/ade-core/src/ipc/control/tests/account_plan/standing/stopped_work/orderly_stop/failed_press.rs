@@ -24,6 +24,11 @@ async fn waits_for_the_reserve() -> (Team, Role, Work) {
         (ended["goes_on"] == true && !work.told(&team.core).is_empty()).then_some(())
     })
     .await;
+    // The person hears of a stop right after the letter.
+    wait("the person's notice", || {
+        (!shown(&team).is_empty()).then_some(())
+    })
+    .await;
     let record = work.ended(&team.core);
     assert_eq!(record["reason"], "no_account", "{record}");
     assert_eq!(work.told(&team.core).len(), 1);
@@ -74,6 +79,7 @@ fn shown(team: &Team) -> Vec<String> {
 async fn a_press_that_starts_nobody_keeps_the_reason_and_sends_one_letter() {
     let (team, role, work) = waits_for_the_reserve().await;
     let (before, shown_before) = (work.ended(&team.core), shown(&team));
+    assert_eq!(shown_before.len(), 1, "{shown_before:?}");
     presses_in_vain(&team, &role).await;
     let after = work.ended(&team.core);
     let told = work.told(&team.core);
