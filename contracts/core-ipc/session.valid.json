@@ -116,7 +116,7 @@
     {"name": "op_in_progress for a retried op_id", "ref": "envelope.schema.json#/$defs/error_response_v1",
      "message": { "t": "res", "id": 10, "ok": false, "ev": 44, "error": { "code": "op_in_progress", "message": "operation is running", "retryable": true, "admitted": false, "details": {} } }},
     {"name": "a replacement can still be retiring the previous key", "ref": "envelope.schema.json#/$defs/error_response_v1",
-     "message": { "t": "res", "id": 10, "ok": false, "ev": 44, "error": { "code": "op_in_progress", "message": "The previous key still needs to be removed", "retryable": true, "admitted": true, "details": { "reason": "store_locked" } } }},
+     "message": { "t": "res", "id": 10, "ok": false, "ev": 44, "error": { "code": "op_in_progress", "message": "The previous key still needs to be removed", "retryable": true, "admitted": false, "details": { "reason": "store_locked" } } }},
     {"name": "a linked key being removed cannot start", "ref": "envelope.schema.json#/$defs/error_response_v1",
      "message": { "t": "res", "id": 10, "ok": false, "ev": 44, "error": { "code": "account_unusable", "message": "The account cannot start", "retryable": false, "admitted": false, "details": { "account_id": "019c0000-0000-7000-8000-000000000001", "reason": "key_removing" } } }},
     {"name": "a key deletion refusal shows the first holder and more", "ref": "envelope.schema.json#/$defs/error_response_v1",
