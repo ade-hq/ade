@@ -37,18 +37,21 @@ test("a core still alive with an unready record fails after the app exits", asyn
     }),
     { message: "the app ended before its core" },
   );
-  assert.equal(listings, 2);
+  assert.equal(listings, 1);
 });
 
-test("a core that exits while its unready record is read passes", async (t) => {
+test("an unready core fails even if a later listing would show it gone", async (t) => {
   const listings = [[42], []];
-  await checkCoreAfterAppExit({
-    ...files(t, stopping),
-    quitStarted,
-    listCore: () => listings.shift(),
-    until: () => assert.fail("the core already exited"),
-  });
-  assert.equal(listings.length, 0);
+  await assert.rejects(
+    checkCoreAfterAppExit({
+      ...files(t, stopping),
+      quitStarted,
+      listCore: () => listings.shift(),
+      until: () => assert.fail("the core has not shown that shutdown is ready"),
+    }),
+    { message: "the app ended before its core" },
+  );
+  assert.deepEqual(listings, [[]]);
 });
 
 test("shutdown readiness gives the core ten seconds to exit by itself", async (t) => {

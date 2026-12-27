@@ -26,10 +26,7 @@ export async function checkCoreAfterAppExit({
     typeof ready === "object" &&
     !Array.isArray(ready);
   if (!missing && !stoppingAndReady) {
-    // The core can exit while we read the record.
-    if ((await listCore()).length)
-      throw new Error("the app ended before its core");
-    return;
+    throw new Error("the app ended before its core");
   }
 
   let cleanStop = !missing;
