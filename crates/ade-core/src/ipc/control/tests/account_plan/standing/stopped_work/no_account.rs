@@ -924,12 +924,21 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         false
     );
     let mut events = limit_tab_events(&core).await;
+    let order = std::env::var("ADE_1071_ORDER").ok();
+    if order.as_deref() == Some("read-first") {
+        assert!(limit_tab_answers(&mut events, &worker).await.is_empty());
+        eprintln!("ADE1071 drained the subscription before re-enabling moves");
+    }
 
     plan(&core, &pair.project, &accounts, &[], true);
     let service = core.service();
     service
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    if let Some(order) = order {
+        eprintln!("ADE1071 followed the plan before the final drain ({order})");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     assert_eq!(
         limit_tab_answers(&mut events, &worker).await,
         vec![json!(true)],

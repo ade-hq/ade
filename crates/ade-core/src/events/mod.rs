@@ -665,6 +665,21 @@ impl Hub {
                 })
                 .collect();
             for sub in matches {
+                #[cfg(test)]
+                if only_limit_change
+                    && std::env::var_os("ADE_1071_DUPLICATE").is_some()
+                    && let TerminalUpdated { terminal } = &entry.data
+                    && terminal.limit_goes_on == Some(true)
+                    && terminal.account_move_blocked.as_ref().is_some_and(|block| {
+                        block
+                            .skipped
+                            .iter()
+                            .any(|skip| skip.client_version.is_some() && skip.until.is_none())
+                    })
+                {
+                    eprintln!("ADE1071 duplicate stopped-tab event {}", entry.ev);
+                    outbox.event(sub, &entry, &self.epoch, &self.limits);
+                }
                 outbox.event(sub, &entry, &self.epoch, &self.limits);
             }
         }
