@@ -8,6 +8,7 @@ import {
   takesOver,
   type BuildCheck,
   type CoreActions,
+  type CoreConnection,
 } from "../data/projects-source";
 import { startReason, type StartCause } from "../data/start-reason";
 import { strings } from "../strings";
@@ -21,6 +22,11 @@ function reasonWords(cause: StartCause): readonly string[] {
   const words: Partial<Record<StartCause, readonly string[]>> =
     text.noCore.browser;
   return words[cause] ?? text.noCore.browser.unknown;
+}
+
+/** Whether the window waits for the core of the last time to close. */
+function isClosing(connection: CoreConnection): boolean {
+  return connection.state === "connecting" && connection.closing === true;
 }
 
 export function CoreStatus() {
@@ -79,6 +85,16 @@ export function CoreStatus() {
                 retry={() => actions().retry()}
               />
             )}
+          </Match>
+          <Match
+            when={
+              isClosing(actions().connection()) && !actions().startupStore()
+            }
+          >
+            <div class="core-status" role="status" data-core="closing">
+              <p>{text.previousCloses[0]}</p>
+              <p>{text.previousCloses[1]}</p>
+            </div>
           </Match>
           <Match
             when={

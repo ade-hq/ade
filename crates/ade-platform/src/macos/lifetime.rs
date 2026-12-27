@@ -229,7 +229,7 @@ impl MacLifetime {
         let result = (|| {
             loop {
                 if let Some(record) = self.running()?
-                    && record.phase != InstancePhase::Stopping
+                    && !record.phase.is_stopping()
                 {
                     return if record.process.pid == pid {
                         Ok(Started::Detached { pid })
@@ -340,7 +340,7 @@ impl CoreLifetime for MacLifetime {
     fn start(&self, _wait: StartWait) -> Result<Started, PlatformError> {
         let deadline = Instant::now() + START_BOUND;
         while let Some(record) = self.running()? {
-            if record.phase != InstancePhase::Stopping {
+            if !record.phase.is_stopping() {
                 return Ok(Started::AlreadyRunning { record });
             }
             if Instant::now() >= deadline {

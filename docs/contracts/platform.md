@@ -938,7 +938,8 @@ pub trait CoreLifetime: Send + Sync {
 pub struct InstanceGuard { /* private */ }
 impl InstanceGuard {
     pub fn record(&self) -> &InstanceRecord;
-    /// The core calls it after `bind` (Serving) and when its ordered shutdown begins (Stopping).
+    /// The core calls it after `bind` (Serving), when its ordered shutdown begins (Stopping) and once
+    /// its store is closed (Closed).
     pub fn set_phase(&self, phase: InstancePhase) -> Result<(), PlatformError>;
 }
 
@@ -954,7 +955,7 @@ pub struct InstanceRecord {
     pub session: Option<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum InstancePhase { Starting, Serving, Stopping }
+pub enum InstancePhase { Starting, Serving, Stopping, Closed }
 
 pub enum StopCause { ServiceManager, StopRequest, SessionEnding, Signal(i32) }
 pub enum StartWait { No, ServiceReady(Duration) }
@@ -974,7 +975,8 @@ The instance record (decision 19) lives in its own file because an exclusive Win
 - no live record: no core runs, or one is between taking the lock and writing its record; `start()` starts one and waits within `START_BOUND` for a live record. If a core was in fact starting, the new one loses the lock and exits 3, and the record that appears is the first core's;
 - `Starting`: the core holds the lock but has not bound its endpoint; `start()` returns `AlreadyRunning` and the caller's `connect(timeout)` waits for the endpoint (2.2);
 - `Serving`: the endpoint is bound; `connect` reaches it;
-- `Stopping`: the ordered shutdown has begun; `start()` waits up to `START_BOUND` for the instance to end, then starts a new one.
+- `Stopping`: the ordered shutdown has begun; `start()` waits up to `START_BOUND` for the instance to end, then starts a new one;
+- `Closed`: the same, and the store is closed. The process can stay for a client that it must not cut off (core-ipc 1.5). The app takes its window away at this word; `stop()`, a new core and everything that needs the store or the program file wait for the end of the process.
 
 Decision 1's handle to the running instance is the pair: `Started::AlreadyRunning { record }` says which process it is and where it listens, and `LocalIpc::connect` gives the live channel to that endpoint. On Linux and Windows the client's server check (2.4) reads the server's pid, and the bridge compares it with `record.process.pid`; on macOS, where the audit token may not answer, the uid check of 2.4 and the record's identity check stand alone.
 
@@ -1773,7 +1775,7 @@ What this contract assumes ADE-9b decides or does; the report of this card lists
 - The core's `none` comes only from `UnitState::proves_empty()` on the state read after a stop; every other result, a session-mode normal end included, is `possible` until 1.5.1's evidence table clears it. The same holds for Git trees, and no Git reconciliation removes or rewrites a checkout while its tree is `possible` (decision 16). The core kills only `Survivors::exact` entries, and only in its own crash recovery on Linux and Windows; `related` ones keep the record `possible`, and a record clears only on a `complete` answer with neither (1.5.2).
 - Before every migration the core calls `publish_backup` (4.9) with `VACUUM INTO` on a `synchronous` FULL connection as `write` and its read-only checks (`integrity_check`, `application_id`, and `user_version` against the version in the file's own name) as `verify`, answering `Invalid` only when a check proves the file unusable and an error when a check could not finish, and starts the migration only on Ok. Leftovers are settled by `publish_backup`'s first step and never count; the core shows `retained` files to the owner. The switch to WAL outside any transaction and the restart of an interrupted first-run initialization are ADE-9b's (decision 17).
 - The core infers a reboot only from `BootId::proves_reboot_since`, and a changed file id at the same canonical path follows 4.3's revalidation rule (decisions 10 and 18).
-- The core calls `set_phase(Serving)` after `bind` and `set_phase(Stopping)` when its ordered shutdown begins; offline stop and restore go through `stop` and `stop_and_hold`, never through a bare pid (decision 19).
+- The core calls `set_phase(Serving)` after `bind` and `set_phase(Stopping)` when its ordered shutdown begins; the end of the store tells `set_phase(Closed)`; offline stop and restore go through `stop` and `stop_and_hold`, never through a bare pid (decision 19).
 - The core passes a new `PtyOutput` per spawn and fences the old one before it publishes a generation's final sequence, either inside its own sink, as `core-ipc.md` 5.1 does, or with `detach_output`. It maps `input_unsettled` to its `pty_io`, closes that terminal, and counts a late `Settled::Input` in its `written` accounting (1.4.3).
 - Task folder names follow the slug rule of 4.4, Windows device names included; paths are stored as display, canonical and file id; non-UTF-8 and UNC paths are refused, with the wire reason from `PathRefusal::wire_reason` (decision 10).
 - The core binary exits 3 with one JSON line on a refused second start, refuses to start without `XDG_RUNTIME_DIR`, and reports application readiness in `welcome` (decisions 1 to 3).

@@ -690,9 +690,7 @@ impl WinLifetime {
 
     /// The live core, unless it is on its way out.
     fn started(&self) -> Result<Option<InstanceRecord>, PlatformError> {
-        Ok(self
-            .running()?
-            .filter(|record| record.phase != InstancePhase::Stopping))
+        Ok(self.running()?.filter(|record| !record.phase.is_stopping()))
     }
 }
 
@@ -767,7 +765,7 @@ impl CoreLifetime for WinLifetime {
     fn start(&self, wait: StartWait) -> Result<Started, PlatformError> {
         let deadline = Instant::now() + START_BOUND;
         while let Some(record) = self.running()? {
-            if record.phase != InstancePhase::Stopping {
+            if !record.phase.is_stopping() {
                 return Ok(Started::AlreadyRunning { record });
             }
             if Instant::now() >= deadline {

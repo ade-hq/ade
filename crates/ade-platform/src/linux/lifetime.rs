@@ -539,7 +539,7 @@ impl CoreLifetime for LinuxLifetime {
     fn start(&self, wait: StartWait) -> Result<Started, PlatformError> {
         let deadline = Instant::now() + START_BOUND;
         while let Some(record) = self.running()? {
-            if record.phase != InstancePhase::Stopping {
+            if !record.phase.is_stopping() {
                 return Ok(Started::AlreadyRunning { record });
             }
             if Instant::now() >= deadline {

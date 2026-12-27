@@ -340,6 +340,8 @@ export type CoreConnection =
        * one does not try. The function takes it over.
        */
       elsewhere?: (() => void) | undefined;
+      /** The core of the last time still closes, and this window waits for it. */
+      closing?: boolean | undefined;
     }
   | { state: "live" }
   | { state: "failed"; error: unknown; retryInMs: number };

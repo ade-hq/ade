@@ -807,6 +807,8 @@ async fn a_close_waits_only_for_the_process(mut case: Case, mark: &str, stands: 
         "{mark}: the store is closed after {} ms",
         asked.elapsed().as_millis()
     );
+    is_told_that_it_closed(&case).await;
+    assert!(asked.elapsed() < BOUND, "the window waited for the client");
     assert!(!stop.is_finished(), "it left the client behind");
     assert!(!home.join(CUT_OFF).exists(), "it can be renewing");
     fs::remove_file(home.join(mark)).unwrap();
@@ -856,6 +858,58 @@ async fn a_close_waits_only_for_the_process_beside_an_introduced_client() {
     case.since_the_reading(&case.own, Now::Plan);
     on_a_plan_without_numbers(&case.core, &case.own, false);
     a_close_waits_only_for_the_process(case, HANGS, ASKED_WHO).await;
+}
+
+/// What the window goes by, and what holds a start back (core-ipc 1.5).
+async fn is_told_that_it_closed(case: &Case) {
+    wait("the word that the store is closed", || {
+        let record = case.core.lifetime.running().unwrap()?;
+        (record.phase == ade_platform::InstancePhase::Closed).then_some(())
+    })
+    .await;
+}
+
+/// Event: the window has gone while the core still waits for a client that it must not cut off, and
+/// the person opens adehq within that half minute. A second core does not start beside the first one
+/// and starts nobody. Once the client has ended the core starts, and each agent comes back once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opening_within_the_last_half_minute_brings_each_agent_back_once() {
+    let mut case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let first = Resting::new(&case, "first", &case.own).await;
+    let second = Resting::new(&case, "second", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    on_a_plan_without_numbers(&case.core, &case.own, false);
+    let home = case.own.home.clone();
+    fs::write(home.join(HANGS), "").unwrap();
+    let _ = fs::remove_file(home.join(ASKED_WHO));
+    case.core.restart();
+    drop(case.core.owner().await);
+    wait("the client that hangs", || {
+        home.join(ASKED_WHO).exists().then_some(())
+    })
+    .await;
+    let _again = case.closes().await;
+    let asked = case.core.lifetime.stop_in_order(Duration::ZERO);
+    assert!(asked.is_err(), "the client still hangs: {asked:?}");
+    is_told_that_it_closed(&case).await;
+
+    let beside = case.core.machine.another_instance();
+    let refused = thread::spawn(move || crate::supervisor::run(beside, Default::default()));
+    let refused = refused.join().unwrap().unwrap_err();
+    assert_eq!(refused.exit_status(), 3, "{refused}");
+    case.nobody_launched();
+
+    let answers = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        fs::remove_file(home.join(HANGS)).unwrap();
+    });
+    case.core.restart();
+    answers.join().unwrap();
+    case.come_back(&[&first, &second]).await;
+    // Nobody brings them back once more.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    case.nobody_launched();
 }
 
 /// Waits until adehq has an outcome in its hand that is not stored yet.

@@ -16,7 +16,10 @@ use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 #[cfg(not(feature = "e2e"))]
 use {
     ade_platform::{HostOs, InstancePhase, START_BOUND, StartWait, Started, Stopped, host_os},
-    std::{sync::atomic::AtomicBool, time::Instant},
+    std::{
+        sync::{atomic::AtomicBool, mpsc},
+        time::Instant,
+    },
 };
 
 use crate::frames::{self, EndReason};
@@ -26,6 +29,12 @@ use crate::start_cause;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The header that names the connection of a `core_send` body.
 const CONNECTION_HEADER: &str = "ade-conn";
+/// How long a start waits for the previous core without a word to the person. Then the page says what
+/// it waits for, and tries again.
+#[cfg(not(feature = "e2e"))]
+const PREVIOUS_CORE_UNSEEN: Duration = Duration::from_secs(1);
+#[cfg(not(feature = "e2e"))]
+const PHASE_LOOK: Duration = Duration::from_millis(20);
 
 type Stream = Box<dyn IpcStream>;
 type Writer = Arc<tokio::sync::Mutex<WriteHalf<Stream>>>;
@@ -576,11 +585,27 @@ pub(crate) struct ClosingCore {
 
 #[cfg(not(feature = "e2e"))]
 impl ClosingCore {
-    pub(crate) fn stop(&self, platform: &Platform) -> Result<(), PlatformError> {
+    /// Stops the core and returns once its store is closed. Its process can stay for a client of an
+    /// account that it must not cut off (core-ipc 1.5), and the window does not wait for that.
+    pub(crate) fn stop(&self, platform: &Arc<Platform>) -> Result<(), PlatformError> {
         self.stop_after_starts(
             START_BOUND,
             || core_phase(platform),
-            || platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET),
+            || {
+                let (told, stopped) = mpsc::channel();
+                let stopping = platform.clone();
+                std::thread::Builder::new()
+                    .name("ade-core-stop".into())
+                    .spawn(move || {
+                        let stop = stopping.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET);
+                        let _ = told.send(stop);
+                    })
+                    .map_err(|source| PlatformError::Io {
+                        op: "start the thread that stops the core",
+                        source,
+                    })?;
+                stopped_or_closed(&stopped, || core_phase(platform))
+            },
         )
     }
 
@@ -608,9 +633,56 @@ impl Drop for ClosingCore {
     }
 }
 
+/// What came of a stop: its own end, or a core that has closed its store before.
+#[cfg(not(feature = "e2e"))]
+fn stopped_or_closed(
+    stopped: &mpsc::Receiver<Result<Stopped, PlatformError>>,
+    mut phase: impl FnMut() -> Result<Option<InstancePhase>, PlatformError>,
+) -> Result<Stopped, PlatformError> {
+    loop {
+        match stopped.recv_timeout(PHASE_LOOK) {
+            Ok(stop) => return stop,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(PlatformError::Closed {
+                    what: "the stop of the core",
+                });
+            }
+            // A record that cannot be read now says nothing, and the stop itself still ends.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if matches!(phase(), Ok(Some(InstancePhase::Closed))) {
+                    return Ok(Stopped::Graceful);
+                }
+            }
+        }
+    }
+}
+
+/// The phase of the core that runs, once none is on its way out. After `unseen` the caller hears that
+/// the previous one still closes.
+#[cfg(not(feature = "e2e"))]
+fn after_previous_core(
+    unseen: Duration,
+    mut phase: impl FnMut() -> Result<Option<InstancePhase>, PlatformError>,
+) -> Result<Option<InstancePhase>, PlatformError> {
+    let deadline = Instant::now() + unseen;
+    loop {
+        let phase = phase()?;
+        if !phase.is_some_and(InstancePhase::is_stopping) {
+            return Ok(phase);
+        }
+        if Instant::now() >= deadline {
+            return Err(PlatformError::Timeout {
+                what: "wait for the previous core",
+                after: unseen,
+            });
+        }
+        std::thread::sleep(PHASE_LOOK);
+    }
+}
+
 #[cfg(not(feature = "e2e"))]
 fn core_has_record(platform: &Platform) -> Result<bool, PlatformError> {
-    Ok(core_phase(platform)?.is_some_and(|phase| phase != InstancePhase::Stopping))
+    Ok(core_phase(platform)?.is_some_and(|phase| !phase.is_stopping()))
 }
 
 #[cfg(not(feature = "e2e"))]
@@ -647,7 +719,7 @@ pub(crate) fn start_core(
                 Err(missing) => Some(missing),
             };
             // A rendezvous lookup failure here occurs before native startup.
-            let phase = core_phase(platform)?;
+            let phase = after_previous_core(PREVIOUS_CORE_UNSEEN, || core_phase(platform))?;
             if let Some(missing) = missing
                 && phase.is_none()
             {
@@ -789,6 +861,77 @@ pub async fn core_send(
 #[tauri::command]
 pub fn core_close(conn: u32, bridge: tauri::State<'_, Bridge>) {
     bridge.close(conn);
+}
+
+#[cfg(all(test, not(feature = "e2e")))]
+mod tests {
+    use super::*;
+
+    /// The phases that one look after another finds; the last one stays.
+    fn looks(
+        phases: &[Option<InstancePhase>],
+    ) -> impl FnMut() -> Result<Option<InstancePhase>, PlatformError> {
+        let mut left = phases.to_vec();
+        move || {
+            Ok(if left.len() > 1 {
+                left.remove(0)
+            } else {
+                left[0]
+            })
+        }
+    }
+
+    const STOPPING: Option<InstancePhase> = Some(InstancePhase::Stopping);
+    const CLOSED: Option<InstancePhase> = Some(InstancePhase::Closed);
+
+    #[test]
+    fn the_window_goes_once_the_store_is_closed_and_not_before() {
+        // The process stays for its last client: nothing came of the stop yet.
+        let (stop, stopped) = mpsc::channel();
+        let gone = stopped_or_closed(&stopped, looks(&[STOPPING, STOPPING, CLOSED]));
+        assert_eq!(gone.unwrap(), Stopped::Graceful);
+        drop(stop);
+
+        // The stop fails before that: the window stays and says so.
+        let (stop, stopped) = mpsc::channel();
+        stop.send(Err(PlatformError::Timeout {
+            what: "wait for the killed core",
+            after: Duration::from_secs(48),
+        }))
+        .unwrap();
+        let failed = stopped_or_closed(&stopped, looks(&[STOPPING]));
+        assert!(matches!(failed, Err(PlatformError::Timeout { .. })));
+
+        // So it does when nobody can tell what came of the stop.
+        let (stop, stopped) = mpsc::channel();
+        drop(stop);
+        let unknown = stopped_or_closed(&stopped, looks(&[STOPPING]));
+        assert!(matches!(unknown, Err(PlatformError::Closed { .. })));
+
+        // An end without the word is one, as from a core of an earlier version.
+        let (stop, stopped) = mpsc::channel();
+        stop.send(Ok(Stopped::Forced)).unwrap();
+        let ended = stopped_or_closed(&stopped, looks(&[STOPPING]));
+        assert_eq!(ended.unwrap(), Stopped::Forced);
+    }
+
+    #[test]
+    fn a_start_tells_of_the_previous_core_only_after_its_bound() {
+        let bound = Duration::from_secs(5);
+        let serving = Some(InstancePhase::Serving);
+        for (phases, found) in [
+            (vec![None], None),
+            (vec![serving], serving),
+            (vec![STOPPING, CLOSED, None], None),
+        ] {
+            assert_eq!(after_previous_core(bound, looks(&phases)).unwrap(), found);
+        }
+        for phase in [STOPPING, CLOSED] {
+            let waits = after_previous_core(Duration::from_millis(50), looks(&[phase]));
+            let waits = waits.unwrap_err();
+            assert_eq!(start_cause::of(&waits), Some("previous_core"), "{waits}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "e2e"))]

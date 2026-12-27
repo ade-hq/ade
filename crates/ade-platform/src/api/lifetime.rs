@@ -86,7 +86,7 @@ pub(crate) trait InstanceHold: Send + Sync {
 pub struct InstanceGuard {
     hold: Box<dyn InstanceHold>,
     /// One record per phase; each is written once and never changes, so `record()` can lend it.
-    records: [OnceLock<InstanceRecord>; 3],
+    records: [OnceLock<InstanceRecord>; 4],
     current: AtomicU8,
     writing: Mutex<()>,
 }
@@ -96,6 +96,7 @@ fn phase_slot(phase: InstancePhase) -> u8 {
         InstancePhase::Starting => 0,
         InstancePhase::Serving => 1,
         InstancePhase::Stopping => 2,
+        InstancePhase::Closed => 3,
     }
 }
 
@@ -103,7 +104,7 @@ impl InstanceGuard {
     /// `record` has already been written by the caller while holding the lock.
     pub(crate) fn new(record: InstanceRecord, hold: Box<dyn InstanceHold>) -> Self {
         let slot = phase_slot(record.phase);
-        let records = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        let records = std::array::from_fn(|_| OnceLock::new());
         let _ = records[usize::from(slot)].set(record);
         InstanceGuard {
             hold,
@@ -120,7 +121,8 @@ impl InstanceGuard {
             .expect("the current phase's record is always set")
     }
 
-    /// The core calls it after `bind` (Serving) and when its ordered shutdown begins (Stopping).
+    /// The core calls it after `bind` (Serving), when its ordered shutdown begins (Stopping) and once
+    /// its store is closed (Closed).
     pub fn set_phase(&self, phase: InstancePhase) -> Result<(), PlatformError> {
         let _writing = self
             .writing
@@ -164,6 +166,16 @@ pub enum InstancePhase {
     Starting,
     Serving,
     Stopping,
+    /// The store is closed. The process can stay for a client that it must not cut off, and holds the
+    /// instance lock until it ends.
+    Closed,
+}
+
+impl InstancePhase {
+    /// Whether the core is on its way out, so that nobody can use it and a start waits for its end.
+    pub fn is_stopping(self) -> bool {
+        matches!(self, InstancePhase::Stopping | InstancePhase::Closed)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
