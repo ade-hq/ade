@@ -16,8 +16,8 @@ use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 #[cfg(not(feature = "e2e"))]
 use {
     ade_platform::{
-        CoreLifetime, HostOs, InstancePhase, ProcessIdentity, START_BOUND, ShutdownReady,
-        StartWait, Started, Stopped, host_os,
+        CoreLifetime, HostOs, InstancePhase, InstanceRecord, ProcessIdentity, START_BOUND,
+        ShutdownReady, StartWait, Started, Stopped, host_os,
     },
     std::{sync::atomic::AtomicBool, time::Instant},
 };
@@ -664,13 +664,21 @@ pub(crate) async fn shutdown_ready(
     target: tokio::sync::oneshot::Receiver<ProcessIdentity>,
 ) -> Option<ShutdownReady> {
     let target = target.await.ok()?;
+    poll_shutdown_ready(target, || {
+        let lifetime = lifetime.clone();
+        tokio::task::spawn_blocking(move || lifetime.running())
+    })
+    .await
+}
+
+#[cfg(not(feature = "e2e"))]
+async fn poll_shutdown_ready(
+    target: ProcessIdentity,
+    mut read: impl FnMut() -> tokio::task::JoinHandle<Result<Option<InstanceRecord>, PlatformError>>,
+) -> Option<ShutdownReady> {
     let deadline = Instant::now() + ade_platform::DEFAULT_STOP_BUDGET;
     loop {
-        let lifetime = lifetime.clone();
-        let record = tokio::task::spawn_blocking(move || lifetime.running())
-            .await
-            .ok()?
-            .ok()??;
+        let record = read().await.ok()?.ok()??;
         if record.process != target {
             return None;
         }
@@ -683,6 +691,36 @@ pub(crate) async fn shutdown_ready(
         }
         tokio::time::sleep(left.min(Duration::from_millis(50))).await;
     }
+}
+
+#[cfg(all(test, not(feature = "e2e")))]
+#[tokio::test]
+async fn ade_971_shutdown_observer_recovers_from_one_unreadable_record() {
+    let record: InstanceRecord = serde_json::from_value(serde_json::json!({
+        "process": {"pid": 1, "started": "2", "boot": "test"},
+        "endpoint": ade_platform::EndpointAddress::UnixSocket("/test/core.sock".into()),
+        "core_version": "0.1.0",
+        "phase": "Stopping",
+        "session": null,
+        "shutdown_ready": {"held_client": "claude_code"}
+    }))
+    .unwrap();
+    let target = record.process.clone();
+    let expected = record.shutdown_ready.clone();
+    let unreadable = PlatformError::io(
+        "open the instance record",
+        std::io::ErrorKind::PermissionDenied.into(),
+    );
+    let mut readings = [Err(unreadable), Ok(Some(record))].into_iter();
+    let ready = poll_shutdown_ready(target, || {
+        let reading = readings.next().expect("two reads suffice");
+        tokio::task::spawn_blocking(move || reading)
+    })
+    .await;
+    assert_eq!(
+        ready, expected,
+        "one unreadable record must not end the poll"
+    );
 }
 
 /// The e2e window only connects to the endpoint of the test core its script started.

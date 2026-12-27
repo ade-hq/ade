@@ -37,6 +37,7 @@ interface FakeDesktop {
   stopRefused?: boolean;
   shutdownProgress?: boolean;
   holdOpen?: boolean;
+  previousCoreWait?: "startup" | "restart";
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -55,6 +56,7 @@ function fakeDesktop({
   stopRefused,
   shutdownProgress,
   holdOpen,
+  previousCoreWait,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -170,6 +172,8 @@ function fakeDesktop({
   let openedLater: (() => void) | undefined;
   let reportProgress: ((status: unknown) => void) | undefined;
   let progressIndex = 0;
+  let previousCoreWaits = 0;
+  let timeOutPreviousCore: (() => void) | undefined;
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
@@ -211,6 +215,17 @@ function fakeDesktop({
     },
     core_restart: (args) => {
       restarts.push("restart");
+      if (previousCoreWait === "restart") {
+        const payload = encoder.encode(JSON.stringify({ reason: "eof" }));
+        const message = new Uint8Array(payload.length + 1);
+        message[0] = 0xff;
+        message.set(payload, 1);
+        channel?.({ index: index++, message });
+        return Promise.reject({
+          code: "core_unreachable",
+          detail: "the old core did not exit",
+        });
+      }
       if (shutdownProgress) {
         const { progress } = args as { progress?: { id: number } };
         reportProgress = (status) =>
@@ -227,6 +242,25 @@ function fakeDesktop({
       const { channel: opened } = args as { channel: { id: number } };
       channel = callbacks.get(opened.id);
       index = 0;
+      if (
+        previousCoreWait === "startup" ||
+        (previousCoreWait === "restart" && restarts.length > 0)
+      ) {
+        const { waiting } = args as { waiting?: { id: number } };
+        const announce = waiting && callbacks.get(waiting.id);
+        announce?.({ index: 0, message: true });
+        previousCoreWaits++;
+        return new Promise<{ conn: number }>((_resolve, reject) => {
+          timeOutPreviousCore = () => {
+            announce?.({ index: 1, message: false });
+            reject({
+              code: "core_unreachable",
+              cause: "previous_core",
+              detail: "wait for the previous core did not finish within 45s",
+            });
+          };
+        });
+      }
       if (holdOpen) {
         const { waiting } = args as { waiting?: { id: number } };
         const announce = waiting && callbacks.get(waiting.id);
@@ -360,6 +394,10 @@ function fakeDesktop({
     isTauri: true,
     ADE_FAKE_RESTARTS: restarts,
     ADE_FAKE_CLOSE_CALLS: closeCalls,
+    ...(previousCoreWait && {
+      ADE_FAKE_PREVIOUS_CORE_TIMEOUT: () => timeOutPreviousCore?.(),
+      ADE_FAKE_PREVIOUS_CORE_WAITS: () => previousCoreWaits,
+    }),
     ...(holdOpen && { ADE_FAKE_PREVIOUS_CORE_ENDED: () => openedLater?.() }),
     ...(shutdownProgress && {
       ADE_FAKE_SHUTDOWN_PROGRESS: (status: unknown) => reportProgress?.(status),
@@ -1168,4 +1206,86 @@ test.describe("ADE-971 update", () => {
       "The agents have stopped. Waiting for the core to close…",
     );
   });
+});
+
+const previousCoreWaits = (page: Page) =>
+  page.evaluate(() => {
+    const waits = Reflect.get(
+      window,
+      "ADE_FAKE_PREVIOUS_CORE_WAITS",
+    ) as () => number;
+    return waits();
+  });
+
+test("ADE-971 retry keeps the previous core timeout visible @webkit", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    previousCoreWait: "startup",
+  } satisfies FakeDesktop);
+  await page.clock.install();
+  await page.goto("./");
+  const waiting = page.locator('[data-core="waiting-for-previous"]');
+  await expect(waiting).toBeVisible();
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(now + 5_000);
+  await page.evaluate(() => {
+    const fail = Reflect.get(
+      window,
+      "ADE_FAKE_PREVIOUS_CORE_TIMEOUT",
+    ) as () => void;
+    fail();
+  });
+
+  const failure = page.locator(
+    '[data-core="failed"][data-cause="previous_core"]',
+  );
+  const reason = failure.getByText("Прежнее ядро adehq ещё закрывается.");
+  const guidance = failure.getByText(
+    "Подождите минуту. Если не проходит, перезагрузите компьютер.",
+  );
+  const retry = failure.getByRole("button", { name: "Повторить сейчас" });
+  await expect(reason).toBeVisible();
+  await expect(guidance).toBeVisible();
+  await expect(retry).toBeEnabled();
+
+  await page.clock.runFor(1_000);
+  await expect.poll(() => previousCoreWaits(page)).toBe(2);
+  await expect(
+    retry,
+    "Retry stays visible during the next native wait",
+  ).toBeVisible();
+  await expect(reason).toBeVisible();
+  await expect(guidance).toBeVisible();
+  await expect(failure.getByText("Пробуем ещё раз…")).toBeVisible();
+  await expect(waiting).toBeHidden();
+});
+
+test("ADE-971 retry keeps the restart failure visible @webkit", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    previousCoreWait: "restart",
+  } satisfies FakeDesktop);
+  await page.goto("./");
+  const notice = page.locator('[data-core="other-build"]');
+  await notice.getByRole("button", { name: "Перезапустить ядро" }).click();
+  await notice.getByRole("button", { name: "Да, перезапустить" }).click();
+
+  await expect.poll(() => previousCoreWaits(page)).toBe(1);
+  const failure = page.locator('[data-core="restart-failed"]');
+  await expect(
+    failure.getByRole("button", { name: "Подключиться снова" }),
+    "Reconnect stays visible during the next native wait",
+  ).toBeVisible();
+  await expect(failure.getByText("Ядро не перезапустилось.")).toBeVisible();
+  await expect(page.locator('[data-core="waiting-for-previous"]')).toBeHidden();
 });
