@@ -1,5 +1,6 @@
 // Settings that hide who pays (docs/contracts/accounts.md 1.7): the row of an agent that adehq does
 // not start itself, the card of a start that an agent asks for, and a kept letter.
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { approvalWhy } from "../core/approvals";
 import type {
@@ -25,10 +26,12 @@ function inEach(says: (told: (ru: string, en: string) => string) => void) {
   try {
     for (const now of ["ru", "en"] as const) {
       setLanguage(now);
+      flush();
       says((ru, en) => (now === "ru" ? ru : en));
     }
   } finally {
     setLanguage(before);
+    flush();
   }
 }
 
