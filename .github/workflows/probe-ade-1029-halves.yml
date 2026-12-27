@@ -1,0 +1,90 @@
+name: probe ADE-1029 halves
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1029-halves"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  half:
+    name: without each mend, red at its own words, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_1029d.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Nine halves
+        if: success() || failure()
+        run: |
+          cat > edit.py <<'PY'
+          import re
+          d='crates/ade-core/src/pty/lifecycle/managed_plan'
+          def r(p,a,b):
+              s=open(p).read(); assert s.count(a)==1,(p,s.count(a),a); open(p,'w').write(s.replace(a,b))
+          off=lambda n:'std::env::var("HALF").as_deref() != Ok("%s")'%n
+          on=lambda n:'std::env::var("HALF").as_deref() == Ok("%s")'%n
+          s=d+'/silence.rs'
+          r(s,'Some(asking) => (asking.core != core)','Some(asking) => ('+on('every')+' || asking.core != core && '+off('id')+')')
+          r(s,'repeats: cut.is_some(),','repeats: cut.is_some() && '+off('note')+',')
+          r(s,'cut == Some(true) && once {','cut == Some(true) && once && '+off('second')+' {')
+          r(s,'cut.is_some() && until.is_some_and(','cut.is_some() && '+off('hour')+' && until.is_some_and(')
+          r(s,'if cut_off(known, core) == Some(false)','if '+off('another')+' && cut_off(known, core) == Some(false)')
+          r(s,'    if by_itself {','    if by_itself && '+off('beside')+' {')
+          r('crates/ade-core/src/pty/lifecycle/moves.rs','if at_limit && self.check_stopping()','if at_limit && '+off('close')+' && self.check_stopping()')
+          r('crates/ade-core/src/pty/lifecycle/roles/recovery.rs','            if self.check_stopping().is_err() {\n                return Ok(Attempt::Later);','            if '+off('look')+' && self.check_stopping().is_err() {\n                return Ok(Attempt::Later);')
+          r('crates/ade-core/src/supervisor/duty.rs','    if matches!(\n        result,\n        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_) | Attempt::Wait { .. }\n    )','    if (matches!(\n        result,\n        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_)\n    ) || '+off('look')+' && matches!(result, Attempt::Wait { .. }))')
+          PY
+          python3 edit.py
+          git diff | grep -E '^[+][^+]' > half.txt
+          cat half.txt
+          # Nine halves, and the one about charges takes out two lines.
+          [ "$(grep -o HALF half.txt | wc -l)" = 10 ]
+          [ "$(grep -oE 'Ok[(]"[a-z]+"[)]' half.txt | sort -u | wc -l)" = 9 ]
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          half() {
+            echo "##### half $1: $2"
+            HALF="$1" cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$2" > r.log 2>&1 || true
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a |^that |^not ' r.log || true; } | cut -c1-1800 | sed -n 1,200p
+            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log || { echo "NOT RED: $1"; red=1; }
+            grep -aqF "$3" r.log || { echo "NOT AT ITS WORDS: $1"; red=1; }
+          }
+          half id ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time 'the selected Claude generation started'
+          half note ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_repeat_that_is_cut_off_too_ends_the_wait_at_once 'not noted: '
+          half second ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_repeat_that_is_cut_off_too_ends_the_wait_at_once 'a second repeat'
+          half every ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_question_without_a_result_is_not_repeated_while_the_core_runs 'a question more without a restart'
+          half hour ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look 'the end waits for a time that asks nobody'
+          half another ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_try_for_another_account_leaves_the_repeat_its_time 'that try ends the wait'
+          half beside ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::only_a_recovery_that_was_on_at_the_stop_stands_in_for_these_questions 'a question beside the recovery: '
+          half close ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_client_that_is_silent_at_the_repeat_ends_the_wait 'the closing core wrote over its question'
+          half look ipc::control::tests::account_plan::standing::charge_recovery::cut_off::a_look_that_the_stop_of_adehq_cut_off_is_no_silence 'the look that was cut off counted as silence'
+          [ "$red" = 0 ]
