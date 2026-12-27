@@ -171,7 +171,7 @@ fn serve_with_cleanup_delays(
     delays: Option<[Duration; 4]>,
 ) -> (Core, FakeHandle, Box<dyn IpcStream>) {
     let address = vendor.origin.clone();
-    let core = Core::start_with(platform, machine.another_instance(), |platform| {
+    let core = Core::start_with(platform, machine.another_instance(), move |platform| {
         run_with_account_key_vendor(platform, address, delays)
     });
     let mut stream = core.connect();

@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+use ade_platform::HostOs;
 use ade_platform::{Environment, host_os};
 use serde_json::Value;
 
