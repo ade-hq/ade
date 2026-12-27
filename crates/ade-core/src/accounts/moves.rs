@@ -25,8 +25,8 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, Payer, SignInState,
-            parse_limit_timestamp,
+            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, PaidElsewhere,
+            Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -274,6 +274,25 @@ impl Service {
             billing.codex_openai_thread,
             whose,
         )
+    }
+
+    /// What the account, its settings, those of the project and the environment name in place of the
+    /// plan, for a session that goes on under the account it is on. No client is asked.
+    pub(crate) fn paid_elsewhere(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Option<PaidElsewhere> {
+        if row.account.has_no_plan() || self.accounts.proofs.names_a_key(row) {
+            return Some(PaidElsewhere::by_key());
+        }
+        let shown = self.route_shown(row, cwd, &mut env.clone(), true, Whose::AgentsOwn);
+        match shown.err()? {
+            NoPlan::Named(named) => Some(named),
+            // A move cannot be made there, and still nothing names another payer.
+            NoPlan::Unproven => None,
+        }
     }
 
     pub(crate) fn prepare_move_billing(

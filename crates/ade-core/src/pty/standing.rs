@@ -617,11 +617,8 @@ impl Manager {
             // A turn began after this pass had read the state.
             return Ok(None);
         }
-        let project = guard
-            .terminal(&role.terminal)
-            .map_err(store_failure)?
-            .and_then(|row| row.project_id)
-            .ok_or_else(offline)?;
+        let tab = terminal_row(&guard, &role.terminal)?;
+        let project = tab.project_id.ok_or_else(offline)?;
         let allowed = !role.by_person()
             && guard
                 .recovery_policy(&binding.role_id)
@@ -642,6 +639,7 @@ impl Manager {
                         role_id: Some(binding.role_id.clone()),
                         project_id: Some(project.clone()),
                     },
+                    (binding.session.id.as_deref(), tab.cwd_canonical.as_path()),
                     false,
                 )
                 .map_err(store_failure)?

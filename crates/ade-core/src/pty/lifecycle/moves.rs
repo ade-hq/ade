@@ -33,8 +33,8 @@ use crate::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
             AccountMoveSkip, LimitSource, LimitVerdict, MoveArgs, MoveLoss, MoveOutcome,
-            MoveResult, MoveSignal, MoveSkipReason, MoveState, MoveTrigger, ResolveArgs,
-            parse_limit_timestamp,
+            MoveResult, MoveSignal, MoveSkipReason, MoveState, MoveTrigger, PaidElsewhere,
+            ResolveArgs, parse_limit_timestamp,
         },
         agents::{
             AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
@@ -328,6 +328,34 @@ pub(in crate::pty) fn check_own_account_pays(
                 || billing_route::codex_saved_openai(service, session)),
     };
     service.check_own_payer(row, cwd, billing)
+}
+
+/// What adehq itself reads of who pays in place of the plan for the session that is open on the
+/// agent's own account. No client is asked and nothing here takes the store, so it may run with the
+/// store held.
+pub(crate) fn paid_elsewhere(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    session: Option<&str>,
+    cwd: &Path,
+) -> Option<PaidElsewhere> {
+    let client = row.account.client;
+    // These have no settings that adehq reads for it, and go by the kind that the person gave them.
+    if matches!(
+        client,
+        AccountClient::Antigravity | AccountClient::OpenCode2
+    ) {
+        return row.account.has_no_plan().then(PaidElsewhere::by_key);
+    }
+    let env = billing_environment(service, client).ok()?;
+    let named = service.paid_elsewhere(row, cwd, &env);
+    named.or_else(|| {
+        // The session was begun with another provider, whatever the settings say now.
+        let another = client == AccountClient::Codex
+            && !crate::accounts::plain_home(&row.account)
+            && billing_route::codex_saved_by_openai(service, session?) == Some(false);
+        another.then(PaidElsewhere::unnamed)
+    })
 }
 
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form

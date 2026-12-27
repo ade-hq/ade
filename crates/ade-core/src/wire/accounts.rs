@@ -369,6 +369,25 @@ pub struct PaidElsewhere {
     pub variable: Option<String>,
 }
 
+impl PaidElsewhere {
+    /// The account's own kind or its client says that a key pays.
+    pub(crate) fn by_key() -> Self {
+        Self {
+            kind: PaidElsewhereKind::Key,
+            path: None,
+            variable: None,
+        }
+    }
+
+    /// Something hides who pays, and there is no file or variable to name for it.
+    pub(crate) fn unnamed() -> Self {
+        Self {
+            kind: PaidElsewhereKind::Way,
+            ..Self::by_key()
+        }
+    }
+}
+
 impl Account {
     pub fn payer(&self) -> Payer {
         let plan = match self.client {

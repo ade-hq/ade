@@ -85,19 +85,23 @@ fn first_of(found: impl IntoIterator<Item = Shown>) -> Shown {
 /// Codex resume prefers thread metadata in the shared state database. Also check the
 /// rollout so the file fallback uses the same provider.
 pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
-    let Ok(store) = service.ensure_codex_store() else {
-        return false;
-    };
+    codex_saved_by_openai(service, id) == Some(true)
+}
+
+/// `None` where the thread or its record cannot be read, or does not name a provider.
+pub(crate) fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
+    let store = service.ensure_codex_store().ok()?;
     let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
         .ok()
         .flatten()
-        .and_then(|path| crate::dialogue::codex::session_meta(&path));
-    if !rollout.is_some_and(|meta| meta["id"] == id && meta["model_provider"] == "openai") {
-        return false;
+        .and_then(|path| crate::dialogue::codex::session_meta(&path))
+        .filter(|meta| meta["id"] == id)?;
+    if rollout["model_provider"].as_str()? != "openai" {
+        return Some(false);
     }
     let path = store.join("sqlite/state_5.sqlite");
     match std::fs::symlink_metadata(&path) {
-        Err(error) => error.kind() == ErrorKind::NotFound,
+        Err(error) => (error.kind() == ErrorKind::NotFound).then_some(true),
         Ok(meta) if meta.is_file() => Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -111,8 +115,9 @@ pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
             )
             .optional()
         })
-        .is_ok_and(|provider| provider.unwrap_or(true)),
-        Ok(_) => false,
+        .ok()
+        .map(|openai| openai.unwrap_or(true)),
+        Ok(_) => None,
     }
 }
 
