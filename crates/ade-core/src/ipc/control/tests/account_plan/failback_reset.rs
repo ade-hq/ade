@@ -1,5 +1,30 @@
 use super::*;
 
+async fn idle_or_returning(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
+    report_idle(peer, terminal, launch).await;
+    wait(
+        "the spare account to confirm idle or begin the return",
+        || {
+            if adapter(core, terminal)
+                .is_some_and(|value| !value["binding"]["idle_confirmed_at"].is_null())
+            {
+                return Some(());
+            }
+            // Ending the spare generation for the return clears its idle mark.
+            let generation: i64 = core
+                .db()
+                .query_row(
+                    "SELECT generation FROM terminals WHERE id = ?1",
+                    [terminal["id"].as_str()],
+                    |row| row.get(0),
+                )
+                .ok()?;
+            (generation > terminal["generation"].as_i64()?).then_some(())
+        },
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_agent_returns_after_an_idle_claude_reading_without_a_reset_time() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -19,9 +44,12 @@ async fn the_agent_returns_after_an_idle_claude_reading_without_a_reset_time() {
         )
         .unwrap();
     let current = json!({"id":started["terminal"]["id"],"generation":2});
-    idle(&core, &mut peer, &current, &spare).await;
+    idle_or_returning(&core, &mut peer, &current, &spare).await;
     check_gates(&core, &pair.project);
-    let restored = last_launch(&core);
+    let restored = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("Claude returned after the undated reset");
     assert_resume(&restored, &pair.first, &spare);
     let returned = json!({"id":current["id"],"generation":3});
     let mut peer = verified_claude(&core, &returned, &restored, true).await;
@@ -121,8 +149,11 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         pair.first
             .reading_at(&core, 20, read_at + FIVE_HOURS, read_at);
     }
-    idle(&core, &mut peer, &current, &spare).await;
+    idle_or_returning(&core, &mut peer, &current, &spare).await;
     check_gates(&core, &pair.project);
-    let restored = last_launch(&core);
+    let restored = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("Claude returned after the fractional reset");
     assert_resume(&restored, &pair.first, &spare);
 }
