@@ -1,4 +1,4 @@
-use super::{Caller, Service, Store, internal, object, receipts};
+use super::{Caller, ReplyEffects, Service, Store, internal, object, receipts};
 use crate::{
     ipc::Fault,
     store::{Change, OperationTarget},
@@ -20,7 +20,7 @@ impl Service {
         principal: &Principal,
         request: &Request,
         receipt: Option<receipts::Receipt>,
-        closed_tasks: &mut Vec<TaskSummary>,
+        effects: &mut ReplyEffects,
     ) -> Result<JsonObject, TaskFault> {
         let (op, project, mode) = match request {
             Request::MergeCheck(call) => ("merge.check", &call.args.project_id, Mode::Check),
@@ -42,6 +42,7 @@ impl Service {
             if let Some(receipt) = &receipt
                 && let Some(result) = receipt.check(&*store)?
             {
+                effects.closing_ci_read = self.closing_ci_read(request, &result);
                 return Ok(result);
             }
             tasks::project(&store, caller, op, project)?;
@@ -108,6 +109,7 @@ impl Service {
             if let Some(receipt) = &receipt
                 && let Some(result) = receipt.check(&*store)?
             {
+                effects.closing_ci_read = self.closing_ci_read(request, &result);
                 return Ok(result);
             }
             let fresh = load(&store)?;
@@ -155,7 +157,10 @@ impl Service {
             });
             let response = self.complete_journal(&mut store, receipt, response, &changes)?;
             if matches!(mode, Mode::Record(_)) {
-                closed_tasks.extend(written.tasks.into_iter().map(|(task, _)| task.summary));
+                effects.closing_ci_read = self.closing_ci_read(request, &response);
+                effects
+                    .closed_tasks
+                    .extend(written.tasks.into_iter().map(|(task, _)| task.summary));
             }
             return Ok(response);
         }

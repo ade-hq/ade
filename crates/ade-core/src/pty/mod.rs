@@ -1007,6 +1007,17 @@ impl Manager {
             .clone())
     }
 
+    /// Whether a move has the tab now.
+    pub(crate) fn moves(&self, terminal: &str) -> bool {
+        let sessions = self.sessions.lock().expect("PTY manager poisoned");
+        (sessions.get(terminal)).is_some_and(|session| session.moving().is_some())
+    }
+
+    /// The same, or the core looks for an account for its stopped agent.
+    pub(crate) fn on_its_way(&self, terminal: &str) -> bool {
+        self.gate_moves(terminal) || self.moves(terminal)
+    }
+
     fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
         // The project's terminal history when the emulator starts (core-ipc 5.1, 24.1).
         let history = self.history(row.project_id.as_deref());
@@ -1118,6 +1129,15 @@ impl Manager {
                 .running()
                 .filter(|running| running.generation == terminal.generation)
             {
+                if terminal.state == State::Running {
+                    terminal.account_return_delay = running
+                        .returns
+                        .lock()
+                        .expect("returns poisoned")
+                        .delay
+                        .as_ref()
+                        .map(|(_, delay)| delay.clone());
+                }
                 if let Some(adapter) = &mut adapter {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);

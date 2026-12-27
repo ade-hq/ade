@@ -85,6 +85,7 @@ import { strings } from "../strings";
 import { createMinuteClock } from "../team/stop";
 import { roleTitle, singleTitle } from "../wizard/creation";
 import { windowGroup } from "../usage/texts";
+import { previewLimitLeft } from "../accounts/limit-left";
 import {
   useWaiting,
   type Waiting as WaitingList,
@@ -1095,6 +1096,7 @@ export function AgentLimits(props: {
                           resetsAt={value().resetsAt}
                           note={value().note}
                           end={value().end}
+                          separateLabel
                         />
                       </li>
                     );
@@ -1447,6 +1449,18 @@ export function StartForm(props: {
       ? text.launchOrderAccount(start.label)
       : text.launchOrder;
   };
+  const launchOrderHint = () => {
+    if (selection()?.managed) {
+      const preview = selection()?.preview;
+      return plannedAccount() === preview?.next?.account_id
+        ? previewAccountHint(preview, accounts(), limitNow())
+        : undefined;
+    }
+    const start = resolved();
+    if (start?.kind !== "account" || !start.accountId) return undefined;
+    const next = accounts().find(({ id }) => id === start.accountId);
+    return next && previewLimitLeft(next, named.model(), limitNow());
+  };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
     if (local() || selection()?.managed) return undefined;
@@ -1678,16 +1692,7 @@ export function StartForm(props: {
                       {
                         value: "",
                         label: launchOrder(),
-                        ...limitDetails(
-                          plannedAccount() ===
-                            selection()?.preview?.next?.account_id
-                            ? previewAccountHint(
-                                selection()?.preview,
-                                accounts(),
-                                limitNow(),
-                              )
-                            : undefined,
-                        ),
+                        ...limitDetails(launchOrderHint()),
                         disabled: !!charged(),
                       },
                       ...accountOptions(

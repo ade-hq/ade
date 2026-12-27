@@ -328,6 +328,10 @@
   background: var(--danger);
 }
 
+.ov-bar[data-tone="danger"][data-empty] {
+  background: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
 .ov-tag {
   flex-shrink: 0;
   padding: 0.0625rem 0.5rem;
@@ -1191,7 +1195,7 @@
     gap: 0.25rem 0.5rem;
   }
 
-  .ov-limit-ring > .ov-limit-window-name {
+  .ov-limit-ring > .ov-limit-window-caption {
     align-self: center;
   }
 }
@@ -1227,6 +1231,11 @@
   stroke-linecap: round;
 }
 
+.ov-limit-window[data-reached] .ov-limit-track {
+  stroke: var(--danger);
+  stroke-opacity: 0.4;
+}
+
 .ov-limit-window[data-level="warn"] .ov-limit-fill {
   stroke: var(--warn);
 }
@@ -1258,7 +1267,7 @@
   color: var(--danger);
 }
 
-.ov-limit-window-name {
+.ov-limit-window-caption {
   grid-area: name;
   align-self: end;
   font-size: var(--text-sm);
@@ -1280,6 +1289,10 @@
 
 .ov-limit-note {
   overflow-wrap: break-word;
+}
+
+.ov-limit-reached {
+  color: var(--danger);
 }
 
 /* The time left keeps to one line: «↻ 2 ч 50 мин». */

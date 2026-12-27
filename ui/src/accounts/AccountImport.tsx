@@ -509,8 +509,8 @@ function ruleWords(row: Rule): {
     case "account_reserve":
       return {
         title: words.accountReserve(row.label),
-        now: strings.percentOf(row.current),
-        router: strings.percentOf(row.router),
+        now: words.reserveAmount(row.current),
+        router: words.reserveAmount(row.router),
         help: row.router > 0 ? [words.accountReserveHelp(row.router)] : [],
       };
     case "project_pause": {

@@ -57,7 +57,7 @@ import {
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { ExtraChargesDialog } from "./ExtraCharges";
-import { lastNoWithoutCurrentAnswer } from "./extra-charges";
+import { lastNoWithoutCurrentAnswer, moveChargeCheck } from "./extra-charges";
 import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
@@ -146,7 +146,8 @@ export function AccountPlanEditor(props: {
   const [readAfterConflict, setReadAfterConflict] = createSignal(false);
   const [limitOpen, setLimitOpen] = createSignal<string>();
   const [all, setAll] = createSignal(false);
-  const [asking, setAsking] = createSignal(false);
+  const [asking, setAsking] = createSignal<{ accountId?: string }>();
+  let chargesOpener: HTMLButtonElement | undefined;
   const [drag, setDrag] = createSignal<string>();
 
   const projectId = () => props.projectId;
@@ -263,10 +264,14 @@ export function AccountPlanEditor(props: {
     () => (dirty() && !nobody() ? planOf(choice(), accounts()) : undefined),
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
+  const moveRole = () =>
+    saved() && !legacy() && choice().autoMove
+      ? agents().find(({ roleId }) => roleId)?.roleId
+      : undefined;
   const preview = usePlanPreview({
-    actions: () => (sent() ? props.actions : null),
+    actions: () => (sent() || moveRole() ? props.actions : null),
     projectId,
-    roleId: () => saved()?.roles[0]?.id,
+    roleId: () => moveRole() ?? saved()?.roles[0]?.id,
     plan: sent,
     version: () => [
       saved(),
@@ -680,6 +685,10 @@ export function AccountPlanEditor(props: {
   };
   const checkCharges = () =>
     automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
+  const moveCheck = () =>
+    choice().autoMove && !paused()
+      ? moveChargeCheck(preview.result(), accounts())
+      : undefined;
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     if (paused()) return null;
@@ -767,6 +776,7 @@ export function AccountPlanEditor(props: {
       class="account-plan settings-section"
       id={projectId() ? "project-account-plan" : undefined}
       aria-labelledby={title}
+      tabindex={-1}
       ref={(element) => (section = element)}
     >
       <h4 id={title}>{projectId() ? words.title : words.template}</h4>
@@ -892,6 +902,9 @@ export function AccountPlanEditor(props: {
                           <span class="muted">
                             {one ? words.allHint : words.chosenHint}
                           </span>
+                          <Show when={one && projectId()}>
+                            <span class="muted">{words.allAppliesNow}</span>
+                          </Show>
                         </span>
                       </label>
                     )}
@@ -904,7 +917,7 @@ export function AccountPlanEditor(props: {
                   <Show when={dirty() && choice().autoMove && !movesNow()}>
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
-                  <Show when={moveHint()}>
+                  <Show when={moveCheck()?.line ?? moveHint()}>
                     {(hint) => <span class="muted">{hint()}</span>}
                   </Show>
                   <Show when={choice().autoMove && staysWithClient()}>
@@ -922,18 +935,17 @@ export function AccountPlanEditor(props: {
                   }}
                 />
               </label>
-              <Show when={few() || checkCharges()}>
+              <Show when={few() || checkCharges() || moveCheck()}>
                 <div
                   class={
-                    checkCharges()
+                    checkCharges() || moveCheck()
                       ? "account-choice-few account-choice-check"
                       : "account-choice-few"
                   }
                 >
                   <Show when={few()}>{(line) => <p>{line()}</p>}</Show>
-                  {/* An answer changes nothing for a token or where nothing shows who pays. */}
-                  <Show when={checkCharges()}>
-                    <Show when={!few()}>
+                  <Show when={checkCharges() || moveCheck()}>
+                    <Show when={!few() && !moveCheck()}>
                       <span class="account-choice-check-title">
                         {strings.accounts.extraCharges.title}
                       </span>
@@ -941,7 +953,12 @@ export function AccountPlanEditor(props: {
                     <button
                       type="button"
                       class="ov-button"
-                      onClick={() => setAsking(true)}
+                      aria-haspopup="dialog"
+                      onClick={({ currentTarget }) => {
+                        chargesOpener = currentTarget;
+                        const check = moveCheck();
+                        setAsking(check ? { accountId: check.accountId } : {});
+                      }}
                     >
                       {strings.accounts.extraCharges.check}
                     </button>
@@ -1131,10 +1148,20 @@ export function AccountPlanEditor(props: {
         )}
       </Show>
       <Show when={asking()}>
-        <ExtraChargesDialog
-          actions={props.actions}
-          onClose={() => setAsking(false)}
-        />
+        {(question) => (
+          <ExtraChargesDialog
+            actions={props.actions}
+            accountId={question().accountId}
+            onClose={() => {
+              setAsking(undefined);
+              onSettled(() =>
+                (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
+                  preventScroll: true,
+                }),
+              );
+            }}
+          />
+        )}
       </Show>
     </section>
   );

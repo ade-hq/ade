@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts::PaidElsewhere,
+    accounts::{MoveSkipReason, PaidElsewhere},
     common::{Exit, ProcessIdentity, Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
 };
@@ -138,6 +138,29 @@ pub struct Shell {
     pub args: Vec<String>,
 }
 
+/// Why the last automatic return check left the agent on its spare account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountReturnDelay {
+    pub account_id: Uuid7,
+    pub show_at: Timestamp,
+    pub reason: AccountReturnReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountReturnReason {
+    NoReading,
+    Working,
+    UnfinishedTask,
+    Unsent,
+    Retry,
+    Blocked {
+        reason: MoveSkipReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<Timestamp>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terminal {
     pub id: Uuid7,
@@ -176,6 +199,8 @@ pub struct Terminal {
     /// Until the reset of the limit that the agent left (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_move: Option<super::accounts::AccountLimitMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_return_delay: Option<AccountReturnDelay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
     /// The role generation stayed stopped at the account limit after restore.

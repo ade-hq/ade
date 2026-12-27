@@ -27,8 +27,8 @@ pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
-pub(super) use moves::check_own_account_pays;
 pub(crate) use moves::paid_elsewhere;
+pub(super) use moves::{check_own_account_pays, has_another_payer};
 
 use std::{
     collections::HashSet,
@@ -430,6 +430,12 @@ impl Manager {
         }
         let progress = progress("spawning");
         let generation = spawning(service, &row, Some(&receipt));
+        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
+        let staged = if let Accounts::Past(selection) = &start.accounts {
+            selection.stage_for_shell(service, store)
+        } else {
+            None
+        };
         {
             let mut store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -479,7 +485,7 @@ impl Manager {
             }
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             if let Accounts::Past(selection) = &start.accounts {
-                selection.check_shell(service, &store, &row, &mut spec.env)?;
+                selection.check_shell(service, &store, &row, &mut spec.env, staged)?;
             } else if let Some(session) = saved_session(&row.shell) {
                 // A tab that starts again keeps its arguments, and another tab or an agent can have
                 // its session by now.

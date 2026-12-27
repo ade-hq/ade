@@ -54,17 +54,41 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_no_settings_name_the_token()
     gets_no_line(&core, &mut owner, &pair, &dialogue, &role).await;
 }
 
-/// Event: the same after adehq has been started again. A person's own start asks no client, so the
-/// stored token is all that is known of the sign-in.
+/// The same after adehq has been started again: a person's own start asks no client, so the stored
+/// token is all that is known of the sign-in until the client is asked before the line.
+fn only_the_token_is_known(core: &Core, pair: &Pair) {
+    signed_in_with(core, &pair.first, "oauth_token");
+    core.service().accounts.proofs.forget_names();
+}
+
+/// Event: the client is asked before the line, and it says a token too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reset_writes_no_line_to_a_dialogue_where_only_the_stored_word_says_token() {
-    let (core, _vendor, mut owner, pair) = fixture().await;
+async fn a_reset_writes_no_line_to_a_dialogue_whose_client_confirms_the_stored_token() {
+    let (core, vendor, mut owner, pair) = fixture().await;
     let Some((dialogue, role)) = at_its_limit(&core, &mut owner, &pair).await else {
         return;
     };
-    signed_in_with(&core, &pair.first, "oauth_token");
-    core.service().accounts.proofs.forget_names();
+    only_the_token_is_known(&core, &pair);
+    *vendor.method.lock().unwrap() = Some("oauth_token");
     gets_no_line(&core, &mut owner, &pair, &dialogue, &role).await;
+}
+
+/// Event: the same, and it says the plan: the person has signed in with it again outside adehq. The
+/// line is written and arrives, and nobody has to press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_the_line_to_a_dialogue_whose_client_says_the_plan_over_a_stored_token() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some((dialogue, role)) = at_its_limit(&core, &mut owner, &pair).await else {
+        return;
+    };
+    only_the_token_is_known(&core, &pair);
+    *vendor.method.lock().unwrap() = Some("claude.ai");
+    let before = vendor.status_after.lock().unwrap().len();
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+    let asked = vendor.status_after.lock().unwrap().len() - before;
+    assert_eq!(asked, 1, "the questions before the line");
 }
 
 /// Event: a token is stored, and the client has named the plan since. The plan pays, so the line is
