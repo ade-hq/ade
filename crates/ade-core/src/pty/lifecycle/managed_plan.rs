@@ -1994,7 +1994,8 @@ pub(super) fn check_unpressed(
 }
 
 /// How long a start that an agent asked for has walked over the accounts of the plan. Each silent
-/// client keeps it waiting for the bound of one question, and the agent's program waits a minute.
+/// client keeps it waiting for the bound of one question, and the agent's command waits 85 s
+/// (docs/contracts/control.md 2.5).
 pub(super) struct Walk {
     until: Option<std::time::Instant>,
     asked: bool,

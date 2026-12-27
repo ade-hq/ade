@@ -1009,8 +1009,21 @@ impl Service {
         })
     }
 
-    fn account_view(&self, row: AccountRecord) -> Account {
+    /// A key that the client has named is only remembered (accounts.md 4.4), and what is shown says
+    /// so. A lost sign-in stays what it is.
+    fn shows_a_key(&self, row: &mut AccountRecord) {
+        let lost = matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        );
+        if !lost && let Some(live) = self.accounts.proofs.named_key(row) {
+            row.account.sign_in = live;
+        }
+    }
+
+    fn account_view(&self, mut row: AccountRecord) -> Account {
         let binding = self.check_account_home(&row);
+        self.shows_a_key(&mut row);
         let mut account = row.account;
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
@@ -1038,8 +1051,9 @@ impl Service {
         account
     }
 
-    fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
+    fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
+        self.shows_a_key(&mut row);
         let mut account = row.account;
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,

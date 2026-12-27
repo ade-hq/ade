@@ -558,6 +558,10 @@ impl Service {
         {
             return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
         }
+        // Nobody is asked between the stop and the start, so what the client named last counts.
+        if asks == Asks::Nothing && self.accounts.proofs.names_a_key(&row) {
+            return Err(by_key(may_spend(id, request.confirm_spend)));
+        }
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
         // sign-in, and no program of it runs here.
         if asks != Asks::Nothing && request.client == AccountClient::ClaudeCode {

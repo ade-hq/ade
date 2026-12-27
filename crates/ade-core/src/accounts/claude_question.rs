@@ -138,13 +138,26 @@ pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> Account
 
 /// When the numbers of each account's last answer were given, and in which folder. The status line
 /// of a session replaces the stored numbers, but it takes away no proof of the sign-in.
-#[derive(Default)]
 pub(crate) struct Proofs {
+    /// Since when this run of the core knows what the clients say. What they named before is
+    /// forgotten, so numbers that are older prove nothing.
+    since: i64,
     given: Mutex<HashMap<String, (FileId, i64)>>,
     logins: Mutex<HashMap<String, (FileId, i64)>>,
     /// What the client last named where that was another sign-in than the plan's, or none. Numbers
     /// prove nothing there until it names the plan again.
     denied: Mutex<HashMap<String, (FileId, AccountSignIn)>>,
+}
+
+impl Default for Proofs {
+    fn default() -> Self {
+        Self {
+            since: now(),
+            given: Mutex::default(),
+            logins: Mutex::default(),
+            denied: Mutex::default(),
+        }
+    }
 }
 
 impl Proofs {
@@ -159,7 +172,16 @@ impl Proofs {
     }
 
     /// What the client said when it was asked who is signed in, whoever asked and for whatever.
-    pub(super) fn told(&self, row: &AccountRecord, live: &AccountSignIn) {
+    /// Whether the account shows another payer from now on.
+    #[must_use]
+    pub(super) fn told(&self, row: &AccountRecord, live: &AccountSignIn) -> bool {
+        let method = |key: Option<AccountSignIn>| key.and_then(|key| key.method);
+        let before = method(self.named_key(row));
+        self.keep(row, live);
+        method(self.named_key(row)) != before
+    }
+
+    fn keep(&self, row: &AccountRecord, live: &AccountSignIn) {
         let plan =
             live.state == SignInState::SignedIn && live.method.as_deref() == Some("claude.ai");
         let id = &row.account.id;
@@ -179,9 +201,14 @@ impl Proofs {
 
     /// Whether the client has named a key since it last named the plan, whatever is stored.
     pub(crate) fn names_a_key(&self, row: &AccountRecord) -> bool {
-        self.denied(row).is_some_and(|live| {
+        self.named_key(row).is_some()
+    }
+
+    /// The sign-in with that key.
+    pub(super) fn named_key(&self, row: &AccountRecord) -> Option<AccountSignIn> {
+        self.denied(row).filter(|live| {
             let mut account = row.account.clone();
-            account.sign_in = live;
+            account.sign_in = live.clone();
             account.payer() == Payer::Key
         })
     }
@@ -276,6 +303,8 @@ impl Service {
         let stored = row.account.limits.as_ref().is_some_and(|reading| {
             reading.source == LimitSource::ClaudeUsageControl
                 && reading.age_ms(now()).is_some_and(|age| age <= PROOF_MS)
+                && parse_limit_timestamp(&reading.read_at)
+                    .is_some_and(|read| read >= self.accounts.proofs.since)
         });
         row.limit_failure.is_none()
             && row.account.sign_in.state == SignInState::SignedIn

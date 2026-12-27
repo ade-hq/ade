@@ -4,6 +4,7 @@
 use super::{all_accounts::works_on_all, *};
 
 mod by_task;
+mod remembered;
 mod unasked;
 
 const MINUTE: i64 = 60_000;
@@ -101,10 +102,25 @@ impl Case {
         + Send
         + 'static,
     ) -> T {
+        self.asks_of(&self.own, question).await
+    }
+
+    async fn asks_of<T: Send + 'static>(
+        &self,
+        account: &Account,
+        question: impl FnOnce(
+            &crate::supervisor::Service,
+            &crate::store::AccountRecord,
+            &Path,
+            crate::accounts::moves::BillingCheck<'_>,
+        ) -> T
+        + Send
+        + 'static,
+    ) -> T {
         let row = {
             let handle = store(&self.core);
             let store = handle.lock().unwrap();
-            store.account(&self.own.id).unwrap().unwrap()
+            store.account(&account.id).unwrap().unwrap()
         };
         let (service, cwd) = (self.core.service(), self.core.root.path().join("team"));
         tokio::task::spawn_blocking(move || {

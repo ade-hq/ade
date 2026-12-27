@@ -675,7 +675,12 @@ impl Press {
             let store = db.lock().expect("store poisoned");
             store.account(id).map_err(store_failure)?
         };
-        if (row.as_ref()).is_some_and(|row| row.account.payer() == Payer::Key) {
+        // An agent's press asks the client again below. Elsewhere what it named last counts.
+        let asks = self.unpressed && !preview;
+        let key = |row: &AccountRecord| {
+            row.account.payer() == Payer::Key || !asks && service.accounts.proofs.names_a_key(row)
+        };
+        if row.as_ref().is_some_and(key) {
             return Err(unusable(id, "billing_unverified"));
         }
         if row
@@ -686,7 +691,7 @@ impl Press {
         }
         self.own_account(service, db, source, preview)?;
         self.own_room(service, db, source, preview)?;
-        if self.unpressed && !preview {
+        if asks {
             // Last, so that nothing waits between the answer and the start.
             self.own_account_pays(service, db, source)?;
         }

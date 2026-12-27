@@ -611,9 +611,25 @@ impl Service {
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
         if let Some(live) = &told {
-            self.accounts.proofs.told(row, live);
+            self.claude_told(row, live);
         }
         Some(told.unwrap_or_else(|| unknown(at)))
+    }
+
+    /// Remembers the answer. The windows get the account where it shows another payer now.
+    fn claude_told(&self, row: &AccountRecord, live: &AccountSignIn) {
+        if !self.accounts.proofs.told(row, live) {
+            return;
+        }
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if let Ok(current) = super::get(&store, &row.account.id)
+            && current.file_id == row.file_id
+        {
+            self.publish_account(current, false);
+        }
     }
 
     /// Whether the program that answers `claude auth status` is not there at all. With no
