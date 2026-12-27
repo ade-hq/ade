@@ -1,9 +1,6 @@
 //! Prepare the native picker's inputs for an account-plan launch.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::{collections::BTreeSet, path::Path};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
