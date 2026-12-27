@@ -1,5 +1,8 @@
 use super::*;
-use crate::wire::common::{AuthScheme, Principal, PrincipalKind};
+use crate::wire::{
+    agents::AdapterAgentMode,
+    common::{AuthScheme, Principal, PrincipalKind},
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn offered_target(service: &Service) -> (String, Target) {
@@ -11,6 +14,12 @@ fn offered_target(service: &Service) -> (String, Target) {
         &task_policy(required()),
     );
     let (project, head) = store.ci_open_heads().unwrap().pop().unwrap();
+    store
+        .apply(&[Change::SetAgentMode {
+            project: &project,
+            mode: AdapterAgentMode::Team,
+        }])
+        .unwrap();
     (task, Target::new(&project, &head, TaskWaitForChecks::Merge))
 }
 
