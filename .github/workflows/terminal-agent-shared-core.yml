@@ -33,6 +33,8 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
+      - name: Clippy on the core and test targets
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
       - name: Run shared startup IPC cases with stand-in clients
         shell: bash
         run: |

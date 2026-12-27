@@ -91,7 +91,7 @@ index 76bda1278..d8c6b4663 100644
 +    };
 +    let result = probe(&service.platform, env, program, timeout).filter(|_| {
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs b/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs
-index 3a30744a2..c6220edc2 100644
+index 3a30744a2..84655fe68 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs
 @@ -58,0 +59,39 @@ async fn terms(
@@ -134,7 +134,7 @@ index 3a30744a2..c6220edc2 100644
 +        .await
 +}
 +
-@@ -94,0 +134,227 @@ fn own_tab(response: &Value, account: &Account) -> Value {
+@@ -94,0 +134,231 @@ fn own_tab(response: &Value, account: &Account) -> Value {
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn claude_and_codex_subscription_roles_and_tabs_remove_the_shell_key() {
 +    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -265,7 +265,11 @@ index 3a30744a2..c6220edc2 100644
 +                .get(OsStr::new("ADE_TERMINAL_ID"))
 +                .is_some()
 +            {
-+                send.send((ctx.environment().clone(), args)).unwrap();
++                let settings = args
++                    .windows(2)
++                    .find(|pair| pair[0] == "--settings")
++                    .map(|pair| fs::read(&pair[1]));
++                send.send((ctx.environment().clone(), settings)).unwrap();
 +            }
 +        }),
 +    );
@@ -287,16 +291,17 @@ index 3a30744a2..c6220edc2 100644
 +    let role = start_role(&mut owner, &project, &account, "agy").await;
 +    assert_account(ok(&role), &account);
 +    let role = launches.recv_timeout(BOUND).unwrap();
-+    for (environment, args) in [tab, role] {
++    for (source, (environment, settings)) in [("tab", tab), ("role", role)] {
 +        for name in KEY_AND_ADC_VARIABLES {
 +            assert!(environment.get(OsStr::new(name)).is_none(), "{name}");
 +        }
-+        let settings = args
-+            .windows(2)
-+            .find(|pair| pair[0] == "--settings")
-+            .unwrap();
-+        let settings: Value = serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap();
-+        assert_eq!(settings["modelProvider"], "");
++        let settings = settings
++            .unwrap_or_else(|| panic!("the {source} did not pass --settings"))
++            .unwrap_or_else(|error| {
++                panic!("the {source} settings could not be read at launch: {error}")
++            });
++        let settings: Value = serde_json::from_slice(&settings).unwrap();
++        assert_eq!(settings["modelProvider"], "", "the {source} payer override");
 +    }
 +    version.store(false, Ordering::Release);
 +    let tab = owner
@@ -330,10 +335,9 @@ index 3a30744a2..c6220edc2 100644
 +    let account = Account::register(&core, &mut owner, "codex", client, false).await;
 +    account.reading(&core, 20, now() + FIVE_HOURS);
 +    let updated = owner
-+        .mutation(
++        .req(
 +            "account.update",
 +            json!({"account_id":account.id,"overage":"possible"}),
-+            Uuid::now_v7(),
 +        )
 +        .await;
 +    assert_eq!(ok(&updated)["account"]["overage"], "possible");
@@ -362,11 +366,11 @@ index 3a30744a2..c6220edc2 100644
 +    }
 +}
 +
-@@ -344 +610,2 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
+@@ -344 +614,2 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
 -    let core = Core::start(FakeContainment::Cgroup);
 +    let mut core = Core::start(FakeContainment::Cgroup);
 +    restart_with_environment(&mut core, &[("OPENCODE_CONFIG_CONTENT", " ")]);
-@@ -377,0 +645,8 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
+@@ -377,0 +649,8 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
 +        let settings: Value = serde_json::from_str(
 +            env.get(OsStr::new("OPENCODE_CONFIG_CONTENT"))
 +                .unwrap()

@@ -40,6 +40,12 @@ async function openMenu(
     missingAccount?: boolean;
     missingProgram?: boolean;
     key?: boolean;
+    codexOverage?: "possible" | "unknown";
+    codexPayerUnknown?: boolean;
+    qwenKey?: boolean;
+    accountless?: boolean;
+    longAccount?: boolean;
+    overview?: boolean;
     restart?: boolean;
   } = {},
 ) {
@@ -59,19 +65,38 @@ async function openMenu(
     terminals: options.restart ? [stoppedTab] : [],
     accounts: programs
       .filter(
-        ({ client }) => !options.missingAccount || client !== "open_code2",
+        ({ client }) =>
+          (!options.missingAccount || client !== "open_code2") &&
+          (!options.accountless ||
+            (client !== "claude_code" && client !== "codex")),
       )
       .map(({ client, name }, index) => ({
         ...accounts[0]!,
         id: `01a254bc-f780-7004-8004-5eed0000100${index}`,
         client,
-        label: `${name} test account`,
+        label:
+          options.longAccount && client === "antigravity"
+            ? `${name}${"LongAccount".repeat(20)}`
+            : `${name} test account`,
         is_default: true,
-        overage: client === "antigravity" ? "possible" : "none",
+        overage:
+          client === "antigravity"
+            ? "possible"
+            : client === "codex"
+              ? (options.codexOverage ?? "none")
+              : "none",
         sign_in: {
           ...accounts[0]!.sign_in,
           method:
-            client === "codex" ? (options.key ? "apiKey" : "chatgpt") : null,
+            client === "codex"
+              ? options.key
+                ? "apiKey"
+                : options.codexPayerUnknown
+                  ? null
+                  : "chatgpt"
+              : client === "qwen_code" && options.qwenKey
+                ? "apiKey"
+                : null,
         },
       })),
     clients: programs.map(({ client, program }) => ({
@@ -89,11 +114,12 @@ async function openMenu(
     })),
   });
   await page.goto(
-    `/?project=${singleId}&tab=terminals${options.restart ? `&terminal=${stoppedTab.id}` : ""}`,
+    `/?project=${singleId}&tab=${options.overview ? "overview" : "terminals"}${options.restart ? `&terminal=${stoppedTab.id}` : ""}`,
   );
   const title =
     language === "en" ? "Terminal with an agent" : "Терминал с агентом";
-  await page.getByRole("button", { name: title }).click();
+  if (!options.overview)
+    await page.getByRole("button", { name: title }).click();
   return page.getByRole("group", { name: title });
 }
 
@@ -158,6 +184,29 @@ const creates = async (page: Page) =>
   (await controlRequests(page)).filter(
     (request) => request.op === "terminal.create",
   );
+
+const restarts = async (page: Page) =>
+  (await controlRequests(page)).filter(
+    (request) => request.op === "terminal.respawn",
+  );
+
+async function openCodexFromPalette(page: Page) {
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("combobox").fill(launchButton("Codex"));
+  await palette
+    .getByRole("option", { name: launchButton("Codex"), exact: true })
+    .click();
+}
+
+async function startAgainFromTab(page: Page) {
+  await page.keyboard.press("Escape");
+  await page
+    .locator(".terminal-standalone-menu")
+    .getByRole("button", { name: "More actions", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Start again", exact: true }).click();
+}
 
 for (const [language, notInstalled, addAccount] of [
   ["en", /not installed/i, "No account in adehq. Add one"],
@@ -282,98 +331,388 @@ test("@webkit the Russian paid launch leaves the money sentence below the accoun
   expect(await creates(page)).toEqual([]);
 });
 
-test(
-  "Enter cancels a fresh paid key launch and returns focus to the terminal menu trigger",
-  { tag: ["@chromium", "@nightly-webkit"] },
-  async ({ page }) => {
-    const menu = await openMenu(page, { language: "ru", key: true });
-    const label = "Запустить Codex отдельно от агента проекта";
-    await menu.getByRole("button", { name: label, exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: `${label}?` });
-    const cancel = dialog.getByRole("button", { name: "Отмена", exact: true });
-    await expect(cancel).toBeFocused();
+test("Enter cancels a fresh paid key launch and returns focus to the terminal menu trigger", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, { language: "ru", key: true });
+  const label = "Запустить Codex отдельно от агента проекта";
+  await menu.getByRole("button", { name: label, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: `${label}?` });
+  const cancel = dialog.getByRole("button", { name: "Отмена", exact: true });
+  await expect(cancel).toBeFocused();
 
-    await page.keyboard.press("Enter");
-    await expect(dialog).toBeHidden();
-    await expect(
-      page.getByRole("button", { name: "Терминал с агентом", exact: true }),
-    ).toBeFocused();
-    expect(await creates(page)).toEqual([]);
-  },
-);
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Терминал с агентом", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+});
 
-test(
-  "the OpenCode tab waits for the person's model",
-  { tag: ["@chromium", "@nightly-webkit"] },
-  async ({ page }) => {
-    const menu = await openMenu(page, { width: 1200 });
-    await menu
-      .getByRole("button", { name: launchButton("OpenCode 2"), exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", {
-      name: `${launchButton("OpenCode 2")}?`,
-    });
-    const start = dialog.getByRole("button", {
-      name: "Start OpenCode 2",
-      exact: true,
-    });
-    await expect(start).toBeDisabled();
-    await expect
-      .poll(() => controlRequests(page))
-      .toContainEqual(
-        expect.objectContaining({
-          op: "account.model_options",
-          args: expect.objectContaining({
-            client: "open_code2",
-            account_id: openCodeAccount,
-            project_id: singleId,
-          }),
-        }),
-      );
-    await dialog.getByRole("combobox", { name: "Model", exact: true }).click();
-    await dialog.getByRole("option", { name: "fixture/model" }).click();
-    await start.click();
-    await expect
-      .poll(() => creates(page))
-      .toMatchObject([
-        {
-          args: {
-            agent: {
-              client: "open_code2",
-              account_id: openCodeAccount,
-              model: "fixture/model",
-            },
+test("a fresh Qwen Code key requires consent", async ({ page }) => {
+  const menu = await openMenu(page, { qwenKey: true });
+  await menu
+    .getByRole("button", { name: launchButton("Qwen Code"), exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Qwen Code")}?`,
+  });
+  await expect(dialog.getByText(/work costs money/)).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+  await dialog
+    .getByRole("button", { name: "Start Qwen Code", exact: true })
+    .click();
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      { args: { agent: { client: "qwen_code", terms: { payer: "key" } } } },
+    ]);
+  await expect(dialog).toBeHidden();
+});
+
+test("the Overview palette asks before starting Codex on a paid key", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, key: true, overview: true });
+  await openCodexFromPalette(page);
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  await expect(dialog.getByText(/work costs money/)).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+});
+
+test("the Overview palette shows possible extra charges even with no past sessions", async ({
+  page,
+}) => {
+  await openMenu(page, {
+    width: 1200,
+    overview: true,
+    codexOverage: "possible",
+  });
+  await openCodexFromPalette(page);
+
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  await expect(
+    dialog.getByText("Use beyond the plan may cost extra."),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+  await dialog
+    .getByRole("button", { name: "Start Codex", exact: true })
+    .click();
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: {
+            account_id: codexAccount,
+            terms: { payer: "subscription", overage: "possible" },
           },
         },
-      ]);
-  },
-);
+      },
+    ]);
+  await expect(dialog).toBeHidden();
+});
 
-test(
-  "Enter cancels a paid terminal restart and returns focus to the tab actions",
-  { tag: ["@chromium", "@nightly-webkit"] },
-  async ({ page }) => {
-    await openMenu(page, { width: 1200, key: true, restart: true });
-    await page.keyboard.press("Escape");
-    const actions = page
-      .locator(".terminal-standalone-menu")
-      .getByRole("button", { name: "More actions", exact: true });
-    await actions.click();
-    await page
+test("the Overview palette starts a subscription without a question when there is no cost line", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, overview: true });
+  await openCodexFromPalette(page);
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: {
+            account_id: codexAccount,
+            terms: { payer: "subscription", overage: "none" },
+          },
+        },
+      },
+    ]);
+  await expect(page.getByRole("dialog", { name: /Codex/ })).toBeHidden();
+});
+
+test("a changed payer asks again for the same named account", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, { width: 1200 });
+  const row = menu.getByRole("button", {
+    name: launchButton("Codex"),
+    exact: true,
+  });
+  await expect(row).toHaveAccessibleDescription(/Codex test account.*default/);
+  await page.evaluate(() =>
+    Object.assign(window, { ADE_TERMINAL_AGENT_TERMS_KEY: true }),
+  );
+  await row.click();
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  await expect(dialog.getByText(/work costs money/)).toBeVisible();
+  await expect(dialog.getByText(/Codex test account.*default/)).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toMatchObject([
+    {
+      args: {
+        agent: { account_id: codexAccount, terms: { payer: "subscription" } },
+      },
+    },
+  ]);
+  await dialog
+    .getByRole("button", { name: "Start Codex", exact: true })
+    .click();
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: { account_id: codexAccount, terms: { payer: "subscription" } },
+        },
+      },
+      {
+        args: { agent: { account_id: codexAccount, terms: { payer: "key" } } },
+      },
+    ]);
+  await expect(dialog).toBeHidden();
+});
+
+for (const [name, program] of [
+  ["Claude Code", "claude"],
+  ["Codex", "codex"],
+]) {
+  test(`${name} starts as a plain terminal without an account`, async ({
+    page,
+  }) => {
+    const menu = await openMenu(page, { accountless: true });
+    const row = menu.getByRole("button", {
+      name: launchButton(name!),
+      exact: true,
+    });
+    await expect(row).toHaveAccessibleDescription(
+      "No account. The program will use the folder from your environment.",
+    );
+    await row.click();
+    await expect
+      .poll(() => creates(page))
+      .toMatchObject([{ args: { shell: { program, args: [] } } }]);
+    const [request] = await creates(page);
+    expect(request?.args).not.toHaveProperty("agent");
+  });
+}
+
+for (const width of [390, 1200]) {
+  test(`a long account name wraps inside the terminal menu at ${width} px`, async ({
+    page,
+  }) => {
+    const menu = await openMenu(page, { width, longAccount: true });
+    const row = menu.getByRole("button", {
+      name: launchButton("Antigravity"),
+      exact: true,
+    });
+    const label = row.locator(".terminal-launch-hint");
+    await expect(label).toHaveText(
+      `“Antigravity${"LongAccount".repeat(20)}”, default`,
+    );
+    expect(
+      await label.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+  });
+
+  test(`history navigation cancels the paid key question at ${width} px`, async ({
+    page,
+  }) => {
+    await openMenu(page, { width, key: true });
+    const paid = page.getByRole("button", {
+      name: launchButton("Codex"),
+      exact: true,
+    });
+    const menu = page.getByRole("button", {
+      name: "Terminal with an agent",
+      exact: true,
+    });
+    const question = page.getByRole("dialog", {
+      name: `${launchButton("Codex")}?`,
+    });
+    // Keep the terminal page mounted on both history entries.
+    await page.evaluate(() => {
+      const url = new URL(location.href);
+      url.searchParams.set("terminal", "01a254bc-f780-7002-8002-5eed00000004");
+      history.pushState(history.state, "", url);
+    });
+    await paid.click();
+    await expect(
+      question.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeFocused();
+
+    await page.goBack();
+    await expect(page).not.toHaveURL(/[?&]terminal=/);
+    await expect(question).toBeHidden();
+    await menu.click();
+    await paid.click();
+    await expect(question).toBeVisible();
+
+    await page.goForward();
+    await expect(page).toHaveURL(/[?&]terminal=/);
+    await expect(question).toBeHidden();
+    await page.keyboard.press("Enter");
+    expect(await creates(page)).toEqual([]);
+  });
+}
+
+test("the OpenCode tab waits for the person's model", async ({ page }) => {
+  const menu = await openMenu(page, { width: 1200 });
+  await menu
+    .getByRole("button", { name: launchButton("OpenCode 2"), exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("OpenCode 2")}?`,
+  });
+  const start = dialog.getByRole("button", {
+    name: "Start OpenCode 2",
+    exact: true,
+  });
+  await expect(dialog.getByText("This account may cost money.")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  await expect(start).toBeDisabled();
+  await expect
+    .poll(() => controlRequests(page))
+    .toContainEqual(
+      expect.objectContaining({
+        op: "account.model_options",
+        args: expect.objectContaining({
+          client: "open_code2",
+          account_id: openCodeAccount,
+          project_id: singleId,
+        }),
+      }),
+    );
+  const model = dialog.getByRole("textbox", {
+    name: "Model ID",
+    exact: true,
+  });
+  await model.fill("no-provider");
+  await expect(start).toBeDisabled();
+  expect(await creates(page)).toEqual([]);
+  await model.fill("fixture/model");
+  await start.click();
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: {
+            client: "open_code2",
+            account_id: openCodeAccount,
+            model: "fixture/model",
+          },
+        },
+      },
+    ]);
+});
+
+for (const { label, fixture, payer, overage, cost } of [
+  {
+    label: "possible extra charges",
+    fixture: { codexOverage: "possible" },
+    payer: "subscription",
+    overage: "possible",
+    cost: "Use beyond the plan may cost extra.",
+  },
+  {
+    label: "an unknown payer",
+    fixture: { codexPayerUnknown: true },
+    payer: "unknown",
+    overage: "none",
+    cost: "This account may cost money.",
+  },
+] as const) {
+  test(`a terminal restart asks when the account has ${label}`, async ({
+    page,
+  }) => {
+    await openMenu(page, { width: 1200, restart: true, ...fixture });
+    await startAgainFromTab(page);
+
+    const dialog = page.getByRole("dialog", {
+      name: `${launchButton("Codex")}?`,
+    });
+    await expect(dialog.getByText(cost)).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeFocused();
+    expect(await restarts(page)).toEqual([]);
+    await dialog
       .getByRole("button", { name: "Start again", exact: true })
       .click();
-
-    const dialog = page.getByRole("dialog", { name: "Codex" });
-    const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
-    await expect(cancel).toBeFocused();
-    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => restarts(page))
+      .toMatchObject([
+        {
+          args: { terminal_id: stoppedTab.id, agent_terms: { payer, overage } },
+        },
+      ]);
     await expect(dialog).toBeHidden();
-    await expect(actions).toBeFocused();
-    expect(await controlRequests(page)).not.toContainEqual(
-      expect.objectContaining({ op: "terminal.respawn" }),
-    );
-  },
-);
+  });
+}
+
+test("a terminal subscription restarts without a question when there is no cost line", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, restart: true });
+  await startAgainFromTab(page);
+  await expect
+    .poll(() => restarts(page))
+    .toMatchObject([
+      {
+        args: {
+          terminal_id: stoppedTab.id,
+          agent_terms: { payer: "subscription", overage: "none" },
+        },
+      },
+    ]);
+  await expect(page.getByRole("dialog", { name: /Codex/ })).toBeHidden();
+});
+
+test("Enter cancels a paid terminal restart and returns focus to the tab actions", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, key: true, restart: true });
+  await page.keyboard.press("Escape");
+  const actions = page
+    .locator(".terminal-standalone-menu")
+    .getByRole("button", { name: "More actions", exact: true });
+  await actions.click();
+  await page.getByRole("button", { name: "Start again", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Codex" });
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(actions).toBeFocused();
+  expect(await controlRequests(page)).not.toContainEqual(
+    expect.objectContaining({ op: "terminal.respawn" }),
+  );
+});
 
 test(
   "the stopped tab and command palette ask again when its saved account reports a key",
@@ -381,10 +720,6 @@ test(
   async ({ page }) => {
     await openMenu(page, { width: 1200, key: true, restart: true });
     await page.keyboard.press("Escape");
-    const restarts = async () =>
-      (await controlRequests(page)).filter(
-        (request) => request.op === "terminal.respawn",
-      );
     const dialog = page.getByRole("dialog", { name: "Codex" });
     await page
       .locator(".terminal-standalone-menu")
@@ -394,7 +729,7 @@ test(
       .getByRole("button", { name: "Start again", exact: true })
       .click();
     await expect(dialog.getByText(/work costs money/)).toBeVisible();
-    expect(await restarts()).toEqual([]);
+    expect(await restarts(page)).toEqual([]);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
     await page.keyboard.press("Control+K");
@@ -404,7 +739,7 @@ test(
       .getByRole("option", { name: "Start again", exact: true })
       .click();
     await expect(dialog.getByText(/work costs money/)).toBeVisible();
-    expect(await restarts()).toEqual([]);
+    expect(await restarts(page)).toEqual([]);
     await expect(
       dialog.getByRole("button", { name: "Cancel", exact: true }),
     ).toBeFocused();
@@ -412,7 +747,7 @@ test(
       .getByRole("button", { name: "Start again", exact: true })
       .click();
     await expect
-      .poll(restarts)
+      .poll(() => restarts(page))
       .toMatchObject([
         { args: { terminal_id: stoppedTab.id, expect_generation: 1 } },
       ]);
