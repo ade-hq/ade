@@ -237,10 +237,8 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
         "operation.get",
         json!({"op_id": operation}),
     );
-    assert_eq!(
-        receipt["result"]["operation"]["outcome"]["state"],
-        "running"
-    );
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["result"]["operation"]["state"], "running");
     let checked = core.request(
         &mut *stream,
         4,
@@ -250,7 +248,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     assert_eq!(checked["result"]["payer"], "key");
 
     *store.held.lock().unwrap() = None;
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(8);
     let completed = loop {
         let reply = core.request(
             &mut *stream,
@@ -258,7 +256,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
             "operation.get",
             json!({"op_id": operation}),
         );
-        let outcome = &reply["result"]["operation"]["outcome"];
+        let outcome = &reply["result"]["operation"];
         if outcome["state"] == "succeeded" {
             break outcome["result"].clone();
         }

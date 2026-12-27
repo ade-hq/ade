@@ -12,9 +12,7 @@ use super::{
 };
 
 pub(crate) const ADD: &str = "account.key_add";
-pub(crate) const CHECK: &str = "account.key_check";
 pub(crate) const REPLACE: &str = "account.key_replace";
-pub(crate) const REMOVE: &str = "account.key_remove";
 
 pub(crate) fn accepts_key(op: &str) -> bool {
     matches!(op, ADD | REPLACE)

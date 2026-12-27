@@ -11,6 +11,10 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   key-diagnostics:
     if: github.repository == 'ade-hq/ade'
@@ -38,76 +42,91 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::receipts::tests::account_key_add_receipt_hashes_only_public_arguments -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Replace receipt excludes the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::receipts::tests::account_key_replace_receipt_hashes_only_public_arguments -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Wire diagnostics exclude the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_key_diagnostics account_key_schema_failures_keep_the_submitted_key_out_of_the_wire_log -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Panic diagnostics exclude the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_key_diagnostics account_key_decoder_error_debug_is_safe_to_put_in_a_panic_message -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Migrate version 42 to 43 and add a key through the core
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys migration_43_allows_key_add_after_a_version_42_store -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: List live models and refuse an owned key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys a_key_is_checked_stored_and_refused_before_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse a terminal bound to a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys a_person_cannot_open_a_terminal_bound_to_a_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse a restored key account that has no entry
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys a_restored_account_without_its_key_reports_missing_and_cannot_start -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Preserve the previous key when the vendor rejects a replacement
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys rejected_replacement_preserves_the_key_and_deletion_keeps_the_marker -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Retry retirement while the replacement receipt remains pending
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys replacement_does_not_succeed_until_the_previous_entry_is_deleted -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Remove the selected and staged entries
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --test account_keys removing_an_account_deletes_its_selected_and_staged_entries -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse a plan start on a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::a_plan_cannot_start_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse an agent start on a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::an_agent_cannot_start_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse a move start on a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::a_move_cannot_land_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse a recovery start on a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::recovery_cannot_restart_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Check the core and key cases with Clippy
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: cargo clippy --locked -p ade-core --features test-loopback --lib --test account_key_diagnostics --test account_keys -- -D warnings
