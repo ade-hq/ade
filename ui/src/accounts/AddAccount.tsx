@@ -27,6 +27,7 @@ import {
   restoredNotice,
   type AccountFormMode,
 } from "./AccountForm";
+import { AddKey } from "./AddKey";
 import { DefaultAccountOffer } from "./DefaultAccountOffer";
 import { FoundHomes } from "./FoundHomes";
 import { clientFacts, reportedKind } from "./clients";
@@ -52,6 +53,7 @@ export function createAddAccount(props: {
 }) {
   const facts = clientFacts[props.client];
   const [form, setForm] = createSignal<AccountFormMode | null>(null);
+  const [keyForm, setKeyForm] = createSignal(false);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [picking, setPicking] = createSignal(false);
   const [takingForOffer, setTakingForOffer] = createSignal(false);
@@ -89,7 +91,15 @@ export function createAddAccount(props: {
   function open(mode: AccountFormMode) {
     opened += 1;
     setNotice(null);
+    setKeyForm(false);
     setForm(mode);
+  }
+
+  function openKey() {
+    opened += 1;
+    setNotice(null);
+    setForm(null);
+    setKeyForm(true);
   }
 
   async function addFolder() {
@@ -156,6 +166,13 @@ export function createAddAccount(props: {
       {text.newAccount}
     </button>
   );
+  const addKey = () => (
+    <Show when={props.client === "claude_code" || props.client === "codex"}>
+      <button type="button" disabled={keyForm()} onClick={openKey}>
+        {text.keys.add}
+      </button>
+    </Show>
+  );
 
   /** The client's «⋯»: none for a single-account client. */
   const menu = () => (
@@ -163,6 +180,7 @@ export function createAddAccount(props: {
       <MoreMenu label={text.addMenu(text.clients[props.client])}>
         {folder()}
         {fresh()}
+        {addKey()}
       </MoreMenu>
     </Show>
   );
@@ -228,6 +246,14 @@ export function createAddAccount(props: {
           />
         )}
       </Show>
+      <Show when={keyForm()}>
+        <AddKey
+          core={props.core}
+          client={props.client === "claude_code" ? "claude_code" : "codex"}
+          onChanged={props.onChanged}
+          onClose={() => setKeyForm(false)}
+        />
+      </Show>
     </>
   );
 
@@ -260,6 +286,7 @@ export function createAddAccount(props: {
       <Show when={!props.single}>
         <div class="core-form-actions accounts-add">
           {fresh()}
+          {addKey()}
           <div>
             {folder(folderHint)}
             <p id={folderHint} class="muted">

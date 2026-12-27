@@ -1087,6 +1087,10 @@ export const en = {
         "The program for this account is not installed on this computer",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
+      key_missing: "The key is missing on this device.",
+      key_locked: "Unlock the system password store to use this key.",
+      key_rejected: "The vendor rejected this key.",
+      key_spending_off: "Set a spending limit before starting on this key.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:
         "The account reached the ceiling set for its subscription: no new sessions start on it until the limit resets",
@@ -6364,6 +6368,78 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    keys: {
+      add: "Add API key",
+      stepOne: "Step 1 of 3",
+      stepTwo: "Step 2 of 3",
+      key: "Key",
+      consoleHint: (vendor: string) =>
+        `You create the key in the ${vendor} console.`,
+      openKeys: "Open the keys page",
+      billing: "Work on a key is billed separately from your subscription.",
+      storage:
+        "adehq keeps the key in this system’s password store. It is never in adehq’s logs or backups.",
+      check: "Check",
+      checkAgain: "Check again",
+      checkStatus: "Check status",
+      pendingAdd: "The key is still being saved.",
+      pendingReplacement: "The previous key is still being removed.",
+      saved: "Key saved",
+      chip: {
+        stored: "Key checked",
+        missing: "Key missing",
+        locked: "Store locked",
+        rejected: "Key rejected",
+      },
+      state: {
+        stored: "Key checked",
+        missing: "No key here. Paste it again.",
+        locked: "The system password store is locked.",
+        rejected: "The vendor rejected the key.",
+      },
+      pasteAgain: "Paste the key again",
+      replace: "Replace key",
+      remove: "Delete key",
+      removing: "Deleting the key…",
+      removeNote: (vendor: string) =>
+        `This deletes the key from adehq. The key still works until you delete it in the ${vendor} console.`,
+      checking: "Checking the key…",
+      readOnlyCheck:
+        "The check only reads the list of models and starts no agent.",
+      cancel: "Cancel",
+      ok: "OK",
+      closed: "Done",
+      working: "The key works",
+      payer: "Who pays",
+      namedPayer: (vendor: string, ref: string) =>
+        `${vendor} organization …${ref}, from its API account`,
+      apiPayer: (vendor: string) => `${vendor} API account`,
+      subscription: "Subscription",
+      unused: "Not used",
+      balance: "Balance",
+      balanceUnavailable: (vendor: string) =>
+        `${vendor} does not tell it for this key.`,
+      seeBalance: "See it in the console",
+      models: "Models",
+      showModels: "Show models",
+      listedModels: (count: number, vendor: string) =>
+        `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
+      spendingOff: "Agent starts on this key require a spending limit.",
+      unlock: "Unlock and save",
+      rejected: (vendor: string) =>
+        `${vendor} did not accept this key. Check that you copied all of it and that it was not deleted in the console.`,
+      noPermission: "This key does not have permission to list models.",
+      silent: (vendor: string) =>
+        `${vendor} did not answer within 10 seconds. The key is not saved and is still in the field.`,
+      locked:
+        "The key is right, but the password store is locked. Unlock it in the system window and adehq will save the key.",
+      unavailable:
+        "The system password store is unavailable. Enable it and try again.",
+      insecure:
+        "Add the key in adehq on your computer. Over the home network it would travel unencrypted.",
+      interrupted:
+        "The connection was interrupted. Check the account list or try again.",
+    },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
       checked: (iso: string) => `No extra charges. Checked ${at(iso)}.`,
@@ -8448,6 +8524,10 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
+        key_spending_off: "the key needs a spending limit",
+        key_missing: "the key is missing on this device",
+        key_locked: "the system password store is locked",
+        key_rejected: "the vendor rejected the key",
         metered: "work on this account can cost money",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",

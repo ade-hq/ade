@@ -263,6 +263,7 @@ impl RoleLaunch {
                 .account(&binding.account_id)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
+            service.require_start_key(&account)?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
             if let Some(refusal) = gate::asked_refusal(
@@ -3189,6 +3190,7 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                service.require_start_key(&record)?;
                 service.require_account_home(&record)?;
                 // A move's rollback returns to work that was already running there.
                 if gated && !rollback {
@@ -4294,6 +4296,26 @@ fn plan_launch(
             location.checkout_root && service.skip_folder_trust(),
             prompt,
         )?;
+    }
+    if matches!(
+        role.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && account.kind == AccountKind::ApiKey
+    {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let record = store
+            .account(&account.account_id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &account.account_id))?;
+        if record.account.key.is_some() {
+            if role.client == AccountClient::ClaudeCode {
+                plan.install_account_key_helper(&forwarder)
+            } else {
+                plan.install_codex_account_key_helper(&forwarder)
+            }
+            .map_err(|cause| not_launched(role.client, &cause))?;
+        }
     }
     if let Some(data) = codex_hook_data {
         plan.install_scoped_codex_hooks(&data, account.client_version.as_deref());

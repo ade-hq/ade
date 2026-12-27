@@ -3,7 +3,9 @@
 mod anthropic;
 pub(super) mod claude_list;
 pub(crate) mod codex;
+mod openai;
 mod qwen;
+mod vendor_key;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -18,10 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, HostOs, Paths, host_os, same_file_revision};
+use ade_platform::{
+    CanonicalPath, FileId, HostOs, Paths, SecretValue, host_os, same_file_revision,
+};
 use serde_json::Value;
 
 use self::claude_list::Named;
+pub(super) use self::vendor_key::CheckedModels;
 use super::{
     Result, claude_usage, get, internal, invalid,
     models::{json, model_id},
@@ -33,6 +38,7 @@ use crate::{
     store::{AccountRecord, ProjectRecord, Store, StoreError, account_plan::EffectiveAccountPlan},
     supervisor::{Service, now, timestamp},
     wire::{
+        account_keys::AccountKeyState,
         accounts::{
             AccountClient, AccountKind, AccountModelOption, DefaultModelSource, HomeLocation,
             ModelCatalog, ModelCatalogError as Why, ModelCatalogSource as Source,
@@ -84,8 +90,10 @@ impl From<&AccountRecord> for AccountBinding {
 }
 
 #[derive(Default)]
-pub(super) struct Catalogs {
+pub(crate) struct Catalogs {
     scopes: Mutex<Scopes>,
+    #[cfg(feature = "test-loopback")]
+    pub(crate) key_vendor: std::sync::OnceLock<reqwest::Url>,
     /// The lists that Claude Code gave for subscription accounts.
     pub(in crate::accounts) lists: claude_list::Lists,
 }
@@ -94,6 +102,7 @@ pub(super) struct Catalogs {
 struct Scopes {
     api: HashMap<String, Arc<Refresh>>,
     codex: codex::State,
+    keys: HashMap<String, (uuid::Uuid, Snapshot)>,
 }
 
 impl Catalogs {
@@ -101,6 +110,7 @@ impl Catalogs {
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         scopes.api.remove(id);
         scopes.codex.invalidate(id);
+        scopes.keys.remove(id);
     }
 
     // The sign-in writer calls this after a change in state, method or identity.
@@ -504,6 +514,97 @@ fn matching_snapshot<'a>(catalogue: &'a Catalogue, tuple: &Tuple, at: i64) -> Op
 }
 
 impl Service {
+    pub(super) fn check_key_models(
+        &self,
+        client: AccountClient,
+        key: &SecretValue,
+    ) -> std::result::Result<CheckedModels, Why> {
+        match client {
+            AccountClient::ClaudeCode => {
+                anthropic::check(self, self.key_endpoint(anthropic::ENDPOINT)?, key)
+            }
+            AccountClient::Codex => {
+                let checked = openai::check(self, self.key_endpoint(openai::ENDPOINT)?, key)?;
+                let vendor_ids: HashSet<_> = checked
+                    .models
+                    .iter()
+                    .map(|model| model.id.as_str())
+                    .collect();
+                let eligible = codex::bundled_key_models(self)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|model| vendor_ids.contains(model.id.as_str()))
+                    .collect();
+                CheckedModels::from_response(checked.payer_ref, eligible, key)
+            }
+            _ => Err(Why::Unsupported),
+        }
+    }
+
+    fn key_endpoint(&self, endpoint: &str) -> std::result::Result<reqwest::Url, Why> {
+        #[cfg(feature = "test-loopback")]
+        if let Some(origin) = self.accounts.model_catalogs.key_vendor.get() {
+            return origin.join("/v1/models").map_err(|_| Why::SourceFailed);
+        }
+        reqwest::Url::parse(endpoint).map_err(|_| Why::SourceFailed)
+    }
+
+    pub(super) fn remember_key_models(&self, row: &AccountRecord, rows: Vec<AccountModelOption>) {
+        let Some(slot) = row.account.key.as_ref().and_then(|key| key.slot) else {
+            return;
+        };
+        let mut scopes = self
+            .accounts
+            .model_catalogs
+            .scopes
+            .lock()
+            .expect("catalogue scopes poisoned");
+        scopes.keys.insert(
+            row.account.id.clone(),
+            (
+                slot,
+                Snapshot {
+                    rows,
+                    source: Source::VendorApi,
+                    fetched_at: Some(now()),
+                },
+            ),
+        );
+    }
+
+    pub(super) fn forget_key_models(&self, id: &str) {
+        self.accounts.model_catalogs.remove(id);
+    }
+
+    fn owned_key_catalogue(&self, row: &AccountRecord) -> Catalogue {
+        let mut observed = row.clone();
+        self.observe_owned_key(&mut observed);
+        let Some(slot) = observed
+            .account
+            .key
+            .as_ref()
+            .filter(|key| key.state == AccountKeyState::Stored)
+            .and_then(|key| key.slot)
+        else {
+            return Catalogue::local(Err(Why::AuthRequired), true);
+        };
+        let scopes = self
+            .accounts
+            .model_catalogs
+            .scopes
+            .lock()
+            .expect("catalogue scopes poisoned");
+        Catalogue::local(
+            scopes
+                .keys
+                .get(&row.account.id)
+                .filter(|(cached, _)| *cached == slot)
+                .map(|(_, snapshot)| snapshot.clone())
+                .ok_or(Why::SourceFailed),
+            true,
+        )
+    }
+
     /// Snapshot the registry inputs before reading the local catalogue sources.
     pub(crate) fn pick_tuple_input(
         &self,
@@ -549,6 +650,7 @@ impl Service {
             for id in launch.accounts(client).filter(|id| seen.insert(*id)) {
                 if let Some(row) = store.account(id).map_err(super::store_error)?
                     && row.account.client == client
+                    && row.account.key.is_none()
                     && !signed_out(&row)
                 {
                     accounts.push(row);
@@ -563,7 +665,7 @@ impl Service {
             .accounts()
             .map_err(super::store_error)?
             .into_iter()
-            .filter(|row| row.account.client == client)
+            .filter(|row| row.account.client == client && row.account.key.is_none())
             .collect();
         Ok(PickTupleInput::Accounts(accounts))
     }
@@ -770,6 +872,14 @@ impl Service {
         let Some(row) = self.model_catalog_account(args)? else {
             return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
         };
+        if row.account.key.is_some() {
+            return Ok(self.model_catalog_result(
+                args.client,
+                Some(&row),
+                None,
+                self.owned_key_catalogue(&row),
+            ));
+        }
         let (mut default, mut catalogue) = match args.client {
             AccountClient::Codex => {
                 let (default, catalogue) = codex::read(self, args, &row, probe, cwd, None)?;
@@ -817,6 +927,14 @@ impl Service {
             role_id: None,
             project_id: None,
         };
+        let row = self.model_catalog_account(&selection)?;
+        if let Some(row) = row.as_ref().filter(|row| row.account.key.is_some()) {
+            let catalogue = self.owned_key_catalogue(row);
+            if args.mode == ModelRefreshMode::Force || catalogue.status(now()) != Status::Ready {
+                self.account_key_check(principal, &row.account.id)?;
+            }
+            return self.read_model_catalog_passive(&selection);
+        }
         if args.client == AccountClient::Codex {
             // A deliberate refresh can qualify a cold executable via the adapter's
             // bounded version probe. If-stale uses the same local reads as passive picking.
@@ -826,9 +944,7 @@ impl Service {
                 None,
             );
         }
-        let row = self
-            .model_catalog_account(&selection)?
-            .ok_or_else(internal)?;
+        let row = row.ok_or_else(internal)?;
         if row.account.client == AccountClient::ClaudeCode
             && row.account.kind == AccountKind::Subscription
         {

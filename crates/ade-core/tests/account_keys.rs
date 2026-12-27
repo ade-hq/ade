@@ -1,0 +1,753 @@
+//! Account key operations through the real core with a local stand-in for the vendor and key store.
+#![cfg(feature = "test-loopback")]
+
+#[allow(dead_code)]
+mod service_helpers;
+
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use ade_core::supervisor::run_with_account_key_vendor;
+use ade_platform::{
+    BaseEnvironment, Environment, Interaction, IpcStream, Platform, PlatformError, SecretKey,
+    SecretList, SecretStore, SecretStoreState, SecretValue, ShellInfo, Shells,
+    fake::{FakeConfig, FakeHandle, platform},
+};
+use serde_json::{Value, json};
+use service_helpers::{Core, hello};
+use url::Url;
+use uuid::Uuid;
+
+struct Vendor {
+    origin: Url,
+    task: JoinHandle<()>,
+}
+
+impl Vendor {
+    fn start(replies: Vec<(&str, u16)>) -> Self {
+        Self::serve(false, replies)
+    }
+
+    fn openai(replies: Vec<(&str, u16)>) -> Self {
+        Self::serve(true, replies)
+    }
+
+    fn serve(openai: bool, replies: Vec<(&str, u16)>) -> Self {
+        let (key_header, key_prefix, organization) = if openai {
+            (
+                "authorization",
+                "Bearer ",
+                "OpenAI-Organization: stand-in-org-a2d8",
+            )
+        } else {
+            (
+                "x-api-key",
+                "",
+                "Anthropic-Organization-Id: stand-in-org-b1c9",
+            )
+        };
+        let replies: Vec<_> = replies
+            .into_iter()
+            .map(|(key, status)| (key.to_owned(), status))
+            .collect();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(16);
+            for (expected, status) in replies {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("stand-in could not accept a request: {error}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /v1/models?") || line.starts_with("GET /v1/models "));
+                let mut found = false;
+                loop {
+                    line.clear();
+                    let size = reader.read_line(&mut line).unwrap();
+                    assert!(size != 0, "stand-in received an incomplete request");
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case(key_header)
+                    {
+                        found = value.trim().strip_prefix(key_prefix) == Some(expected.as_str());
+                    }
+                }
+                assert!(found, "stand-in did not receive the expected key");
+                let (result, body) = match (status, openai) {
+                    (200, true) => (
+                        "200 OK",
+                        r#"{"object":"list","data":[{"object":"model","id":"test-model"},{"object":"model","id":"vendor-only"}]}"#,
+                    ),
+                    (200, false) => (
+                        "200 OK",
+                        r#"{"data":[{"type":"model","id":"test-model","display_name":"Test model","lifecycle":"active"}],"has_more":false}"#,
+                    ),
+                    _ => (
+                        "401 Unauthorized",
+                        r#"{"error":{"type":"authentication_error"}}"#,
+                    ),
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        Self {
+            origin: Url::parse(&format!("http://{address}")).unwrap(),
+            task,
+        }
+    }
+
+    fn finish(self) {
+        self.task.join().unwrap();
+    }
+}
+
+fn start(root: &Path, vendor: &Vendor) -> (Core, FakeHandle, Box<dyn IpcStream>) {
+    let (platform, machine) = platform(FakeConfig::new(root)).unwrap();
+    serve(platform, machine, vendor)
+}
+
+fn serve(
+    platform: Platform,
+    machine: FakeHandle,
+    vendor: &Vendor,
+) -> (Core, FakeHandle, Box<dyn IpcStream>) {
+    let address = vendor.origin.clone();
+    let core = Core::start_with(platform, machine.another_instance(), |platform| {
+        run_with_account_key_vendor(platform, address)
+    });
+    let mut stream = core.connect();
+    let mut hello = hello();
+    hello["features"] = json!(["accounts", "account_model_catalog"]);
+    core.write(&mut *stream, &hello);
+    assert_eq!(core.read(&mut *stream)["t"], "welcome");
+    core.wait_initialized(&mut *stream);
+    (core, machine, stream)
+}
+
+fn write(core: &Core, stream: &mut dyn IpcStream, op: &str, op_id: Uuid, args: Value) -> Value {
+    core.write(
+        stream,
+        &json!({"t": "req", "id": 2, "op": op, "op_id": op_id, "args": args}),
+    );
+    core.read(stream)
+}
+
+fn add(core: &Core, stream: &mut dyn IpcStream, stand_in: &str) -> (Uuid, Value) {
+    let op_id = Uuid::now_v7();
+    let added = write(
+        core,
+        stream,
+        "account.key_add",
+        op_id,
+        json!({"client": "claude_code", "key": stand_in}),
+    );
+    assert_eq!(added["ok"], true);
+    assert_eq!(added["result"]["payer"], "key");
+    assert_eq!(added["result"]["account"]["key"]["state"], "stored");
+    assert_eq!(added["result"]["account"]["payer_ref"], "b1c9");
+    assert_eq!(added["result"]["models"][0]["id"], "test-model");
+    assert!(
+        !added.to_string().contains(stand_in),
+        "key in account reply"
+    );
+    (op_id, added["result"]["account"]["id"].clone())
+}
+
+fn synthetic_key() -> String {
+    format!("stand-in-{}", Uuid::now_v7().simple())
+}
+
+struct HoldDeletion {
+    store: Arc<dyn SecretStore>,
+    held: Mutex<Option<SecretKey>>,
+}
+
+impl SecretStore for HoldDeletion {
+    fn status(&self) -> SecretStoreState {
+        self.store.status()
+    }
+
+    fn get(
+        &self,
+        key: &SecretKey,
+        interaction: Interaction,
+    ) -> Result<Option<SecretValue>, PlatformError> {
+        self.store.get(key, interaction)
+    }
+
+    fn set(
+        &self,
+        key: &SecretKey,
+        label: &str,
+        value: &SecretValue,
+        interaction: Interaction,
+    ) -> Result<(), PlatformError> {
+        self.store.set(key, label, value, interaction)
+    }
+
+    fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
+        if self.held.lock().unwrap().as_ref() == Some(key) {
+            return Err(PlatformError::SecretStore {
+                state: SecretStoreState::Locked,
+            });
+        }
+        self.store.delete(key, interaction)
+    }
+
+    fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
+        self.store.list(interaction)
+    }
+}
+
+#[test]
+fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        held: Mutex::new(None),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
+    let (added, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{added}", id.as_str().unwrap()),
+    };
+    *store.held.lock().unwrap() = Some(previous.clone());
+
+    let operation = Uuid::now_v7();
+    let pending = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        operation,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(pending["error"]["code"], "op_in_progress");
+    let receipt = core.request(
+        &mut *stream,
+        3,
+        "operation.get",
+        json!({"op_id": operation}),
+    );
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["result"]["operation"]["state"], "running");
+    let checked = core.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+
+    *store.held.lock().unwrap() = None;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let completed = loop {
+        let reply = core.request(
+            &mut *stream,
+            5,
+            "operation.get",
+            json!({"op_id": operation}),
+        );
+        let outcome = &reply["result"]["operation"];
+        if outcome["state"] == "succeeded" {
+            break outcome["result"].clone();
+        }
+        assert_eq!(outcome["state"], "running");
+        assert!(Instant::now() < deadline, "key retirement never retried");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(completed["account"]["id"], id);
+    assert!(
+        store
+            .get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn removing_an_account_deletes_its_selected_and_staged_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &key);
+    let store = machine.another_instance().secrets;
+    let prefix = format!("account-key:{}:", id.as_str().unwrap());
+    let staged = SecretKey {
+        account: format!("{prefix}{}", Uuid::now_v7()),
+    };
+    let staging_key = SecretValue::new(synthetic_key().into_bytes()).unwrap();
+    store
+        .set(&staged, "Stand-in", &staging_key, Interaction::NotAllowed)
+        .unwrap();
+    let removed = write(
+        &core,
+        &mut *stream,
+        "account.remove",
+        Uuid::now_v7(),
+        json!({"account_id": id}),
+    );
+    assert_eq!(removed["result"]["account_id"], id);
+    assert!(
+        !store
+            .list(Interaction::NotAllowed)
+            .unwrap()
+            .keys
+            .iter()
+            .any(|entry| entry.account.starts_with(&prefix))
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+fn version_42_database(root: &Path) -> PathBuf {
+    let empty_vendor = Vendor::start(Vec::new());
+    let (mut original, _, mut stream) = start(root, &empty_vendor);
+    let database = original.client.paths.dirs().state.join("ade.sqlite3");
+    original.stop(&mut *stream);
+    drop(original);
+    empty_vendor.finish();
+
+    {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE accounts DROP COLUMN key_binding; PRAGMA user_version = 42;",
+            )
+            .unwrap();
+    }
+    database
+}
+
+#[test]
+fn migration_43_allows_key_add_after_a_version_42_store() {
+    let root = tempfile::tempdir().unwrap();
+    let database = version_42_database(root.path());
+
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let _ = add(&core, &mut *stream, &key);
+    core.stop(&mut *stream);
+    vendor.finish();
+
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert!(version >= 43);
+    let bindings: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM accounts WHERE key_binding IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bindings, 1);
+}
+
+#[test]
+fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let database = version_42_database(root.path());
+    let state = database.parent().unwrap();
+
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let reader = rusqlite::Connection::open(&database).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM accounts;")
+        .unwrap();
+    let (op, id) = add(&core, &mut *stream, &stand_in);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some(),
+        "the selected entry must exist in the key store"
+    );
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    let binding: String = connection
+        .query_row(
+            "SELECT key_binding FROM accounts WHERE id = ?1",
+            [id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&binding).unwrap()["slot"],
+        json!(op)
+    );
+
+    let backups: Vec<_> = fs::read_dir(state.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        backups.iter().any(|path| path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("ade-v42-"))),
+        "the upgrade must create a backup of version 42"
+    );
+    let wal = state.join("ade.sqlite3-wal");
+    assert!(
+        fs::metadata(&wal).unwrap().len() > 32,
+        "the WAL must have frames"
+    );
+    for path in [&database, &wal].into_iter().chain(backups.iter()) {
+        let bytes = fs::read(path).unwrap();
+        assert!(
+            !bytes
+                .windows(stand_in.len())
+                .any(|part| part == stand_in.as_bytes()),
+            "stand-in key found in {}",
+            path.display()
+        );
+    }
+    drop(connection);
+    drop(reader);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_key_is_checked_stored_and_refused_before_a_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&core, &mut *stream, &key);
+    let receipt = core.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["ok"], true);
+    assert!(
+        !receipt.to_string().contains(&key),
+        "key in operation receipt"
+    );
+    let catalogue = core.request(
+        &mut *stream,
+        4,
+        "account.model_options",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(catalogue["result"]["models"][0]["id"], "test-model");
+    let refused = core.request(
+        &mut *stream,
+        5,
+        "account.resolve",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(refused["error"]["code"], "account_unusable");
+    assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    core.stop(&mut *stream);
+    let database = std::fs::read(database).unwrap();
+    assert!(
+        !database
+            .windows(key.len())
+            .any(|bytes| bytes == key.as_bytes()),
+        "key in the database"
+    );
+    vendor.finish();
+}
+
+#[test]
+fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::openai(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": key}),
+    );
+    assert_eq!(added["ok"], true);
+    let account = &added["result"]["account"];
+    assert_eq!(account["key"]["state"], "stored");
+    assert_eq!(
+        account["payer_ref"], "a2d8",
+        "OpenAI's payer suffix must come from its organization header"
+    );
+    assert_eq!(added["result"]["payer"], "key");
+    assert!(!added.to_string().contains(&key), "key in account reply");
+
+    let refused = core.request(
+        &mut *stream,
+        3,
+        "account.resolve",
+        json!({"client": "codex", "account_id": account["id"]}),
+    );
+    assert_eq!(refused["error"]["code"], "account_unusable");
+    assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+struct CodexOnPath {
+    delegate: Arc<dyn Shells>,
+    codex: PathBuf,
+}
+
+impl Shells for CodexOnPath {
+    fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+        self.delegate.default_shell()
+    }
+
+    fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+        self.delegate.available()
+    }
+
+    fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+        self.delegate.base_environment(refresh)
+    }
+
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        if name == "codex" {
+            return Ok(self.codex.clone());
+        }
+        self.delegate.resolve_program(name, env)
+    }
+}
+
+#[test]
+fn codex_key_models_are_in_both_the_vendor_and_installed_catalogues() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::openai(vec![(&stand_in, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    fs::create_dir_all(platform.paths.home()).unwrap();
+    let program = root
+        .path()
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    fs::write(&program, "fixture executable").unwrap();
+    platform.shells = Arc::new(CodexOnPath {
+        delegate: platform.shells.clone(),
+        codex: program.clone(),
+    });
+    machine.register_program(
+        &program,
+        Arc::new(|ctx, args| {
+            if args == ["debug", "models", "--bundled"] {
+                ctx.write_out(
+                    br#"{"models":[
+                        {"slug":"test-model","visibility":"list","supported_in_api":true,"display_name":"Codex model"},
+                        {"slug":"client-only","visibility":"list","supported_in_api":true}
+                    ]}"#,
+                )
+                .unwrap();
+                ctx.exit(0);
+            } else {
+                ctx.exit(1);
+            }
+        }),
+    );
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": stand_in}),
+    );
+    assert_eq!(added["ok"], true);
+    let models = added["result"]["models"].as_array().unwrap();
+    assert_eq!(
+        models.len(),
+        1,
+        "only the intersection belongs in the picker"
+    );
+    assert_eq!(models[0]["id"], "test-model");
+    assert_eq!(models[0]["display_name"], "Codex model");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_person_cannot_open_a_terminal_bound_to_a_key_without_a_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &key);
+    let refused = write(
+        &core,
+        &mut *stream,
+        "terminal.create",
+        Uuid::now_v7(),
+        json!({
+            "cwd": {"kind": "path", "path": root.path()},
+            "accounts": [{"client": "claude_code", "account_id": id, "resolved_by": "explicit"}]
+        }),
+    );
+    assert!(
+        refused["error"]["code"] == "account_unusable"
+            && refused["error"]["details"]["reason"] == "key_spending_off"
+            && refused["error"]["admitted"] == false,
+        "a manual terminal must refuse an owned key without a limit"
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn rejected_replacement_preserves_the_key_and_deletion_keeps_the_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let rejected = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![
+        (&old, 200),
+        (&rejected, 401),
+        (&old, 200),
+        (&replacement, 200),
+    ]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &old);
+    let refused = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        Uuid::now_v7(),
+        json!({"account_id": id, "key": rejected}),
+    );
+    assert_eq!(refused["error"]["code"], "key_unusable");
+    assert_eq!(refused["error"]["details"]["reason"], "rejected");
+    let checked = core.request(
+        &mut *stream,
+        3,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+    let changed = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        Uuid::now_v7(),
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(changed["result"]["account"]["id"], id);
+    let op = Uuid::now_v7();
+    for _ in 0..2 {
+        let removed = write(
+            &core,
+            &mut *stream,
+            "account.key_remove",
+            op,
+            json!({"account_id": id}),
+        );
+        assert_eq!(removed["result"]["account"]["key"]["state"], "missing");
+        assert!(removed["result"]["account"].get("payer_ref").is_none());
+    }
+    let checked = core.request(
+        &mut *stream,
+        3,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["error"]["details"]["reason"], "key_missing");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_restored_account_without_its_key_reports_missing_and_cannot_start() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut original, _, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&original, &mut *stream, &key);
+    original.stop(&mut *stream);
+    // Restore without the selected entry, but with a newer entry this backup never saw.
+    let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let newer = SecretKey {
+        account: format!("account-key:{}:{}", id.as_str().unwrap(), Uuid::now_v7()),
+    };
+    let newer_key = SecretValue::new(synthetic_key().into_bytes()).unwrap();
+    platform
+        .secrets
+        .set(&newer, "Stand-in", &newer_key, Interaction::NotAllowed)
+        .unwrap();
+    let (mut restored, machine, mut stream) = serve(platform, machine, &vendor);
+    let secrets = machine.another_instance().secrets;
+    assert!(
+        secrets
+            .get(&slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        secrets
+            .get(&newer, Interaction::NotAllowed)
+            .unwrap()
+            .is_some(),
+        "restoring the database must preserve a newer entry it cannot identify"
+    );
+    let list = restored.request(
+        &mut *stream,
+        3,
+        "account.list",
+        json!({"client": "claude_code"}),
+    );
+    let account = &list["result"]["accounts"][0];
+    assert_eq!(account["id"], id);
+    assert_eq!(account["key"]["state"], "missing");
+    assert!(account.get("payer_ref").is_none());
+    let refused = restored.request(
+        &mut *stream,
+        4,
+        "account.resolve",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(refused["error"]["details"]["reason"], "key_missing");
+    restored.stop(&mut *stream);
+    vendor.finish();
+}

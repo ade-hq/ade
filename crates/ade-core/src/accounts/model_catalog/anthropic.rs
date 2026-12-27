@@ -1,11 +1,15 @@
 use std::{collections::HashSet, error::Error, ffi::OsStr, io, time::Duration};
 
+use ade_platform::SecretValue;
 use chrono::DateTime;
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{MAX_MODELS, Why, label, model, model_id, parse_rows};
+use super::{
+    MAX_MODELS, Why, label, model, model_id, parse_rows,
+    vendor_key::{CheckedModels, ensure_no_echo, payer_ref},
+};
 use crate::{
     store::AccountRecord,
     supervisor::{Service, now},
@@ -13,7 +17,7 @@ use crate::{
 };
 
 const KEY: &str = "ANTHROPIC_API_KEY";
-const ENDPOINT: &str = "https://api.anthropic.com/v1/models";
+pub(super) const ENDPOINT: &str = "https://api.anthropic.com/v1/models";
 const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 32;
@@ -72,13 +76,31 @@ pub(super) type FetchResult = Result<Vec<AccountModelOption>, Failure>;
 pub(super) fn fetch(service: &Service, key: Key) -> FetchResult {
     let runtime = service.runtime_handle.get().ok_or(Why::SourceFailed)?;
     runtime.block_on(async {
-        tokio::time::timeout(DEADLINE, list(key))
+        let url = reqwest::Url::parse(ENDPOINT).expect("valid Models API endpoint");
+        tokio::time::timeout(DEADLINE, list(url, key, None))
             .await
             .map_err(|_| Why::Timeout)?
+            .map(|checked| checked.models)
     })
 }
 
-fn client() -> reqwest::ClientBuilder {
+pub(super) fn check(
+    service: &Service,
+    url: reqwest::Url,
+    key: &SecretValue,
+) -> Result<CheckedModels, Why> {
+    let runtime = service.runtime_handle.get().ok_or(Why::SourceFailed)?;
+    let mut header = HeaderValue::from_bytes(key.expose()).map_err(|_| Why::AuthRequired)?;
+    header.set_sensitive(true);
+    runtime.block_on(async {
+        tokio::time::timeout(DEADLINE, list(url, Key(header), Some(key)))
+            .await
+            .map_err(|_| Why::Timeout)?
+            .map_err(|failure| failure.why)
+    })
+}
+
+pub(super) fn client() -> reqwest::ClientBuilder {
     #[expect(
         deprecated,
         reason = "use the ring provider already in ADE's cross-platform build"
@@ -89,15 +111,26 @@ fn client() -> reqwest::ClientBuilder {
         .retry(reqwest::retry::never())
 }
 
-async fn list(key: Key) -> FetchResult {
-    let http = client().build().map_err(|_| Why::SourceFailed)?;
+async fn list(
+    endpoint: reqwest::Url,
+    key: Key,
+    submitted: Option<&SecretValue>,
+) -> Result<CheckedModels, Failure> {
+    let http = if submitted.is_some() {
+        client().no_proxy()
+    } else {
+        client()
+    }
+    .build()
+    .map_err(|_| Why::SourceFailed)?;
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut cursor: Option<String> = None;
     let mut remaining = MAX_BYTES;
     let mut count = 0;
+    let mut payer = None;
     for _ in 0..MAX_PAGES {
-        let mut url = reqwest::Url::parse(ENDPOINT).expect("valid Models API endpoint");
+        let mut url = endpoint.clone();
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("limit", "100");
@@ -127,6 +160,15 @@ async fn list(key: Key) -> FetchResult {
                 .and_then(retry_delay);
             return Err(Failure { why, retry_after });
         }
+        if let Some(secret) = submitted {
+            let reported = payer_ref(response.headers(), "anthropic-organization-id", secret)?;
+            if let Some(reported) = reported {
+                if payer.as_ref().is_some_and(|previous| previous != &reported) {
+                    return Err(Why::InvalidCatalog.into());
+                }
+                payer = Some(reported);
+            }
+        }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(transport)? {
             remaining = remaining
@@ -141,7 +183,20 @@ async fn list(key: Key) -> FetchResult {
             return Err(Why::InvalidCatalog.into());
         }
         rows.extend(page_rows);
-        let Some(next) = next else { return Ok(rows) };
+        let Some(next) = next else {
+            return match submitted {
+                Some(secret) => {
+                    CheckedModels::from_response(payer, rows, secret).map_err(Into::into)
+                }
+                None => Ok(CheckedModels {
+                    payer_ref: None,
+                    models: rows,
+                }),
+            };
+        };
+        if let Some(secret) = submitted {
+            ensure_no_echo(&next, secret)?;
+        }
         if !seen.insert(next.clone()) {
             return Err(Why::InvalidCatalog.into());
         }
@@ -191,7 +246,7 @@ fn retry_delay(value: &str) -> Option<Duration> {
     Some(Duration::from_millis(ms.max(0) as u64))
 }
 
-fn transport(error: reqwest::Error) -> Why {
+pub(super) fn transport(error: reqwest::Error) -> Why {
     if error.is_timeout() {
         return Why::Timeout;
     }

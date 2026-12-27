@@ -50,6 +50,7 @@ import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
 import { handoverTrouble } from "./handover-state";
 import { createInstallClient } from "./InstallClient";
+import { KeyControls } from "./KeyControls";
 import { OwnSkills } from "./OwnSkills";
 import {
   accountClients,
@@ -505,6 +506,7 @@ function InstalledVersion(props: { version: string | null }) {
 function chipText(account: Common_Account): string {
   const refused = refusedHome(account);
   if (refused) return text.homeChip[refused];
+  if (account.key) return text.keys.chip[account.key.state];
   if (account.client === "open_code2" && account.sign_in.state === "configured")
     return text.signIn.signed_in;
   return text.signIn[account.sign_in.state];
@@ -538,6 +540,10 @@ function AccountItem(props: {
   onChanged: () => void;
 }) {
   const account = props.account;
+  const keyClient = () => {
+    const { client, key } = account();
+    if (key && (client === "claude_code" || client === "codex")) return client;
+  };
   const action = createAction(props.core);
   // When the client gives no answer, the core keeps the stored sign-in time.
   const [unanswered, setUnanswered] = createSignal<{
@@ -742,6 +748,7 @@ function AccountItem(props: {
   // sign-in tab: the owner signs in with the vendor's own `agy` (1.8).
   const canCheckSignIn = () =>
     !replaced() &&
+    !account().key &&
     (account().client === "claude_code" ||
       account().client === "codex" ||
       account().client === "antigravity");
@@ -1039,7 +1046,9 @@ function AccountItem(props: {
         </Show>
         <span
           class="account-chip"
-          data-state={refused() ?? account().sign_in.state}
+          data-state={
+            refused() ?? account().key?.state ?? account().sign_in.state
+          }
           title={signInText(account())}
           aria-live="polite"
         >
@@ -1271,10 +1280,12 @@ function AccountItem(props: {
               </dd>
             </div>
           </Show>
-          <div>
-            <dt>{text.facts.billing}</dt>
-            <dd>{billingText(account())}</dd>
-          </div>
+          <Show when={!keyClient()}>
+            <div>
+              <dt>{text.facts.billing}</dt>
+              <dd>{billingText(account())}</dd>
+            </div>
+          </Show>
           <Show when={quota()}>
             {(reading) => (
               <div>
@@ -1347,11 +1358,27 @@ function AccountItem(props: {
             }}
           />
         </Show>
-        <AccountSteps
-          account={account()}
-          remote={remote()}
-          signInAvailable={canSignIn()}
-        />
+        <Show
+          when={keyClient()}
+          fallback={
+            <AccountSteps
+              account={account()}
+              remote={remote()}
+              signInAvailable={canSignIn()}
+            />
+          }
+        >
+          {(client) => (
+            <Show when={details()}>
+              <KeyControls
+                core={props.core}
+                client={client()}
+                account={account()}
+                onChanged={props.onChanged}
+              />
+            </Show>
+          )}
+        </Show>
         <Show when={showInlineSignIn()}>
           <button
             type="button"

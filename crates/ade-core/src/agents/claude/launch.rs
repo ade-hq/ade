@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::gate::Gates,
+    accounts::{CLAUDE_OVERRIDES, gate::Gates},
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -430,15 +430,7 @@ impl LaunchPlan {
             env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
         }
         if account.kind == AccountKind::Subscription {
-            for name in [
-                "ANTHROPIC_AUTH_TOKEN",
-                "ANTHROPIC_API_KEY",
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "ANTHROPIC_PROFILE",
-                "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY",
-            ] {
+            for name in CLAUDE_OVERRIDES {
                 env.remove(OsStr::new(name));
             }
         }
@@ -669,6 +661,26 @@ impl LaunchPlan {
             platform
                 .trace
                 .emit(&self.spec.tag, None, Stage::Core(reason));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install_account_key_helper(&mut self, forwarder: &Path) -> io::Result<()> {
+        let settings = self
+            .settings
+            .as_mut()
+            .ok_or_else(|| io::Error::other("no Claude settings"))?;
+        let executable = ade_platform::quote_hook_argument(utf8(forwarder)?);
+        settings["apiKeyHelper"] = json!(format!("{executable} --ade-cli account-key"));
+        let deny = &mut settings["permissions"]["deny"];
+        if deny.is_null() {
+            *deny = json!([]);
+        }
+        deny.as_array_mut()
+            .ok_or_else(|| io::Error::other("invalid Claude permissions"))?
+            .push(json!("Bash(*account-key*)"));
+        for name in CLAUDE_OVERRIDES {
+            self.spec.env.remove(OsStr::new(name));
         }
         Ok(())
     }

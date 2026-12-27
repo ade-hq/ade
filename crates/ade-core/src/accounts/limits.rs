@@ -295,6 +295,9 @@ impl Service {
         {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
+            if row.account.key.is_some() {
+                return Ok(self.limit_result(id, None, now()));
+            }
             if row.account.client == AccountClient::ClaudeCode {
                 let live = store.has_live_claude_account(id).map_err(store_error)?;
                 // A move reads its source at the limit. It gets the session's own reading, and
@@ -771,6 +774,8 @@ mod qwen_tests {
         let canonical = platform.paths.canonicalize(&home).unwrap();
         let row = AccountRecord {
             account: Account {
+                key: None,
+                payer_ref: None,
                 id: "01a254bc-f780-7003-8003-5eed00000003".into(),
                 client: AccountClient::QwenCode,
                 label: "Qwen".into(),

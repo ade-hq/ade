@@ -63,6 +63,9 @@ pub(crate) fn install(data: &Path) -> std::io::Result<PathBuf> {
 
 pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
     let raw: Vec<_> = raw.collect();
+    if raw.first().is_some_and(|word| word == "account-key") {
+        return crate::ipc::account_key::helper(&raw[1..]);
+    }
     let json = raw.iter().any(|arg| arg == "--json");
     match run(raw.clone(), json) {
         Ok(exit) => exit,

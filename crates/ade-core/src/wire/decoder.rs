@@ -6,7 +6,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    JsonObject,
+    JsonObject, account_keys,
     agents::ReportNotification,
     common::{Error, ErrorCode, Seq},
     envelope::Failure,
@@ -322,7 +322,11 @@ impl RequestDecoder {
         if let Err(error) = self.schemas.validate(&message, schema) {
             return Err(DecodeError::InvalidArgument {
                 id,
-                pointer: argument_pointer(&error),
+                pointer: if account_keys::accepts_key(op) {
+                    "/args".into()
+                } else {
+                    argument_pointer(&error)
+                },
             });
         }
         if !control && op == "agent.start" && message["args"].get("control").is_some() {

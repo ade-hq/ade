@@ -564,6 +564,7 @@ impl Admission {
             .account(&self.account_id)
             .map_err(store_failure)?
             .ok_or_else(|| refused("account"))?;
+        service.require_start_key(&account)?;
         service
             .require_account_home(&account)
             .map_err(|_| refused("account"))?;
@@ -2172,6 +2173,11 @@ impl Manager {
         }
         let refusal = if outside {
             Some(RecoveryEndReason::AccountPolicy)
+        } else if let Some(reason) = account
+            .as_ref()
+            .and_then(|row| service.key_start_issue(row))
+        {
+            Some(RecoveryEndReason::from_error_code(reason))
         } else {
             match &account {
                 None => Some(RecoveryEndReason::AccountRemoved),

@@ -7,6 +7,7 @@ import {
   type Args,
   type ClientFrame,
   type DataFrame,
+  type KeySubmission,
   type Mutation,
   type Operation,
   type RequestOperation,
@@ -393,6 +394,15 @@ export class CoreClient {
     opId: string,
   ): Promise<Result<K>> {
     const args: unknown = JSON.parse(saved);
+    return this.dispatch(op, args, opId);
+  }
+
+  /** Submit a key without keeping a serialized copy for automatic replay. */
+  submitAccountKey<K extends KeySubmission>(
+    op: K,
+    args: Args<K>,
+    opId: string,
+  ): Promise<Result<K>> {
     return this.dispatch(op, args, opId);
   }
 

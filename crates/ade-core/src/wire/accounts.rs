@@ -4,7 +4,10 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::common::{Error, Timestamp, Uuid7};
+use super::{
+    account_keys::AccountKey,
+    common::{Error, Timestamp, Uuid7},
+};
 
 pub(crate) fn strip_terminal_bindings(result: &mut super::JsonObject) {
     if let Some(Value::Object(terminal)) = result.get_mut("terminal") {
@@ -48,6 +51,10 @@ pub(crate) const OPS: &[&str] = &[
     "account.list",
     "account.register",
     "account.create",
+    "account.key_add",
+    "account.key_check",
+    "account.key_replace",
+    "account.key_remove",
     "account.update",
     "account.generator.get",
     "account.generator.preview",
@@ -260,6 +267,10 @@ pub struct Account {
     pub client: AccountClient,
     pub label: String,
     pub kind: AccountKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<AccountKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_ceiling_percent: Option<u8>,
     pub overage: AccountOverage,
@@ -382,7 +393,8 @@ wire_enum!(AccountPlanUnavailable {
 
 /// Who pays, by the last answer of the account's client (accounts.md 1.4). An answer counts until
 /// the client gives another one, however old it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Payer {
     /// The plan. Also a client that has no such report, whose account keeps the kind that the person
     /// gave it, and an account in which nobody is signed in: its refusal is about the sign-in.
@@ -435,6 +447,9 @@ impl PaidElsewhere {
 
 impl Account {
     pub fn payer(&self) -> Payer {
+        if self.key.is_some() {
+            return Payer::Key;
+        }
         let plan = match self.client {
             AccountClient::ClaudeCode => "claude.ai",
             AccountClient::Codex => "chatgpt",

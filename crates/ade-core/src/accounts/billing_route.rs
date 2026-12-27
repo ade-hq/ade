@@ -244,6 +244,32 @@ pub(crate) fn subscription_environment(client: AccountClient, env: &mut Environm
     }
 }
 
+/// The provider and command for a Codex account backed by the system key store.
+pub(crate) fn owned_codex_provider(forwarder: &Path) -> io::Result<[String; 2]> {
+    let command = forwarder
+        .to_str()
+        .ok_or_else(|| io::Error::other("the account key helper path is not UTF-8"))?;
+    let settings = toml::Value::Table(toml::Table::from_iter([
+        ("name".into(), "adehq".into()),
+        ("base_url".into(), "https://api.openai.com/v1".into()),
+        ("wire_api".into(), "responses".into()),
+        (
+            "auth".into(),
+            toml::Value::Table(toml::Table::from_iter([
+                ("command".into(), command.into()),
+                (
+                    "args".into(),
+                    toml::Value::Array(vec!["--ade-cli".into(), "account-key".into()]),
+                ),
+            ])),
+        ),
+    ]));
+    Ok([
+        "model_provider=\"adehq_key\"".into(),
+        format!("model_providers.adehq_key={settings}"),
+    ])
+}
+
 /// Whether the plan pays for a session there. Of a refusal it says what names another payer.
 pub(super) fn prepare(
     service: &Service,
