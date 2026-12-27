@@ -378,6 +378,7 @@
         "sandbox": { "$ref": "#/$defs/SandboxAvailability" },
         "close_behavior": { "$ref": "#/$defs/CloseBehavior" },
         "restore_summary": { "type": "array", "items": { "$ref": "#/$defs/RestoreEntry" } },
+        "held_agents": { "type": "array", "items": { "$ref": "#/$defs/RestoreEntry" } },
         "control": { "$ref": "common.schema.json#/$defs/ControlAvailability" }
       }
     },

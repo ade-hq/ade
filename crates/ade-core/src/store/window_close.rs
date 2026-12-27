@@ -56,10 +56,58 @@ pub(crate) struct RestoreList {
     pub opening: Option<Uuid7>,
 }
 
+/// One line of the summary as it is stored. The tab of an agent that stands goes on saying why after
+/// the person has dismissed the summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptLine {
+    #[serde(flatten)]
+    entry: RestoreEntry,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dismissed: bool,
+}
+
+impl KeptLine {
+    fn new(entry: RestoreEntry) -> Self {
+        Self {
+            entry,
+            dismissed: false,
+        }
+    }
+}
+
+/// Whether adehq holds this agent back, or waits with it.
+fn is_held(outcome: &RestoreOutcome) -> bool {
+    matches!(
+        outcome,
+        RestoreOutcome::CheckingPayer
+            | RestoreOutcome::PayerSilent
+            | RestoreOutcome::Unavailable { reason: Some(_) }
+    )
+}
+
+/// The order in which every place shows the lines: the agents that need the person, those that are
+/// checked, the rest. Within each the order of the tabs stays.
+pub(crate) fn sort_restored(summary: &mut [RestoreEntry]) {
+    summary.sort_by_key(|line| match line.outcome {
+        RestoreOutcome::PayerSilent
+        | RestoreOutcome::Unavailable { .. }
+        | RestoreOutcome::Interrupted => 0,
+        RestoreOutcome::CheckingPayer => 1,
+        _ => 2,
+    });
+}
+
 /// The list as it is stored while agents wait, and nothing once none does.
 fn still_waiting(list: &RestoreList) -> Result<Option<String>, StoreError> {
     let stored = (!list.roles.is_empty()).then(|| serde_json::to_string(list));
     Ok(stored.transpose()?)
+}
+
+/// A line that comes to a dismissed summary shows the agents again that are still checked.
+fn show_checked(summary: &mut [KeptLine]) {
+    for line in summary {
+        line.dismissed &= line.entry.outcome != RestoreOutcome::CheckingPayer;
+    }
 }
 
 impl Store {
@@ -180,19 +228,22 @@ impl Store {
         if let Some(line) = line {
             self.keep_restore_limit(line)?;
         }
-        let (mut summary, dismissed) = self.running_summary()?;
+        let mut summary = self.running_summary()?;
         let place = summary
             .iter()
-            .position(|one| one.terminal_id == settled.terminal_id);
+            .position(|one| one.entry.terminal_id == settled.terminal_id);
         match (place, line) {
-            (Some(place), Some(line)) => summary[place] = line.clone(),
+            (Some(place), Some(line)) => summary[place] = KeptLine::new(line.clone()),
             (Some(place), None) => {
                 summary.remove(place);
             }
-            (None, Some(line)) => summary.push(line.clone()),
+            (None, Some(line)) => summary.push(KeptLine::new(line.clone())),
             (None, None) => {}
         }
-        self.save_restore_summary(&summary, dismissed && line.is_none())?;
+        if line.is_some() {
+            show_checked(&mut summary);
+        }
+        self.save_restore_summary(&summary)?;
         transaction.commit()?;
         Ok(true)
     }
@@ -217,67 +268,87 @@ impl Store {
         if !waits || !stands {
             return Ok(false);
         }
-        let (mut summary, dismissed) = self.running_summary()?;
+        let mut summary = self.running_summary()?;
         let place = summary
             .iter()
-            .position(|one| one.terminal_id == waiting.terminal_id);
+            .position(|one| one.entry.terminal_id == waiting.terminal_id);
         match place {
-            Some(place) if summary[place] == *line => return Ok(false),
-            Some(place) => summary[place] = line.clone(),
-            // The person has read this line and dismissed it.
-            None if dismissed => return Ok(false),
-            None => summary.push(line.clone()),
+            // Also a line that the person has read and dismissed.
+            Some(place) if summary[place].entry == *line => return Ok(false),
+            Some(place) => summary[place] = KeptLine::new(line.clone()),
+            None => summary.push(KeptLine::new(line.clone())),
         }
-        self.save_restore_summary(&summary, false)?;
+        show_checked(&mut summary);
+        self.save_restore_summary(&summary)?;
         Ok(true)
     }
 
     /// Says of the agents that still wait that their clients are silent. Whether a line has changed.
     /// The person reads it once, also after they have dismissed the summary that said "checking".
-    pub(crate) fn tell_silent_payers(&self) -> Result<bool, StoreError> {
-        let (mut summary, _) = self.running_summary()?;
+    /// `only`: the tabs whose client is known to be silent. `None`: all that are still checked.
+    pub(crate) fn tell_silent_payers(&self, only: Option<&[&str]>) -> Result<bool, StoreError> {
+        let mut summary = self.running_summary()?;
         let mut told = false;
         for line in &mut summary {
-            if line.outcome == RestoreOutcome::CheckingPayer {
-                line.outcome = RestoreOutcome::PayerSilent;
+            let meant = only.is_none_or(|tabs| tabs.contains(&line.entry.terminal_id.as_str()));
+            if meant && line.entry.outcome == RestoreOutcome::CheckingPayer {
+                line.entry.outcome = RestoreOutcome::PayerSilent;
+                line.dismissed = false;
                 told = true;
             }
         }
         if told {
-            self.save_restore_summary(&summary, false)?;
+            self.save_restore_summary(&summary)?;
         }
         Ok(told)
     }
 
-    /// The summary to go on with, and whether the person has dismissed it. Of a dismissed one only the
-    /// agents remain of whom it had no outcome to tell yet.
-    fn running_summary(&self) -> Result<(Vec<RestoreEntry>, bool), StoreError> {
+    fn kept_lines(&self) -> Result<Vec<KeptLine>, StoreError> {
         let (summary, dismissed) = self.connection.query_row(
             "SELECT restore_summary, summary_dismissed FROM window_close WHERE singleton = 1",
             [],
             |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
         )?;
-        let mut summary: Vec<RestoreEntry> = match summary {
+        let mut lines: Vec<KeptLine> = match summary {
             Some(summary) => serde_json::from_str(&summary)?,
             None => Vec::new(),
         };
-        if dismissed {
-            summary.retain(|line| line.outcome == RestoreOutcome::CheckingPayer);
+        for line in &mut lines {
+            line.dismissed |= dismissed;
         }
-        Ok((summary, dismissed))
+        Ok(lines)
     }
 
-    fn save_restore_summary(
-        &self,
-        summary: &[RestoreEntry],
-        dismissed: bool,
-    ) -> Result<(), StoreError> {
+    /// The summary to go on with. Of what the person has dismissed only the agents remain that adehq
+    /// still holds back.
+    fn running_summary(&self) -> Result<Vec<KeptLine>, StoreError> {
+        let mut lines = self.kept_lines()?;
+        lines.retain(|line| !line.dismissed || is_held(&line.entry.outcome));
+        Ok(lines)
+    }
+
+    fn save_restore_summary(&self, summary: &[KeptLine]) -> Result<(), StoreError> {
         let stored = (!summary.is_empty()).then(|| serde_json::to_string(summary));
+        let dismissed = !summary.is_empty() && summary.iter().all(|line| line.dismissed);
         self.connection.execute(
             "UPDATE window_close SET restore_summary = ?1, summary_dismissed = ?2 WHERE singleton = 1",
             params![stored.transpose()?, dismissed],
         )?;
         Ok(())
+    }
+
+    /// The agents that adehq holds back and nobody has started since, dismissed or not.
+    pub(crate) fn held_agents(&self) -> Result<Vec<RestoreEntry>, StoreError> {
+        let mut held = Vec::new();
+        for line in self.kept_lines()? {
+            let row = self.terminal(&line.entry.terminal_id)?;
+            if is_held(&line.entry.outcome)
+                && row.is_some_and(|row| row.generation == line.entry.generation)
+            {
+                held.push(line.entry);
+            }
+        }
+        Ok(held)
     }
 
     fn keep_restore_limit(&self, entry: &RestoreEntry) -> Result<(), StoreError> {
@@ -293,16 +364,11 @@ impl Store {
     }
 
     pub(crate) fn restore_summary(&self) -> Result<Option<Vec<RestoreEntry>>, StoreError> {
-        let summary = self.connection.query_row(
-            "SELECT CASE WHEN summary_dismissed = 0 THEN restore_summary END FROM window_close WHERE singleton = 1",
-            [],
-            |row| row.get::<_, Option<String>>(0),
-        )?;
-        summary
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(Into::into)
+        let lines = self.kept_lines()?;
+        let shown = lines.into_iter().filter(|line| !line.dismissed);
+        let mut summary: Vec<_> = shown.map(|line| line.entry).collect();
+        sort_restored(&mut summary);
+        Ok((!summary.is_empty()).then_some(summary))
     }
 
     pub(crate) fn restore_limit(

@@ -159,6 +159,9 @@ pub struct StatusResult {
     pub close_behavior: Option<CloseBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_summary: Option<Vec<RestoreEntry>>,
+    /// The agents that adehq holds back after an opening, also once the summary is dismissed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_agents: Option<Vec<RestoreEntry>>,
     #[serde(flatten)]
     pub state: CoreData,
     pub limits: Limits,

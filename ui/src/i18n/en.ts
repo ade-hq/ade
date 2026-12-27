@@ -353,6 +353,8 @@ export const en = {
         : "Not started: the account is not signed in",
     payerSilent: (client: string) =>
       `Not started: ${client} did not say who pays`,
+    continueAnyway: "Continue anyway",
+    startAnyway: "Start anyway",
     dismissSummary: "Dismiss summary",
     dismissDialog: "Close",
     closeAnyway: "Close anyway",

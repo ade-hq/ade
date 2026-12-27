@@ -1092,6 +1092,11 @@ impl Service {
                     .window_close
                     .then(|| self.restore_summary())
                     .flatten(),
+                held_agents: call
+                    .features
+                    .window_close
+                    .then(|| self.held_agents())
+                    .flatten(),
                 state,
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),

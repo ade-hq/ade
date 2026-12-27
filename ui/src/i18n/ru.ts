@@ -369,6 +369,8 @@ export const ru: typeof en = {
         : "Не запущен: в аккаунте не выполнен вход",
     payerSilent: (client: string) =>
       `Не запущен: ${client} не ответил, кто платит`,
+    continueAnyway: "Всё равно продолжить",
+    startAnyway: "Всё равно запустить",
     dismissSummary: "Скрыть сводку",
     dismissDialog: "Закрыть",
     closeAnyway: "Закрыть всё равно",

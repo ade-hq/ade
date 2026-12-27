@@ -346,11 +346,29 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   >([]);
   const [worktreeSandbox, setWorktreeSandbox] =
     createSignal<NonNullable<Session_status_result["sandbox"]>["worktree"]>();
+  /** adehq waits with this agent or does not start it, and says why. */
+  const holdsBack = (entry: Session_RestoreEntry) =>
+    entry.state === "checking_payer" ||
+    entry.state === "payer_silent" ||
+    Boolean(entry.reason);
   function updateCloseStatus(status: Session_status_result) {
     setWorktreeSandbox(status.sandbox?.worktree);
     setCloseBehavior(status.close_behavior);
     setRestoreSummary(status.restore_summary ?? []);
-    if (status.restore_summary) setRestoredRoles(status.restore_summary);
+    const held = status.held_agents;
+    const shown = status.restore_summary;
+    if (!held) {
+      // A core before these named only what stands in the summary.
+      if (shown) setRestoredRoles(shown);
+      return;
+    }
+    // The tab of an agent that adehq holds back says why, also after the summary is dismissed.
+    const isHeld = (entry: Session_RestoreEntry) =>
+      held.some(({ terminal_id }) => terminal_id === entry.terminal_id);
+    const others = (shown ?? restoredRoles()).filter(
+      (entry) => !isHeld(entry) && !holdsBack(entry),
+    );
+    setRestoredRoles([...held, ...others]);
   }
   const projectsRoot = () => store.core()?.projects_root ?? root();
   const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);

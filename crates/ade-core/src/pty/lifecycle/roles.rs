@@ -2053,6 +2053,10 @@ impl Manager {
         {
             return Err(local::selection());
         }
+        let by_person = super::managed_plan::is_person(&receipt.request.principal);
+        if args.payer_seen.is_some() && !by_person {
+            return Err(invalid("/args/payer_seen"));
+        }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
         let gates = Gates::of(&receipt.request.principal);
@@ -2109,6 +2113,12 @@ impl Manager {
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
+        // Before the project's turn: the client can take half a minute, and other agents start meanwhile.
+        let _pressed = if by_person {
+            service.admit_press(store, args)?
+        } else {
+            None
+        };
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let store_handle = store;

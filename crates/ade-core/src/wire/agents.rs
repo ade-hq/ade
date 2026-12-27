@@ -868,6 +868,18 @@ pub struct RelaunchArgs {
     /// line to go on (recovery.md, a role that stands at its limit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go_on: Option<String>,
+    /// What the person read of who pays when they pressed, for an agent that adehq holds back after
+    /// an opening. Only in a person's request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer_seen: Option<PayerSeen>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayerSeen {
+    Checking,
+    Silent,
+    Key,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -48,6 +48,17 @@ pub(crate) enum Returned {
     Waits,
 }
 
+/// What adehq knows of who pays for an agent, without a question.
+pub(crate) enum Known {
+    /// The person has said themself that the account can cost money, or no client names a payer there.
+    Agreed,
+    Key,
+    /// Something hides who pays, and it is no key.
+    Hidden,
+    /// Only the client can say it.
+    Unasked,
+}
+
 /// Whether the client of this account can name another payer than the plan that the person gave the
 /// account. Where the person themself has said that the account can cost money, nothing changes for
 /// them. A key that only the client has named is not their word.
@@ -560,6 +571,38 @@ impl Manager {
             RestoreOutcome::Continued
         } else {
             RestoreOutcome::Interrupted
+        })
+    }
+
+    /// Called with no store lock held.
+    pub(crate) fn known_payer(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        entry: &RestoreRole,
+    ) -> Result<Known> {
+        let (account, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let Some(id) = entry.account_id.as_deref() else {
+                return Ok(Known::Agreed);
+            };
+            let account = (store.account(id).map_err(store_failure)?)
+                .ok_or_else(|| not_found("account", id))?;
+            (account, terminal(&store, &entry.terminal_id)?.cwd_canonical)
+        };
+        if !can_name_a_payer(&account.account) {
+            return Ok(Known::Agreed);
+        }
+        let named = paid_elsewhere(
+            service,
+            &account,
+            entry.session.id.as_deref(),
+            cwd.as_path(),
+        );
+        Ok(match named {
+            Some(named) if named.is_key() => Known::Key,
+            Some(_) => Known::Hidden,
+            None => Known::Unasked,
         })
     }
 

@@ -17,6 +17,9 @@ import {
 
 const text = strings.core;
 
+const isClient = (value: unknown): value is keyof typeof clientNames =>
+  typeof value === "string" && Object.hasOwn(clientNames, value);
+
 export function sandboxReason(reason: unknown) {
   const words = strings.worktreeSandbox;
   switch (reason) {
@@ -187,6 +190,15 @@ export function reasonText(
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
+  if (code === "conflict") {
+    const { client, account_label } = details;
+    const label = typeof account_label === "string" ? account_label : null;
+    if (details.reason === "key_pays") return strings.windowClose.keyPays;
+    if (details.reason === "signed_out")
+      return strings.windowClose.signedOut(label);
+    if (details.reason === "payer_unanswered" && isClient(client))
+      return strings.windowClose.payerSilent(clientNames[client]);
+  }
   if (code === "invalid_argument" && details.reason === "account_plan_empty")
     return strings.accounts.plan.emptySave;
   if (lacksMaker(code, details)) return text.oneMaker.refused;

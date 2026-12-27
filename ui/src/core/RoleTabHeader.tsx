@@ -677,6 +677,14 @@ export function RoleTabHeader(props: {
   };
   // The move form's notices, over its button.
   const press = createPress();
+  /** What the tab says of who pays, as it stood when the button was pressed down. */
+  const payerSeen = press.hold(() => {
+    const entry = props.startOnly ? undefined : restored();
+    if (entry?.state === "checking_payer") return "checking" as const;
+    if (entry?.state === "payer_silent") return "silent" as const;
+    return entry?.reason === "key" ? ("key" as const) : undefined;
+  });
+  const agreesToPay = () => payerSeen() === "silent" || payerSeen() === "key";
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -1300,6 +1308,7 @@ export function RoleTabHeader(props: {
       const request = (at: RoleTarget) => ({
         ...at,
         session,
+        ...(payerSeen() ? { payer_seen: payerSeen() } : {}),
         ...shownNow(session, resolution),
       });
       const refusal = refusedBeforePress(
@@ -1847,9 +1856,13 @@ export function RoleTabHeader(props: {
           ? startsResume()
             ? text.resume
             : text.newSession
-          : waitsForPayer() && sessionGoesOn()
-            ? strings.actions.labels.roleResume
-            : text.start
+          : agreesToPay()
+            ? sessionGoesOn()
+              ? strings.windowClose.continueAnyway
+              : strings.windowClose.startAnyway
+            : waitsForPayer() && sessionGoesOn()
+              ? strings.actions.labels.roleResume
+              : text.start
       }
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}

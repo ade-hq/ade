@@ -467,6 +467,7 @@ impl Manager {
             handover: None,
             recovery_revision: None,
             go_on: Some(role.wait.clone()),
+            payer_seen: None,
         };
         let receipt = Receipt {
             request: OperationRequest {

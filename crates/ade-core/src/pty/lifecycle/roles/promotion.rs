@@ -86,6 +86,7 @@ impl Manager {
                 handover: None,
                 recovery_revision: None,
                 go_on: None,
+                payer_seen: None,
             }
         };
         self.relaunch_role_with(

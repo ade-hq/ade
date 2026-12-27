@@ -1730,6 +1730,7 @@ export type Session_status_result = {
   sandbox?: Session_SandboxAvailability;
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
+  held_agents?: Session_RestoreEntry[];
   control?: Common_ControlAvailability;
 };
 
@@ -2366,6 +2367,7 @@ export type Common_adapter_relaunch_args = {
   handover?: Common_AdapterHandoverRequest;
   recovery_revision?: number;
   go_on?: string;
+  payer_seen?: "checking" | "silent" | "key";
 };
 
 export type Common_adapter_relaunch_result = {
