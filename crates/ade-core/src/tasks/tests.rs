@@ -2715,10 +2715,12 @@ fn verify_ci_after_rebase(stacked: bool) {
     };
 
     use super::close::{MergeEvidence, close};
+    use super::close_git_probe;
     use crate::{supervisor::timestamp, wire::tasks::TaskOutcome};
 
     run(async {
         let core = Core::start();
+        let probe = close_git_probe::Probe;
         let root = core.root.path().canonicalize().unwrap();
         let path = root.join("shop");
         let config = root.join("global.gitconfig");
@@ -2760,6 +2762,12 @@ fn verify_ci_after_rebase(stacked: bool) {
             root.join("git-fixture"),
             Arc::new(move |ctx: ProcCtx, args| {
                 observed.fetch_add(1, Ordering::Relaxed);
+                let held = close_git_probe::first_poll_command(&args);
+                #[cfg(windows)]
+                if held {
+                    close_git_probe::hold_live_git(&ctx, &args, &fixture_path, &fixture_config);
+                    return;
+                }
                 let output = Command::new("git")
                     .args(args)
                     .current_dir(&fixture_path)
@@ -2767,6 +2775,9 @@ fn verify_ci_after_rebase(stacked: bool) {
                     .env("GIT_CONFIG_NOSYSTEM", "1")
                     .output()
                     .unwrap();
+                if held {
+                    close_git_probe::hold_first_command();
+                }
                 ctx.write_out(&output.stdout).unwrap();
                 ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
             }),
@@ -2908,6 +2919,7 @@ fn verify_ci_after_rebase(stacked: bool) {
             return;
         }
 
+        probe.before_close();
         // Merge recording uses this same close path. Keep the real commit and journal
         // evidence, then read the durable result after removing the checkout.
         {
@@ -2933,8 +2945,10 @@ fn verify_ci_after_rebase(stacked: bool) {
                 .apply(&[Change::MutateTask(&task, &mutation)])
                 .unwrap();
         }
+        probe.closed();
         let assert_closed = || {
             let count = git_calls.load(Ordering::Relaxed);
+            probe.sampled_count(count);
             let detail = call(&pm, "task.get", json!({"task":{"task_id":id}})).unwrap();
             let list = call(
                 &pm,

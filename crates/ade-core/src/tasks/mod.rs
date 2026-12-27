@@ -5,6 +5,8 @@ pub(crate) mod chain;
 pub(crate) mod ci_receipts;
 pub(crate) mod clock_claims;
 pub(crate) mod close;
+#[cfg(test)]
+pub(crate) mod close_git_probe;
 pub(crate) mod coverage;
 pub(crate) mod dispatch_queue;
 pub(crate) mod ended;

@@ -577,6 +577,8 @@ fn refresh_checks(
         return Err(());
     }
     service.ci.wait_for_read();
+    #[cfg(test)]
+    super::close_git_probe::before_git(poll_reason.is_some(), &target.project, &target.head);
     let poll_read = poll_reason.map(|reason| poll_git::Read {
         service,
         store: &store,
@@ -760,6 +762,10 @@ fn publish_ci_event(service: &Service, store: &Store, event: SubscriptionData) {
 }
 
 fn poll(service: &Service) {
+    #[cfg(test)]
+    if !super::close_git_probe::poll_allowed() {
+        return;
+    }
     let Ok(_active) = service.active_requests.try_read() else {
         return;
     };
@@ -828,6 +834,8 @@ fn poll(service: &Service) {
     drop(store);
     if let Some((_, target, reason)) = due {
         let _ = refresh_checks(service, &target, true, None, Some(reason));
+        #[cfg(test)]
+        super::close_git_probe::poll_finished();
     }
 }
 
