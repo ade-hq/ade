@@ -7907,6 +7907,51 @@ for (const kind of ["new role", "project agent"] as const)
   );
 
 test(
+  "ADE-1023 a late Google Cloud warning stays above Start without moving it during a press",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const googleCloud = {
+      ...antigravitySubscription,
+      antigravity_google_cloud: true,
+    };
+    const form = await openPlanForm(page, "new role", "ru", {
+      also: googleCloud,
+      unplanned: true,
+      previews: {
+        new: preview(null, "start"),
+        resume: preview(null, "resume"),
+      },
+      resolveAntigravity: {
+        account: googleCloud,
+        binding: {
+          client: "antigravity",
+          account_id: googleCloud.id,
+          resolved_by: "client_default",
+        },
+      },
+    });
+    const op = "account.resolve";
+    await holdAnswers(page, op);
+    await form.pick(form.client, "Antigravity");
+    await answerIsLate(page);
+    const answers = await receivedTimes(page, op);
+    const warning = page.getByText(ru.core.antigravityRoute.warning, {
+      exact: true,
+    });
+    const moved = await pressThroughAnswer(page, form.start, async () => {
+      await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(answers);
+      await expect(warning).toHaveCount(0);
+    });
+    expect(moved).toBeLessThan(1);
+    await expect.poll(form.view.changed).toEqual(["agent.start"]);
+    await expect(warning).toBeVisible();
+    const notice = (await warning.boundingBox())!;
+    const button = (await form.start.boundingBox())!;
+    expect(notice.y + notice.height).toBeLessThanOrEqual(button.y);
+  },
+);
+
+test(
   "ADE-1023 a plan missing the Antigravity answer opens the extra charges dialog on a phone",
   { tag: "@nightly-webkit" },
   async ({ context }) => {

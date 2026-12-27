@@ -6427,10 +6427,12 @@ export const en = {
       signedIn: "Signed in as",
       inBrowser: "Sign in to this account in the browser.",
       where: {
-        claude_code: "the Usage credits section must be off.",
+        claude_code:
+          "if the Usage credits section is off, nothing extra can be charged.",
         codex:
-          "Settings, Usage: no credits on the balance, automatic reload off.",
-        antigravity: "The /settings command: Use AI Credits is off.",
+          "Settings, Usage: if there are no credits on the balance and automatic reload is off, nothing extra can be charged.",
+        antigravity:
+          "In Antigravity, type /settings: if Use AI Credits is off, nothing extra can be charged.",
       },
       answers: {
         none: "No extra charge",

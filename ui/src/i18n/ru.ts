@@ -6478,10 +6478,11 @@ export const ru: typeof en = {
       signedIn: "Вход выполнен:",
       inBrowser: "Войдите в браузере в этот аккаунт.",
       where: {
-        claude_code: "раздел Usage credits должен быть выключен.",
+        claude_code: "если раздел Usage credits выключен, доплаты нет.",
         codex:
-          "Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
-        antigravity: "Команда /settings: поле Use AI Credits выключено.",
+          "Settings, Usage: если на балансе нет кредитов и автопополнение выключено, доплаты нет.",
+        antigravity:
+          "В Antigravity введите /settings: если Use AI Credits выключено, доплаты нет.",
       },
       answers: {
         none: "Доплаты нет",
