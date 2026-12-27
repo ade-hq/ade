@@ -160,7 +160,7 @@ fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnc
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, &config).unwrap();
 
-    let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new());
+    let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new(), &[]);
     let Err(NoPlan::Named(named, host)) = shown else {
         panic!("owned key launch should refuse the settings file");
     };
@@ -296,6 +296,7 @@ fn a_codex_owned_key_route_refuses_overrides_to_its_own_vendor_without_naming_th
             files.root.path(),
             &cwd,
             &Environment::new(),
+            &[],
         );
         let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
         assert_eq!(refusal.code, ErrorCode::AccountUnusable);
@@ -316,6 +317,7 @@ fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
         files.root.path(),
         &cwd,
         &Environment::new(),
+        &[],
     );
     let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
     assert_eq!(
@@ -345,6 +347,123 @@ fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
             "vendor": "OpenAI"
         })
     );
+}
+
+fn codex_system_layer(file: &str, content: Option<&str>, host: Option<&str>) {
+    let files = Files::new();
+    let system_root = files.path("system");
+    let cwd = files.path("checkout");
+    let home = files.path("account");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(&home).unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramData", system_root.as_os_str());
+    let system = system_layers(&env)
+        .into_iter()
+        .map(|path| match path.strip_prefix("/") {
+            Ok(relative) => system_root.join(relative),
+            Err(_) => path,
+        })
+        .collect::<Vec<_>>();
+    let path = system_root.join(file);
+    assert!(
+        system.contains(&path),
+        "{path:?} is missing from {system:?}"
+    );
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    let check = || owned_key_settings(&files.fs, AccountClient::Codex, &home, &cwd, &env, &system);
+    assert_eq!(check(), Ok(()));
+    let expected = match content {
+        Some(content) => {
+            fs::write(&path, content).unwrap();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "toml")
+            {
+                in_file_with_host(Kind::Way, &path, host.map(str::to_owned))
+            } else {
+                in_file(Kind::Unreadable, &path)
+            }
+        }
+        None => {
+            fs::create_dir(&path).unwrap();
+            in_file(Kind::Unreadable, &path)
+        }
+    };
+    assert_eq!(check(), Err(expected));
+}
+
+const CODEX_SYSTEM_OTHER_HOST: &str = "openai_base_url = 'https://elsewhere.invalid/test'\n";
+
+#[cfg(unix)]
+#[test]
+fn an_owned_codex_key_refuses_the_system_config() {
+    codex_system_layer(
+        "etc/codex/config.toml",
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_owned_codex_key_refuses_the_system_managed_config() {
+    codex_system_layer(
+        "etc/codex/managed_config.toml",
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_owned_codex_key_refuses_the_system_requirements() {
+    codex_system_layer(
+        "etc/codex/requirements.toml",
+        Some("allowed_approval_policies = ['never']\n"),
+        None,
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_owned_codex_key_refuses_the_system_managed_preferences() {
+    codex_system_layer(
+        "Library/Managed Preferences/com.openai.codex.plist",
+        Some("<?xml version=\"1.0\"?><plist><dict/></plist>"),
+        None,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn an_owned_codex_key_refuses_the_system_config() {
+    codex_system_layer(
+        r"OpenAI\Codex\config.toml",
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn an_owned_codex_key_refuses_the_system_requirements() {
+    codex_system_layer(
+        r"OpenAI\Codex\requirements.toml",
+        Some("allowed_approval_policies = ['never']\n"),
+        None,
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_unreadable_system_config() {
+    let file = if cfg!(windows) {
+        r"OpenAI\Codex\config.toml"
+    } else {
+        "etc/codex/config.toml"
+    };
+    codex_system_layer(file, None, None);
 }
 
 #[test]

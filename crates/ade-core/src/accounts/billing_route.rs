@@ -25,6 +25,7 @@ mod tests;
 
 use super::{
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
+    model_catalog::codex::system_layers,
     moves::Whose,
 };
 
@@ -291,7 +292,11 @@ pub(crate) fn require_owned_key_route(
     env: &Environment,
 ) -> super::Result<()> {
     let fs = StdFs::new(service.platform.paths.clone());
-    owned_key_settings(&fs, client, home, cwd, env)
+    let system = match client {
+        AccountClient::Codex => system_layers(env),
+        _ => Vec::new(),
+    };
+    owned_key_settings(&fs, client, home, cwd, env, &system)
         .map_err(|cause| owned_key_route_error(client, id, cause))
 }
 
@@ -331,6 +336,7 @@ fn owned_key_settings(
     home: &Path,
     cwd: &Path,
     env: &Environment,
+    system: &[PathBuf],
 ) -> Shown {
     match client {
         AccountClient::ClaudeCode => {
@@ -343,34 +349,54 @@ fn owned_key_settings(
             first_of(claude_environment(env).into_iter().chain(found))
         }
         AccountClient::Codex => first_of(
-            codex_environment(env).chain(
-                std::iter::once((home, "config.toml"))
-                    .chain(codex_outer_configs(fs, home, cwd))
-                    .map(|(root, file)| {
-                        let Some(config) = read_codex_config(fs, root, file)? else {
-                            return Ok(());
-                        };
-                        let overrides_provider = config
-                            .get("model_providers")
-                            .and_then(toml::Value::as_table)
-                            .is_some_and(|providers| providers.contains_key(CODEX_OWNED_PROVIDER));
-                        if overrides_provider
-                            || codex_config_shown(&config, root, file, &mut Vec::new(), true)
-                                .is_err()
-                        {
-                            Err(in_file_with_host(
-                                Kind::Way,
-                                &root.join(file),
-                                codex_route_host(&config),
-                            ))
-                        } else {
-                            Ok(())
-                        }
-                    }),
-            ),
+            codex_environment(env)
+                .chain(system.iter().map(|path| owned_key_system_layer(fs, path)))
+                .chain(
+                    std::iter::once((home, "config.toml"))
+                        .chain(codex_project_configs(fs, home, cwd))
+                        .map(|(root, file)| {
+                            let Some(config) = read_codex_config(fs, root, file)? else {
+                                return Ok(());
+                            };
+                            let overrides_provider = config
+                                .get("model_providers")
+                                .and_then(toml::Value::as_table)
+                                .is_some_and(|providers| {
+                                    providers.contains_key(CODEX_OWNED_PROVIDER)
+                                });
+                            if overrides_provider
+                                || codex_config_shown(&config, root, file, &mut Vec::new(), true)
+                                    .is_err()
+                            {
+                                Err(in_file_with_host(
+                                    Kind::Way,
+                                    &root.join(file),
+                                    codex_route_host(&config),
+                                ))
+                            } else {
+                                Ok(())
+                            }
+                        }),
+                ),
         ),
         _ => Err(NoPlan::Unproven),
     }
+}
+
+fn owned_key_system_layer(fs: &dyn HomeFs, path: &Path) -> Shown {
+    let (Some(root), Some(file)) = (path.parent(), path.file_name().and_then(OsStr::to_str)) else {
+        return Err(in_file(Kind::Unreadable, path));
+    };
+    let Some(config) = read_codex_config(fs, root, file)? else {
+        return Ok(());
+    };
+    // Machine settings can outrank launch arguments. Reading one address is not enough to
+    // prove how the client applies the entire layer.
+    Err(in_file_with_host(
+        Kind::Way,
+        path,
+        codex_route_host(&config),
+    ))
 }
 
 /// The provider and command for a Codex account backed by the system key store.
@@ -578,6 +604,18 @@ fn codex_outer_configs<'a>(
     home: &Path,
     cwd: &'a Path,
 ) -> Vec<(&'a Path, &'static str)> {
+    let mut files = codex_project_configs(fs, home, cwd);
+    if std::env::consts::OS == "linux" {
+        files.push((Path::new("/etc/codex"), "config.toml"));
+    }
+    files
+}
+
+fn codex_project_configs<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &'a Path,
+) -> Vec<(&'a Path, &'static str)> {
     let canonical_home = fs.canonicalize(home).ok();
     let mut files = Vec::new();
     for root in project_ancestors(cwd) {
@@ -591,9 +629,6 @@ fn codex_outer_configs<'a>(
         if !of_account {
             files.push((root, ".codex/config.toml"));
         }
-    }
-    if std::env::consts::OS == "linux" {
-        files.push((Path::new("/etc/codex"), "config.toml"));
     }
     files
 }
