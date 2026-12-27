@@ -3,6 +3,8 @@
 //! adehq, and nobody presses anything for the agents that come back.
 use super::*;
 
+mod pressed;
+
 /// What the row says of an agent whose client has not said yet who pays.
 const WAITS: [&str; 2] = ["checking_payer", "payer_silent"];
 
@@ -103,10 +105,25 @@ impl Resting {
         lines.into_iter().find(own)
     }
 
-    /// The person continues the session by hand and names the account.
-    async fn is_pressed(&self, case: &Case, account: &Account) -> tokio::task::JoinHandle<Value> {
-        let press = json!({"role_id": self.started["role"]["id"], "expect_generation": 1,
+    /// Two minutes have passed since the opening, and the row says that the client is silent.
+    async fn is_silent(&self, case: &Case, owner: &mut Client) {
+        case.core.service().age_reopened(2 * MINUTE);
+        self.is_shown_as(owner, WAITS[1]).await;
+    }
+
+    /// The person continues the session by hand and names the account. `seen`: what the row said of who
+    /// pays.
+    async fn is_pressed(
+        &self,
+        case: &Case,
+        account: &Account,
+        seen: Option<&str>,
+    ) -> tokio::task::JoinHandle<Value> {
+        let mut press = json!({"role_id": self.started["role"]["id"], "expect_generation": 1,
             "grace_ms": 0, "session": "resume", "account_id": account.id});
+        if let Some(seen) = seen {
+            press["payer_seen"] = json!(seen);
+        }
         let mut owner = case.core.owner().await;
         tokio::spawn(async move {
             owner
@@ -341,8 +358,9 @@ async fn an_agent_that_the_person_starts_meanwhile_is_not_started_again() {
     // adehq starts nobody while the client is silent, so the press finds the agent stopped.
     tokio::time::sleep(Duration::from_secs(1)).await;
     case.nobody_launched();
+    pressed.is_silent(&case, &mut owner).await;
     let press = json!({"role_id": pressed.started["role"]["id"], "expect_generation": 1,
-        "grace_ms": 0, "session": "resume"});
+        "grace_ms": 0, "session": "resume", "payer_seen": "silent"});
     let answer = owner
         .mutation("agent.relaunch", press, Uuid::now_v7())
         .await;
@@ -419,7 +437,7 @@ async fn stand_for_their_own_reasons(client: AccountClient) {
     );
     case.nobody_launched();
 
-    let pressed = whole.is_pressed(&case, &case.own).await;
+    let pressed = whole.is_pressed(&case, &case.own, None).await;
     case.come_back(&[&whole]).await;
     ok(&pressed.await.unwrap());
 }
@@ -470,7 +488,7 @@ async fn agents_without_a_sign_in_go_on_once_the_person_has_signed_in() {
     case.nobody_launched();
 
     fs::write(&says, methods(client).0).unwrap();
-    let press = pressed.is_pressed(&case, &case.own).await;
+    let press = pressed.is_pressed(&case, &case.own, None).await;
     case.come_back(&[&pressed]).await;
     ok(&press.await.unwrap());
     pressed.waits_no_more(&mut owner).await;
@@ -752,7 +770,7 @@ async fn a_press_and_a_late_answer_start_one_agent() {
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     fs::remove_file(case.own.home.join(HANGS)).unwrap();
-    println!("the person's press: {}", pressed.await.unwrap());
+    ok(&pressed.await.unwrap());
     case.come_back(&[&agent]).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     case.nobody_launched();
@@ -1162,6 +1180,7 @@ async fn is_pressed_before_the_answer(method: &str, pressed: Pressed) {
         (questions(&case.own) > before).then_some(())
     })
     .await;
+    agent.is_silent(&case, &mut owner).await;
     let answers = || {
         fs::write(case.own.home.join(CLAUDE_SIGNED_IN_WITH), method).unwrap();
         fs::remove_file(case.own.home.join(HANGS)).unwrap();
@@ -1171,34 +1190,41 @@ async fn is_pressed_before_the_answer(method: &str, pressed: Pressed) {
             let held = service.hold_outcome();
             answers();
             is_held(&held).await;
-            let started = agent.is_pressed(&case, &case.own).await;
+            // The person has not read of the key yet, so this press is only told of it.
+            let told = agent.is_pressed(&case, &case.own, Some("silent")).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            is_let_go(&held).await;
+            let told = told.await.unwrap();
+            assert_eq!(told["error"]["details"]["reason"], "key_pays", "{told}");
+            case.nobody_launched();
+            let started = agent.is_pressed(&case, &case.own, Some("key")).await;
             case.come_back(&[&agent]).await;
             ok(&started.await.unwrap());
-            is_let_go(&held).await;
+            agent.waits_no_more(&mut owner).await;
         }
         Pressed::JustBefore => {
             service.hold_rows();
-            let started = agent.is_pressed(&case, &case.own).await;
+            let started = agent.is_pressed(&case, &case.own, Some("silent")).await;
             case.come_back(&[&agent]).await;
             wait("the person's start", || {
                 terminal_generation(&case.core, &agent.started["terminal"], 2)
             })
             .await;
-            assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[0]));
+            assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[1]));
             answers();
             agent.waits_no_more(&mut owner).await;
             ok(&started.await.unwrap());
         }
         Pressed::LongBefore => {
-            let started = agent.is_pressed(&case, &case.own).await;
+            let started = agent.is_pressed(&case, &case.own, Some("silent")).await;
             case.come_back(&[&agent]).await;
             agent.waits_no_more(&mut owner).await;
+            ok(&started.await.unwrap());
             // The agent is off the list, and adehq still goes through this answer to its end.
             let held = service.hold_outcome();
             answers();
             is_held(&held).await;
             is_let_go(&held).await;
-            ok(&started.await.unwrap());
         }
     }
     let until = Instant::now() + Duration::from_secs(3);

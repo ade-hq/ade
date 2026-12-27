@@ -12,6 +12,7 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   ago,
+  controlRequests,
   roles,
   teamId,
   terminals,
@@ -48,7 +49,7 @@ const stopped: Common_Terminal = {
 };
 
 const line = (
-  state: "checking_payer" | "payer_silent" | "unavailable",
+  state: "checking_payer" | "payer_silent" | "payer_hidden" | "unavailable",
 ): Session_RestoreEntry => ({
   role_id: workerRole,
   project_id: teamId,
@@ -78,7 +79,7 @@ for (const { width, language } of views)
       `the row of an agent that waits leads to its button, ${state}${resumable ? "" : ", no session"}`,
       { tag: "@webkit" },
       async ({ page }, info) => {
-        const { windowClose: words, actions, terminal } = catalogs[language];
+        const { windowClose: words, actions } = catalogs[language];
         const says =
           state === "checking_payer"
             ? words.checkingPayer
@@ -148,11 +149,9 @@ for (const { width, language } of views)
         await expect(
           tab.locator(".restore-tab-note").getByText(says, { exact: true }),
         ).toBeVisible();
+        const anyway = resumable ? words.continueAnyway : words.startAnyway;
         const button = tab.getByRole("button", {
-          name:
-            resumable && state !== "unavailable"
-              ? actions.labels.roleResume
-              : terminal.role.start,
+          name: state === "checking_payer" ? actions.labels.roleResume : anyway,
           exact: true,
         });
         await expect(button).toBeEnabled();
@@ -160,3 +159,74 @@ for (const { width, language } of views)
         await frame("tab");
       },
     );
+
+/** Event: the project's settings hide who pays, and the person starts the agent all the same. */
+test(
+  "a hidden payer is named with its file, and the press says that it was read",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const named = {
+      kind: "address" as const,
+      path: "/work/team/.claude/settings.json",
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    const setup = nothingWaits();
+    setup.waiting.terminals = [stopped];
+    await addControlCore(page, {
+      available: true,
+      sessions: [],
+      consents: [],
+      launches: ["started"],
+      roles: roles.map((role) =>
+        role.id === workerRole
+          ? {
+              ...role,
+              state: "ended" as const,
+              control: { ...role.control!, launch: null },
+            }
+          : role,
+      ),
+      restoreSummary: [
+        {
+          ...line("payer_hidden"),
+          account_label: "Personal",
+          paid_elsewhere: named,
+        },
+      ],
+      ...setup,
+    });
+    await page.goto("/?section=overview");
+    await page
+      .locator(".section-page .restore-summary")
+      .getByRole("link")
+      .filter({ hasText: ru.windowClose.payerHidden("Personal") })
+      .click();
+    const tab = page.locator(".project-panel-terminals");
+    await expect(tab.locator(".restore-tab-note p")).toHaveText([
+      ru.windowClose.payerHidden("Personal"),
+      ru.waiting.payer.notStarted(named),
+    ]);
+    const button = tab.getByRole("button", {
+      name: ru.windowClose.continueAnyway,
+      exact: true,
+    });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await shot(page, {
+      path: info.outputPath("ade-1004-payer_hidden-tab-ru-390.png"),
+      animations: "disabled",
+    });
+    await button.click();
+    await expect
+      .poll(async () =>
+        (await controlRequests(page))
+          .filter(({ op }) => op === "agent.relaunch")
+          .map(({ args }) => args),
+      )
+      .toMatchObject([
+        { role_id: workerRole, session: "resume", payer_seen: "unknown" },
+      ]);
+  },
+);
