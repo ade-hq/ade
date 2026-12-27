@@ -1,0 +1,112 @@
+name: ADE-1000 group 80 join proof
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-group80"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  core:
+    name: Payer and limit cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify both parents and the joined source
+        run: |
+          git rev-list --parents -1 HEAD^
+          test "$(git rev-parse HEAD^^1)" = c7615f4bf9f7f3bc7c6d8d80807df9e6158762e4
+          test "$(git rev-parse HEAD^^2)" = 285a2993fe18c53f78723c0bf72ee8b372d8eea7
+          git diff --exit-code HEAD^ HEAD -- crates ui contracts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Payer and limit cases
+        run: |
+          result=0
+          run_group() {
+            local filter=$1 total
+            shift
+            local args=(--locked -p ade-core --features "test-loopback,sandbox" --lib "$filter")
+            local log="$RUNNER_TEMP/${filter//:/_}"
+            cargo test "${args[@]}" -- --list "$@" > "$log.list" 2>&1 || { cat "$log.list"; return 1; }
+            total=$(grep -c ': test$' "$log.list")
+            test "$total" -gt 0 || return 1
+            cargo test "${args[@]}" -- --nocapture "$@" > "$log" 2>&1 || { cat "$log"; return 1; }
+            cat "$log"
+            grep -F "test result: ok. $total passed; 0 failed;" "$log"
+          }
+          skips=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            skips=(--skip a_question_started_before_a_vendor_stop_cannot_release_it
+                   --skip a_neighbours_repeat_cannot_discard_a_question_asked_after_the_stop)
+          fi
+          run_group announced_reset::vendor_window:: "${skips[@]}" || result=1
+          run_group account_plan::paid_sign_in:: || result=1
+          run_group account_plan::past_sessions:: || result=1
+          run_group orderly_stop::silent_sign_in:: || result=1
+          exit "$result"
+
+  browser:
+    name: Full-limit and paid-key consent (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the exact joined source
+        run: |
+          git diff --exit-code HEAD^ HEAD -- crates ui contracts
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project="$ADE_ENGINE" ui/e2e/full-limit.spec.ts
+      - run: bun run e2e:browser --project="$ADE_ENGINE" ui/e2e/start-account.spec.ts --grep 'ADE-1010'
