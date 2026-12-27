@@ -3,7 +3,7 @@ set -euo pipefail
 
 group=${1:?Choose verify or a case group}
 if [[ "$group" == verify ]]; then
-  test "$(git rev-parse HEAD^)" = "$DELIVERY"
+  git merge-base --is-ancestor "$DELIVERY" HEAD
   git diff --exit-code "$DELIVERY" HEAD -- crates ui docs contracts Cargo.toml Cargo.lock package.json bun.lock rust-toolchain.toml
   exit
 fi

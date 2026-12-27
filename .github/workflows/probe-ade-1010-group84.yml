@@ -19,17 +19,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
+      - name: Verify the pinned source
+        run: bash scripts/ci/probe-ade-1010-group84.sh verify
+      - name: Set up Bun and system libraries
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Prepare the pinned source
         id: prepare
         run: |
-          bash scripts/ci/probe-ade-1010-group84.sh verify
-          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
           bun install --frozen-lockfile
           bun run build
       - name: Workspace Clippy
@@ -46,18 +48,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - name: Prepare the pinned source
+      - name: Verify the pinned source
+        run: bash scripts/ci/probe-ade-1010-group84.sh verify
+      - name: Set up Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
         id: prepare
-        run: |
-          bash scripts/ci/probe-ade-1010-group84.sh verify
-          bash scripts/ci/hosted-setup.sh bun
-          bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
       - name: TypeScript
         run: bun run types
       - name: Page unit tests
@@ -73,17 +76,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
+      - name: Verify the pinned source
+        run: bash scripts/ci/probe-ade-1010-group84.sh verify
+      - name: Set up Bun and system libraries
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Prepare the pinned source
         id: prepare
         run: |
-          bash scripts/ci/probe-ade-1010-group84.sh verify
-          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
           bun install --frozen-lockfile
           bun run build
           bash scripts/ci/tests-in-memory.sh
