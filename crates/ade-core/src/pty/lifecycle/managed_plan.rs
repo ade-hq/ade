@@ -1874,7 +1874,10 @@ fn prepare(
                 // its saved provider when the exact launch is prepared.
                 codex_openai_thread: client == AccountClient::Codex,
             };
-            let verified = if scan.refresh && client == AccountClient::Codex {
+            let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
+                // A list goes by what the client has named since. A start asks it again.
+                false
+            } else if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
                 service.move_billing_verified(&row, cwd, billing)
