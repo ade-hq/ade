@@ -1963,7 +1963,7 @@ export const ru: typeof en = {
           `${program} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.`,
         // A key in the settings is no proof that it pays.
         byNamedKey:
-          "В настройках указан ключ API, работа может оплачиваться по нему, а не подпиской.",
+          "В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке.",
         byToken:
           "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.",
         unanswered: (program: string) =>
@@ -2241,6 +2241,8 @@ export const ru: typeof en = {
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
+      /** At rest, until the person decides who may pay. */
+      waitsForDecision: "Ждёт",
     },
     past: {
       session: "Сессия",

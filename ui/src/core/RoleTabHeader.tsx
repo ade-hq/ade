@@ -86,6 +86,7 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { LettersHeldLine } from "./LettersHeldLine";
+import { waitsForDecision } from "./waits-for-decision";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -202,7 +203,8 @@ type RoleTarget = { role_id: string; expect_generation: number };
  * What every place that names a role's state shows (adapters.md 6.1): what
  * adehq does about a stopped agent (recovery.md), a lost tab, a limit that has
  * reset while the agent stands and a resumed session that did not go on
- * (waiting.md), work that goes on in the background, a confirmed idle session
+ * (waiting.md), a decision of the person that it waits for, work that goes on
+ * in the background, a confirmed idle session
  * as «Свободен», otherwise the agent's display state. With `now` a background
  * command has its minutes.
  */
@@ -225,6 +227,7 @@ export function roleStateLabel(
   if (terminal.waits?.reason === "resumed_idle")
     return strings.terminal.single.waiting.resumed_idle;
   if (awaitsFirstMessage(terminal)) return text.firstMessage;
+  if (waitsForDecision(terminal)) return text.waitsForDecision;
   // Claude Code confirms idle beside a running command, too.
   if (terminal.background) return backgroundWords(terminal.background, now);
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
@@ -2442,7 +2445,9 @@ export function RoleTabHeader(props: {
   const stateChip = (compact: boolean) => (
     <span
       class="role-tab-state"
-      data-state={agent().state}
+      data-state={
+        waitsForDecision(props.terminal) ? "waiting_decision" : agent().state
+      }
       data-comes-back={back()?.kind}
       data-blocked={blocked() ? "" : undefined}
       data-resumed={

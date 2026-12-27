@@ -2242,6 +2242,8 @@ export const en = {
         ended: roleState.ended,
         unknown: "State unknown",
       },
+      /** At rest, until the person decides who may pay. */
+      waitsForDecision: "Waiting",
     },
     past: {
       session: "Session",

@@ -24,7 +24,7 @@ const words = {
     stop: "Остановить",
     key: "Claude Code сообщает о ключе API: работа может оплачиваться по нему, а не по подписке. Письма и события для агента ждут.",
     settings:
-      "В настройках указан ключ API, работа может оплачиваться по нему, а не подпиской. Письма и события для агента ждут.",
+      "В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке. Письма и события для агента ждут.",
     token:
       "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит. Письма и события для агента ждут.",
     silent:
@@ -114,7 +114,7 @@ async function open(
     line.getByRole("button", { name, exact: true });
   const lifts = async () =>
     (await controlRequests(page)).filter(({ op }) => op === "agent.go_on");
-  return { line, button, changes, lifts };
+  return { line, button, changes, lifts, tab };
 }
 
 for (const language of ["ru", "en"] as const) {
@@ -161,6 +161,47 @@ for (const language of ["ru", "en"] as const) {
     );
   }
 }
+
+test(
+  "an agent at rest waits for the decision in yellow, and is not called free",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { line, tab } = await open(page, held.silent, ["ru", 1280]);
+    const chip = page.locator(".role-tab-header .role-tab-state:visible");
+    const works: Common_Terminal["agent"] = {
+      ...tab.agent!,
+      state: "running",
+      idle_confirmed_at: null,
+    };
+    for (const [name, terminal, word, tone] of [
+      ["silence", tab, "Свободен", "--accent-text"],
+      ["a key", { ...tab, letters_held: held.key }, "Ждёт", "--warn"],
+      ["settings", { ...tab, letters_held: held.settings }, "Ждёт", "--warn"],
+      ["a token", { ...tab, letters_held: held.token }, "Ждёт", "--warn"],
+      [
+        "at work with a key",
+        { ...tab, letters_held: held.key, agent: works },
+        "Работает",
+        "--ok",
+      ],
+    ] as const) {
+      await publishTerminal(page, terminal);
+      await expect(line, name).toHaveCount(1);
+      await expect(chip.first(), `the state with ${name}`).toHaveText(word);
+      const color = await page.evaluate((variable) => {
+        const sample = document.body.appendChild(document.createElement("i"));
+        sample.style.color = `var(${variable})`;
+        const shown = getComputedStyle(sample).color;
+        sample.remove();
+        return shown;
+      }, tone);
+      await expect(chip.first(), `the colour with ${name}`).toHaveCSS(
+        "color",
+        color,
+      );
+    }
+  },
+);
 
 test(
   "the stop button of the line stops this agent",
