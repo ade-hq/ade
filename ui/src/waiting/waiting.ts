@@ -260,7 +260,8 @@ export function createWaiting(source: ProjectsSource) {
     reader.kind === "role" &&
     (core?.terminals(projectId) ?? []).some(
       ({ agent, waits }) =>
-        agent?.role_id === reader.role_id && waits?.reason === "unread",
+        agent?.role_id === reader.role_id &&
+        (waits?.reason === "unread" || waits?.reason === "payer_changed"),
     );
   const runs = (projectId: string, roleId: string) =>
     (core?.terminals(projectId) ?? []).some(

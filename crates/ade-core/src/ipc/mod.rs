@@ -447,6 +447,7 @@ impl Features {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
                 unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
+                payer_changed: has(crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE),
                 limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
             },
         }
@@ -639,6 +640,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && agents
             && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
+        payer_changed: requested.late_waits.payer_changed && agents && owner,
         limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
     };
     let control = requested.control
@@ -704,6 +706,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(
                 (late_waits.try_failed)
                     .then(|| crate::wire::terminals::TRY_FAILED_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                (late_waits.payer_changed)
+                    .then(|| crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE.to_owned()),
             )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .chain(

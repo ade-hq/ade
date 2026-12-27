@@ -4481,6 +4481,12 @@ export type Common_Background = {
   since: Common_Timestamp;
 };
 
+export type Common_LettersHeld = {
+  id: string;
+  since: Common_Timestamp;
+  paid_elsewhere?: Common_PaidElsewhere;
+};
+
 export type Common_AccountBinding = {
   client: Common_AccountClient;
   account_id: Common_Uuid7;
@@ -4545,7 +4551,8 @@ export type Common_Waits = {
     | "resumed_idle"
     | "limit_reset"
     | "unread"
-    | "try_failed";
+    | "try_failed"
+    | "payer_changed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
   paid_elsewhere?: Common_PaidElsewhere;
@@ -7230,6 +7237,12 @@ export type Common_ExitStatus =
 export type Common_EndReason =
   "exited" | "closed" | "core_stop" | "core_crash" | "reboot" | "spawn_failed";
 
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
+
 export type Common_RoleProfile = {
   answer_language: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
@@ -7354,12 +7367,6 @@ export type Common_RestartObstacle =
   | "gate"
   | "paused"
   | "refused";
-
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
 
 export type Projects_ci_job = {
   name: string;
@@ -8883,16 +8890,10 @@ export type Common_LastKnownExtraCharges = {
   check_failed?: boolean;
 };
 
-export type Common_AdapterVerification = "pending" | "verified" | "unverified";
-
-export type Common_LettersHeld = {
-  id: string;
-  since: Common_Timestamp;
-  paid_elsewhere?: Common_PaidElsewhere;
-};
-
 export type Common_PaidElsewhereKind =
   "key" | "key_command" | "address" | "way" | "unreadable";
+
+export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 
 export type Common_AdapterIntroduction = string;
 

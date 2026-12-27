@@ -7,7 +7,7 @@ import type {
 import { strings } from "../strings";
 
 export function heldLine(
-  { paid_elsewhere: payer }: Common_LettersHeld,
+  { paid_elsewhere: payer }: Pick<Common_LettersHeld, "paid_elsewhere">,
   client: Common_AccountClient | undefined,
 ): string {
   const text = strings.terminal.role.lettersHeld;

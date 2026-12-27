@@ -1,6 +1,6 @@
 //! An agent whose payer changes while it works: the letters wait there, whoever put it to work
 //! (docs/contracts/accounts.md 1.7).
-use super::*;
+use super::{changed_wait::queued, *};
 
 /// The person starts the agent in the dialogue on the first account, which they name.
 pub(super) async fn starts(
@@ -37,6 +37,17 @@ pub(super) fn later(core: &Core, by: i64) {
     service.accounts.proofs.age_plans(by);
     service.pty.age_questions(by);
     service.pty.reads_the_payer_again();
+}
+
+/// The row in the window of this build, after the core's look at the tab in two minutes.
+pub(super) async fn changed_row(core: &Core, role: &Role) -> Value {
+    row(core, role).await;
+    let features = [FEATURES, &["unread_wait", "payer_changed_wait"]].concat();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    let list = window.req("terminal.list", json!({})).await;
+    let tabs = ok(&list)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    tab.unwrap()["waits"].clone()
 }
 
 /// The core looks at the dialogue several times a second, and asks as often.
@@ -88,8 +99,8 @@ async fn no_letter_begins_a_turn_once_the_payer_has_changed_during_the_work() {
         letter(&core, &pair, &role);
         some_looks().await;
         assert_eq!(dialogue.told(), 1, "a letter began a turn on {by:?}");
-        let wait_now = row(&core, &role).await;
-        assert_eq!(wait_now["reason"], "unread", "{by:?}: {wait_now}");
+        let wait_now = changed_row(&core, &role).await;
+        assert_eq!(wait_now["reason"], "payer_changed", "{by:?}: {wait_now}");
         match by {
             By::Settings(names) => {
                 let file = file.as_ref().unwrap();
@@ -119,6 +130,63 @@ async fn no_letter_begins_a_turn_once_the_payer_has_changed_during_the_work() {
         later(&core, 2 * MINUTE);
         is_told(&dialogue, 3).await;
     }
+}
+
+/// Events: the settings name a key during the work, before any letter. Two letters come and the client
+/// is asked twice. The plan pays again, and then a key once more. The person has one entry and one
+/// notice for each change, and none in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_during_the_work_tells_the_person_once() {
+    const NOTICE: &str = "notifications.owner_payer_changed";
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    assert_eq!(changed_row(&core, &role).await, Value::Null, "on the plan");
+
+    let file = Names::Key.written(&core, &pair.first);
+    core.service().pty.reads_the_payer_again();
+    wait("the notice without a letter", || {
+        (traced(&core, NOTICE) > 0).then_some(())
+    })
+    .await;
+    let first = changed_row(&core, &role).await;
+    assert_eq!(first["reason"], "payer_changed", "{first}");
+    Names::Key.is_named(&first["paid_elsewhere"], &file);
+    assert_eq!(row(&core, &role).await, Value::Null, "an older window");
+    for _ in 0..2 {
+        letter(&core, &pair, &role);
+        later(&core, 2 * MINUTE);
+        some_looks().await;
+        some_looks().await;
+    }
+    assert_eq!(traced(&core, NOTICE), 1, "notifications for one change");
+    assert_eq!(changed_row(&core, &role).await, first, "one entry");
+
+    fs::remove_file(file).unwrap();
+    later(&core, 2 * MINUTE);
+    is_told(&dialogue, 2).await;
+    wait("the letters to be taken", || {
+        (queued(&core, &role) == 0).then_some(())
+    })
+    .await;
+    assert_eq!(
+        changed_row(&core, &role).await,
+        Value::Null,
+        "the entry stays"
+    );
+
+    Names::Key.written(&core, &pair.first);
+    core.service().pty.reads_the_payer_again();
+    wait("the notice of the next change", || {
+        (traced(&core, NOTICE) > 1).then_some(())
+    })
+    .await;
+    let next = changed_row(&core, &role).await;
+    assert_eq!(next["reason"], "payer_changed", "{next}");
+    assert_ne!(next["id"], first["id"], "each change has its own entry");
+    assert_eq!(traced(&core, NOTICE), 2, "notifications for two changes");
 }
 
 /// Event: a person starts an agent where the settings already name another payer. That is their word:
@@ -175,7 +243,7 @@ async fn another_payer_than_the_one_from_the_start_keeps_the_letters() {
         some_looks().await;
         println!("{first:?}, then {then:?}");
         assert_eq!(dialogue.told(), 1, "a letter on {then:?} after {first:?}");
-        let wait_now = row(&core, &role).await;
+        let wait_now = changed_row(&core, &role).await;
         then.is_named(&wait_now["paid_elsewhere"], &file);
     }
 }
@@ -202,8 +270,8 @@ async fn a_silent_client_keeps_the_letter_until_it_names_the_plan() {
     let asked = asked_who(&vendor);
     some_looks().await;
     assert_eq!(asked_who(&vendor), asked, "not before the minute is over");
-    let wait_now = row(&core, &role).await;
-    assert_eq!(wait_now["paid_elsewhere"], Value::Null, "{wait_now}");
+    let wait_now = changed_row(&core, &role).await;
+    assert_eq!(wait_now, Value::Null, "a row while the client is silent");
 
     *vendor.method.lock().unwrap() = None;
     later(&core, 2 * MINUTE);
@@ -273,7 +341,7 @@ async fn an_answer_counts_only_for_the_sign_in_that_it_was_given_for() {
     later(&core, 2 * MINUTE);
     some_looks().await;
     assert_eq!(dialogue.told(), 1, "a letter on a key");
-    let wait_now = row(&core, &role).await;
+    let wait_now = changed_row(&core, &role).await;
     assert_eq!(
         wait_now["paid_elsewhere"],
         json!({"kind": "key"}),

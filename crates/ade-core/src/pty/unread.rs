@@ -3,7 +3,10 @@
 //! running process knows of it, and when its notice is due.
 
 use super::{
-    Manager, Result, Running, Session, brought_back::keeps_letters, mail_wake, open_wait::managed,
+    Manager, Result, Running, Session,
+    brought_back::{keeps_letters, waits_for_an_answer},
+    mail_wake,
+    open_wait::managed,
     rest, store_failure,
 };
 use crate::{
@@ -223,6 +226,11 @@ impl Unwoken {
                 })
                 .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
                 .min()?;
+            if matches!(waker(adapter), Waker::Core)
+                && waits_for_an_answer(service, store, &session.id, process, adapter)
+            {
+                return None;
+            }
             // The row stays when another letter comes to carry it, and its five minutes begin anew.
             let known = known.map(|standing| {
                 if standing.letter == oldest.id {
@@ -238,8 +246,6 @@ impl Unwoken {
             let due = || {
                 // Where the core itself wakes the agent, it has had the time to.
                 let from = match waker(adapter) {
-                    // An open wait that hands nothing over wakes nobody.
-                    Waker::ItsWait if !deaf && process.keeps_letters() => idle.max(sent),
                     Waker::ItsWait => return deaf,
                     Waker::Core if adapter.binding.client == AccountClient::OpenCode2 => {
                         idle.max(sent).max(mail_wake::person_acted(process))

@@ -1,7 +1,7 @@
 //! The same for an agent in a terminal that keeps `ade event wait` open: its end begins a turn, so
 //! while another payer is there the wait hands nothing over (docs/contracts/accounts.md 1.7).
 use super::{
-    changed_payer::{By, asked_who, later, some_looks},
+    changed_payer::{By, asked_who, changed_row, later, some_looks},
     *,
 };
 use crate::wire::control::ControlApprovalLetter;
@@ -122,9 +122,9 @@ async fn an_open_wait_hands_over_no_letter_after_the_change() {
             1,
             "{by:?}: the letter is nobody's yet"
         );
-        let said = row(&core, &role).await;
+        let said = changed_row(&core, &role).await;
         assert_eq!(
-            said["reason"], "unread",
+            said["reason"], "payer_changed",
             "{by:?}: the row is silent: {said}"
         );
         assert!(said["paid_elsewhere"].is_object(), "{by:?}: why: {said}");
