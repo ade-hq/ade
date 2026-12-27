@@ -260,6 +260,9 @@ async fn an_agent_that_the_person_starts_meanwhile_is_not_started_again() {
     case.since_the_reading(&case.own, Now::Silent);
     case.core.restart();
     let mut owner = case.core.owner().await;
+    // adehq starts nobody while the client is silent, so the press finds the agent stopped.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    case.nobody_launched();
     let press = json!({"role_id": pressed.started["role"]["id"], "expect_generation": 1,
         "grace_ms": 0, "session": "resume"});
     let answer = owner
