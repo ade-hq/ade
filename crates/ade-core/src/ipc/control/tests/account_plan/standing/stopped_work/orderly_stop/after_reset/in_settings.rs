@@ -12,11 +12,23 @@ async fn a_task_at_a_limit_is_not_said_to_go_on_by_itself_where_the_settings_nam
         let mut team = team().await;
         let (role, _, limit) = at_its_limit(&mut team, "worker").await;
         allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
+        // Room that is newer than adehq's own look ends the wait, and adehq can start the agent
+        // before the person does. So the room is written as read before that look.
+        let read_at = now();
         team.restarts().await;
-        five_hour(&team.core, &team.pair.first, (2, far_reset()), now());
+        let looked_at = || {
+            let waits = "SELECT checked_at FROM recovery_episodes
+                         WHERE state = 'waiting' AND wait_reason = 'limit'";
+            let db = team.core.db();
+            db.query_row(waits, [], |row| row.get::<_, i64>(0)).ok()
+        };
+        let looked = wait("adehq's look at the limit", looked_at).await;
+        five_hour(&team.core, &team.pair.first, (2, far_reset()), read_at);
         if let Some(names) = names {
             names.written(&team.core, &team.pair.first);
         }
+        two_looks(&team.core).await;
+        assert_eq!(looked_at(), Some(looked), "{names:?}: adehq looked again");
         let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
             "grace_ms": 0, "account_id": team.pair.first.id});
         let answer = (team.owner)
