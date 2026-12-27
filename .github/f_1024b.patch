@@ -1,136 +1,207 @@
 diff --git a/crates/ade-core/src/ipc/control/tests.rs b/crates/ade-core/src/ipc/control/tests.rs
-index cefc49ddd..adaeaeba5 100644
+index cefc49ddd..0c869a347 100644
 --- a/crates/ade-core/src/ipc/control/tests.rs
 +++ b/crates/ade-core/src/ipc/control/tests.rs
-@@ -239,6 +239,15 @@ impl Core {
-                             .open(asked)
-                             .unwrap();
+@@ -125,6 +125,8 @@ struct Core {
+     lifetime: Arc<dyn CoreLifetime>,
+     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
+     launches: mpsc::Receiver<Launch>,
++    /// What the fixture's own Claude was asked beside its sessions, when, and what it said.
++    asked: Arc<Mutex<Vec<(i64, String)>>>,
+     trace: Arc<Trace>,
+     root: tempfile::TempDir,
+     store: PathBuf,
+@@ -212,13 +214,22 @@ impl Core {
+         fs::write(&claude, "").unwrap();
+         let (send, launches) = mpsc::channel();
+         let installed = bin.join("claude-version");
++        let asked = Arc::<Mutex<Vec<(i64, String)>>>::default();
++        let notes = asked.clone();
+         machine.register_program(
+             claude,
+             Arc::new(move |ctx: ProcCtx, args| {
++                let note = |what: &str| {
++                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
++                    let folder = home.and_then(|home| Path::new(home).file_name());
++                    let line = format!("{what}, in {folder:?}");
++                    notes.lock().unwrap().push((now(), line));
++                };
+                 if args == ["--version"] {
+                     // Another version than the usual one, where a case has installed it.
+                     let version = fs::read_to_string(&installed);
+                     let version = version.unwrap_or_else(|_| "2.1.341".into());
++                    note(&format!("its version: {version}"));
+                     ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                         .unwrap();
+                     return;
+@@ -241,6 +252,7 @@ impl Core {
                          std::io::Write::write_all(&mut file, b".").unwrap();
-+                        // When each question came, and what was answered.
-+                        let when = home.as_ref().unwrap().join("asked-at");
-+                        let mut when = fs::OpenOptions::new()
-+                            .create(true)
-+                            .append(true)
-+                            .open(when)
-+                            .unwrap();
-+                        let line = format!("{} {}\n", now(), method.as_deref().unwrap());
-+                        std::io::Write::write_all(&mut when, line.as_bytes()).unwrap();
                      }
                      let method = method.as_deref().unwrap_or("claude.ai");
++                    note(&format!("who is signed in: {method}"));
                      if method == "silent" {
-diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
-index 08db1fc31..376d1525b 100644
---- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
-+++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
-@@ -88,6 +88,97 @@ fn stays_down(team: &Team, role: &Role, work: &Work) {
-     assert_no_launch(&team.core);
+                         return;
+                     }
+@@ -262,6 +274,7 @@ impl Core {
+                     return;
+                 }
+                 if claude_answers::asked(&args) {
++                    note("its limits");
+                     claude_answers::answer(&ctx);
+                     return;
+                 }
+@@ -300,6 +313,7 @@ impl Core {
+             lifetime,
+             thread: Some(thread),
+             launches,
++            asked,
+             trace,
+             root,
+             store,
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
+index ffa2e2b47..80cb3bc9f 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan.rs
+@@ -14,6 +14,7 @@ mod introduction;
+ mod keep_model;
+ mod kept_client;
+ mod kept_reserve;
++mod late_or_never;
+ mod mail_wake;
+ mod model_rows;
+ mod named_model;
+@@ -233,10 +234,15 @@ fn assert_model(launch: &Launch, model: &str) {
+     );
  }
  
-+const ANSWERS: &str = "test.the_client_answers";
-+
-+/// The start that the client's answer brings, within the usual bound. Where it does not come, the
-+/// core is watched further, only to write down whether it comes late or never: the case has failed.
-+async fn answers_and_starts(team: &Team, role: &Role, work: &Work) -> Launch {
-+    let stands = || (skipped(&team.core, &role.terminal), work.ended(&team.core));
-+    println!("before the answer: {:?}", stands());
-+    team.core.service().trace(ANSWERS);
-+    let said = now();
-+    client_says(&team.pair.second, "claude.ai");
-+    let started = team.core.launches.recv_timeout(BOUND);
-+    let after = now() - said;
-+    println!(
-+        "answered at {}, IN TIME {}, {after} ms",
-+        timestamp(said),
-+        started.is_ok()
-+    );
-+    if started.is_err() {
-+        println!("at the bound: {:?}", stands());
-+        let until = Instant::now() + LONG;
-+        let late = loop {
-+            if team.core.launches.try_recv().is_ok() {
-+                break true;
-+            }
-+            if Instant::now() >= until {
-+                break false;
-+            }
-+            tokio::time::sleep(Duration::from_millis(50)).await;
-+        };
-+        let verdict = if late { "LATE" } else { "NEVER" };
-+        println!("{verdict}, {} ms: {:?}", now() - said, stands());
++/// A start that does not come within the bound fails the case. What the core decided is printed
++/// then, and whether the start came late or never.
+ fn last_launch(core: &Core) -> Launch {
+-    core.launches
+-        .recv_timeout(BOUND)
+-        .expect("the selected Claude generation started")
++    let began = now();
++    let launch = core.launches.recv_timeout(BOUND);
++    if launch.is_err() {
++        late_or_never::print(core, began);
 +    }
-+    decided(team, said);
-+    started.expect("the selected Claude generation started")
++    launch.expect("the selected Claude generation started")
+ }
+ 
+ fn assert_no_launch(core: &Core) {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/late_or_never.rs b/crates/ade-core/src/ipc/control/tests/account_plan/late_or_never.rs
+new file mode 100644
+index 000000000..4a534e446
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/late_or_never.rs
+@@ -0,0 +1,107 @@
++//! What is printed where a start that a case waits for does not come within the bound: what the core
++//! did and decided until then, and whether the start came late or never. The case has failed by then,
++//! and nothing here changes that.
++use super::*;
++
++/// How long the core is watched after the bound.
++const LOOKS_ON: Duration = Duration::from_secs(60);
++/// How much of the time before the wait is printed.
++const BEFORE: i64 = 30_000;
++const MARK: &str = "test.no_start_within_the_bound";
++
++/// `began`: when the case began to wait. Every time is counted from there.
++pub(super) fn print(core: &Core, began: i64) {
++    let bound = now();
++    println!(
++        "NO START within {} ms from {}",
++        bound - began,
++        timestamp(began)
++    );
++    stands(core);
++    steps(core, began, (began - BEFORE, bound));
++    let started = core.launches.recv_timeout(LOOKS_ON).is_ok();
++    let verdict = if started { "LATE" } else { "NEVER" };
++    println!("{verdict}, {} ms from the same time", now() - began);
++    stands(core);
++    steps(core, began, (bound, i64::MAX));
 +}
 +
-+/// Prints what the core did around the client's answer, each step with its time from it: the
-+/// questions, the decisions of the plan with their reasons, the moves, and the marks of the trace.
-+fn decided(team: &Team, said: i64) {
-+    let from = said - 15_000;
-+    let mut steps: Vec<(i64, String)> = Vec::new();
-+    let asked = fs::read_to_string(team.pair.second.home.join("asked-at")).unwrap_or_default();
-+    for line in asked.lines() {
-+        let (at, method) = line.split_once(' ').unwrap();
-+        steps.push((at.parse().unwrap(), format!("asked, says {method}")));
-+    }
-+    let db = team.core.db();
-+    for (what, query) in [
-+        ("plan", "SELECT at, data FROM pick_history WHERE at >= ?1"),
-+        (
-+            "move begins",
-+            "SELECT created_at, move_id FROM account_moves WHERE created_at >= ?1",
-+        ),
-+        (
-+            "move stands",
-+            "SELECT updated_at, json_array(state, outcome, failure) FROM account_moves
-+             WHERE created_at >= ?1",
-+        ),
-+    ] {
-+        let mut rows = db.prepare(query).unwrap();
-+        let rows = rows
-+            .query_map([from], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
-+            .unwrap();
-+        for row in rows {
-+            let (at, data) = row.unwrap();
-+            let data: String = data.chars().take(2_500).collect();
-+            steps.push((at, format!("{what} {data}")));
++/// The rows of a query with a time and a text, or why there are none: a failed read must not hide
++/// the case's own failure.
++fn rows(core: &Core, query: &str) -> Vec<(i64, String)> {
++    let read = || -> rusqlite::Result<Vec<(i64, String)>> {
++        let db = Connection::open(&core.store)?;
++        db.busy_timeout(BOUND)?;
++        let mut rows = db.prepare(query)?;
++        let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
++        rows.collect()
++    };
++    read().unwrap_or_else(|cause| vec![(now(), format!("not read: {cause}"))])
++}
++
++/// What keeps the agents waiting now, and what is stored of the accounts' limits.
++fn stands(core: &Core) {
++    let blocks = "SELECT created_at, skipped FROM account_move_blocks WHERE cleared_at IS NULL";
++    let readings = "SELECT read_at, account_id || ' ' || reading FROM account_readings";
++    for (what, query) in [("a wait", blocks), ("a reading", readings)] {
++        for (at, row) in rows(core, query) {
++            let row: String = row.chars().take(1_500).collect();
++            println!("  {what} since {}: {row}", timestamp(at));
 +        }
 +    }
-+    // The times of a trace begin anew with each core.
-+    let trace = team.core.trace.0.lock().unwrap().clone();
-+    let last = |mark| (trace.iter()).rposition(|event| event.stage == Stage::Core(mark));
-+    let ms = |time: Duration| i64::try_from(time.as_millis()).unwrap();
-+    let answer = ms(trace[last(ANSWERS).unwrap()].at);
-+    for event in &trace[last("endpoint.serving").unwrap_or(0)..] {
-+        let stage = match &event.stage {
-+            Stage::Core(mark) => format!("{mark} {}", event.tag),
-+            Stage::SpawnBegin | Stage::ProcessCreated | Stage::Exit(_) => {
-+                format!("{:?} {}", event.stage, event.tag)
-+            }
-+            _ => continue,
-+        };
-+        steps.push((said + ms(event.at) - answer, stage));
-+    }
-+    steps.retain(|(at, _)| *at >= from);
-+    steps.sort_by_key(|(at, _)| *at);
-+    for (at, step) in steps {
-+        println!("  {:+} ms {step}", at - said);
-+    }
 +}
 +
- /// Event: the client is silent when the agent stops, and answers when it is asked again, also after
- /// the core has started again in between.
- #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-@@ -101,8 +192,8 @@ async fn an_answer_within_the_hour_starts_the_stopped_agent_once() {
-             team.restarts().await;
-         }
-         assert_no_launch(&team.core);
--        client_says(&team.pair.second, "claude.ai");
--        let launch = last_launch(&team.core);
-+        println!("restarts {restarts}");
-+        let launch = answers_and_starts(&team, &role, &work).await;
-         assert_resume(&launch, &team.pair.second, &role.launch);
-         let next = json!({"id": role.terminal["id"], "generation": 2});
-         let _proof = verified_claude(&team.core, &next, &launch, true).await;
++/// Each step with its time: the questions to the client, the decisions of the plan with their
++/// reasons, the moves, what stands on the work, and the marks of the trace, which has the notices to
++/// the person too.
++fn steps(core: &Core, zero: i64, (from, to): (i64, i64)) {
++    let mut steps: Vec<(i64, String)> = Vec::new();
++    for (at, asked) in core.asked.lock().unwrap().iter() {
++        steps.push((*at, format!("Claude is asked {asked}")));
++    }
++    for (what, query) in [
++        ("the plan decides", "SELECT at, data FROM pick_history"),
++        (
++            "a move begins",
++            "SELECT created_at, move_id FROM account_moves",
++        ),
++        (
++            "a move stands",
++            "SELECT updated_at, json_array(move_id, state, outcome, failure) FROM account_moves",
++        ),
++        (
++            "the work",
++            "SELECT at, kind || ' ' || data FROM task_events WHERE kind LIKE 'worker_%'",
++        ),
++    ] {
++        steps
++            .extend((rows(core, query).into_iter()).map(|(at, row)| (at, format!("{what} {row}"))));
++    }
++    // The times of a trace begin anew with each core, so a mark of now tells what they mean.
++    if let Some(service) = core.service.upgrade() {
++        service.trace(MARK);
++        let at = now();
++        let trace = core.trace.0.lock().unwrap().clone();
++        let last = |mark| (trace.iter()).rposition(|event| event.stage == Stage::Core(mark));
++        let ms = |time: Duration| i64::try_from(time.as_millis()).unwrap();
++        let mark = ms(trace[last(MARK).unwrap()].at);
++        for event in &trace[last("endpoint.serving").unwrap_or(0)..] {
++            let stage = match &event.stage {
++                Stage::Core(mark) => (*mark).to_owned(),
++                Stage::SpawnBegin | Stage::ProcessCreated | Stage::Exit(_) => {
++                    format!("{:?}", event.stage)
++                }
++                _ => continue,
++            };
++            steps.push((at + ms(event.at) - mark, format!("{stage} {}", event.tag)));
++        }
++    } else {
++        println!("  the core does not run");
++    }
++    steps.retain(|(at, _)| (from..to).contains(at));
++    steps.sort_by_key(|(at, _)| *at);
++    for (at, step) in steps {
++        let step: String = step.chars().take(2_500).collect();
++        println!("  {:+} ms {step}", at - zero);
++    }
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
 index 279d8861d..ac62ac42e 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
