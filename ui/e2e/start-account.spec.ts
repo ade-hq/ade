@@ -7420,3 +7420,92 @@ test(
     expect(args).not.toHaveProperty("expect_account_id");
   },
 );
+
+for (const gesture of ["double click", "held Enter"] as const) {
+  test(
+    `ADE-1010 a ${gesture} cannot confirm a newly shown paid key`,
+    {
+      tag: ["@chromium", "@webkit"],
+      annotation: {
+        type: "why-engines",
+        description:
+          "Chromium and WebKit dispatch repeated button activation differently.",
+      },
+    },
+    async ({ page }) => {
+      await addLateAnswers(page, "account.resolve");
+      const terminal = legacyStopped(false);
+      const view = await open(
+        page,
+        "en",
+        800,
+        {
+          previews: byPlan,
+          unplanned: true,
+          accounts: [legacyIncluded, legacyKey],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+          refusals: [accountChanged(own, legacyKey)],
+        },
+        "terminals",
+        false,
+      );
+      await answerIsLate(page);
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(legacyIncluded, "client_default"),
+      );
+      await releaseAnswers(page);
+      const start = page.getByRole("button", {
+        name: view.role.start,
+        exact: true,
+      });
+      await expect(start).toHaveAccessibleDescription(
+        `Starts on “${own.label}”, the default account`,
+      );
+      await holdAnswers(page, "account.resolve");
+      if (gesture === "double click") {
+        await start.dblclick();
+      } else {
+        await start.focus();
+        await page.keyboard.down("Enter");
+      }
+      await answerIsLate(page);
+      await expect
+        .poll(view.relaunches)
+        .toEqual([
+          expect.objectContaining({
+            session: "new",
+            expect_account_id: own.id,
+          }),
+        ]);
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(legacyKey, "project"),
+      );
+      await releaseAnswers(page);
+      await expect(start).toHaveAccessibleDescription(
+        `Starts on “${legacyKey.label}”, the project's account This account is paid: work costs money.`,
+      );
+      if (gesture === "held Enter") {
+        for (let repeat = 0; repeat < 5; repeat += 1)
+          await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+      }
+      expect(
+        await view.relaunches(),
+        "the original gesture must not submit the newly shown paid key",
+      ).toEqual([
+        expect.objectContaining({ session: "new", expect_account_id: own.id }),
+      ]);
+
+      await start.click();
+      await expect.poll(view.relaunches).toMatchObject([
+        { session: "new", expect_account_id: own.id },
+        { session: "new", expect_account_id: legacyKey.id },
+      ]);
+    },
+  );
+}
