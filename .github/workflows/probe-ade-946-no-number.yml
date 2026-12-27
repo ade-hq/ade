@@ -1,4 +1,4 @@
-name: ADE-967 silent client probe
+name: ADE-969 one look probe
 
 # On the probe branch only, never merged.
 on:
@@ -78,6 +78,11 @@ jobs:
       matrix:
         include:
           - {part: cases, runner: ubuntu-24.04}
+          - {part: families, runner: ubuntu-24.04}
+          - {part: half-session, runner: ubuntu-24.04}
+          - {part: half-hour, runner: ubuntu-24.04}
+          - {part: half-end, runner: ubuntu-24.04}
+          - {part: windows, runner: windows-2025}
     defaults:
       run:
         shell: bash

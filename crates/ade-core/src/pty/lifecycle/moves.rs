@@ -9,7 +9,7 @@ mod relaunch;
 pub(super) use relaunch::{RelaunchSource, RelaunchTarget};
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -704,8 +704,9 @@ impl Manager {
             let asked = managed_plan::history::Asked::core(&db, &role)?;
             (asked, request)
         };
-        // Left out after the choice, since the client did not say who is signed in.
-        let mut silent = BTreeSet::new();
+        // Left out after the choice, since the client did not say who is signed in. `true`: it gets
+        // no more than one further question.
+        let mut silent = BTreeMap::new();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -807,6 +808,18 @@ impl Manager {
                 self.return_later(service, store, &session, here, (*left, *revision, cause))?;
                 return Ok(false);
             }
+            // A new session there would go by the stored sign-in, which does not speak for a client
+            // that has just been asked. Its first word counts for the whole try.
+            if at_limit
+                && let Some(Err(cause)) = &admitted
+                && let Some(no_answer) = crate::accounts::moves::asked_alone(cause)
+            {
+                if no_answer {
+                    silent.insert(candidate.clone(), true);
+                }
+                excluded.insert(candidate.clone());
+                continue;
+            }
             let same = matches!(&admitted, Some(Ok(target))
                 if check_resume_history(service, &adapter, target, id).is_ok());
             if !same {
@@ -853,7 +866,7 @@ impl Manager {
                 if at_limit
                     && matches!(&result, Err(cause) if crate::accounts::moves::no_answer(cause))
                 {
-                    silent.insert(candidate.clone());
+                    silent.insert(candidate.clone(), false);
                 }
                 // One held since the choice stays in the plan, so the next choice names its hold.
                 if !matches!(&result, Err(cause) if managed_plan::held_since_choice(cause)) {

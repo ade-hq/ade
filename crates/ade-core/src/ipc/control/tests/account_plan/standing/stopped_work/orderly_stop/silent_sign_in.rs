@@ -6,6 +6,8 @@ use super::super::super::resumed::stopped as person_stops;
 use super::*;
 use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
+mod asked_once;
+
 const ASKED_LAST: &str = "notifications.sign_in_unanswered";
 /// A try of the core that found no account.
 const TRIED: &str = "account.managed_successor_unavailable";
