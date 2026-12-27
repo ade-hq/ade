@@ -22,7 +22,7 @@ assert text.count(old) == 1, (text.count(old), old)
 open(name, "w", encoding="utf8").write(text.replace(old, new))
 PY
 }
-told() { grep -aE "^(test |a reading |unknown|none, |Antigravity first|the plan|named, |first, |second, |a consent |no chosen |the person|generation )" run.log | cut -c1-900; }
+told() { grep -aE "^(test |a reading |unknown|none, |Antigravity first|the plan|named, |first, |second, |a consent |no chosen |the person|after the restart|generation )" run.log | cut -c1-900; }
 l=crates/ade-core/src/pty/lifecycle
 # half <what> <the cases that have to fall, and no other>
 half() {
@@ -39,6 +39,7 @@ NONE=no_extra_charges_end_no_question_in_a_project_that_never_chose_its_accounts
 CHOSE=an_account_the_person_chose_for_the_role_is_not_asked_about
 GOES=an_agent_goes_on_with_a_session_unasked_and_asks_for_a_new_one
 SILENT=an_agent_that_has_said_nothing_since_its_return_goes_on_unasked
+OPENS=a_new_session_that_adehq_opens_after_a_restart_asks_nobody
 case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
@@ -56,6 +57,9 @@ half-person)
 half-resume)
   change $l/roles.rs "launch.unnamed = relaunch_account.is_none() && resume.is_none();" "launch.unnamed = relaunch_account.is_none();"
   half "a session that goes on is marked too" $GOES $SILENT ;;
+half-lying)
+  change $l/roles/window_close.rs "can_resume: !binding.notes.contains(&AdapterNote::UnsupportedVersion)," "can_resume: true,"
+  half "a session that cannot go on is looked for all the same" $OPENS ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"
