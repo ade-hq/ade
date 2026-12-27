@@ -1,0 +1,52 @@
+name: Limits matrix word boundaries
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-947-matrix-words
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Linux ${{ matrix.engine }} Limits follow-up
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 32
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the candidate
+        run: |
+          git diff --exit-code f47a5210ef0d359147b1e85c854edc03376e736d -- ui/src crates ui/e2e-phone
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Verify and capture the candidate
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'captures the demo forecast details, project card and calendar period|ADE-947 (captures the compact matrix|keeps long matrix|measures the gallery|traces the generated matrix)'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && matrix.engine == 'webkit' }}
+        with:
+          name: limits-matrix-and-link
+          path: artifacts/browser/**/ade-947-*.png
+          if-no-files-found: error
+          retention-days: 7
