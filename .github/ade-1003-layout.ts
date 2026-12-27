@@ -11,7 +11,7 @@ for (const language of ["ru", "en"] as const) {
           codexPayerUnknown: dense,
           codexOverage: dense ? "possible" : "none",
         });
-        await expect(menu.locator("button[aria-label]")).toHaveCount(5);
+        await expect(menu.locator(":scope > button[aria-label]")).toHaveCount(5);
         await expect(menu.locator(".terminal-launch-cost")).toHaveCount(dense ? 4 : 2);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await page.screenshot({ path: info.outputPath(`layout-${language}-${width}-${dense}.png`) });
