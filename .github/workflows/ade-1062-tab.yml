@@ -1,0 +1,56 @@
+name: ADE-1062 agent tab
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1062-tab-r3]
+
+permissions:
+  contents: read
+
+jobs:
+  tab:
+    name: Check and capture the agent tab
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check for private content
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Check and build the web assets
+        run: |
+          bun install --frozen-lockfile
+          node ui/src/ipc/generate-wire.mjs --check
+          bun run types
+          bun run build
+      - name: Check every reason in English and Russian
+        run: bun run test:ui ui/src/core/return-delay.test.ts
+      - name: Capture both languages in WebKit
+        run: |
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=webkit --workers=1 account-plan.spec.ts \
+            --grep 'the spare-account line appears'
+      - name: Upload the frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1062-agent-tab
+          path: artifacts/browser
+          if-no-files-found: ignore
+          retention-days: 7
