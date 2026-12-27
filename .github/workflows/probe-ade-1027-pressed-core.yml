@@ -31,7 +31,7 @@ jobs:
       - name: Charge and launch regressions
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib extra_usage
   previous:
-    name: Previous pressed-start order and timeout
+    name: Previous treatment of missing and expired charge evidence
     needs: fixed
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -41,12 +41,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Restore the older launch behavior while keeping the new cases
+      - name: Restore the earlier eligibility and confirmation rules
         run: |
-          git restore --source=ac25692296e0505871467f60db4aa5a9e838346a -- \
+          git restore --source=8d2920d31268e4cc5e3a5c4014aeac38b5f923d0 -- \
             crates/ade-core/src/pty/lifecycle/managed_plan.rs \
-            crates/ade-core/src/pty/lifecycle/managed_plan/route.rs \
-            crates/ade-core/src/pty/lifecycle/roles.rs
+            crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -55,9 +54,43 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bash scripts/ci/tests-in-memory.sh
-      - name: Show the previous logic failing on the new order and budget
+      - name: Exercise each new rule with its fix absent
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-            'a_fresh_listed_account_goes_first_without_asking_the_stale_one' \
-            'a_silent_refresh_uses_one_pressed_budget_and_a_late_yes_leaves_the_agent_running' \
-            'an_expired_yes_still_sends_the_person_to_the_money_decision'
+            'a_pressed_listed_plan_reads_a_new_account_before_starting' \
+            'a_pressed_listed_plan_reads_missing_charges_even_with_fresh_limits' \
+            'a_silent_first_read_returns_the_listed_plan_refusal_after_one_budget' \
+            'an_expired_yes_still_sends_the_person_to_the_money_decision' \
+            'a_pressed_plan_starts_when_the_program_replaces_an_expired_yes_with_no' \
+            'confirming_a_replacement_back_to_the_plan_renews_its_expired_answer'
+  preview:
+    name: A preview that refreshes charge evidence
+    needs: fixed
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Give the new-agent preview a vendor refresh
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          path = Path("crates/ade-core/src/pty/lifecycle/managed_plan.rs")
+          text = path.read_text()
+          start = text.index("pub(crate) fn preview(")
+          index = text.index("        refresh: false,", start)
+          change = "        refresh: false,"
+          path.write_text(text[:index] + "        refresh: true," + text[index + len(change):])
+          PYTHON
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Assert that a preview sends zero questions
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib a_pressed_listed_plan_renews_a_no_before_starting
