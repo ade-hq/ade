@@ -1936,6 +1936,8 @@ pub struct EventWaitResult {
     pub messages: Vec<TaskMail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
     pub now: Timestamp,
 }
 

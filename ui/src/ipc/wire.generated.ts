@@ -3786,6 +3786,7 @@ export type Common_event_wait_result = {
   }[];
   messages: Common_TaskMail[];
   note?: string;
+  held?: true;
   now: Common_Timestamp;
 };
 

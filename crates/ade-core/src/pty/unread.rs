@@ -111,6 +111,10 @@ fn reads_now(
     adapter: &Generation,
     task: Option<&str>,
 ) -> bool {
+    if keeps_letters(service, store, terminal, process, adapter).is_some() {
+        // An open wait hands nothing over there either.
+        return false;
+    }
     service.mail.waits.takes_notice_now(
         &adapter.binding.role_id,
         terminal,
@@ -119,10 +123,7 @@ fn reads_now(
     ) || match waker(adapter) {
         // A running turn ends with a Stop that asks for the wait.
         Waker::ItsWait => adapter.binding.state == AdapterState::Running,
-        Waker::Core => {
-            (managed(adapter) || mail_wake::wakes_now(process, adapter))
-                && keeps_letters(service, store, terminal, process, adapter).is_none()
-        }
+        Waker::Core => managed(adapter) || mail_wake::wakes_now(process, adapter),
         Waker::Nobody => false,
     }
 }

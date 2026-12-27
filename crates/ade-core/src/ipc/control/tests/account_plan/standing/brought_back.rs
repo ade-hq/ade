@@ -8,6 +8,7 @@ use crate::{
 use payer_files::{Names, assert_value_stays_in, is_only_brought_back, only_brought_back};
 
 mod changed_payer;
+mod changed_wait;
 
 fn letter(core: &Core, pair: &Pair, role: &Role) {
     let letter = NewMail {

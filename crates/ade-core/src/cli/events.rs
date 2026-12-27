@@ -111,7 +111,10 @@ impl Wait {
             println!("{result}");
         } else {
             match result["state"].as_str() {
-                Some("timeout") => println!("deadline"),
+                Some("timeout") => {
+                    println!("deadline");
+                    print_note(&result);
+                }
                 Some("replaced") => println!("replaced"),
                 _ => print_events(client, &result).await,
             }
@@ -129,6 +132,29 @@ pub(super) fn seconds(value: &str, flag: &str) -> Result<Duration, Failure> {
         .ok_or_else(|| Failure::usage(format!("{flag} needs 0 to 86400 whole seconds")))
 }
 
+/// Until when the next slice may reach the core, and how long it waits there.
+fn slice(end: Option<Instant>, now: Instant, held: bool) -> (Instant, u32) {
+    // Without an end each slice still has one for its new connections.
+    let deadline = end
+        .filter(|end| !held || now < *end)
+        .unwrap_or_else(|| now + TIMEOUT);
+    let remaining = deadline.saturating_duration_since(now);
+    (deadline, remaining.as_millis().min(60_000) as u32)
+}
+
+/// The agent set this end itself, and may go by it.
+fn say_it_ran_out(result: &mut Value, ago: Duration) {
+    let at = crate::supervisor::now() - ago.as_millis() as i64;
+    let mut text = format!(
+        "The time that this wait was given ran out at {}. adehq held its events back until now.",
+        crate::supervisor::timestamp(at)
+    );
+    if let Some(note) = result["note"].as_str() {
+        text = format!("{text}\n{note}");
+    }
+    result["note"] = text.into();
+}
+
 pub(super) async fn wait(
     client: &mut Client<'_>,
     conditions: Vec<Value>,
@@ -136,15 +162,24 @@ pub(super) async fn wait(
 ) -> Result<Value, Failure> {
     let end = timeout.map(|timeout| Instant::now() + timeout);
     let input = json!({"for": conditions});
+    let mut held = false;
     loop {
-        // Without an end each slice still has one for its new connections.
-        let deadline = end.unwrap_or_else(|| Instant::now() + TIMEOUT);
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let wait_ms = remaining.as_millis().min(60_000) as u32;
+        let (deadline, wait_ms) = slice(end, Instant::now(), held);
+        // The end begins a turn of the agent, so while the core holds that back it does not come.
+        let past_end = held && end != Some(deadline);
         match terminals::wait_slice(client, "event.wait", input.clone(), wait_ms, deadline).await {
             Ok(result)
-                if result["state"] == "timeout" && end.is_none_or(|end| Instant::now() < end) => {}
-            Ok(result) => return Ok(result),
+                if result["state"] == "timeout"
+                    && (result["held"] == true || end.is_none_or(|end| Instant::now() < end)) =>
+            {
+                held = result["held"] == true;
+            }
+            Ok(mut result) => {
+                if let Some(end) = end.filter(|_| past_end) {
+                    say_it_ran_out(&mut result, Instant::now() - end);
+                }
+                return Ok(result);
+            }
             Err(error)
                 if terminals::reconnectable(&error)
                     && end.is_some_and(|end| Instant::now() >= end) =>
@@ -217,6 +252,10 @@ async fn print_events(client: &mut Client<'_>, result: &Value) {
         .join(" ");
         println!("{} {context} {outcome} {text}", field(notice, "event"));
     }
+    print_note(result);
+}
+
+fn print_note(result: &Value) {
     if let Some(note) = result["note"].as_str() {
         // An empty line, so that it does not read as the sender's words.
         println!("\n{note}");
@@ -258,6 +297,36 @@ mod tests {
         assert_eq!(
             session.lasts(PrincipalKind::Cli, Some(ControlSet::Lead)),
             Some(TIMEOUT)
+        );
+    }
+
+    /// Event: the wait has an end of its own, and the core holds its events back over that end. The
+    /// command asks on in whole slices instead of ending or asking without a pause.
+    #[test]
+    fn a_held_wait_goes_on_past_its_own_end() {
+        let now = Instant::now();
+        let end = now + Duration::from_secs(5);
+        assert_eq!(slice(Some(end), now, false), (end, 5_000));
+        assert_eq!(slice(Some(end), now, true), (end, 5_000));
+        assert_eq!(slice(Some(end), end, false), (end, 0));
+        assert_eq!(slice(Some(end), end, true), (end + TIMEOUT, 60_000));
+        assert_eq!(slice(None, now, false), (now + TIMEOUT, 60_000));
+    }
+
+    #[test]
+    fn a_wait_that_was_held_past_its_end_says_so_before_the_last_line() {
+        let mut result = json!({"state": "met"});
+        say_it_ran_out(&mut result, Duration::from_secs(60));
+        let note = result["note"].as_str().unwrap();
+        assert!(note.starts_with("The time that this wait was given ran out at 20"));
+        assert!(note.ends_with("adehq held its events back until now."));
+
+        let mut result = json!({"state": "met", "note": "Start your wait again."});
+        say_it_ran_out(&mut result, Duration::from_secs(60));
+        let note = result["note"].as_str().unwrap();
+        assert!(
+            note.ends_with("until now.\nStart your wait again."),
+            "{note}"
         );
     }
 }

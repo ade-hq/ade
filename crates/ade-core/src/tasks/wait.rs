@@ -691,6 +691,7 @@ impl EventWait {
             met,
             messages,
             note: None,
+            held: None,
             now: timestamp(now()),
         };
         if self
@@ -776,8 +777,21 @@ impl EventWait {
                 });
             }
         }
-        if met.is_empty() && Instant::now() < self.deadline {
+        let over = Instant::now() >= self.deadline;
+        if met.is_empty() && !over {
             return Ok(None);
+        }
+        // Its end begins a turn, which only a person may do once another payer has come
+        // (accounts.md 1.7). Nothing is taken from the mailbox, so all of it comes later.
+        let held = self.tab().is_some_and(|(terminal, generation)| {
+            let tab = (terminal.as_str(), generation);
+            let pty = &self.service.pty;
+            !pty.wait_may_end(&self.service, store, tab, !met.is_empty())
+        });
+        if held {
+            let mut later = answer(EventWaitResultState::Timeout, Vec::new(), Vec::new());
+            later.held = Some(true);
+            return Ok(over.then_some((later, None)));
         }
         met.sort_by_key(|item| item.index);
         let mut messages = Vec::new();

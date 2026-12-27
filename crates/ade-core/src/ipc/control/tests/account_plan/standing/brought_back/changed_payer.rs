@@ -22,12 +22,12 @@ async fn starts(core: &Core, owner: &mut Client, pair: &Pair, dialogue: &Dialogu
 }
 
 /// How often the client was asked who is signed in.
-fn asked_who(vendor: &Vendor) -> usize {
+pub(super) fn asked_who(vendor: &Vendor) -> usize {
     vendor.status_after.lock().unwrap().len()
 }
 
 /// Each answer of the client is this much older by now, and the settings are read again.
-fn later(core: &Core, by: i64) {
+pub(super) fn later(core: &Core, by: i64) {
     let service = core.service();
     service.accounts.proofs.age_plans(by);
     service.pty.age_questions(by);
@@ -35,7 +35,7 @@ fn later(core: &Core, by: i64) {
 }
 
 /// The core looks at the dialogue several times a second, and asks as often.
-async fn some_looks() {
+pub(super) async fn some_looks() {
     tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
@@ -47,7 +47,7 @@ async fn person_writes(owner: &mut Client, role: &Role, text: &str) {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum By {
+pub(super) enum By {
     /// The person writes it into the settings.
     Settings(Names),
     /// The person signs in outside adehq, and only the client can say with what.

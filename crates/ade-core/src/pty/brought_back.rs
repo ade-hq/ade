@@ -309,6 +309,32 @@ impl Manager {
         question.wanted = Some((terminal.into(), adapter.generation));
     }
 
+    /// Whether the end of an open wait of this generation may begin a turn now. `brings`: it ends with
+    /// something that has come, so the client may have to be asked first. A wait that only runs out is
+    /// held where another payer is known already.
+    pub(crate) fn wait_may_end(
+        &self,
+        service: &Service,
+        store: &Store,
+        (terminal, generation): (&str, u64),
+        brings: bool,
+    ) -> bool {
+        let process = self.get(terminal).and_then(|session| session.running());
+        let Some(process) = process.filter(|process| process.generation == generation) else {
+            return true;
+        };
+        match store.claude_generation(terminal, generation) {
+            Ok(Some(adapter)) if brings => {
+                may_begin(service, store, terminal, &process, &adapter, true)
+            }
+            Ok(Some(adapter)) => {
+                keeps_letters(service, store, terminal, &process, &adapter).is_none()
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
     /// Asks each client for which a letter waits who pays, at most once in the time that one answer
     /// serves. Called every second with no lock held, unless the last pass still waits for a client.
     /// A client that says nothing has changed nothing: the letter waits and it is asked again.
