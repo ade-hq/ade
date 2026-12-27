@@ -2260,12 +2260,23 @@ export const en = {
     projectTitle: "Project terminals",
     create: "New terminal",
     withClient: "Terminal with an agent",
+    separateAgents: "Start as a separate agent",
+    separateTeamAgents: "Start a separate agent",
+    separateTeamAgentQuestion: (name: string) =>
+      `Start ${name} as a separate agent?`,
     launchQwen: "Start Qwen Code",
     launchAntigravity: "Start Antigravity",
     launchOpenCode: "Start OpenCode 2",
     noAgentAccount: "No account in adehq",
+    addAgentAccount: "No account in adehq. Add one",
     checkingAgentPrograms: "Checking installed programs…",
     agentProgramsFailed: "Could not check installed programs.",
+    agentTermsChanged: "Payment terms changed. Check who pays before starting.",
+    checkingOpenCodeVersion: "Checking the installed OpenCode version…",
+    unsupportedOpenCodeVersion: (version: string, required: string) =>
+      `OpenCode ${version} is installed. Requires ${required}.`,
+    unknownOpenCodeVersion: (required: string) =>
+      `OpenCode did not report its version. Requires ${required}.`,
     /** ADE-73, an empty Terminals tab: what opens one. */
     empty: (agentTab: string) =>
       `No terminals yet. Open “New terminal” or start the agent on the “${agentTab}” tab.`,
@@ -2869,15 +2880,19 @@ export const en = {
         "it is not known whether background commands are left",
       limit_again: "the account's limit is used up again",
       no_reading: "there is no fresh limit reading",
+      sign_in_unanswered: (program: string | undefined) =>
+        `${program ?? "the agent program"} did not say who is signed in to the account`,
       gate: "the account's ceiling or the project's limit is reached",
       paused: "the project is paused",
       refused: "a start is not allowed right now",
     } satisfies Record<
-      Exclude<Common_RestartObstacle, "unsupported">,
+      Exclude<Common_RestartObstacle, "unsupported" | "sign_in_unanswered">,
       string
-    > & {
-      unsupported: (program: string | undefined) => string;
-    },
+    > &
+      Record<
+        "unsupported" | "sign_in_unanswered",
+        (program: string | undefined) => string
+      >,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -7414,6 +7429,15 @@ export const en = {
     /** ADE-749: the check came back with the time of the one before. */
     noNewAnswer: (client: string) =>
       `${client} has not given a new answer yet. Check again in a minute.`,
+    /** ADE-967: nobody was asked who is signed in, because of this settings file. */
+    settingsInTheWay: {
+      unreadable: (path: string) =>
+        `Not checked: adehq cannot read the settings file ${path}. Mend or remove it and check again.`,
+      names_key: (path: string) =>
+        `The settings file ${path} sets an API key, and that key pays for the work on this account. To have the subscription pay, remove the key and check the sign-in again.`,
+      names_key_command: (path: string) =>
+        `The settings file ${path} names a command that gives an API key, and that key pays for the work on this account. To have the subscription pay, remove the command and check the sign-in again.`,
+    },
     checkClientMissing: (client: string) =>
       `${client} was not found on this computer.`,
     openingSignIn: "Opening the sign-in terminal",
@@ -8380,7 +8404,7 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
-        metered: "the account can spend past its plan",
+        metered: "work on this account can cost money",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",

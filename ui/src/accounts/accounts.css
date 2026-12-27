@@ -385,6 +385,8 @@
   border-radius: 0.375rem;
   background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
   font-size: var(--text-sm);
+  /* It can name a file by its whole path. */
+  overflow-wrap: anywhere;
 }
 
 .accounts-sole-writer,

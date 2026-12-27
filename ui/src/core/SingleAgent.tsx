@@ -455,7 +455,10 @@ export function OwnerTeamSwitch(props: {
           aria-label={text.teamQuestion}
           aria-busy={action.running() ? "true" : "false"}
           onKeyDown={(event) => {
-            if (event.key === "Escape") dismiss();
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            dismiss();
           }}
         >
           <p>{text.teamEffect}</p>

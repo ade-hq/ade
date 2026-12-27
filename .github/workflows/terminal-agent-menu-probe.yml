@@ -1,4 +1,4 @@
-name: Separate terminal agent menu probe
+name: ADE-1003 terminal press diagnostic
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   browser:
-    name: Linux ${{ matrix.engine }} terminal agent menu
+    name: ${{ matrix.engine }} terminal press diagnostic
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -20,6 +20,7 @@ jobs:
         engine: [chromium, webkit]
     env:
       PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONFIG: ui/playwright.ade-1003.config.ts
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
     steps:
@@ -32,18 +33,27 @@ jobs:
           package-manager-cache: false
       - name: Install Bun
         run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build the product UI
+      - name: Build browser sources
         run: |
+          cat > ui/playwright.ade-1003.config.ts <<'CONFIG'
+          import config from './playwright.config';
+          export default {
+            ...config,
+            use: { ...config.use, trace: 'on', screenshot: 'on' },
+            projects: config.projects?.map((project) => ({ ...project, grepInvert: undefined })),
+          };
+          CONFIG
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Exercise the menu and take frames
+      - name: Record the Antigravity press and run the three palette cases
         run: |
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts --grep 'a checked key asks again and a possible overage|the Overview palette' | tee "$RUNNER_TEMP/terminal-press.log"
+          grep -F '4 passed' "$RUNNER_TEMP/terminal-press.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         with:
-          name: terminal-agent-menu-${{ matrix.engine }}
-          path: artifacts/browser/**/ade-1003-*.png
+          name: terminal-press-diagnostic-${{ matrix.engine }}
+          path: artifacts/browser/
           if-no-files-found: error
           retention-days: 7

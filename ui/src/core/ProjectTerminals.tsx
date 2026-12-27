@@ -6,14 +6,17 @@ import {
   createSignal,
   createUniqueId,
   lazy,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { useConsentRoute } from "../actions/consent-route";
 import { createChangeEffect } from "../on-change";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type {
+  Common_Account,
   Common_AccountClient,
   Common_AccountMove,
   Common_AdapterHandover,
@@ -57,7 +60,12 @@ import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
 import { TerminalAgentPrompt } from "./TerminalAgentPrompt";
-import { createTerminalAgentMenu } from "./terminal-agent-menu";
+import {
+  changedAgentTerms,
+  createTerminalAgentMenu,
+  terminalAgentPayment,
+  type TerminalAgentChoice,
+} from "./terminal-agent-menu";
 import { useControlActions } from "./ApprovalRows";
 import { OwnerTeamSwitch } from "./SingleAgent";
 import { followInApp, settingsHref } from "../shell/section-list";
@@ -262,6 +270,7 @@ export function createProjectTerminals(
   /** What stands in the open «Заменить агента». */
   replaceDraft = createReplaceDraft(),
 ) {
+  const captureConsentRoute = useConsentRoute();
   const route = new URLSearchParams(location.search);
   const [chosen, setChosen] = createSignal(
     route.get("project") === projectId()
@@ -908,15 +917,86 @@ export function createProjectTerminals(
     if (current) closeTerminal(current);
   }
 
-  function respawn(current: Common_Terminal) {
+  const [respawnPrompt, setRespawnPrompt] = createSignal<{
+    terminal: Common_Terminal;
+    choice: TerminalAgentChoice;
+    onConsentRoute: () => boolean;
+  }>();
+  let respawnIntent = 0;
+  const dismissRespawn = () => {
+    respawnIntent += 1;
+    setRespawnPrompt(undefined);
+  };
+
+  function requestRespawn(current: Common_Terminal) {
+    if (busy()) return;
+    void respawn(current);
+  }
+
+  function respawn(current: Common_Terminal, confirmed?: TerminalAgentChoice) {
     if (busy()) return;
     clearRosterAttempt();
     setManagedLaunch(undefined);
     setAttemptedAgent(terminalAgent(current));
     setActivity("launching");
     const from = startPlace();
-    void action.run(async (track) => {
-      await core.respawnTerminal(current, track);
+    const onConsentRoute = captureConsentRoute();
+    const intent = ++respawnIntent;
+    const stillHere = () => intent === respawnIntent && onConsentRoute();
+    return action.run(async (track) => {
+      const binding = current.agent_tab ? current.accounts?.[0] : undefined;
+      const connected = client();
+      if (
+        binding &&
+        connected?.welcome.features.includes("terminal_agent_launch")
+      ) {
+        let choice = confirmed;
+        if (!choice) {
+          const { account, terminal_terms: terms } = await connected.request(
+            "account.resolve",
+            {
+              client: binding.client,
+              account_id: binding.account_id,
+              project_id: projectId(),
+              terminal_cwd: { kind: "path", path: current.cwd },
+            },
+          );
+          if (!stillHere()) return;
+          choice = {
+            state: "ready",
+            hint: account.label,
+            account,
+            ...(terms ? terminalAgentPayment(terms) : {}),
+          };
+          if (choice.cost) {
+            setRespawnPrompt({ terminal: current, choice, onConsentRoute });
+            return;
+          }
+        }
+        if (!stillHere()) return;
+        const operation = prepareOperation("terminal.respawn", {
+          terminal_id: current.id,
+          expect_generation: current.generation,
+          ...(choice.terms ? { agent_terms: choice.terms } : {}),
+        });
+        track(operation.opId);
+        try {
+          await operation.attempt(connected);
+        } catch (error: unknown) {
+          const terms = changedAgentTerms(error, binding.account_id);
+          if (terms && stillHere())
+            setRespawnPrompt({
+              terminal: current,
+              choice: {
+                ...choice,
+                ...terminalAgentPayment(terms),
+                changed: true,
+              },
+              onConsentRoute,
+            });
+          throw error;
+        }
+      } else await core.respawnTerminal(current, track);
       // The tab is the one it was; a person who left it is not brought back.
       setStartedAgent(
         movedOn(from)
@@ -1124,7 +1204,15 @@ export function createProjectTerminals(
     dialogueSnapshots: core.dialogueSnapshots,
     close,
     closeTerminal,
-    respawn,
+    respawn: requestRespawn,
+    respawnPrompt,
+    dismissRespawn,
+    confirmRespawn: () => {
+      const pending = respawnPrompt();
+      return pending?.onConsentRoute()
+        ? respawn(pending.terminal, pending.choice)
+        : undefined;
+    },
     createShell: (onCreated: (id: string) => void) =>
       create(
         { cwd: { kind: "project", project_id: projectId() } },
@@ -1134,9 +1222,10 @@ export function createProjectTerminals(
     launchAgent: (
       program: TerminalAgentProgram,
       account?: NonNullable<Args<"terminal.create">["agent"]>,
+      worktree: string | null = worktreeId() || null,
     ) =>
       create(
-        agentLaunchRequest(program, projectId(), worktreeId() || null, account),
+        agentLaunchRequest(program, projectId(), worktree, account),
         program,
       ),
     // A fresh CLI is separate. The core binds a single-agent resume to the project role.
@@ -1180,6 +1269,7 @@ export function ProjectTerminals(props: {
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {
+  const captureConsentRoute = useConsentRoute();
   const heading = createUniqueId();
   const panelId = createUniqueId();
   const checkout = createUniqueId();
@@ -1188,19 +1278,40 @@ export function ProjectTerminals(props: {
   const detachedTerminals = new Map<string, number>();
   const [choosing, setChoosing] = createSignal<AgentProgram>();
   const [prompt, setPrompt] = createSignal<TerminalAgentProgram>();
+  const [freshStart, setFreshStart] = createSignal<{
+    program: TerminalAgentProgram;
+    choice: TerminalAgentChoice;
+    worktree: string | null;
+    onConsentRoute: () => boolean;
+    needsConsent: boolean;
+  }>();
   const [team, setTeam] = createSignal(false);
   let teamTrigger: HTMLButtonElement | undefined;
   const [terminalToFocus, setTerminalToFocus] = createSignal<{
     id: string;
     from?: StartPlace;
   }>();
+  const dismissLaunches = () => {
+    setChoosing(undefined);
+    setPrompt(undefined);
+    setFreshStart(undefined);
+    props.controls.dismissRespawn();
+  };
+  createEffect(
+    () =>
+      freshStart()?.onConsentRoute() === false ||
+      props.controls.respawnPrompt()?.onConsentRoute() === false,
+    (left) => {
+      if (left) dismissLaunches();
+    },
+  );
+  onCleanup(dismissLaunches);
   createEffect(
     () => props.open,
     (open) => {
       if (!open) {
         setTerminalToFocus(undefined);
-        setChoosing(undefined);
-        setPrompt(undefined);
+        dismissLaunches();
         setTeam(false);
       }
     },
@@ -1211,6 +1322,7 @@ export function ProjectTerminals(props: {
     client,
     props.controls.accounts,
     props.controls.projectId,
+    props.controls.worktreeId,
     () => props.open && !props.sandbox,
   );
   const owner = () => {
@@ -1253,6 +1365,8 @@ export function ProjectTerminals(props: {
     ]),
   );
   const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
+  const launchStarts = () =>
+    menu.available() ? menu.starts() : starts.starts();
   // A missing program prevents both starts. Account refusals are checked
   // separately for the selected session or copy target.
   const launchBlocked = (program: AgentProgram) =>
@@ -1268,26 +1382,82 @@ export function ProjectTerminals(props: {
       ?.find((entry) => entry.client === client)?.start;
     return start ? startHint(client, start) : undefined;
   };
-  const launchFresh = (program: TerminalAgentProgram, model?: string) => {
-    const choice = menu.choice(program);
-    if (choice.state !== "ready") return;
-    return props.controls.launchAgent(
+  function beginLaunch(
+    program: TerminalAgentProgram,
+    from: "menu" | "palette",
+  ) {
+    const choice = menu.available() ? menu.choice(program) : undefined;
+    if (choice && choice.state !== "ready") return;
+    const needsConsent = Boolean(
+      choice?.confirmKey || (from === "palette" && choice?.cost),
+    );
+    if (choice)
+      setFreshStart({
+        program,
+        choice,
+        worktree: props.controls.worktreeId() || null,
+        onConsentRoute: captureConsentRoute(),
+        needsConsent,
+      });
+    if (program === "claude" || program === "codex") setChoosing(program);
+    else if (program === "opencode2" || needsConsent) setPrompt(program);
+    else void launchFresh(program);
+  }
+  async function launchFresh(program: TerminalAgentProgram, model?: string) {
+    const selection = freshStart();
+    if (
+      !props.open ||
+      selection?.program !== program ||
+      !selection.onConsentRoute()
+    )
+      return false;
+    const { choice } = selection;
+    const started = await props.controls.launchAgent(
       program,
       choice.account
         ? {
             client: choice.account.client,
             account_id: choice.account.id,
+            ...(choice.terms ? { terms: choice.terms } : {}),
             ...(model ? { model } : {}),
           }
         : undefined,
+      selection.worktree,
     );
-  };
+    if (
+      freshStart() !== selection ||
+      !props.open ||
+      !selection.onConsentRoute()
+    )
+      return Boolean(started);
+    if (started) setFreshStart(undefined);
+    else if (choice.account) {
+      const terms = changedAgentTerms(action.error(), choice.account.id);
+      if (terms) {
+        setFreshStart({
+          ...selection,
+          choice: { ...choice, ...terminalAgentPayment(terms), changed: true },
+        });
+        setChoosing(undefined);
+        setPrompt(program);
+      }
+    }
+    return Boolean(started);
+  }
   const launchError = () => {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
   };
+  const shownOperationError = () => {
+    const account =
+      props.controls.respawnPrompt()?.choice.account ??
+      (prompt() ? freshStart()?.choice.account : undefined);
+    if (account && changedAgentTerms(action.error(), account.id))
+      return undefined;
+    return props.controls.pageError();
+  };
   const operationError = (place?: AnswerView["place"]) => (
-    <Show when={props.controls.pageError()}>
+    <Show when={shownOperationError()}>
       {(error) => (
         <Show
           when={launchError()}
@@ -1355,6 +1525,8 @@ export function ProjectTerminals(props: {
     const shown = view();
     return started &&
       !choosing() &&
+      !prompt() &&
+      !props.controls.respawnPrompt() &&
       shown?.id === started.id &&
       shown.generation === started.generation
       ? started
@@ -1367,11 +1539,15 @@ export function ProjectTerminals(props: {
 
   // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
   // or running a client's CLI with the account the line under it names.
+  const launchClientName = (program: TerminalAgentProgram) =>
+    strings.accounts.clients[terminalAgentClients[program]];
+  const launchQuestion = (program: TerminalAgentProgram) =>
+    props.single
+      ? `${text.single.separateAgent(launchClientName(program))}?`
+      : text.separateTeamAgentQuestion(launchClientName(program));
   const launchName = (program: TerminalAgentProgram) =>
     props.single
-      ? text.single.separateAgent(
-          strings.accounts.clients[terminalAgentClients[program]],
-        )
+      ? text.single.separateAgent(launchClientName(program))
       : program === "qwen"
         ? text.launchQwen
         : program === "agy"
@@ -1611,6 +1787,8 @@ export function ProjectTerminals(props: {
   const barAnswer = createAnswerView(
     () =>
       !choosing() &&
+      !prompt() &&
+      !props.controls.respawnPrompt() &&
       !stoppedRefusal() &&
       (props.controls.pageError() || props.controls.managedLaunchFor()) &&
       action.error(),
@@ -1623,7 +1801,16 @@ export function ProjectTerminals(props: {
       <Show when={!props.controls.managedPreparing()}>
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
-      <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
+      <Show
+        when={
+          !stoppedRefusal() &&
+          !choosing() &&
+          !prompt() &&
+          !props.controls.respawnPrompt()
+        }
+      >
+        {operationError(barAnswer.place)}
+      </Show>
     </>
   );
   /** The single agent's own form stands above the other buttons. */
@@ -1647,6 +1834,14 @@ export function ProjectTerminals(props: {
 
   // The launchers close the header actions, or stand on their own before
   // a project has any terminals.
+  let launchTrigger: HTMLButtonElement | undefined;
+  const restoreLaunchFocus = () => {
+    const trigger = launchTrigger;
+    onSettled(() => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      else if (props.open) focusHeading();
+    });
+  };
   const newBar = (showRoleEntry = false) => (
     <div class="terminals-bar">
       <Show when={compact() && !showRoleEntry}>
@@ -1669,6 +1864,7 @@ export function ProjectTerminals(props: {
       </button>
       <MoreMenu
         class={menu.available() ? "terminal-agent-menu" : undefined}
+        fitViewport={menu.available()}
         label={text.withClient}
         icon={<ChevronDown />}
       >
@@ -1688,9 +1884,15 @@ export function ProjectTerminals(props: {
           ]}
           onChange={(value) => props.controls.setWorktree(value)}
         />
+        <Show when={menu.available()}>
+          <h5 class="terminal-agent-heading">
+            {props.single ? text.separateAgents : text.separateTeamAgents}
+          </h5>
+        </Show>
         <For each={menu.available() ? terminalAgentPrograms : agentPrograms}>
           {(program) => {
             const hintId = createUniqueId();
+            const costId = createUniqueId();
             const legacy =
               program === "claude" || program === "codex" ? program : undefined;
             const choice = () =>
@@ -1702,14 +1904,20 @@ export function ProjectTerminals(props: {
                 ? current.state !== "ready" && current.state !== "setup"
                 : Boolean(legacy && launchBlocked(legacy));
             };
-            const press = (event: MouseEvent) => {
+            const press: JSX.EventHandler<HTMLButtonElement, MouseEvent> = (
+              event,
+            ) => {
               const current = choice();
               if (current?.state === "setup") {
                 followInApp(event, settingsHref("accounts"));
-              } else if (legacy) setChoosing(legacy);
-              else if (program === "opencode2" || current?.confirmKey)
-                setPrompt(program);
-              else void launchFresh(program);
+                return;
+              }
+              launchTrigger =
+                event.currentTarget
+                  .closest(".more-menu")
+                  ?.querySelector<HTMLButtonElement>(":scope > button") ??
+                undefined;
+              beginLaunch(program, "menu");
             };
             return (
               <button
@@ -1718,27 +1926,30 @@ export function ProjectTerminals(props: {
                   busy() || Boolean(choosing() || prompt()) || blocked()
                 }
                 aria-describedby={
-                  (
-                    menu.available()
-                      ? menu
-                          .starts()
-                          ?.find(
-                            (entry) =>
-                              entry.client === terminalAgentClients[program],
-                          )?.start.kind === "notInstalled"
-                      : blocked()
-                  )
+                  legacy &&
+                  (menu.available()
+                    ? menu
+                        .starts()
+                        ?.find(
+                          (entry) =>
+                            entry.client === terminalAgentClients[program],
+                        )?.start.kind === "notInstalled"
+                    : blocked())
                     ? lineId(terminalAgentClients[program])
-                    : hint()
-                      ? hintId
-                      : undefined
+                    : [hint() && hintId, choice()?.cost && costId]
+                        .filter(Boolean)
+                        .join(" ") || undefined
                 }
                 aria-label={launchName(program)}
                 onClick={press}
               >
                 <ClientMark client={terminalAgentClients[program]} />
                 <span class="terminal-launch-text">
-                  {launchName(program)}
+                  <span>
+                    {menu.available()
+                      ? launchClientName(program)
+                      : launchName(program)}
+                  </span>
                   {/* Named by its label. The line is its description:
                       the account it uses or why it goes without (review
                       2, N2), or the start list's line when it cannot
@@ -1747,9 +1958,13 @@ export function ProjectTerminals(props: {
                     {(detail) => (
                       <span id={hintId} class="terminal-launch-hint">
                         {detail()}
-                        <Show when={choice()?.cost}>
-                          {(cost) => <> {cost()}</>}
-                        </Show>
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={choice()?.cost}>
+                    {(cost) => (
+                      <span id={costId} class="terminal-launch-cost">
+                        {cost()}
                       </span>
                     )}
                   </Show>
@@ -2050,7 +2265,7 @@ export function ProjectTerminals(props: {
   let section: HTMLElement | undefined;
   /** The start list has its answer, or there are no accounts to ask. */
   const startsRead = () =>
-    !props.controls.accounts() || starts.starts() !== null;
+    !props.controls.accounts() || launchStarts() !== null;
   // ADE-307: the page stays where it is while the tab takes the focus.
   const focusHeading = () =>
     onSettled(() =>
@@ -2067,16 +2282,13 @@ export function ProjectTerminals(props: {
     // read that never comes leaves the button's rule: blocked only when known.
     launch(program) {
       whenTrue(startsRead, () => {
-        if (!launchBlocked(program) && !busy()) props.controls.launch(program);
-        focusHeading();
+        if (!host.visible()) return;
+        launchTrigger = undefined;
+        if (!launchBlocked(program) && !busy()) beginLaunch(program, "palette");
+        else focusHeading();
       });
     },
     launchState(program) {
-      if (launchBlocked(program))
-        return {
-          kind: "unavailable",
-          reason: launchHint(program) ?? strings.actions.reasons.notReady,
-        };
       if (busy())
         return {
           kind:
@@ -2089,6 +2301,11 @@ export function ProjectTerminals(props: {
           reason: strings.actions.reasons.checkingClient(
             clientNames[agents[program].client],
           ),
+        };
+      if (launchBlocked(program))
+        return {
+          kind: "unavailable",
+          reason: launchHint(program) ?? strings.actions.reasons.notReady,
         };
       const hint = launchHint(program);
       return hint ? { kind: "ready", detail: hint } : { kind: "ready" };
@@ -2135,42 +2352,77 @@ export function ProjectTerminals(props: {
               freshLabel={launchName(program)}
               operationError={() => operationError()}
               fresh={
-                menu.available()
+                freshStart()?.program === program
                   ? {
-                      get confirm() {
-                        return menu.choice(program).confirmKey;
-                      },
-                      get note() {
-                        const choice = menu.choice(program);
-                        return choice.confirmKey
-                          ? [choice.hint, choice.cost].filter(Boolean).join(" ")
+                      get confirmation() {
+                        const selection = freshStart();
+                        return selection?.needsConsent
+                          ? {
+                              question: launchQuestion(program),
+                              label: text.single.startClient(
+                                launchClientName(program),
+                              ),
+                              note: selection.choice.hint,
+                              cost: selection.choice.cost,
+                            }
                           : undefined;
                       },
                       get disabled() {
-                        return menu.choice(program).state !== "ready";
+                        return freshStart()?.choice.state !== "ready";
                       },
                       launch: () => launchFresh(program),
                     }
                   : undefined
               }
               programBlock={
-                launchBlocked(program) ? launchHint(program) : undefined
+                !freshStart() &&
+                launchBlocked(program) &&
+                (!menu.available() ||
+                  menu.choice(program).state === "unavailable")
+                  ? launchHint(program)
+                  : undefined
               }
               close={() => setChoosing(undefined)}
+              restoreFocus={restoreLaunchFocus}
             />
           )}
         </Show>
         <Show when={prompt()} keyed>
           {(program) => (
             <TerminalAgentPrompt
-              choices={menu.choice(program)}
+              choices={freshStart()?.choice ?? { state: "checking", hint: "" }}
               needsModel={program === "opencode2"}
-              title={strings.accounts.clients[terminalAgentClients[program]]}
-              label={launchName(program)}
+              title={launchQuestion(program)}
+              label={text.single.startClient(launchClientName(program))}
               controls={props.controls}
               start={(model) => launchFresh(program, model)}
               operationError={() => operationError()}
               close={() => setPrompt(undefined)}
+              restoreFocus={restoreLaunchFocus}
+            />
+          )}
+        </Show>
+        <Show when={props.controls.respawnPrompt()} keyed>
+          {({ choice, terminal: restarting }) => (
+            <TerminalAgentPrompt
+              choices={choice}
+              needsModel={false}
+              title={launchQuestion(terminalAgent(restarting) ?? "codex")}
+              label={text.respawn}
+              controls={props.controls}
+              start={props.controls.confirmRespawn}
+              operationError={() => operationError()}
+              close={props.controls.dismissRespawn}
+              restoreFocus={() =>
+                onSettled(() => {
+                  if (terminal()?.id === restarting.id)
+                    section
+                      ?.querySelector<HTMLButtonElement>(
+                        ".terminal-standalone-menu > button",
+                      )
+                      ?.focus({ preventScroll: true });
+                })
+              }
             />
           )}
         </Show>
@@ -2186,10 +2438,7 @@ export function ProjectTerminals(props: {
         <Show when={!terminal()}>{newBar(true)}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
-            <StartAccounts
-              starts={menu.available() ? menu.starts() : starts.starts()}
-              lineId={lineId}
-            />
+            <StartAccounts starts={launchStarts()} lineId={lineId} />
           </div>
         </Show>
       </Show>
@@ -2242,7 +2491,7 @@ export function ProjectTerminals(props: {
                     <TabAccountsMenu
                       actions={accounts}
                       terminal={current()}
-                      starts={starts.starts()}
+                      starts={launchStarts()}
                       clients={agentClients}
                     />
                   )}

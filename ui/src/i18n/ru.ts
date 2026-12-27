@@ -2261,12 +2261,24 @@ export const ru: typeof en = {
     projectTitle: "Терминалы проекта",
     create: "Новый терминал",
     withClient: "Терминал с агентом",
+    separateAgents: "Запустить отдельно от агента проекта",
+    separateTeamAgents: "Запустить отдельного агента",
+    separateTeamAgentQuestion: (name: string) =>
+      `Запустить ${name} отдельным агентом?`,
     launchQwen: "Запустить Qwen Code",
     launchAntigravity: "Запустить Antigravity",
     launchOpenCode: "Запустить OpenCode 2",
     noAgentAccount: "Нет аккаунта в adehq",
+    addAgentAccount: "Нет аккаунта в adehq. Добавить",
     checkingAgentPrograms: "Проверяем установленные программы…",
     agentProgramsFailed: "Не удалось проверить установленные программы.",
+    agentTermsChanged:
+      "Условия оплаты изменились. Проверьте, кто платит, перед запуском.",
+    checkingOpenCodeVersion: "Проверяем версию установленного OpenCode…",
+    unsupportedOpenCodeVersion: (version: string, required: string) =>
+      `Установлен OpenCode ${version}. Нужна версия ${required}.`,
+    unknownOpenCodeVersion: (required: string) =>
+      `OpenCode не сообщил свою версию. Нужна версия ${required}.`,
     /** ADE-73, an empty «Терминалы»: what opens one. */
     empty: (agentTab: string) =>
       `Терминалов пока нет. Откройте «Новый терминал» или запустите агента на вкладке «${agentTab}».`,
@@ -2855,6 +2867,10 @@ export const ru: typeof en = {
       background_unknown: "неизвестно, остались ли фоновые команды",
       limit_again: "лимит аккаунта снова исчерпан",
       no_reading: "нет свежих данных о лимите",
+      sign_in_unanswered: (program: string | undefined) =>
+        program
+          ? `${program} не ответил, кто вошёл в аккаунт`
+          : "программа агента не ответила, кто вошёл в аккаунт",
       gate: "достигнут потолок аккаунта или предел проекта",
       paused: "проект на паузе",
       refused: "запуск сейчас не разрешён",
@@ -7453,6 +7469,15 @@ export const ru: typeof en = {
     /** ADE-749: the check came back with the time of the one before. */
     noNewAnswer: (client: string) =>
       `${client} пока не дал нового ответа. Проверьте ещё раз через минуту.`,
+    /** ADE-967: nobody was asked who is signed in, because of this settings file. */
+    settingsInTheWay: {
+      unreadable: (path: string) =>
+        `Не проверено: adehq не может прочитать файл настроек ${path}. Исправьте или уберите его и проверьте ещё раз.`,
+      names_key: (path: string) =>
+        `В файле настроек ${path} задан ключ API, и работу на этом аккаунте оплачивает он. Чтобы платила подписка, уберите ключ и проверьте вход ещё раз.`,
+      names_key_command: (path: string) =>
+        `В файле настроек ${path} указана команда, которая выдаёт ключ API, и работу на этом аккаунте оплачивает этот ключ. Чтобы платила подписка, уберите команду и проверьте вход ещё раз.`,
+    },
     checkClientMissing: (client: string) =>
       `${client} не найден на этом компьютере.`,
     openingSignIn: "Открываем терминал для входа",
@@ -8415,7 +8440,7 @@ export const ru: typeof en = {
         no_account: "у роли нет аккаунта",
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
-        metered: "аккаунт может тратить сверх плана",
+        metered: "работа на этом аккаунте может стоить денег",
         sign_in: "аккаунту нужен вход",
         checkout: "рабочей копии больше нет",
         identity_mismatch: "ответила другая сессия",

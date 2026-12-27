@@ -1,4 +1,10 @@
-import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { strings } from "../strings";
@@ -15,6 +21,7 @@ export function TerminalAgentPrompt(props: {
   start: (model?: string) => Promise<boolean> | undefined;
   operationError: () => JSX.Element;
   close: () => void;
+  restoreFocus?: () => void;
 }) {
   const heading = createUniqueId();
   const [model, setModel] = createSignal("");
@@ -34,16 +41,31 @@ export function TerminalAgentPrompt(props: {
     (!props.needsModel ||
       /^[a-z\d][\w.:@+[\]-]*\/[\w.:/@+[\]-]+$/i.test(model().trim())) &&
     !props.controls.busy();
+  const cancel = () => {
+    const restore = props.restoreFocus;
+    props.close();
+    restore?.();
+  };
   let dialog: HTMLDialogElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
   onSettled(() => {
     if (dialog?.isConnected) dialog.showModal();
   });
+  createEffect(
+    () => props.choices.terms,
+    () => {
+      if (props.choices.changed) onSettled(() => cancelButton?.focus());
+    },
+  );
   return (
     <dialog
       class="core-dialog terminal-session-dialog"
       aria-labelledby={heading}
       ref={(element) => (dialog = element)}
-      onCancel={props.close}
+      onCancel={(event) => {
+        event.preventDefault();
+        cancel();
+      }}
     >
       <form
         class="core-form"
@@ -56,6 +78,9 @@ export function TerminalAgentPrompt(props: {
         }}
       >
         <h2 id={heading}>{props.title}</h2>
+        <Show when={props.choices.changed}>
+          <p>{strings.terminal.agentTermsChanged}</p>
+        </Show>
         <p>{props.choices.hint}</p>
         <Show when={props.choices.cost}>{(cost) => <p>{cost()}</p>}</Show>
         <Show when={props.needsModel}>
@@ -71,7 +96,13 @@ export function TerminalAgentPrompt(props: {
           <button type="submit" class="primary" disabled={!ready()}>
             {props.label}
           </button>
-          <button type="button" class="quiet" onClick={props.close}>
+          <button
+            type="button"
+            class="quiet"
+            ref={(element) => (cancelButton = element)}
+            autofocus={Boolean(props.choices.cost || props.choices.changed)}
+            onClick={cancel}
+          >
             {strings.terminal.role.cancel}
           </button>
         </div>

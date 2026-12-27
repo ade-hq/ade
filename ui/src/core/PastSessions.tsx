@@ -378,13 +378,18 @@ export function TerminalSessionDialog(props: {
   freshLabel: string;
   programBlock?: string;
   fresh?: {
-    note?: string;
-    confirm?: boolean;
+    confirmation?: {
+      question: string;
+      label: string;
+      note?: string;
+      cost?: string;
+    };
     disabled?: boolean;
     launch: () => Promise<boolean> | undefined;
   };
   operationError: () => JSX.Element;
   close: () => void;
+  restoreFocus: () => void;
 }) {
   const heading = createUniqueId();
   const client = () => agents[props.program].client;
@@ -440,6 +445,10 @@ export function TerminalSessionDialog(props: {
     gate() && checked()?.request === gate() ? checked()?.error : undefined;
   const shownError = press.hold(gateError);
   const freshBlocked = () => !picker.selected() && props.fresh?.disabled;
+  const confirmation = () =>
+    !picker.selected() && !picker.lost()
+      ? props.fresh?.confirmation
+      : undefined;
   const blocked = () =>
     !picker.ready() ||
     Boolean(picker.lost()) ||
@@ -454,6 +463,10 @@ export function TerminalSessionDialog(props: {
     onSettled(() => {
       if (dialog?.isConnected && !dialog.open) dialog.showModal();
     });
+  const cancel = () => {
+    props.close();
+    props.restoreFocus();
+  };
   const submit = async () => {
     if (blocked()) return;
     const resume = picker.resume();
@@ -478,7 +491,7 @@ export function TerminalSessionDialog(props: {
       !picker.failed() &&
       !picker.rows()?.length &&
       !blocked() &&
-      !props.fresh?.confirm;
+      !props.fresh?.confirmation;
     first = false;
     if (immediate) {
       // No picker opened. Keep the normal terminal error and installation
@@ -493,7 +506,7 @@ export function TerminalSessionDialog(props: {
       class="core-dialog terminal-session-dialog"
       aria-labelledby={heading}
       ref={(el) => (dialog = el)}
-      onCancel={props.close}
+      onCancel={cancel}
     >
       <form
         class="core-form"
@@ -503,7 +516,9 @@ export function TerminalSessionDialog(props: {
           void submit();
         }}
       >
-        <h2 id={heading}>{strings.accounts.clients[client()]}</h2>
+        <h2 id={heading}>
+          {confirmation()?.question ?? strings.accounts.clients[client()]}
+        </h2>
         <PastSessions
           picker={picker}
           disabled={props.controls.busy()}
@@ -515,9 +530,8 @@ export function TerminalSessionDialog(props: {
         <Show when={props.programBlock}>
           {(message) => <p role="alert">{message()}</p>}
         </Show>
-        <Show when={!picker.selected() && props.fresh?.note}>
-          {(note) => <p>{note()}</p>}
-        </Show>
+        <Show when={confirmation()?.note}>{(note) => <p>{note()}</p>}</Show>
+        <Show when={confirmation()?.cost}>{(cost) => <p>{cost()}</p>}</Show>
         <Show when={shownError()}>
           {(error) => <ErrorMessage error={error()} />}
         </Show>
@@ -525,9 +539,14 @@ export function TerminalSessionDialog(props: {
           <button type="submit" class="primary" disabled={blocked()}>
             {picker.selected() || picker.lost()
               ? text.submit
-              : props.freshLabel}
+              : (confirmation()?.label ?? props.freshLabel)}
           </button>
-          <button type="button" class="quiet" onClick={props.close}>
+          <button
+            type="button"
+            class="quiet"
+            autofocus={Boolean(confirmation())}
+            onClick={cancel}
+          >
             {strings.terminal.role.cancel}
           </button>
         </div>
