@@ -645,7 +645,7 @@ export function RoleTabHeader(props: {
       });
       onSettled(() =>
         focusQuietly(
-          resolve || confirmCloudWarning() ? confirmCancel : confirmButton,
+          resolve || readConfirmCloudWarning() ? confirmCancel : confirmButton,
         ),
       );
     };
@@ -767,13 +767,14 @@ export function RoleTabHeader(props: {
       };
     },
   );
-  const confirmationAccount = press.hold(() => {
+  const readConfirmationAccount = () => {
     const result = confirmLookup();
     return result?.ask === pending()?.resolve ? result?.named : undefined;
-  });
-  const confirmCloudWarning = press.hold(() => {
+  };
+  const confirmationAccount = press.hold(readConfirmationAccount);
+  const readConfirmCloudWarning = () => {
     const actions = props.controls.accounts();
-    const named = confirmationAccount();
+    const named = readConfirmationAccount();
     return antigravityCloudWarning(
       named
         ? liveResolution(named.resolution, actions).account
@@ -781,7 +782,8 @@ export function RoleTabHeader(props: {
             ?.list()
             .find((account) => account.id === pending()?.accountId),
     );
-  });
+  };
+  const confirmCloudWarning = press.hold(readConfirmCloudWarning);
   const confirmAccountLine = press.hold(() => {
     const action = pending();
     const named = confirmationAccount();
