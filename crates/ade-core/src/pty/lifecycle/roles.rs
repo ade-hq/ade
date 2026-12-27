@@ -3190,7 +3190,11 @@ impl Manager {
                             .map_err(store_failure)?
                             .flatten()
                             .is_some_and(|record| {
+                                let session = prepared.binding.session.id.as_deref();
+                                let cwd = row.cwd_canonical.as_path();
                                 crate::accounts::moves::metered_refusal(&record).is_none()
+                                    && super::moves::paid_elsewhere(service, &record, session, cwd)
+                                        .is_none()
                             });
                     Some(UnreadDispatchAfterReset {
                         by_itself,
