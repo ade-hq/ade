@@ -1291,6 +1291,10 @@
   overflow-wrap: break-word;
 }
 
+.ov-limit-reached {
+  color: var(--danger);
+}
+
 /* The time left keeps to one line: «↻ 2 ч 50 мин». */
 .ov-limit-reset {
   display: inline-flex;

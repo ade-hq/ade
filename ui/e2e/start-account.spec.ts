@@ -8047,6 +8047,7 @@ test.describe("ADE-1055 quota rounding", () => {
       test(
         `one reading of 42.5% used shows 57% left in the ring, Limits, account list and plan (${language}, ${width})`,
         {
+          tag: "@webkit",
           annotation: [
             {
               type: "why-widths",
@@ -8234,7 +8235,7 @@ test.describe("ADE-1055 quota rounding", () => {
     });
     const plan = page.locator(".account-plan-usage");
     const left = plan.getByText(
-      "У аккаунта осталось меньше 1 % (неделя (Sonnet))",
+      "У аккаунта осталось меньше 1 % (неделя, Sonnet)",
       {
         exact: true,
       },
@@ -8242,10 +8243,17 @@ test.describe("ADE-1055 quota rounding", () => {
     await expect(left).toBeVisible();
     await expect(
       plan.getByText(
-        "Израсходовано 24 % при пределе проекта 30 % (неделя (Sonnet))",
+        "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
         { exact: true },
       ),
     ).toBeVisible();
+    if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+      await left.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath("ade-1055-plan-scoped-ru-390.png"),
+        animations: "disabled",
+      });
+    }
     await page
       .getByRole("button", { name: view.role.details, exact: true })
       .click();
@@ -8343,7 +8351,7 @@ test.describe("ADE-1055 quota rounding", () => {
     );
   });
 
-  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours", async ({
+  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours @webkit", async ({
     page,
   }, info) => {
     await page.clock.setFixedTime(new Date(readAt));
@@ -8384,5 +8392,21 @@ test.describe("ADE-1055 quota rounding", () => {
       animations: "disabled",
       fullPage: true,
     });
+
+    await page.goto(`/?project=${teamProject.id}`);
+    const overview = page.getByRole("region", {
+      name: ru.overview.limits.title,
+    });
+    await overview
+      .getByRole("button", {
+        name: ru.team.tasks.showAll(accounts.length),
+        exact: true,
+      })
+      .click();
+    const spentWord = overview
+      .locator(`[data-account="${spent.id}"] .ov-limit-window`)
+      .getByText("исчерпан", { exact: true });
+    await expect(spentWord).toBeVisible();
+    await expectTone(spentWord, "color", "var(--danger)");
   });
 });

@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ADE_PRODUCT_HEAD: e2ad55a97eaae18d5169ff33de488f2d3eeeac5c
+      ADE_PRODUCT_HEAD: 3db82e0860d3d39bc3d1fe9a9955ee892089ce48
       ADE_CONTAINER_ENGINE: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -41,7 +41,11 @@ jobs:
           failed=0
           for engine in chromium webkit; do
             capture=0
-            if [[ "$engine" == webkit ]]; then capture=1; fi
+            cases=1
+            if [[ "$engine" == webkit ]]; then
+              capture=1
+              cases=3
+            fi
             report="artifacts/ade-1055-review/$engine.json"
             status=0
             docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
@@ -52,14 +56,16 @@ jobs:
                 --config ui/playwright.config.ts --project="$engine" --workers=2 --retries=0 \
                 --grep 'one reading.*and plan|the role and plan show the Sonnet|the account plan has an empty danger ring' \
                 --reporter=json ui/e2e/start-account.spec.ts > "$report" || status=$?
-            if ! jq -e '.stats | .expected == 3 and .unexpected == 0 and .flaky == 0 and .skipped == 0' "$report" || (( status != 0 )); then
+            if ! jq -e --argjson cases "$cases" '.stats | .expected == $cases and .unexpected == 0 and .flaky == 0 and .skipped == 0' "$report" || (( status != 0 )); then
               jq -r '.. | objects | .message? // empty' "$report" | tail -n 48
               failed=1
             fi
           done
-          find artifacts/browser -type f -name 'ade-1055-role-header-scoped-ru-390.png' \
-            -exec cp '{}' artifacts/ade-1055-review/ \;
-          test -s artifacts/ade-1055-review/ade-1055-role-header-scoped-ru-390.png
+          for view in role-header plan; do
+            name="ade-1055-$view-scoped-ru-390.png"
+            find artifacts/browser -type f -name "$name" -exec cp '{}' artifacts/ade-1055-review/ \;
+            test -s "artifacts/ade-1055-review/$name"
+          done
           exit "$failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}

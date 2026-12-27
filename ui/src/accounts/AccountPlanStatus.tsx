@@ -410,7 +410,7 @@ export function PlanGate(props: {
     props.windows?.find((window) => window.name === gate().window);
   const windowName = () => {
     const window = matchedWindow();
-    if (window) return windowLabel(window);
+    if (window) return windowLabel(window, true);
     const name = gate().window;
     if (props.value.kind === "five_hour_share" || name === "five_hour")
       return text.shortWindow;
