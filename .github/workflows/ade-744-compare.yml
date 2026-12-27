@@ -68,4 +68,8 @@ jobs:
       - name: Clippy for core and fixture targets
         run: cargo clippy --locked -p ade-core --all-targets --features sandbox,test-loopback -- -D warnings
       - name: Compare the cut-turn restart case
+        id: restart
         run: node scripts/ci/ade-744-compare.mjs
+      - name: Run the complete standing group
+        if: ${{ !cancelled() && (steps.restart.outcome == 'success' || steps.restart.outcome == 'failure') }}
+        run: cargo test --locked -p ade-core --features sandbox --lib ipc::control::tests::account_plan::standing:: -- --test-threads=4

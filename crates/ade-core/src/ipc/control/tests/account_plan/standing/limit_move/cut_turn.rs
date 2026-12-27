@@ -770,11 +770,23 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
     assert_eq!(skipped[0]["account_id"], pair.second.id);
     assert_eq!(skipped[0]["reason"], "reading_unknown");
     assert_eq!(skipped[0]["unanswered"]["client"], "claude_code");
+    let checked_at = now();
     assert!(
         skipped[0]["until"]
             .as_str()
             .and_then(parse_limit_timestamp)
-            .is_some_and(|until| until > now())
+            .is_some_and(|until| until > checked_at),
+        "Claude retry skip={} until={} now={checked_at} reading times (asked_at, stored_at)={:?}",
+        skipped[0],
+        skipped[0]["until"],
+        {
+            let store = store(&core);
+            let db = store.lock().unwrap();
+            (
+                db.limits_asked_at(&pair.second.id).unwrap(),
+                db.limits_stored_at(&pair.second.id).unwrap(),
+            )
+        }
     );
     assert_eq!(block_signal(&core, &role), "claude_stop_failure_rate_limit");
     stays_where_it_is(&core, &role);
