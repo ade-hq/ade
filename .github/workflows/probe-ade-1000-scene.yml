@@ -1,0 +1,90 @@
+name: ADE-1000 carried-limit resume fixture
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-scene"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  DELIVERY: ab277582b9c5d3848968be0e557d46c91e46cf6e
+jobs:
+  clippy:
+    name: ADE-1000 Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+  repeat:
+    name: Both carried-limit cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            repetitions: 15
+          - os: windows-2025
+            repetitions: 5
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      REPETITIONS: ${{ matrix.repetitions }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the exact fixture revision
+        run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bun run build
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Repeat both named cases
+        run: |
+          set -o pipefail
+          passed=0
+          for ((round = 1; round <= REPETITIONS; round++)); do
+            echo "Round $round of $REPETITIONS"
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib '::orderly_stop::after_reset::resume_' -- --nocapture | tee round.log &&
+              grep -E 'test .*::resume_at_a_carried_limit_reports_an_enabled_automatic_restart .* ok$' round.log &&
+              grep -E 'test .*::resume_before_reset_keeps_the_task_unread_and_the_agent_at_limit .* ok$' round.log &&
+              grep -F 'test result: ok. 2 passed; 0 failed;' round.log; then
+              passed=$((passed + 1))
+            fi
+          done
+          echo "Both named cases passed in $passed of $REPETITIONS rounds"
+          test "$passed" -eq "$REPETITIONS"
