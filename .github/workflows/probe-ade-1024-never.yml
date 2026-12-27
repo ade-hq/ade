@@ -1,0 +1,64 @@
+name: probe ADE-1024 never
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1024-never"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  never:
+    name: the order that starts nobody, main, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Main as it is
+        run: |
+          cp .github/edit_never.py "$RUNNER_TEMP/"
+          git checkout -q --detach db4302ddb0469666a836cb6b715d7583a6f56253
+          echo "UNDER TEST $(git rev-parse HEAD)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Four arms
+        if: success() || failure()
+        run: |
+          python3 "$RUNNER_TEMP/edit_never.py"
+          git diff --stat
+          [ -z "$(git diff --name-only -- '*tests*')" ]
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          bad=0
+          arm() {
+            echo "##### arm [$1] round $2, expected $3"
+            ARM="$1" cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --nocapture an_old_claude_code_is_told_also_beside_a_session_of_the_account > r.log 2>&1 || true
+            grep -avE 'account.gate_clear|core.status' r.log | grep -aE '^test |^test result|panicked|^the selected|FORCED ORDER|SILENT EXIT|NO START|NEVER|LATE|^after the stop| a wait since| a reading since|Claude is asked|gate_stop|managed_successor|the plan decides|the work|adapter.report|move' | cut -c1-330 | awk '!/SILENT EXIT/ || ++n<=6; END {print "silent exits in all: " n+0}'
+            case "$3" in
+              green) grep -aqE '^test result: ok. 1 passed' r.log || bad=1 ;;
+              red) grep -aq 'the selected Claude generation started' r.log || bad=1 ;;
+            esac
+          }
+          for round in 1 2 3; do arm '' $round green; done
+          for round in 1 2; do arm order $round red; done
+          arm order+again 1 open
+          for round in 1 2; do arm order+source $round green; done
+          [ "$bad" = 0 ]
