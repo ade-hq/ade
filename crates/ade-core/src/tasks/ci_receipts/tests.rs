@@ -20,6 +20,7 @@ use crate::{
 use rusqlite::params;
 
 mod event_wait;
+mod poll_close;
 mod stalls;
 mod steps;
 
@@ -53,6 +54,13 @@ pub(crate) struct FakeGh {
 
 impl FakeGh {
     pub(crate) fn new(answers: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self::with_git(answers, |_| {})
+    }
+
+    fn with_git(
+        answers: impl IntoIterator<Item = (String, String)>,
+        before_git: impl Fn(&[String]) + Send + Sync + 'static,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let trace = Arc::new(Traces::default());
         let mut config = FakeConfig::new(root.path());
@@ -69,6 +77,7 @@ impl FakeGh {
         machine.register_program(
             &git,
             Arc::new(move |ctx: ProcCtx, args| {
+                before_git(&args);
                 let output = match args.last().map(String::as_str) {
                     Some("--version") => "git version 2.49.0\n".into(),
                     Some("--show-toplevel" | "--git-common-dir") => {

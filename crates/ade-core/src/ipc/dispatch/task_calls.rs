@@ -80,6 +80,9 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let mut effects = ReplyEffects::default();
         let result = self.dispatch_task(caller, principal, call, request, &mut effects)?;
+        if let Some(read) = effects.closing_ci_read.take() {
+            read.wait();
+        }
         if let Some(commit) = effects.written {
             commit();
         }
@@ -166,13 +169,7 @@ impl Service {
                     )
                 })
                 .transpose()?;
-            return self.dispatch_merge(
-                caller,
-                principal,
-                request,
-                receipt,
-                &mut effects.closed_tasks,
-            );
+            return self.dispatch_merge(caller, principal, request, receipt, effects);
         }
         if let Request::ReviewResolve(call) = request {
             return self.dispatch_review_resolve(&store, caller, principal, op, &call.args);
@@ -839,6 +836,7 @@ impl Service {
         for _ in 0..3 {
             let mut store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
+                effects.closing_ci_read = self.closing_ci_read(request, &result);
                 return Ok(result);
             }
             let (task_id, override_tree) = match request {
@@ -1284,6 +1282,7 @@ impl Service {
             let mut result = record::result(&task, assignment);
             result.unread_dispatch = unread_dispatch;
             let result = self.complete_task(&mut store, receipt, &result, changes)?;
+            effects.closing_ci_read = self.closing_ci_read(request, &result);
             if let Some(allowed) = &allowed {
                 self.approvals.consume(self, allowed);
             }
@@ -1293,6 +1292,22 @@ impl Service {
             return Ok(result);
         }
         Err(chain::conflict("changed"))
+    }
+
+    pub(super) fn closing_ci_read(
+        &self,
+        request: &Request,
+        result: &JsonObject,
+    ) -> Option<tasks::ci_receipts::ClosingRead> {
+        match request {
+            Request::TaskClose(_) => self
+                .ci_receipts
+                .closing_read(result.get("task").into_iter()),
+            Request::MergeRecord(_) => self
+                .ci_receipts
+                .closing_read(result.get("tasks")?.as_array()?.iter()),
+            _ => None,
+        }
     }
 
     pub(super) fn spawn_closed_task_reap(

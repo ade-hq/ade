@@ -122,6 +122,7 @@ enum Execution {
 struct ReplyEffects {
     written: Option<Written>,
     closed_tasks: Vec<crate::wire::tasks::TaskSummary>,
+    closing_ci_read: Option<crate::tasks::ci_receipts::ClosingRead>,
     return_stop: bool,
 }
 
@@ -601,7 +602,7 @@ impl Service {
         );
         // A close's turn ends here, before its answer goes out: the owner's next request runs
         // beside this one and has to find the turn over.
-        let active = active.or_else(|| turn.and_then(|turn| turn.done()));
+        let mut active = active.or_else(|| turn.and_then(|turn| turn.done()));
         if let Caller::Role {
             terminal_id,
             generation,
@@ -689,6 +690,10 @@ impl Service {
                 return;
             }
             Ok(Execution::Reply(mut result)) => {
+                if let Some(read) = effects.closing_ci_read.take() {
+                    drop(active.take());
+                    read.wait();
+                }
                 if !call.features.owner_pages && call.trace.op.starts_with("mail.") {
                     if let Some(message) = result.get_mut("message").and_then(Value::as_object_mut)
                     {
@@ -1020,7 +1025,14 @@ impl Service {
         if receipt.is_some() || !matches!(caller, Caller::Owner) {
             let store = self.store_handle().ok_or_else(internal)?;
             if let Some(receipt) = &receipt {
-                let replay = receipt.check(&*store.lock().expect("store poisoned"));
+                let replay = {
+                    let store = store.lock().expect("store poisoned");
+                    let replay = receipt.check(&*store);
+                    if let Ok(Some(result)) = &replay {
+                        effects.closing_ci_read = self.closing_ci_read(request, result);
+                    }
+                    replay
+                };
                 if let Some(replay) = self.trace_control_refusal(principal, op, replay)? {
                     return Ok(Execution::Reply(replay));
                 }
