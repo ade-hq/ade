@@ -8169,106 +8169,114 @@ test.describe("ADE-1055 quota rounding", () => {
         },
       );
 
-  test("ADE-1055 the role and plan show the Sonnet window below 1% even when Opus is spent", async ({
-    page,
-  }, info) => {
-    const sonnet = {
-      ...week,
-      name: "seven_day_sonnet",
-      model: "Sonnet",
-      window_minutes: 10_080,
-      used_percent: 99.6,
-    };
-    const scopedAccount: Common_Account = {
-      ...claude,
-      label: "Aspen",
-      kind: "subscription",
-      limits: {
-        source: "claude_usage_command",
-        read_at: readAt,
-        verdict: "room",
-        windows: [
-          { ...week, used_percent: 42.5 },
-          sonnet,
-          {
-            ...week,
-            name: "seven_day_opus",
-            model: "Opus",
-            used_percent: 100,
-            reached: true,
-          },
-        ],
+  test(
+    "ADE-1055 the role and plan show the Sonnet window below 1% even when Opus is spent",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The compact role details and plan text must remain readable in desktop Chromium and on phones in WebKit.",
       },
-    };
-    const source = terminals[0]!;
-    const agent = source.agent!;
-    const model = "claude-sonnet-4-6";
-    const saved = roles.find((role) => role.id === agent.role_id)!;
-    await page.clock.setFixedTime(new Date(readAt));
-    const view = await open(page, "ru", 390, {
-      accounts: [scopedAccount],
-      planOf: [scopedAccount],
-      roles: [{ ...saved, model }],
-      previews: {
-        new: activePreview(scopedAccount, sonnet, "start"),
-        resume: activePreview(scopedAccount, sonnet, "resume"),
-      },
-      terminal: {
-        ...source,
-        state: "running",
-        accounts: [
-          {
-            client: scopedAccount.client,
-            account_id: scopedAccount.id,
-            resolved_by: "explicit",
-          },
-        ],
-        agent: {
-          ...agent,
-          client: scopedAccount.client,
-          model,
-          state: "waiting_input",
-          limit: null,
-          notes: [],
+    },
+    async ({ page }, info) => {
+      const sonnet = {
+        ...week,
+        name: "seven_day_sonnet",
+        model: "Sonnet",
+        window_minutes: 10_080,
+        used_percent: 99.6,
+      };
+      const scopedAccount: Common_Account = {
+        ...claude,
+        label: "Aspen",
+        kind: "subscription",
+        limits: {
+          source: "claude_usage_command",
+          read_at: readAt,
+          verdict: "room",
+          windows: [
+            { ...week, used_percent: 42.5 },
+            sonnet,
+            {
+              ...week,
+              name: "seven_day_opus",
+              model: "Opus",
+              used_percent: 100,
+              reached: true,
+            },
+          ],
         },
-      },
-    });
-    const plan = page.locator(".account-plan-usage");
-    const left = plan.getByText(
-      "У аккаунта осталось меньше 1 % (неделя, Sonnet)",
-      {
-        exact: true,
-      },
-    );
-    await expect(left).toBeVisible();
-    await expect(
-      plan.getByText(
-        "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
-      await left.scrollIntoViewIfNeeded();
-      await shot(page, {
-        path: info.outputPath("ade-1055-plan-scoped-ru-390.png"),
-        animations: "disabled",
+      };
+      const source = terminals[0]!;
+      const agent = source.agent!;
+      const model = "claude-sonnet-4-6";
+      const saved = roles.find((role) => role.id === agent.role_id)!;
+      await page.clock.setFixedTime(new Date(readAt));
+      const view = await open(page, "ru", 390, {
+        accounts: [scopedAccount],
+        planOf: [scopedAccount],
+        roles: [{ ...saved, model }],
+        previews: {
+          new: activePreview(scopedAccount, sonnet, "start"),
+          resume: activePreview(scopedAccount, sonnet, "resume"),
+        },
+        terminal: {
+          ...source,
+          state: "running",
+          accounts: [
+            {
+              client: scopedAccount.client,
+              account_id: scopedAccount.id,
+              resolved_by: "explicit",
+            },
+          ],
+          agent: {
+            ...agent,
+            client: scopedAccount.client,
+            model,
+            state: "waiting_input",
+            limit: null,
+            notes: [],
+          },
+        },
       });
-    }
-    await page
-      .getByRole("button", { name: view.role.details, exact: true })
-      .click();
-    await expect(
-      page
-        .locator(".role-tab-facts")
-        .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
-    ).toBeVisible();
-    if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
-      await shot(page, {
-        path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),
-        animations: "disabled",
-      });
-    }
-  });
+      const plan = page.locator(".account-plan-usage");
+      const left = plan.getByText(
+        "У аккаунта осталось меньше 1 % (неделя, Sonnet)",
+        {
+          exact: true,
+        },
+      );
+      await expect(left).toBeVisible();
+      await expect(
+        plan.getByText(
+          "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+        await left.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath("ade-1055-plan-scoped-ru-390.png"),
+          animations: "disabled",
+        });
+      }
+      await page
+        .getByRole("button", { name: view.role.details, exact: true })
+        .click();
+      await expect(
+        page
+          .locator(".role-tab-facts")
+          .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
+      ).toBeVisible();
+      if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+        await shot(page, {
+          path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),
+          animations: "disabled",
+        });
+      }
+    },
+  );
 
   const toneAccounts = [
     { account: measured, left: 12, tone: "warn" },
