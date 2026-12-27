@@ -199,6 +199,8 @@ async fn ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once() {
     }
 
     core.restart();
+    // The fixture returns before startup reconciles open generations and publishes Ready.
+    drop(core.owner().await);
     assert_eq!(saved_end(&core, &roles[0]).as_deref(), Some("core_crash"));
     resumes_once(&core, &pair.first, &roles, Some(failed)).await;
 }
