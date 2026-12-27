@@ -10,6 +10,7 @@ import {
   ago,
   controlRequests,
   publishTerminal,
+  roles,
   teamId,
   terminals,
   workerTerminal,
@@ -63,7 +64,19 @@ async function open(
 ) {
   await page.setViewportSize({ width, height: 844 });
   const source = terminals.find(({ id }) => id === workerTerminal)!;
-  const tab: Common_Terminal = { ...source, letters_held };
+  // It has worked and rests now, so nothing but the payer keeps the letters.
+  const agent = source.agent!;
+  const tab: Common_Terminal = {
+    ...source,
+    letters_held,
+    agent: {
+      ...agent,
+      state: "waiting_input",
+      state_since: ago(5),
+      idle_confirmed_at: ago(5),
+      session: { ...agent.session, verification: "verified" },
+    },
+  };
   /** Another payer takes the place of the one that is shown. */
   const changes = () =>
     publishTerminal(page, {
@@ -82,6 +95,15 @@ async function open(
     consents: [],
     ...setup,
     lettersHeld,
+    roles: roles.map((role) =>
+      role.terminal_id === workerTerminal
+        ? {
+            ...role,
+            state: "waiting_input",
+            control: { ...role.control!, launch: null },
+          }
+        : role,
+    ),
   });
   await page.goto(
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
@@ -118,6 +140,11 @@ for (const language of ["ru", "en"] as const) {
         for (const width of [390, 1200]) {
           await page.setViewportSize({ width, height: 844 });
           await expect(button(text.goOn)).toBeVisible();
+          await line.evaluate((shown) =>
+            shown.scrollIntoView({ block: "center" }),
+          );
+          await expect(button(text.goOn)).toBeInViewport({ ratio: 1 });
+          await expect(button(text.stop)).toBeInViewport({ ratio: 1 });
           await shot(page, {
             path: info.outputPath(
               `letters-held-${kind}-${language}-${String(width)}.png`,
