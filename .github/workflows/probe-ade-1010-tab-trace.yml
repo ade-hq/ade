@@ -1,0 +1,105 @@
+name: ADE-1010 terminal selection at the full-limit refusal
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-tab-trace"]
+permissions:
+  contents: read
+jobs:
+  tab:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          test "$(git rev-parse --short=9 HEAD^)" = 0b4b6812f
+          git diff --exit-code HEAD^ HEAD -- ui crates contracts
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Record the selection and launch in both fixtures and engines
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("ui/src/core/RoleTabHeader.tsx")
+          source = path.read_text()
+          anchor = "      if (refusal && !mayConfirmFull) {"
+          assert source.count(anchor) == 1
+          path.write_text(source.replace(anchor, """      console.info("ADE-1010 tab trace preview", JSON.stringify({
+                  tab: props.terminal.id, client: agent().client,
+                  reason: refusal?.payload.details.reason ?? null, mayConfirmFull,
+                }));
+          """ + anchor))
+          path = Path("ui/src/core/ProjectTerminals.tsx")
+          source = path.read_text()
+          anchor = "    const here = consentRoute();"
+          assert source.count(anchor) == 1
+          source = source.replace(anchor, anchor + """
+              if (op === "agent.relaunch")
+                console.info("ADE-1010 tab trace request", JSON.stringify({
+                  tab: terminal()?.id ?? null, here: here(),
+                }));
+          """)
+          anchor = "        const refusal = fullLimitRefusal(connected, error);"
+          assert source.count(anchor) == 1
+          path.write_text(source.replace(anchor, anchor + """
+                  if (op === "agent.relaunch")
+                    console.info("ADE-1010 tab trace refusal", JSON.stringify({
+                      tab: terminal()?.id ?? null, here: here(), fullOffer: Boolean(refusal),
+                    }));
+          """))
+          PY
+          bun run build
+          failed=0
+          for tree in 47a4135f5 0b4b6812f; do
+            for engine in chromium webkit; do
+              git show "$tree:ui/e2e/full-limit.spec.ts" > ui/e2e/full-limit.spec.ts
+              ADE_ENGINE="$engine" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          path = Path("ui/e2e/full-limit.spec.ts")
+          source = path.read_text()
+          start = source.index('  "ADE-1010 switching terminal tabs')
+          own = source[start:]
+          if os.environ["ADE_ENGINE"] == "chromium":
+              own = own.replace('{ tag: "@webkit" }', '{ tag: "@chromium" }', 1)
+          anchor = '  async ({ page }) => {'
+          own = own.replace(anchor, anchor + '''
+              page.on("console", (message) => {
+                if (message.text().startsWith("ADE-1010 tab trace")) console.log(message.text());
+              });''', 1)
+          path.write_text(source[:start] + own)
+          PY
+              log="$RUNNER_TEMP/$tree-$engine.log"
+              printf '\n%s %s\n' "$tree" "$engine"
+              code=0
+              bun run e2e:browser --project="$engine" --reporter=line --retries=0 \
+                ui/e2e/full-limit.spec.ts --grep 'ADE-1010 switching terminal tabs' > "$log" 2>&1 || code=$?
+              cat "$log"
+              if [[ "$tree" == 47a4135f5 ]]; then
+                if (( code == 0 )) ||
+                  ! grep -E 'ADE-1010 tab trace preview .*"client":"codex".*"reason":"vendor_limit_reached".*"mayConfirmFull":false' "$log" ||
+                  grep -Fq 'ADE-1010 tab trace request {' "$log"; then
+                  failed=1
+                fi
+              elif (( code != 0 )) ||
+                ! grep -E 'ADE-1010 tab trace request .*"here":true' "$log" ||
+                ! grep -E 'ADE-1010 tab trace refusal .*"here":true.*"fullOffer":true' "$log"; then
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"
