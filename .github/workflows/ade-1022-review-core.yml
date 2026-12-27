@@ -1,0 +1,172 @@
+name: ADE-1022 core review
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1022-review-core"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    name: Linux Clippy for Codex admission
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - id: setup
+        run: bun run build
+      - name: Compile and lint ade-core and its cases
+        run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
+  cases:
+    name: ${{ matrix.label }} Codex review cases and red controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    needs: clippy
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: Linux
+          - os: windows-2025
+            label: Windows
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - id: setup
+        run: bun run build
+      - if: runner.os == 'Windows'
+        name: Use a short temporary directory for fixtures
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+
+      - name: Run the named cases and require one pass per case
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --lib --no-run
+          result=0
+          while IFS= read -r case_name; do
+            if [ "$RUNNER_OS" = Windows ] &&
+               [ "$case_name" = a_continuation_opens_a_database_inside_a_linked_sqlite_directory ]; then
+              continue
+            fi
+            log="$(mktemp)"
+            if ! cargo test --locked -p ade-core --lib "$case_name" -- --test-threads=1 2>&1 | tee "$log" ||
+               ! grep -Eq '^running 1 test[[:space:]]*$' "$log" ||
+               ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"; then
+              printf 'Failed or missing case: %s\n' "$case_name"
+              result=1
+            fi
+          done <<'CASES'
+          a_full_claude_role_hands_over_to_codex_with_sqlite_home
+          a_full_claude_roles_preview_offers_a_codex_handover_with_sqlite_home
+          a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start
+          the_default_codex_home_uses_its_configured_sqlite_payer
+          a_named_continuation_asks_when_the_project_overrides_its_sqlite_home
+          a_named_continuation_asks_when_the_project_codex_config_is_unreadable
+          codex_with_a_broken_store_link_has_an_unproven_payer
+          the_plan_refuses_a_selected_profile_beside_sqlite_home
+          a_plan_continuation_refuses_another_provider_in_the_configured_database
+          a_codex_move_refuses_a_separate_sqlite_home_on_the_source
+          a_codex_move_refuses_a_separate_sqlite_home_on_the_target
+          the_plan_refuses_a_key_in_the_home_with_a_shared_sqlite_database
+          the_plan_refuses_another_address_in_the_home_with_a_shared_sqlite_database
+          the_plan_refuses_another_provider_in_the_home_with_a_shared_sqlite_database
+          the_plan_refuses_unchecked_overage_in_the_home_with_a_shared_sqlite_database
+          a_new_session_can_use_a_subscription_with_a_shared_sqlite_home
+          the_codex_catalogue_is_read_when_two_paths_reach_the_same_launcher
+          the_path_catalogue_does_not_prove_a_different_codex_with_the_same_name
+          a_continuation_reads_its_provider_from_the_configured_sqlite_home
+          an_adopted_home_without_explicit_sqlite_storage_can_continue
+          a_continuation_opens_a_database_inside_a_linked_sqlite_directory
+          a_continuation_with_an_unreadable_configured_database_is_refused
+          a_continuation_with_no_thread_in_the_configured_database_is_refused
+          a_named_continuation_asks_when_the_configured_thread_uses_another_provider
+          a_named_continuation_asks_when_the_configured_database_is_unreadable
+          a_codex_move_cannot_use_another_sqlite_store
+          managed_codex_recovery_resumes_on_a_successor_in_the_linked_checkout
+          a_codex_session_begun_with_another_provider_is_asked_of_the_person
+          a_codex_config_is_named_where_it_sets_another_payer
+          unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_is_unverified
+          CASES
+          exit "$result"
+
+      - name: Require each control to fail at its own assertion
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          result=0
+          red() {
+            local case_name="$1" message="$2" log
+            log="$(mktemp)"
+            if cargo test --locked -p ade-core --lib "$case_name" -- --nocapture --test-threads=1 2>&1 | tee "$log"; then
+              printf 'Unexpected pass: %s\n' "$case_name"
+              result=1
+            elif ! grep -Eq '^running 1 test[[:space:]]*$' "$log" ||
+                 ! grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored' "$log" ||
+                 ! grep -Fq "$message" "$log"; then
+              printf 'Control failed away from its expected assertion: %s\n' "$case_name"
+              result=1
+            else
+              printf 'Expected failure: %s (%s)\n' "$case_name" "$message"
+            fi
+          }
+
+          node scripts/ci/ade-1022-review-controls.mjs review
+          cargo test --locked -p ade-core --lib --no-run
+          red a_full_claude_role_hands_over_to_codex_with_sqlite_home 'the full Claude role must launch its Codex handover'
+          red a_full_claude_roles_preview_offers_a_codex_handover_with_sqlite_home 'the preview must offer the Codex handover'
+          red a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start 'other_folders.rs:245:'
+          red the_default_codex_home_uses_its_configured_sqlite_payer "the plan must use the default Codex home's payer"
+          red a_named_continuation_asks_when_the_project_overrides_its_sqlite_home 'a named continuation must ask about the payer'
+          red codex_with_a_broken_store_link_has_an_unproven_payer 'a broken Codex store link must leave the payer unproven'
+          red the_plan_refuses_a_selected_profile_beside_sqlite_home 'billing_unverified:'
+          red a_plan_continuation_refuses_another_provider_in_the_configured_database "the plan must exclude the configured thread's payer"
+          red a_codex_move_refuses_a_separate_sqlite_home_on_the_source 'a move with separate SQLite history must be unverified'
+          red a_codex_move_refuses_a_separate_sqlite_home_on_the_target 'a move with separate SQLite history must be unverified'
+
+          git restore crates/ade-core/src/accounts/{billing_route,moves}.rs crates/ade-core/src/pty/lifecycle/managed_plan.rs
+          node scripts/ci/ade-1022-review-controls.mjs unreadable
+          cargo test --locked -p ade-core --lib --no-run
+          red a_named_continuation_asks_when_the_project_codex_config_is_unreadable 'a named continuation must ask about the payer'
+          exit "$result"
