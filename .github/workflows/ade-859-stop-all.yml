@@ -16,97 +16,94 @@ defaults:
     shell: bash
 
 jobs:
-  linux:
-    name: Linux Clippy and three shutdown cases
+  clippy:
+    name: Linux Clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - &node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - &install
-        run: bun install --frozen-lockfile
-      - &bundle
-        run: bun run build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - name: Clippy before running any case
         run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
-      - &cases
-        name: Three shutdown cases
-        run: |
-          mkdir -p artifacts/ade-859
-          for name in \
-            ade_859_ten_agents_get_their_hangup_while_the_store_is_parked \
-            ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once \
-            ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset; do
-            log="artifacts/ade-859/$name.log"
-            cargo test --locked -p ade-core --lib "::drain::$name" -- --test-threads=1 2>&1 | tee "$log"
-            grep -Fx 'running 1 test' "$log"
-            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: ade-859-linux
-          path: artifacts/ade-859/
 
-  native:
+  cases:
     name: ${{ matrix.label }} shutdown cases
-    needs: linux
+    needs: clippy
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-24.04
+            label: Linux
           - os: macos-15
             label: macOS
           - os: windows-2025
             label: Windows
     steps:
       - run: git config --global core.autocrlf false
-      - *checkout
-      - *node
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - *install
-      - *bundle
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - name: Use the short fixture directory on Windows
         if: runner.os == 'Windows'
         run: |
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - *cases
-      - name: Existing orderly stop and window-close cases
-        if: runner.os == 'Windows'
+      - name: Run each shutdown case and verify its test count
         run: |
+          mkdir -p artifacts/ade-859
+          failed=0
+          run_case() {
+            local name="$1" expected="$2" log="artifacts/ade-859/$1.log"
+            shift 2
+            if cargo test --locked "$@" "$name" -- --test-threads=1 2>&1 | tee "$log" &&
+               grep -Eq "^running $expected tests?[[:space:]]*$" "$log" &&
+               grep -Fq "test result: ok. $expected passed; 0 failed; 0 ignored" "$log"; then
+              printf 'PASS: %s (%s cases)\n' "$name" "$expected"
+            else
+              printf 'FAIL: %s (expected %s passing cases)\n' "$name" "$expected"
+              failed=1
+            fi
+          }
           for name in \
-            a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process \
-            a_client_that_hangs_does_not_keep_the_agents_from_stopping; do
-            log="artifacts/ade-859/$name.log"
-            cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"
-            grep -Fx 'running 1 test' "$log"
-            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
+            ade_859_ten_agents_get_their_hangup_while_the_store_is_parked \
+            ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once \
+            ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset; do
+            run_case "$name" 1 -p ade-core --lib
           done
-      - name: Named stop, synthetic session end and ADE-971 joined publications
-        if: runner.os == 'Windows'
-        run: |
-          for name in lifetime_stop_request windows_session_end_stops_the_core ade_971_windows_instance_publications; do
-            log="artifacts/ade-859/$name.log"
-            cargo test --locked -p ade-platform --test windows_ipc_lifetime "$name" -- --test-threads=1 2>&1 | tee "$log"
-            grep -E "test .*::$name.* \.\.\. ok|test $name.* \.\.\. ok" "$log"
-          done
-          grep -F 'ade_971_windows_instance_publications_with_ade_reader ... ok' artifacts/ade-859/ade_971_windows_instance_publications.log
-          grep -F 'ade_971_windows_instance_publications_with_delete_denied ... ok' artifacts/ade-859/ade_971_windows_instance_publications.log
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            run_case a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process 1 -p ade-core --lib
+            run_case a_client_that_hangs_does_not_keep_the_agents_from_stopping 1 -p ade-core --lib
+            run_case lifetime_stop_request 1 -p ade-platform --test windows_ipc_lifetime
+            run_case windows_session_end_stops_the_core 1 -p ade-platform --test windows_ipc_lifetime
+            run_case ade_971_windows_instance_publications_with_ade_reader 1 -p ade-platform --test windows_ipc_lifetime
+            run_case ade_971_windows_instance_publications_with_delete_denied 1 -p ade-platform --test windows_ipc_lifetime
+          fi
+          exit "$failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
