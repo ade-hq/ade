@@ -27,6 +27,7 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   epoch: string;
   slowRunReads: boolean;
+  refusePmReads?: boolean;
 };
 
 type Pending = { operation: string; ageMs: number };
@@ -36,10 +37,12 @@ declare global {
   interface Window {
     adeRequestRoom: {
       publish: () => Promise<void>;
+      releasePm: () => void;
       read: () => {
         pending: Pending[];
         limits: Refusal[];
         runReads: number;
+        refusedPm: string[];
       };
     };
   }
@@ -83,6 +86,8 @@ function bridge(setup: Setup) {
   const pending = new Map<number, { operation: string; since: number }>();
   const refusals = new Map<string, Refusal>();
   const held: (() => void)[] = [];
+  const refusedPm = new Set<string>();
+  let refusePm = setup.refusePmReads;
   let runReads = 0;
   let holding = false;
   let nextCallback = 0;
@@ -142,10 +147,14 @@ function bridge(setup: Setup) {
         for (const reply of held.splice(0)) reply();
       }, 3500);
     },
+    releasePm() {
+      refusePm = false;
+    },
     read: () => ({
       pending: occupants(),
       limits: [...refusals.values()],
       runReads,
+      refusedPm: [...refusedPm],
     }),
   };
 
@@ -214,6 +223,28 @@ function bridge(setup: Setup) {
           return null;
         }
         if (data.t !== "req") return null;
+        if (
+          refusePm &&
+          terminals.find(({ id }) => id === data.args.terminal_id)?.title ===
+            "PM" &&
+          (data.op === "terminal.attach" || data.op === "dialogue.read")
+        ) {
+          refusedPm.add(data.op);
+          send({
+            t: "res",
+            id: data.id,
+            ev,
+            ok: false,
+            error: {
+              code: "too_many_requests",
+              admitted: false,
+              retryable: true,
+              details: { limit: limits.max_inflight },
+              message: "Too many requests in flight",
+            },
+          });
+          return null;
+        }
         pending.set(data.id, { operation: data.op, since: performance.now() });
         function reply(result: object) {
           pending.delete(data.id);
@@ -354,10 +385,13 @@ function bridge(setup: Setup) {
   });
 }
 
-for (const slowRunReads of [false, true]) {
-  test(`a burst of terminal updates leaves room for the PM tab with ${slowRunReads ? "slow" : "immediate"} project run replies`, async ({
-    page,
-  }, info) => {
+for (const scene of ["immediate", "slow", "overload"] as const) {
+  const slowRunReads = scene === "slow";
+  const refusePmReads = scene === "overload";
+  const name = refusePmReads
+    ? "the PM tab loads by itself after the core refuses terminal and dialogue for request room"
+    : `a burst of terminal updates leaves room for the PM tab with ${scene} project run replies`;
+  test(name, async ({ page }, info) => {
     const workerTab = {
       ...worker,
       title: "Worker",
@@ -369,6 +403,7 @@ for (const slowRunReads of [false, true]) {
       project: workspace,
       epoch,
       slowRunReads,
+      refusePmReads,
       terminals: [
         workerTab,
         {
@@ -421,6 +456,20 @@ for (const slowRunReads of [false, true]) {
       const tab = page.locator(`.terminal-tab[data-terminal="${pmTerminal}"]`);
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
+      if (refusePmReads) {
+        await expect
+          .poll(async () =>
+            (
+              await page.evaluate(() => window.adeRequestRoom.read().refusedPm)
+            ).sort(),
+          )
+          .toEqual(["dialogue.read", "terminal.attach"]);
+        await expect(screen).toHaveAttribute("data-attachment", "attaching");
+        await expect(
+          page.getByText("Reading the dialogue…", { exact: true }),
+        ).toBeVisible();
+        await page.evaluate(() => window.adeRequestRoom.releasePm());
+      }
       const results = await Promise.allSettled([
         expect(output.filter({ hasText: "PM terminal ready" })).toBeVisible(),
         expect(

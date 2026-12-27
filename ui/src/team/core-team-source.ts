@@ -463,13 +463,23 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
    */
   async function readMarker(client: CoreClient, feed: Feed, id: string) {
     let start = summaryTicket(feed, id);
-    let { task } = await client.request("task.get", { task: { task_id: id } });
+    let { task } = await client.request(
+      "task.get",
+      { task: { task_id: id } },
+      undefined,
+      { background: true },
+    );
     // A newer summary came while it was read: its record is read again, so
     // the stop is never left as the older read had it.
     for (let tries = 0; !freshSummary(feed, id, start) && tries < 2; tries++) {
       if (start.epoch !== feed.epoch) return;
       start = summaryTicket(feed, id);
-      ({ task } = await client.request("task.get", { task: { task_id: id } }));
+      ({ task } = await client.request(
+        "task.get",
+        { task: { task_id: id } },
+        undefined,
+        { background: true },
+      ));
     }
     if (!freshSummary(feed, id, start)) return;
     remember(feed, task);
@@ -524,12 +534,17 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const tasks: Common_TaskSummary[] = [];
     let before: string | undefined;
     for (let page = 0; page < PAGES; page++) {
-      const result = await client.request("task.list", {
-        project_id: feed.projectId,
-        state: "all",
-        limit: PAGE,
-        ...(before ? { before } : {}),
-      });
+      const result = await client.request(
+        "task.list",
+        {
+          project_id: feed.projectId,
+          state: "all",
+          limit: PAGE,
+          ...(before ? { before } : {}),
+        },
+        undefined,
+        { background: true },
+      );
       tasks.push(...result.tasks);
       if (!result.next) break;
       before = result.next;
@@ -540,9 +555,14 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   /** The policy's required jobs, kept for «Проверки». */
   async function readRequired(client: CoreClient, feed: Feed) {
     try {
-      const { policy } = await client.request("task.policy.get", {
-        project_id: feed.projectId,
-      });
+      const { policy } = await client.request(
+        "task.policy.get",
+        {
+          project_id: feed.projectId,
+        },
+        undefined,
+        { background: true },
+      );
       return requiredOf(policy);
     } catch {
       return feed.required;
@@ -555,12 +575,17 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     feed: Feed,
   ): Promise<Common_TaskMail[]> {
     const epoch = feed.epoch;
-    const { messages } = await client.request("mail.list", {
-      project_id: feed.projectId,
-      to_owner: true,
-      unanswered: true,
-      limit: MAIL,
-    });
+    const { messages } = await client.request(
+      "mail.list",
+      {
+        project_id: feed.projectId,
+        to_owner: true,
+        unanswered: true,
+        limit: MAIL,
+      },
+      undefined,
+      { background: true },
+    );
     const questions = messages.filter((mail) => mail.kind === "question");
     if (epoch !== feed.epoch) return questions;
     for (const mail of questions) feed.questions.set(mail.id, mail);
@@ -599,10 +624,15 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   }> {
     const epoch = feed.epoch;
     try {
-      const { roles } = await client.request("role.list", {
-        project_id: feed.projectId,
-        include_removed: true,
-      });
+      const { roles } = await client.request(
+        "role.list",
+        {
+          project_id: feed.projectId,
+          include_removed: true,
+        },
+        undefined,
+        { background: true },
+      );
       if (epoch !== feed.epoch) return { names: { ...feed.names } };
       for (const role of roles) {
         feed.names[role.id] = shownRoleTitle(role);
@@ -634,12 +664,19 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
    */
   async function readDetail(client: CoreClient, feed: Feed, id: string) {
     const start = ticket(feed, id);
-    const { task: detail } = await client.request("task.get", {
-      task: { task_id: id },
-    });
+    const { task: detail } = await client.request(
+      "task.get",
+      {
+        task: { task_id: id },
+      },
+      undefined,
+      { background: true },
+    );
     const [journal, mail, check] = await Promise.all([
       client
-        .request("task.events", { task_id: id, limit: EVENTS })
+        .request("task.events", { task_id: id, limit: EVENTS }, undefined, {
+          background: true,
+        })
         .catch(() => undefined),
       readThread(client, feed.projectId, id, feed.reach.get(id)?.message).then(
         (mail) => {
@@ -651,10 +688,15 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       ),
       detail.state === "open" && (detail.head || detail.report_id)
         ? client
-            .request("merge.check", {
-              project_id: feed.projectId,
-              task_ids: stackOf(detail, feed.byId),
-            })
+            .request(
+              "merge.check",
+              {
+                project_id: feed.projectId,
+                task_ids: stackOf(detail, feed.byId),
+              },
+              undefined,
+              { background: true },
+            )
             .then((result): Common_TaskMergeCheck | null => result.check)
             .catch(() => null)
         : Promise.resolve(null),
@@ -701,12 +743,17 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const mail: Common_TaskMail[] = [];
     let before: string | null | undefined;
     for (;;) {
-      const result = await client.request("mail.list", {
-        project_id: projectId,
-        task_id: taskId,
-        limit: MAIL,
-        ...(before ? { before } : {}),
-      });
+      const result = await client.request(
+        "mail.list",
+        {
+          project_id: projectId,
+          task_id: taskId,
+          limit: MAIL,
+          ...(before ? { before } : {}),
+        },
+        undefined,
+        { background: true },
+      );
       mail.push(...result.messages);
       before = result.next;
       if (!reach || !before || before <= reach) break;
@@ -1135,16 +1182,21 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           restart(feed);
         };
       },
-      async find(key) {
+      async find(key, read) {
         let client = untrack(core.currentClient);
         if (client && !offersTasks(client)) return false;
         for (;;) {
           if (feed.byKey.has(key)) return true;
           client ??= await clientAfter(undefined);
           try {
-            const { task } = await client.request("task.get", {
-              task: { project_id: projectId, key },
-            });
+            const { task } = await client.request(
+              "task.get",
+              {
+                task: { project_id: projectId, key },
+              },
+              undefined,
+              { read: true, ...read },
+            );
             if (task.project_id !== projectId) return false;
             // A row that came while it was read is newer.
             if (!feed.byId.has(task.id)) {
@@ -1162,8 +1214,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
                 return false;
               throw error;
             }
-            // A refusal of the client's own on a connection still open, as
-            // at its in-flight limit: the view offers the read again.
+            // The connection is open even if this read's deadline expired.
             if (!closed(client)) throw error;
             // The connection dropped: read it again on the next one.
             client = await clientAfter(client);
