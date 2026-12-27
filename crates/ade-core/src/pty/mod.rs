@@ -1292,6 +1292,17 @@ impl Manager {
                     terminal.account_move_blocked.as_ref(),
                     account.map(|account| account.account_id.as_str()),
                 )?;
+                if let (Some(stop), Some(project), Some(account)) =
+                    (&binding.gate_stop, &terminal.project_id, account)
+                {
+                    terminal.limit_room = lifecycle::managed_plan::room_since_stop(
+                        store,
+                        project,
+                        (&terminal.id, terminal.generation),
+                        stop,
+                        &account.account_id,
+                    )?;
+                }
             }
             let model_change = adapter
                 .session_model

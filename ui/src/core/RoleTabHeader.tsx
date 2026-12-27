@@ -22,6 +22,7 @@ import {
 } from "../accounts/AccountPlanStatus";
 import {
   commandWaitLine,
+  limitOverLine,
   nextGateReset,
   roleGateLine,
   type RoleGate,
@@ -852,15 +853,27 @@ export function RoleTabHeader(props: {
       { kind: "share", limit: share?.limit, gate: share?.gate },
     ];
   };
+  // The limit that stopped the role is over and only the person starts it. An account
+  // that has reached its next limit since still refuses the start, and its line says so.
+  const limitOver = () =>
+    reachedLimit()
+      ? null
+      : limitOverLine(
+          agent().gate_stop,
+          clock(),
+          props.terminal.limit_goes_on,
+          props.terminal.limit_room,
+        );
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () =>
     commandWaitLine(
-      roleGateLine(
-        agent().gate_stop,
-        gates(),
-        clock(),
-        props.terminal.limit_goes_on,
-      ),
+      limitOver() ??
+        roleGateLine(
+          agent().gate_stop,
+          gates(),
+          clock(),
+          props.terminal.limit_goes_on,
+        ),
       props.terminal.gate_waits_until,
       clock(),
     );
@@ -3505,7 +3518,7 @@ export function RoleTabHeader(props: {
               props.terminal,
               accountLabel,
               clock(),
-              limitNote()?.limit,
+              limitNote()?.limit || limitOver() !== null,
             )}
             <Show when={blockedByHold(props.terminal)}>
               {" "}

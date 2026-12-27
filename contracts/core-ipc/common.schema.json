@@ -2205,6 +2205,10 @@
           "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
           "type": "boolean"
         },
+        "limit_room": {
+          "description": "For an agent stopped at its subscription limit: room on its account was asked for after the stop, so that limit is known to be over (accounts.md 5.3). Present only then, with the limit_goes_on feature.",
+          "const": true
+        },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",

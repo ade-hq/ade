@@ -3,6 +3,7 @@
 use super::{own_stops::Worker, *};
 use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
+mod after_reset;
 mod charge_notice;
 
 const TRIES: &str = "No account is free. adehq will try again by itself.";

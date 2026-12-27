@@ -186,6 +186,20 @@ enum SinceStop {
     Raised,
 }
 
+/// Whether room was asked for on the account of this stopped agent after its stop.
+pub(crate) fn room_since_stop(
+    store: &Store,
+    project: &str,
+    stopped: (&str, u64),
+    stop: &AccountGateStop,
+    account: &str,
+) -> std::result::Result<bool, StoreError> {
+    let Some(row) = store.account(account)? else {
+        return Ok(false);
+    };
+    Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
+}
+
 fn since_stop(
     store: &Store,
     project: &str,

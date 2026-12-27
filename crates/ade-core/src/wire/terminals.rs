@@ -227,6 +227,9 @@ pub struct Terminal {
     /// Whether the agent stopped at its subscription limit has a way on without the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_goes_on: Option<bool>,
+    /// Room on the account was asked for after that stop, so its limit is known to be over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_room: bool,
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
@@ -287,7 +290,7 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`.
+    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` goes with.
     pub(crate) fn filter_features(
         &mut self,
         (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
@@ -320,6 +323,7 @@ impl Terminal {
         }
         if !agents || !accounts || !late.limit_goes_on {
             self.limit_goes_on = None;
+            self.limit_room = false;
         }
     }
 }

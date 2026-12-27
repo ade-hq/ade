@@ -309,6 +309,7 @@ pub(crate) fn terminal(
         deaf: false,
         gate_waits_until: None,
         limit_goes_on: None,
+        limit_room: false,
         background: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),
