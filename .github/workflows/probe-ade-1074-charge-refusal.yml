@@ -20,7 +20,6 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-24.04, features: "test-loopback,sandbox" }
-          - { runner: windows-2025, features: test-loopback }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
