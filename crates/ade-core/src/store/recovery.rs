@@ -460,7 +460,7 @@ impl Store {
             "SELECT resets_at FROM recovery_marks
              WHERE terminal_id = ?1 AND generation = ?2 AND recorded_at = ?3 AND NOT at_limit",
             params![terminal, sqlite_integer(generation)?, since],
-            |row| row.get(0),
+            |row| row.get(0).map_err(StoreError::from),
         )?
         .flatten())
     }
