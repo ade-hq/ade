@@ -31,6 +31,27 @@ struct Vendor {
 
 impl Vendor {
     fn start(replies: Vec<(&str, u16)>) -> Self {
+        Self::serve(false, replies)
+    }
+
+    fn openai(replies: Vec<(&str, u16)>) -> Self {
+        Self::serve(true, replies)
+    }
+
+    fn serve(openai: bool, replies: Vec<(&str, u16)>) -> Self {
+        let (key_header, key_prefix, organization) = if openai {
+            (
+                "authorization",
+                "Bearer ",
+                "OpenAI-Organization: stand-in-org-a2d8",
+            )
+        } else {
+            (
+                "x-api-key",
+                "",
+                "Anthropic-Organization-Id: stand-in-org-b1c9",
+            )
+        };
         let replies: Vec<_> = replies
             .into_iter()
             .map(|(key, status)| (key.to_owned(), status))
@@ -69,26 +90,29 @@ impl Vendor {
                         break;
                     }
                     if let Some((name, value)) = line.split_once(':')
-                        && name.eq_ignore_ascii_case("x-api-key")
+                        && name.eq_ignore_ascii_case(key_header)
                     {
-                        found = value.trim() == expected;
+                        found = value.trim().strip_prefix(key_prefix) == Some(expected.as_str());
                     }
                 }
                 assert!(found, "stand-in did not receive the expected key");
-                let (result, body) = if status == 200 {
-                    (
+                let (result, body) = match (status, openai) {
+                    (200, true) => (
+                        "200 OK",
+                        r#"{"object":"list","data":[{"object":"model","id":"test-model"}]}"#,
+                    ),
+                    (200, false) => (
                         "200 OK",
                         r#"{"data":[{"type":"model","id":"test-model","display_name":"Test model","lifecycle":"active"}],"has_more":false}"#,
-                    )
-                } else {
-                    (
+                    ),
+                    _ => (
                         "401 Unauthorized",
                         r#"{"error":{"type":"authentication_error"}}"#,
-                    )
+                    ),
                 };
                 write!(
                     stream,
-                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAnthropic-Organization-Id: stand-in-org-b1c9\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -393,6 +417,41 @@ fn a_key_is_checked_stored_and_refused_before_a_limit() {
 }
 
 #[test]
+fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::openai(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": key}),
+    );
+    assert_eq!(added["ok"], true);
+    let account = &added["result"]["account"];
+    assert_eq!(account["key"]["state"], "stored");
+    assert_eq!(
+        account["payer_ref"], "a2d8",
+        "OpenAI's payer suffix must come from its organization header"
+    );
+    assert_eq!(added["result"]["payer"], "key");
+    assert!(!added.to_string().contains(&key), "key in account reply");
+
+    let refused = core.request(
+        &mut *stream,
+        3,
+        "account.resolve",
+        json!({"client": "codex", "account_id": account["id"]}),
+    );
+    assert_eq!(refused["error"]["code"], "account_unusable");
+    assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn a_person_cannot_open_a_terminal_bound_to_a_key_without_a_limit() {
     let root = tempfile::tempdir().unwrap();
     let key = synthetic_key();
@@ -488,18 +547,33 @@ fn a_restored_account_without_its_key_reports_missing_and_cannot_start() {
     let (mut original, _, mut stream) = start(root.path(), &vendor);
     let (op, id) = add(&original, &mut *stream, &key);
     original.stop(&mut *stream);
-    // Model restoring the same store onto a computer whose password store has no entry.
-    let (mut restored, machine, mut stream) = start(root.path(), &vendor);
+    // Restore without the selected entry, but with a newer entry this backup never saw.
+    let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     let slot = SecretKey {
         account: format!("account-key:{}:{op}", id.as_str().unwrap()),
     };
+    let newer = SecretKey {
+        account: format!("account-key:{}:{}", id.as_str().unwrap(), Uuid::now_v7()),
+    };
+    let newer_key = SecretValue::new(synthetic_key().into_bytes()).unwrap();
+    platform
+        .secrets
+        .set(&newer, "Stand-in", &newer_key, Interaction::NotAllowed)
+        .unwrap();
+    let (mut restored, machine, mut stream) = serve(platform, machine, &vendor);
+    let secrets = machine.another_instance().secrets;
     assert!(
-        machine
-            .another_instance()
-            .secrets
+        secrets
             .get(&slot, Interaction::NotAllowed)
             .unwrap()
             .is_none()
+    );
+    assert!(
+        secrets
+            .get(&newer, Interaction::NotAllowed)
+            .unwrap()
+            .is_some(),
+        "restoring the database must preserve a newer entry it cannot identify"
     );
     let list = restored.request(
         &mut *stream,

@@ -279,6 +279,20 @@ impl Service {
         store
             .change_accounts(&[Change::PutAccount(&row)])
             .map_err(store_error)?;
+        // Checking may have unlocked the collection since a retirement was deferred.
+        if let Ok(pending) = store.operations_for_recovery() {
+            for operation in pending {
+                if is_key_retirement(&operation)
+                    && operation
+                        .request
+                        .target
+                        .as_ref()
+                        .is_some_and(|target| target.id == id)
+                {
+                    let _ = self.finish_key_retirement(&mut store, &operation);
+                }
+            }
+        }
         if let Ok(checked) = &checked {
             self.remember_key_models(&row, checked.models.clone());
         } else {
@@ -616,20 +630,12 @@ impl Service {
         Ok(true)
     }
 
-    /// Retire superseded entries for accounts this database owns. Other ADE instances may use
-    /// the same system collection, so an entry for an unknown account is left alone.
+    /// Clean up stages whose writes this database can identify. An older backup can
+    /// share account IDs with a newer database that has since rotated its key.
     pub(crate) fn clean_account_key_entries(
         &self,
         store: &Store,
     ) -> std::result::Result<(), StoreError> {
-        let accounts: std::collections::HashMap<_, _> = store
-            .history_accounts()?
-            .into_iter()
-            .filter_map(|row| Some((row.account.id, row.account.key?.slot)))
-            .collect();
-        if accounts.is_empty() {
-            return Ok(());
-        }
         let secrets = self.platform.secrets.as_ref();
         if let Ok(list) = secrets.list(Interaction::NotAllowed) {
             for entry in list.keys {
@@ -643,9 +649,18 @@ impl Service {
                 let Ok(slot) = Uuid::parse_str(slot) else {
                     continue;
                 };
-                if accounts
-                    .get(id)
-                    .is_some_and(|selected| *selected != Some(slot))
+                let known = store.operation_row(slot)?.is_some_and(|operation| {
+                    matches!(operation.request.op.as_str(), ADD | REPLACE)
+                        && operation
+                            .request
+                            .target
+                            .is_some_and(|target| target.kind == "account" && target.id == id)
+                });
+                if !known {
+                    continue;
+                }
+                let selected = store.account(id)?.and_then(|row| row.account.key?.slot);
+                if selected != Some(slot)
                     && secrets.delete(&entry, Interaction::NotAllowed).is_err()
                 {
                     self.trace("account.key_cleanup_pending");

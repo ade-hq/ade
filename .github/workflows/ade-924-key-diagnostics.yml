@@ -73,6 +73,12 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback --test account_keys a_key_is_checked_stored_and_refused_before_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
           grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
+      - name: Show the OpenAI organization suffix and refuse a start
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_keys an_openai_key_shows_its_organization_and_cannot_start_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Refuse a terminal bound to a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
@@ -130,7 +136,7 @@ jobs:
       - name: Check the core and key cases with Clippy
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: cargo clippy --locked -p ade-core --features test-loopback --lib --test account_key_diagnostics --test account_keys -- -D warnings
-      - name: Remove the receipt and start guards in the runner checkout
+      - name: Remove the receipt, start, and key metadata checks in the runner checkout
         id: unfiltered
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
@@ -148,6 +154,17 @@ jobs:
           start = source.index("    use crate::wire::account_keys::AccountKeyState;", source.index("fn unusable_reason("))
           end = source.index("    if own_home", start)
           path.write_text(source[:start] + source[end:])
+
+          path = Path("crates/ade-core/src/accounts/keys.rs")
+          source = path.read_text()
+          start = source.index("                let known = store.operation_row(slot)?")
+          end = source.index("                let selected = store.account(id)?", start)
+          path.write_text(source[:start] + source[end:])
+
+          path = Path("crates/ade-core/src/accounts/model_catalog/openai.rs")
+          source = path.read_text()
+          assert source.count('"openai-organization"') == 1
+          path.write_text(source.replace('"openai-organization"', '"x-organization-not-present"'))
           PYTHON
           cargo test --locked -p ade-core --features test-loopback --lib --no-run
       - name: Add receipt fails when the key can affect the digest
@@ -219,4 +236,24 @@ jobs:
           fi
           grep -Fx "running 1 test" "$log"
           grep -oF "recovery must refuse an owned key without a limit" "$log"
+          grep -F "0 passed; 1 failed" "$log"
+      - name: Restoring the old backup deletes the newer entry without the receipt check
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-restore-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --test account_keys a_restored_account_without_its_key_reports_missing_and_cannot_start -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oF "restoring the database must preserve a newer entry it cannot identify" "$log"
+          grep -F "0 passed; 1 failed" "$log"
+      - name: OpenAI payer suffix is absent without the organization header read
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-openai-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --test account_keys an_openai_key_shows_its_organization_and_cannot_start_without_a_limit -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oF "OpenAI's payer suffix must come from its organization header" "$log"
           grep -F "0 passed; 1 failed" "$log"
