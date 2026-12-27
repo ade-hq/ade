@@ -361,7 +361,7 @@ jobs:
           const after = 'const account = { ...fixture, label, key: savedKey };';
           writeFileSync(path, text.replace(before, after));
           EOF
-          if bash scripts/browser-e2e.sh account-key-locked.spec.ts --project chromium --workers 1 +            --grep 'pending replacement survives closing and reloading' --reporter line | tee "$log"; then
+          if bash scripts/browser-e2e.sh account-key-locked.spec.ts --project chromium --workers 1 --grep 'pending replacement survives closing and reloading' --reporter line | tee "$log"; then
             printf '%s\n' 'Expected the missing cleanup field to hide the notice' >&2
             exit 1
           fi
