@@ -6424,7 +6424,7 @@ index 000000000..627f54c2e
 +    }
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-index 0307b158f..ac4cef2ee 100644
+index 0307b158f..977be4617 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
 @@ -135,6 +135,126 @@ async fn extra_charges_that_nobody_ruled_out_are_no_news() {
@@ -6554,7 +6554,7 @@ index 0307b158f..ac4cef2ee 100644
  /// When the recovery looked at the accounts last.
  fn looked(team: &Team) -> i64 {
      let looked = "SELECT coalesce(max(checked_at), 0) FROM recovery_episodes
-@@ -320,6 +440,161 @@ async fn an_old_claude_code_is_told_also_beside_a_session_of_the_account() {
+@@ -320,6 +440,163 @@ async fn an_old_claude_code_is_told_also_beside_a_session_of_the_account() {
      assert_eq!(reads(&team, TOO_OLD), 1);
  }
  
@@ -6691,13 +6691,15 @@ index 0307b158f..ac4cef2ee 100644
 +    if !has_a_probe() {
 +        return;
 +    }
-+    for after in [false, true] {
++    // The last one: that room was read long ago, but still after the stop.
++    for (after, ago) in [(false, 0), (true, 0), (true, 10 * MINUTE)] {
 +        let (team, role) = stopped_beside_an_old_client().await;
 +        under_lock(&team.core, || {
-+            let ended = "SELECT ended_at FROM generations WHERE terminal_id = ?1";
 +            let id = role.terminal["id"].as_str();
++            let ended = "UPDATE generations SET ended_at = ended_at - ?2 WHERE terminal_id = ?1
++                         RETURNING ended_at";
 +            let ended: i64 = (team.core.db())
-+                .query_row(ended, [id], |row| row.get(0))
++                .query_row(ended, params![id, ago], |row| row.get(0))
 +                .unwrap();
 +            let read = if after { ended + 1 } else { ended - 1 };
 +            (team.pair.first).reading_at(&team.core, 20, now() + HOUR, read);
@@ -9938,26 +9940,28 @@ index 6cdff818b..61ddead9d 100644
                          return Err(stale());
                      }
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 2c3845f6f..ab225a029 100644
+index 2c3845f6f..be60faa90 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-@@ -14,7 +14,7 @@ use crate::{
+@@ -14,16 +14,16 @@ use crate::{
          Selection, Snapshot,
      },
      store::{
 -        AccountRecord, AccountStay, TerminalRecord,
-+        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, TerminalRecord,
++        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, StoreError, TerminalRecord,
          account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
      },
      supervisor::duty,
-@@ -22,8 +22,8 @@ use crate::{
+     wire::{
          accounts::{
-             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-             AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
+-            AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
+-            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
 -            ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs,
 -            SignInState, parse_limit_timestamp,
-+            ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal, MoveSkipReason, Payer,
-+            ResolveArgs, SignInState, parse_limit_timestamp,
++            AccountBinding, AccountClient, AccountGateStop, AccountKind, AccountLimitReading,
++            AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, AccountOverage,
++            AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal,
++            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
          },
          agents::{AdapterRole, AdapterSession},
          common::{Principal, PrincipalKind},
@@ -10000,7 +10004,7 @@ index 2c3845f6f..ab225a029 100644
  ) -> Result<bool> {
      let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
          return Ok(false);
-@@ -137,17 +144,53 @@ pub(super) fn source_blocked(
+@@ -137,17 +144,88 @@ pub(super) fn source_blocked(
      {
          return Ok(true);
      }
@@ -10015,23 +10019,21 @@ index 2c3845f6f..ab225a029 100644
 -        .map_err(store_failure)?,
 -    )
 -    .is_some())
-+    let at = now();
++    if stop_stands(store, project, stop, &row)? {
++        return Ok(true);
++    }
 +    let fresh_ms = service.accounts.limits.fresh_ms;
-+    let checks = gate::checks(store, &row, Some(project), at, fresh_ms).map_err(store_failure)?;
-+    Ok(stop_stands(store, stop, &row, &checks, at)? || gate::stopping(checks).is_some())
++    let checks = gate::checks(store, &row, Some(project), now(), fresh_ms);
++    Ok(gate::stopping(checks.map_err(store_failure)?).is_some())
 +}
 +
-+/// Whether the limit that stopped this generation still stands on its account, `row`, whatever
-+/// became of the numbers since: a client that is too old takes them away. Only room that was asked
-+/// for after the stop lifts it. A reading with room from before the stop does not. It ends at the
-+/// reset that the stop has named, and with a bound that the person has raised or taken away. Nobody
-+/// can take away the limit of the vendor: where its check is missing, nobody knows it now.
++/// Whether the limit that stopped this generation still stands on its account, `row`: until the
++/// reset that the stop has named, unless something has lifted it before.
 +fn stop_stands(
 +    store: &Store,
++    project: &str,
 +    (terminal, generation): (&str, u64),
 +    row: &AccountRecord,
-+    checks: &[gate::Check],
-+    at: i64,
 +) -> Result<bool> {
 +    let adapter = store
 +        .claude_generation(terminal, generation)
@@ -10040,32 +10042,69 @@ index 2c3845f6f..ab225a029 100644
 +        return Ok(false);
 +    };
 +    let reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
-+    if reset.is_none_or(|reset| reset <= at) {
++    if reset.is_none_or(|reset| reset <= now()) {
 +        return Ok(false);
 +    }
++    let since = since_stop(store, project, (terminal, generation), &stop, row);
++    Ok(since.map_err(store_failure)? == SinceStop::Nothing)
++}
++
++/// What has come since a stop that could lift its limit before the reset.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum SinceStop {
++    /// The numbers can be gone by now: a client that is too old takes them away.
++    Nothing,
++    /// Room that was asked for after the stop, however long ago. Room from before it is older than
++    /// the limit.
++    Room,
++    /// The person has raised the bound or taken it away.
++    Raised,
++}
++
++fn since_stop(
++    store: &Store,
++    project: &str,
++    (terminal, generation): (&str, u64),
++    stop: &AccountGateStop,
++    row: &AccountRecord,
++) -> std::result::Result<SinceStop, StoreError> {
++    let reading = row.account.limits.as_ref();
++    // The numbers count as they were when they were read: they do not grow too old here.
++    let read = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
++    let checks = gate::checks(
++        store,
++        row,
++        Some(project),
++        read.unwrap_or_else(now),
++        i64::MAX,
++    )?;
 +    let bound =
 +        (checks.iter()).find(|check| check.kind == stop.gate && check.limit <= stop.limit_percent);
 +    let Some(bound) = bound else {
-+        return Ok(stop.gate == gate::GateKind::VendorLimit);
++        // Nobody can take away the limit of the vendor: without its check nobody knows it.
++        return Ok(if stop.gate == gate::GateKind::VendorLimit {
++            SinceStop::Nothing
++        } else {
++            SinceStop::Raised
++        });
 +    };
-+    if bound.gate.state != LimitGateState::Under {
-+        return Ok(true);
-+    }
++    let Some(reading) = reading.filter(|_| bound.gate.state == LimitGateState::Under) else {
++        return Ok(SinceStop::Nothing);
++    };
++    let asked = store.limit_evidence_at(&row.account.id, reading)?;
 +    let ended = store
-+        .generation(terminal, generation)
-+        .map_err(store_failure)?
++        .generation(terminal, generation)?
 +        .and_then(|record| record.ended_at);
-+    let asked = match &row.account.limits {
-+        Some(reading) => store
-+            .limit_evidence_at(&row.account.id, reading)
-+            .map_err(store_failure)?,
-+        None => None,
-+    };
-+    Ok(!asked.zip(ended).is_some_and(|(asked, ended)| asked > ended))
++    let after = asked.zip(ended).is_some_and(|(asked, ended)| asked > ended);
++    Ok(if after {
++        SinceStop::Room
++    } else {
++        SinceStop::Nothing
++    })
  }
  
  /// The account of a start in a project on all accounts where no checked one can do this work: the
-@@ -304,6 +347,7 @@ pub(super) fn charge_read_gates(
+@@ -304,6 +382,7 @@ pub(super) fn charge_read_gates(
              .limit_probe
              .is_none()
          || service.accounts.proofs.names_a_key(row)
@@ -10073,7 +10112,7 @@ index 2c3845f6f..ab225a029 100644
          || account.extra_charges.as_ref().is_some_and(|answer| {
              account.overage == AccountOverage::Possible
                  && answer.source == Some(ExtraChargeSource::Person)
-@@ -410,6 +454,8 @@ struct Criteria {
+@@ -410,6 +489,8 @@ struct Criteria {
      /// where the token of a subscription pays. The token pays for the asking agent already, so the
      /// start may go there when no other account takes it (`or_own_token`).
      own_token: Option<String>,
@@ -10082,7 +10121,7 @@ index 2c3845f6f..ab225a029 100644
      /// This choice came to that point.
      token_admitted: bool,
  }
-@@ -757,6 +803,7 @@ impl Criteria {
+@@ -757,6 +838,7 @@ impl Criteria {
          }
          self.waive(store, &mut snapshot, false)?;
          self.admit_own_token(store, &mut snapshot)?;
@@ -10090,7 +10129,7 @@ index 2c3845f6f..ab225a029 100644
          if let Some(at) = admitted_at
              && let Some(account) = snapshot
                  .accounts
-@@ -780,10 +827,31 @@ impl Criteria {
+@@ -780,10 +862,31 @@ impl Criteria {
  }
  
  impl Pick {
@@ -10122,7 +10161,7 @@ index 2c3845f6f..ab225a029 100644
      /// Whether the start goes to the asking agent's own account on a token.
      fn on_own_token(&self) -> bool {
          self.criteria.admitted_token() == Some(self.selected.account_id.as_str())
-@@ -867,6 +935,9 @@ impl Pick {
+@@ -867,6 +970,9 @@ impl Pick {
          {
              return Err(held_after_choice(&hold));
          }
@@ -10132,7 +10171,7 @@ index 2c3845f6f..ab225a029 100644
          let decision = self.criteria.evaluate(
              store,
              &policy,
-@@ -1138,6 +1209,51 @@ pub(super) fn needing_person(
+@@ -1138,6 +1244,51 @@ pub(super) fn needing_person(
      Ok(accounts.into_iter().map(|row| row.account.id).collect())
  }
  
@@ -10184,7 +10223,7 @@ index 2c3845f6f..ab225a029 100644
  /// `waited`: the accounts whose kept reserve has just ended, which this try is for.
  pub(super) fn move_skips(
      error: &super::Failure,
-@@ -1152,6 +1268,15 @@ pub(super) fn move_skips(
+@@ -1152,6 +1303,15 @@ pub(super) fn move_skips(
      else {
          return;
      };
@@ -10200,7 +10239,7 @@ index 2c3845f6f..ab225a029 100644
      let mut seen = excluded.clone();
      for item in items {
          let Some(id) = item["account_id"]
-@@ -1336,6 +1461,8 @@ pub(super) struct Apart {
+@@ -1336,6 +1496,8 @@ pub(super) struct Apart {
      pub(super) chose_again: bool,
      /// Whoever waits has been told that the questions to a silent client are over.
      pub(super) end_told: bool,
@@ -10209,7 +10248,7 @@ index 2c3845f6f..ab225a029 100644
  }
  
  /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
-@@ -1365,7 +1492,7 @@ pub(super) fn wait_for_account(
+@@ -1365,7 +1527,7 @@ pub(super) fn wait_for_account(
      generation: u64,
      account: &str,
      looked: Looked,
@@ -10218,7 +10257,7 @@ index 2c3845f6f..ab225a029 100644
  ) -> Result<()> {
      use crate::wire::{events::SubscriptionData, terminals::State};
      let row = super::roles::role_terminal(store, role)?;
-@@ -1374,7 +1501,7 @@ pub(super) fn wait_for_account(
+@@ -1374,7 +1536,7 @@ pub(super) fn wait_for_account(
      }
      if let Some(block) = store.active_move_block(&row.id).map_err(store_failure)? {
          let tried = matches!(looked, Looked::AtStop(_));
@@ -10227,7 +10266,7 @@ index 2c3845f6f..ab225a029 100644
      }
      let evidence = match (waits_for(&skipped), looked) {
          // A recovery that looks for an account says by itself what it waits for.
-@@ -1411,15 +1538,19 @@ pub(super) fn wait_for_account(
+@@ -1411,15 +1573,19 @@ pub(super) fn wait_for_account(
          skipped,
          created_at: crate::supervisor::timestamp(at),
      };
@@ -10249,7 +10288,7 @@ index 2c3845f6f..ab225a029 100644
          false,
          at,
      )?;
-@@ -1445,13 +1576,23 @@ fn look_again(
+@@ -1445,13 +1611,23 @@ fn look_again(
      row: TerminalRecord,
      mut block: AccountMoveBlocked,
      skipped: Vec<AccountMoveSkip>,
@@ -10273,7 +10312,7 @@ index 2c3845f6f..ab225a029 100644
          let known = (block.skipped.iter_mut()).find(|known| known.account_id == skip.account_id);
          match known {
              Some(known) => *known = skip,
-@@ -1471,11 +1612,11 @@ fn look_again(
+@@ -1471,11 +1647,11 @@ fn look_again(
              }
          }
      }
@@ -10287,7 +10326,7 @@ index 2c3845f6f..ab225a029 100644
          .map_err(store_failure)?;
      crate::tasks::ended::account_follows(service, store, &row.id);
      service.pty.publish_updated(service, store, row)
-@@ -1490,6 +1631,7 @@ pub(super) fn still_blocked(
+@@ -1490,6 +1666,7 @@ pub(super) fn still_blocked(
      row: &TerminalRecord,
      waited: &BTreeSet<String>,
      skipped: &[AccountMoveSkip],
@@ -10295,7 +10334,7 @@ index 2c3845f6f..ab225a029 100644
  ) -> Result<bool> {
      let standing = store.active_move_block(&row.id).map_err(store_failure)?;
      let Some(block) = standing.filter(|block| {
-@@ -1500,7 +1642,15 @@ pub(super) fn still_blocked(
+@@ -1500,7 +1677,15 @@ pub(super) fn still_blocked(
      }) else {
          return Ok(false);
      };
@@ -10312,7 +10351,7 @@ index 2c3845f6f..ab225a029 100644
      Ok(true)
  }
  
-@@ -1514,7 +1664,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
+@@ -1514,7 +1699,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
      if service.pty.check_stopping().is_err() {
          return;
      }
@@ -10321,7 +10360,7 @@ index 2c3845f6f..ab225a029 100644
      let Ok(ended) = ended else {
          service.trace("account.end_follow_failed");
          return;
-@@ -1532,12 +1682,13 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
+@@ -1532,12 +1717,13 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
  }
  
  /// The tabs with an end that has come, each with the accounts whose kept reserve ended, and without
@@ -10337,7 +10376,7 @@ index 2c3845f6f..ab225a029 100644
      let mut ended = Vec::new();
      let mut blocks = Vec::<AccountMoveBlocked>::new();
      for reason in [
-@@ -1553,6 +1704,12 @@ fn ended_waits(
+@@ -1553,6 +1739,12 @@ fn ended_waits(
          }
      }
      for mut block in blocks {
@@ -10350,7 +10389,7 @@ index 2c3845f6f..ab225a029 100644
          let mut changed = false;
          let mut waited = BTreeSet::new();
          // While a time is still to come, nobody is told that the questions are over.
-@@ -1579,9 +1736,10 @@ fn ended_waits(
+@@ -1579,9 +1771,10 @@ fn ended_waits(
              }
          }
          let updated = kept_off::updated(service, store, &block, at)?;
@@ -10363,7 +10402,7 @@ index 2c3845f6f..ab225a029 100644
              silence::Due::Nothing => {}
              silence::Due::Asks(accounts) => {
                  waited.extend(accounts);
-@@ -1594,7 +1752,7 @@ fn ended_waits(
+@@ -1594,7 +1787,7 @@ fn ended_waits(
                  store
                      .update_move_block_skips(&block)
                      .map_err(store_failure)?;
@@ -10372,7 +10411,7 @@ index 2c3845f6f..ab225a029 100644
                  let row = super::terminal(store, &block.terminal_id)?;
                  service.pty.publish_updated(service, store, row)?;
                  continue;
-@@ -1632,17 +1790,25 @@ fn ended_waits(
+@@ -1632,17 +1825,25 @@ fn ended_waits(
                  excluded: silence::asked_later(store, &block, &waited)?,
                  waited,
                  end_told,
@@ -10400,7 +10439,7 @@ index 2c3845f6f..ab225a029 100644
  /// A plan change can remove a potential successor even from a stopped tab without a retry block.
  pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
      let store = shared.lock().expect("store poisoned");
-@@ -1738,12 +1904,22 @@ pub(super) fn choose(
+@@ -1738,12 +1939,22 @@ pub(super) fn choose(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10425,7 +10464,7 @@ index 2c3845f6f..ab225a029 100644
  /// `choose` for a start that somebody asked for (`Criteria::or_unasked`).
  pub(super) fn choose_asked(
      service: &Service,
-@@ -1752,7 +1928,7 @@ pub(super) fn choose_asked(
+@@ -1752,7 +1963,7 @@ pub(super) fn choose_asked(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10434,7 +10473,7 @@ index 2c3845f6f..ab225a029 100644
  ) -> Result<Pick> {
      let scan = Scan {
          excluded,
-@@ -1771,7 +1947,15 @@ pub(super) fn choose_asked(
+@@ -1771,7 +1982,15 @@ pub(super) fn choose_asked(
          request,
          review,
          cwd,
@@ -10451,7 +10490,7 @@ index 2c3845f6f..ab225a029 100644
      )
  }
  
-@@ -1784,19 +1968,42 @@ pub(super) fn choose_after_reset(
+@@ -1784,19 +2003,42 @@ pub(super) fn choose_after_reset(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10506,7 +10545,7 @@ index 2c3845f6f..ab225a029 100644
  }
  
  fn choose_with(
-@@ -1806,8 +2013,13 @@ fn choose_with(
+@@ -1806,8 +2048,13 @@ fn choose_with(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10521,7 +10560,7 @@ index 2c3845f6f..ab225a029 100644
      let own = scan.own.take();
      let proven = scan.proven.take();
      let asker = scan.asker.clone();
-@@ -1821,6 +2033,7 @@ fn choose_with(
+@@ -1821,6 +2068,7 @@ fn choose_with(
              cwd,
              scan.clone(),
          )?;
@@ -10529,7 +10568,7 @@ index 2c3845f6f..ab225a029 100644
          let store = db.lock().expect("store poisoned");
          if let Some(account) = &proven {
              criteria.proven = Proven::of(service, &store, account.clone())?;
-@@ -1834,31 +2047,46 @@ fn choose_with(
+@@ -1834,31 +2082,46 @@ fn choose_with(
          let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
              break (store, policy, criteria, inputs, decision);
          };
@@ -10591,7 +10630,7 @@ index 2c3845f6f..ab225a029 100644
      if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
          let evaluate =
              |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
-@@ -1896,13 +2124,21 @@ fn choose_with(
+@@ -1896,13 +2159,21 @@ fn choose_with(
              })
          }
          pick::Outcome::Refused { .. } => {
@@ -10618,7 +10657,7 @@ index 2c3845f6f..ab225a029 100644
              }
              criteria.name_by_hand(service, &store, &asker, &mut failure)?;
              Err(failure)
-@@ -1910,34 +2146,23 @@ fn choose_with(
+@@ -1910,34 +2181,23 @@ fn choose_with(
      }
  }
  
@@ -10660,7 +10699,7 @@ index 2c3845f6f..ab225a029 100644
          else {
              continue;
          };
-@@ -1956,21 +2181,50 @@ fn pressed_target(
+@@ -1956,21 +2216,50 @@ fn pressed_target(
              .iter()
              .any(|blocker| unread_gate(blocker.reason));
          if let Some(gate) = charge_read_gates(service, store, &row, project)?
@@ -10720,7 +10759,7 @@ index 2c3845f6f..ab225a029 100644
  /// Who asks for a start that names no account. What adehq starts by itself takes only an account
  /// with known room.
  #[derive(Clone, PartialEq, Eq)]
-@@ -2038,6 +2292,21 @@ struct Scan {
+@@ -2038,6 +2327,21 @@ struct Scan {
      new_project: bool,
  }
  
@@ -10742,7 +10781,7 @@ index 2c3845f6f..ab225a029 100644
  /// The session's own account, which has no room. The choice of another one leaves it out, so a
  /// refusal takes its reason and its time from here.
  #[derive(Clone)]
-@@ -2351,6 +2620,7 @@ fn prepare(
+@@ -2351,6 +2655,7 @@ fn prepare(
          proven: None,
          unasked: Vec::new(),
          own_token,
@@ -10750,7 +10789,7 @@ index 2c3845f6f..ab225a029 100644
          token_admitted: false,
      };
      Ok((policy, criteria))
-@@ -2425,31 +2695,16 @@ impl Walk {
+@@ -2425,31 +2730,16 @@ impl Walk {
          }
      }
  
@@ -10788,7 +10827,7 @@ index 2c3845f6f..ab225a029 100644
  }
  
  /// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
-@@ -2566,6 +2821,24 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
+@@ -2566,6 +2856,24 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
          && cause.details.contains_key("until")
  }
  
@@ -10813,7 +10852,7 @@ index 2c3845f6f..ab225a029 100644
  /// `chosen`: the client that somebody chose, which the refusal names.
  fn no_room(
      decision: &Decision,
-@@ -2579,24 +2852,7 @@ fn no_room(
+@@ -2579,24 +2887,7 @@ fn no_room(
      let mut reasons: Vec<_> = decision
          .candidates
          .iter()
@@ -10839,7 +10878,7 @@ index 2c3845f6f..ab225a029 100644
          .collect();
      // Refused before any model was weighed, so there is none to name.
      if let Some(client) = chosen
-@@ -2829,7 +3085,7 @@ pub(crate) fn preview(
+@@ -2829,7 +3120,7 @@ pub(crate) fn preview(
          } => (project_id, None, plan.as_ref(), None),
      };
  
@@ -10848,7 +10887,7 @@ index 2c3845f6f..ab225a029 100644
          let store = db.lock().expect("store poisoned");
          let role = role_id
              .map(|id| super::roles::live_role(&store, id))
-@@ -2850,7 +3106,7 @@ pub(crate) fn preview(
+@@ -2850,7 +3141,7 @@ pub(crate) fn preview(
              plan: store.with_accounts(draft).map_err(store_failure)?,
          };
          let terminal = stored_role_terminal(&store, role.as_ref())?;
@@ -10857,7 +10896,7 @@ index 2c3845f6f..ab225a029 100644
              && row.state == State::Running
              && let Some(adapter) = store
                  .claude_generation(&row.id, row.generation)
-@@ -2865,11 +3121,14 @@ pub(crate) fn preview(
+@@ -2865,11 +3156,14 @@ pub(crate) fn preview(
                  .and_then(|session| session.running())
                  .is_some_and(|running| running.generation == row.generation)
          {
@@ -10876,7 +10915,7 @@ index 2c3845f6f..ab225a029 100644
          };
          let cwd = stored_launch_cwd(
              service,
-@@ -2896,7 +3155,9 @@ pub(crate) fn preview(
+@@ -2896,7 +3190,9 @@ pub(crate) fn preview(
              }
              outcome = switch_outcome(&store, role, &row.id, &stay)?;
          }
@@ -10887,7 +10926,7 @@ index 2c3845f6f..ab225a029 100644
      };
      let active_id = active.as_ref().map(|row| row.account_id.as_str());
      let mut unchecked = None;
-@@ -2957,6 +3218,14 @@ pub(crate) fn preview(
+@@ -2957,6 +3253,14 @@ pub(crate) fn preview(
          None
      };
      let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
@@ -10902,7 +10941,7 @@ index 2c3845f6f..ab225a029 100644
      let store = db.lock().expect("store poisoned");
      let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
      let inputs = criteria.inputs_now(&store)?;
-@@ -2965,15 +3234,42 @@ pub(crate) fn preview(
+@@ -2965,15 +3269,42 @@ pub(crate) fn preview(
      let automatic_accounts = automatic
          .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
          .transpose()?;
@@ -10949,7 +10988,7 @@ index 2c3845f6f..ab225a029 100644
      } else {
          None
      };
-@@ -3031,13 +3327,38 @@ pub(crate) fn preview(
+@@ -3031,13 +3362,38 @@ pub(crate) fn preview(
      };
      let mut seen = BTreeSet::new();
      let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
@@ -10995,7 +11034,7 @@ index 2c3845f6f..ab225a029 100644
  
      let active = active.map(|row| {
          let mut active = json!({"account_id": row.account_id, "client": row.client});
-@@ -3061,9 +3382,9 @@ pub(crate) fn preview(
+@@ -3061,9 +3417,9 @@ pub(crate) fn preview(
          answer.insert("automatic_accounts".into(), json!(rows));
      }
      if next.is_none()
@@ -11007,7 +11046,7 @@ index 2c3845f6f..ab225a029 100644
      }
      answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
      Ok(answer)
-@@ -3149,12 +3470,15 @@ fn automatic_rows(
+@@ -3149,12 +3505,15 @@ fn automatic_rows(
                          .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
                  })
                  && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
@@ -11793,7 +11832,7 @@ index bebf9f0ad..b1925acfb 100644
  
  /// When the model of the role's session may have capacity again, while it is blocked. Without a
 diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
-index 1d610fb01..331f977dd 100644
+index 1d610fb01..24e0cf1c2 100644
 --- a/crates/ade-core/src/pty/lifecycle/moves.rs
 +++ b/crates/ade-core/src/pty/lifecycle/moves.rs
 @@ -28,7 +28,10 @@ use crate::{
@@ -12362,7 +12401,15 @@ index 1d610fb01..331f977dd 100644
              service.pty.stays_down(&service, &store, &id);
          }));
          true
-@@ -1435,10 +1647,15 @@ impl Manager {
+@@ -1292,6 +1504,7 @@ impl Manager {
+             unanswered,
+             chose_again,
+             end_told,
++            updated,
+         } = apart.unwrap_or_default();
+         let left_out = excluded.clone();
+         let (row, role, adapter, source, project, session, resume, restored, managed) = {
+@@ -1435,10 +1648,15 @@ impl Manager {
                  Ok(key == automatic)
              };
          let mut skipped_targets = Vec::new();
@@ -12380,7 +12427,7 @@ index 1d610fb01..331f977dd 100644
              silent |= matches!(
                  crate::accounts::moves::unanswered(&store, &one, Some(error)),
                  Ok(true)
-@@ -1526,16 +1743,26 @@ impl Manager {
+@@ -1526,16 +1744,26 @@ impl Manager {
                          request.clone(),
                          review.clone(),
                          row.cwd_canonical.as_path(),
@@ -12408,7 +12455,7 @@ index 1d610fb01..331f977dd 100644
                              managed_plan::name_causes(
                                  &store.lock().expect("store poisoned"),
                                  &mut skipped_targets,
-@@ -1566,7 +1793,12 @@ impl Manager {
+@@ -1566,7 +1794,12 @@ impl Manager {
                          // stopped, and the agent may go on by itself. So only its session moves.
                          Err(error) if stays => {
                              if !managed_plan::held_since_choice(&error) {
@@ -12422,7 +12469,7 @@ index 1d610fb01..331f977dd 100644
                                  excluded.insert(account_id.clone());
                              }
                          }
-@@ -1582,15 +1814,7 @@ impl Manager {
+@@ -1582,15 +1815,7 @@ impl Manager {
                                  Package::There => {}
                                  Package::Fetched => continue,
                                  Package::Missing => {
@@ -12439,7 +12486,7 @@ index 1d610fb01..331f977dd 100644
                                      excluded.insert(account_id);
                                      continue;
                                  }
-@@ -1630,7 +1854,12 @@ impl Manager {
+@@ -1630,7 +1855,12 @@ impl Manager {
                              }
                              // One held since the choice is weighed again with its hold.
                              if !managed_plan::held_since_choice(&error) {
@@ -12453,7 +12500,15 @@ index 1d610fb01..331f977dd 100644
                                  excluded.insert(account_id);
                              }
                              if current.state == State::Exited {
-@@ -1654,6 +1883,17 @@ impl Manager {
+@@ -1646,6 +1876,7 @@ impl Manager {
+                                         unanswered,
+                                         chose_again,
+                                         end_told,
++                                        updated,
+                                     }),
+                                 )?;
+                                 return Ok(JsonObject::new());
+@@ -1654,6 +1885,17 @@ impl Manager {
                      }
                  }
              } else {
@@ -12471,7 +12526,7 @@ index 1d610fb01..331f977dd 100644
                  for entry in &settings.allowed {
                      if entry.client != Some(role.client) || entry.account_id == source.account_id {
                          continue;
-@@ -1668,7 +1908,12 @@ impl Manager {
+@@ -1668,7 +1910,12 @@ impl Manager {
                          }
                          Err(error) if error.code == ErrorCode::Internal => return Err(error),
                          Err(error) => {
@@ -12485,7 +12540,15 @@ index 1d610fb01..331f977dd 100644
                          }
                      }
                  }
-@@ -1851,6 +2096,10 @@ impl Manager {
+@@ -1768,6 +2015,7 @@ impl Manager {
+                             unanswered,
+                             chose_again,
+                             end_told,
++                            updated,
+                         };
+                         (key, apart)
+                     }),
+@@ -1851,6 +2099,10 @@ impl Manager {
                      &BTreeSet::new(),
                      &skipped_targets,
                  )?;
@@ -12496,7 +12559,7 @@ index 1d610fb01..331f977dd 100644
                  let tab = (row.id.as_str(), generation);
                  managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
                  let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
-@@ -1866,6 +2115,10 @@ impl Manager {
+@@ -1866,6 +2118,10 @@ impl Manager {
                      skipped: skipped_targets,
                      created_at: crate::supervisor::timestamp(at),
                  };
@@ -12507,7 +12570,15 @@ index 1d610fb01..331f977dd 100644
                  for skip in &block.skipped {
                      silent |= crate::accounts::moves::unanswered(&store, skip, None)?;
                  }
-@@ -1908,7 +2161,7 @@ impl Manager {
+@@ -1884,6 +2140,7 @@ impl Manager {
+                         unanswered,
+                         chose_again: true,
+                         end_told,
++                        updated,
+                     };
+                     let again = automatic.map(|key| (key, apart));
+                     return self.move_from_prompt(
+@@ -1908,7 +2165,7 @@ impl Manager {
                          ..told
                      };
                      store
@@ -12516,7 +12587,7 @@ index 1d610fb01..331f977dd 100644
                          .map_err(store_failure)?;
                  } else if !managed_plan::still_blocked(
                      service,
-@@ -1916,16 +2169,17 @@ impl Manager {
+@@ -1916,16 +2173,17 @@ impl Manager {
                      &current,
                      &waited,
                      &block.skipped,
@@ -12536,7 +12607,7 @@ index 1d610fb01..331f977dd 100644
                          false,
                          at,
                      )?;
-@@ -1978,7 +2232,7 @@ impl Manager {
+@@ -1978,7 +2236,7 @@ impl Manager {
                              generation,
                              &block.from_account_id,
                              managed_plan::Looked::AtStop(Some(block.evidence)),
@@ -12545,7 +12616,7 @@ index 1d610fb01..331f977dd 100644
                          );
                          let after = self.told_down(service, shared_store, &row.id, true);
                          if let Some(agent) =
-@@ -2086,11 +2340,8 @@ impl Manager {
+@@ -2086,11 +2344,8 @@ impl Manager {
  pub(super) enum ManagedBoundary {
      Gate(Apart),
      Failback {
@@ -12558,7 +12629,7 @@ index 1d610fb01..331f977dd 100644
      },
  }
  
-@@ -2225,17 +2476,31 @@ impl Run {
+@@ -2225,17 +2480,31 @@ impl Run {
      }
  
      fn drive(self) {
@@ -12599,7 +12670,7 @@ index 1d610fb01..331f977dd 100644
      }
  
      fn drive_and_retry(self) {
-@@ -2711,6 +2976,9 @@ impl Run {
+@@ -2711,6 +2980,9 @@ impl Run {
              sha256: carried.sha256.clone(),
          }]);
          self.save(&[])?;
@@ -12609,7 +12680,7 @@ index 1d610fb01..331f977dd 100644
          Ok(Verify::File(Expected {
              path: carried.path,
              bytes: carried.bytes,
-@@ -3395,6 +3663,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
+@@ -3395,6 +3667,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
      match cause {
          carry::CarryError::Missing => not_resumable("missing"),
          carry::CarryError::Conflict => unsupported("history_conflict"),
@@ -12617,7 +12688,7 @@ index 1d610fb01..331f977dd 100644
          carry::CarryError::Io(_) => internal(),
      }
  }
-@@ -3458,6 +3727,11 @@ pub(super) fn prepare_recovery_resume(
+@@ -3458,6 +3731,11 @@ pub(super) fn prepare_recovery_resume(
      }
  }
  
@@ -16468,7 +16539,7 @@ index 30fdb1b84..87a1f9c0d 100644
      pub waits: Option<Waits>,
      /// The role generation stayed stopped at the account limit after restore.
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 73eda763e..91f0074ba 100644
+index 73eda763e..54acf9130 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -51,7 +51,7 @@ Rules:
@@ -16530,7 +16601,7 @@ index 73eda763e..91f0074ba 100644
 -After a stop at a gate the move of the agent's session asks there as well: it runs `claude auth status`, once in a try. Whatever it answers counts for that whole try: when it says nothing or names a key, no new session is begun on the account, since the stored sign-in does not speak for a client that has just been asked. Event: a person has signed the account in with a key outside ADE since the last reading. Each such run can cost a sign-in that is being renewed, so a silent client is asked only once more, one minute after its silence. That look ends the wait whatever it finds, also when the reading has grown too old for a move by then, in which case it asks nothing: nobody can ask for a new reading there. While the end of another account's reserve or overload is still to come, the wait ends with the try at that end instead: it does not ask the silent client again, and if it finds nobody, it says so. The notices are the same as above.
 +After a stop at a gate the move of the agent's session asks there as well: it runs `claude auth status`, once in a try. Whatever it answers counts for that whole try: when it says nothing or names a key, no new session is begun on the account, since the stored sign-in does not speak for a client that has just been asked. Event: a person has signed the account in with a key outside ADE since the last reading. Each such run can cost a sign-in that is being renewed, so a silent client is asked only once more, one minute after its silence. Where adehq itself was closed before that question had an answer, the core that closes writes nothing of it, neither a silence nor an end, and the next core puts it once more at the time that the record names. The tab goes on naming that time. If that repeat is cut off too, the core asks no further and ends the wait at its first look. The one further question ends the wait whatever it finds, also when the reading has grown too old for a move by then, in which case it asks nothing: nobody can ask for a new reading there. While the end of another account's reserve or overload is still to come, the wait ends with the try at that end instead: it does not ask the silent client again, and if it finds nobody, it says so. The notices are the same as above.
 +
-+An agent stopped at a gate leaves its account only while the limit that stopped it stands there. That limit stands until the reset that the stop has named, whatever became of the account's numbers since. Event: the installed Claude Code is too old to tell limits, somebody opens the limits of that account, and the question takes away the numbers that showed the limit. Only room that was asked for after the stop lifts it; a reading with room from before the stop does not. Room that was asked for after the stop and then taken away by such a question counts as no room again, until the reset. A ceiling, a share or a maximum that the person has raised or taken away since holds nobody. The limit of the vendor cannot be taken away: where the plan does not count it while it is unknown, as on all accounts for one whose extra charges nobody has checked, it stands until the reset all the same. Another installed version of Claude Code gives a stopped agent one try. Where that try ends without a start and without a reason for the person, the next look gives one more, and no further one until the version changes again. The tab says then no longer that Claude Code is too old, once the new version has answered.
++An agent stopped at a gate leaves its account only while the limit that stopped it stands there. That limit stands until the reset that the stop has named, whatever became of the account's numbers since. Event: the installed Claude Code is too old to tell limits, somebody opens the limits of that account, and the question takes away the numbers that showed the limit. Only room that was asked for after the stop lifts it; a reading with room from before the stop does not. Such room goes on counting when its reading has grown old. Room that was asked for after the stop and then taken away by such a question counts as no room again, until the reset. A ceiling, a share or a maximum that the person has raised or taken away since holds nobody. The limit of the vendor cannot be taken away: where the plan does not count it while it is unknown, as on all accounts for one whose extra charges nobody has checked, it stands until the reset all the same. So does it on an account that the person has turned into an API key since: the agent may go from the key to a subscription with room, never the other way. Another installed version of Claude Code gives a stopped agent one try. Where that try ends without a start and without a reason for the person, the next look gives one more, and no further one until the version changes again. The tab says then no longer that Claude Code is too old, once the new version has answered.
  
  The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
  

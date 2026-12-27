@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -69,7 +69,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -110,7 +110,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -157,7 +157,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -204,7 +204,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -251,7 +251,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -298,7 +298,7 @@ jobs:
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
           git apply "$RUNNER_TEMP/p_mend.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = e1a315edc3ef7b6b346a66a0ee68b579514a4f08 ]
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -357,6 +357,7 @@ jobs:
           red no_reset ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_update_moves_nobody_from_an_account_whose_limit_has_reset 'the agent left an account whose limit has reset'
           red room_always ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_account 'the selected Claude generation started'
           red room_never ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_account 'the agent left an account that has room again'
+          red grows_old ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_account 'the agent left an account that has room again'
           red no_second ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_update_moves_nobody_from_an_account_whose_limit_has_reset 'tries for one new version'
           red no_bound ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_update_moves_nobody_from_an_account_whose_limit_has_reset 'the end of the words about the old version'
           red words_stay ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_update_moves_nobody_from_an_account_whose_limit_has_reset 'the end of the words about the old version'
