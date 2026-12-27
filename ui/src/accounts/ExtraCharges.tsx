@@ -16,6 +16,7 @@ import {
   changedAnswers,
   chargedClients,
   chargePages,
+  payerUnseen,
   type ChargeAnswers,
 } from "./extra-charges";
 import "./accounts.css";
@@ -70,7 +71,13 @@ export function ExtraChargesDialog(props: {
       onClose={() => props.onClose()}
     >
       <h2 id={id}>{text.title}</h2>
-      <p class="muted">{text.lead}</p>
+      <p class="muted">
+        {text.lead}
+        <Show when={accounts().some((account) => !payerUnseen(account))}>
+          {" "}
+          {text.promise}
+        </Show>
+      </p>
       <For each={chargedClients.filter((client) => of(client).length > 0)}>
         {(client) => {
           const page = chargePages[client];
@@ -97,6 +104,13 @@ export function ExtraChargesDialog(props: {
                 </Show>
                 {text.where[client]}
               </p>
+              <Show when={payerUnseen({ client })}>
+                <p class="muted">
+                  {strings.accounts.choice.unseen(
+                    strings.accounts.clients[client],
+                  )}
+                </p>
+              </Show>
               <For each={of(client).map((account) => account.id)}>
                 {(accountId) => {
                   const account = () =>

@@ -13,6 +13,7 @@ import {
   workerTerminal,
   type ControlSetup,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 import { nothingWaits } from "./support/waiting-core";
 
 const paid_elsewhere = {
@@ -20,11 +21,23 @@ const paid_elsewhere = {
   path: "/home/me/.claude/settings.json",
 } as const;
 
+interface Words {
+  approve: string;
+  deny: string;
+  allow: string;
+  tags: readonly string[];
+}
+
 test.use({ viewport: { width: 390, height: 844 } });
 
-async function stand(page: Page, setup: Partial<ControlSetup>) {
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
+async function stand(
+  page: Page,
+  setup: Partial<ControlSetup>,
+  language: "ru" | "en" = "ru",
+) {
+  await page.addInitScript(
+    (chosen) => localStorage.setItem("ade.ui.language.v1", chosen),
+    language,
   );
   await addControlCore(page, {
     available: true,
@@ -74,6 +87,69 @@ test(
     }
   },
 );
+
+for (const [language, words] of Object.entries({
+  ru: {
+    approve: "Разрешить",
+    deny: "Отклонить",
+    allow: "Разрешить платную работу после лимита",
+    tags: ["Платная работа после лимита", "неизвестно, кто платит"],
+  },
+  en: {
+    approve: "Approve",
+    deny: "Deny",
+    allow: "Allow paid work after the limit",
+    tags: ["Paid work after the limit", "payer not known"],
+  },
+} as const) as ["ru" | "en", Words][]) {
+  test(
+    `no permission for the project is offered where nobody knows who pays, ${language}`,
+    {
+      tag: "@chromium",
+      annotation: {
+        type: "why-languages",
+        description: "the button is looked for by its words",
+      },
+    },
+    async ({ page }, info) => {
+      // An agent asked for Antigravity without naming the account.
+      const unnamed = eachReason().overage_account;
+      unnamed.reasons = ["overage_account", "payer_unknown"];
+      unnamed.subject.account_label = "Antigravity";
+      unnamed.subject.terms = {
+        ...unnamed.subject.terms,
+        client: "antigravity",
+        // Not in the list of accounts, so the card's terms are not compared with a Claude account.
+        account_id: "01a254bc-f780-7004-8004-5eed0000000f",
+        model: null,
+        effort: null,
+      };
+      const named = eachReason().overage_account;
+      await stand(page, { approvals: [unnamed, named] }, language);
+      await page.goto(`/?project=${teamId}`);
+      for (const [card, offered] of [
+        [named, 1],
+        [unnamed, 0],
+      ] as const) {
+        const shown = page.locator(`[data-approval="${card.id}"]`);
+        await shown.locator(".approval-row").click();
+        const button = (name: string) =>
+          shown.getByRole("button", { name, exact: true });
+        await expect(button(words.approve)).toBeVisible();
+        await expect(button(words.deny)).toBeVisible();
+        await expect(button(words.allow)).toHaveCount(offered);
+        await expect(shown.locator(".approval-hint")).toHaveCount(offered);
+        await expect(shown.locator(".approval-tag")).toHaveText(
+          offered ? words.tags.slice(0, 1) : [...words.tags],
+        );
+      }
+      await shot(page, {
+        path: info.outputPath(`payer-unknown-${language}.png`),
+        fullPage: true,
+      });
+    },
+  );
+}
 
 test(
   "a kept letter says why once, in the small line and in the project",

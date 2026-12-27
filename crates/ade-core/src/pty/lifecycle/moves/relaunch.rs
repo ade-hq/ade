@@ -231,6 +231,7 @@ impl Manager {
                 session: src.binding.id.clone(),
                 // `ask_target` puts the question of a move.
                 payer: managed_plan::route::PayerAsked::ELSEWHERE,
+                unnamed: false,
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
                 prompt,

@@ -79,6 +79,8 @@ export interface ClientFacts {
   auth: string;
   /** adehq can tell how much of a subscription is used (accounts.md 4.4). */
   useMeasured: boolean;
+  /** Something can show adehq who pays for a session. Else no plan takes the account (3.4). */
+  payerShown: boolean;
 }
 
 export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
@@ -90,6 +92,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://code.claude.com/docs/en/setup",
     auth: "https://code.claude.com/docs/en/authentication",
     useMeasured: true,
+    payerShown: true,
   },
   codex: {
     homeVariables: [{ name: "CODEX_HOME", path: "" }],
@@ -98,6 +101,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://learn.chatgpt.com/docs/codex/cli",
     auth: "https://learn.chatgpt.com/docs/auth",
     useMeasured: true,
+    payerShown: true,
   },
   qwen_code: {
     homeVariables: [{ name: "QWEN_HOME", path: "" }],
@@ -106,6 +110,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://github.com/QwenLM/qwen-code",
     auth: "https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md",
     useMeasured: false,
+    payerShown: true,
   },
   antigravity: {
     homeVariables: [],
@@ -114,6 +119,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://antigravity.google/docs/install",
     auth: "https://antigravity.google/docs/install",
     useMeasured: true,
+    payerShown: false,
   },
   open_code2: {
     homeVariables: [
@@ -128,6 +134,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://opencode.ai/docs/",
     auth: "https://opencode.ai/docs/console/",
     useMeasured: false,
+    payerShown: false,
   },
 };
 

@@ -32,7 +32,8 @@ export function pendingApprovals(
 
 /**
  * The consent «Разрешать в этом проекте» gives (control.md 5.4): only for
- * `overage_account`, in the approval's project, for the account it resolved.
+ * `overage_account`, in the approval's project, for the account it resolved. It
+ * says nothing of who pays, so where nobody knows that it would end no question.
  */
 export function overageConsent(
   approval: Common_ControlApproval,
@@ -40,6 +41,7 @@ export function overageConsent(
   const accountId = approval.subject.terms.account_id;
   if (
     !approval.reasons.includes("overage_account") ||
+    approval.reasons.includes("payer_unknown") ||
     !approval.project_id ||
     !accountId
   )

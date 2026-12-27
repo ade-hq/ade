@@ -145,7 +145,16 @@ pub(super) fn source_blocked(
 /// person has not said yet that they bring no extra charges. The start then goes as it does in a
 /// project without a plan, and an agent's start asks the person first (accounts.md 3.4). A checked
 /// account that has no room now is a refusal of the plan as ever, and one known to charge extra is
-/// never taken here: it starts only what names it.
+/// never taken here: it starts only what names it. So does one signed in with a token, since adehq
+/// cannot tell whose plan it is, unless it is `own`, where the session to go on already lives.
+///
+/// A token that brings no extra charges is no checked account for a person's start or for an agent
+/// that works elsewhere, which cannot take it. An agent on it starts another one there, and what
+/// adehq starts by itself goes to no open account because of it.
+///
+/// Where adehq can never see who pays (`payer_shown`), the plan takes the account for nobody,
+/// whatever the person has said of extra charges. So it keeps no start of a person or an agent from
+/// another account, and is itself as one that nobody has checked.
 ///
 /// `bound` is the client that the request or the person holds to, `usual` the one it starts with
 /// when nothing holds it.
@@ -155,6 +164,8 @@ pub(super) fn unchecked_account(
     (project, plan): (&str, &AccountPlan),
     kind: Kind,
     (bound, usual): (Option<AccountClient>, Option<AccountClient>),
+    own: Option<&str>,
+    asker: &Asker,
 ) -> Result<Option<(AccountClient, String)>> {
     if plan.accounts.is_none() {
         return Ok(None);
@@ -173,10 +184,20 @@ pub(super) fn unchecked_account(
             continue;
         };
         let client = row.account.client;
-        if does(client) && crate::accounts::moves::metered_refusal(&row).is_none() {
+        let free = crate::accounts::moves::metered_refusal(&row).is_none();
+        let unseen = !client.definition().capabilities.payer_shown && !matches!(asker, Asker::Core);
+        let taken = match asker {
+            _ if unseen => false,
+            _ if row.account.plan_may_take() => true,
+            Asker::Person => false,
+            Asker::Agent(works_on) => works_on.as_deref() == Some(id),
+            Asker::Core => true,
+        };
+        if does(client) && taken && free {
             return Ok(None);
         }
-        if crate::accounts::moves::unchecked(&row) {
+        let by_name = row.account.payer() == Payer::Token && own != Some(id);
+        if (crate::accounts::moves::unchecked(&row) || unseen && free) && !by_name {
             open.push((client, row.account.id));
         }
     }
@@ -399,15 +420,17 @@ impl Criteria {
             .map_err(store_failure)
     }
 
-    /// Say in a refused press which account the person can choose by hand: the first of the plan
-    /// that starts for them once it is named, and that no start takes by itself.
+    /// Say in a refused start which account a person can choose by hand: the first of the plan that
+    /// starts for them once it is named, and that no start takes by itself. An agent hears who can
+    /// start there, and that its own start on it is asked of the person where it is.
     fn name_by_hand(
         &self,
         service: &Service,
         store: &Store,
+        asker: &Asker,
         failure: &mut super::Failure,
     ) -> Result<()> {
-        if self.plan.plan.accounts.is_none() {
+        if *asker == Asker::Core || self.plan.plan.accounts.is_none() {
             return Ok(());
         }
         let (client, at) = (self.request.chosen_client(), now());
@@ -430,11 +453,25 @@ impl Criteria {
                 gate::asked_refusal(service, store, &row, project, at, gate::Gates::Pressed);
             if refused.map_err(store_failure)?.is_none() {
                 failure.details.insert("by_hand".into(), json!(id));
-                failure.message = format!(
-                    "{}. \"{}\" starts only when you choose it yourself.",
-                    failure.message.trim_end_matches('.'),
-                    row.account.label
-                );
+                let label = &row.account.label;
+                let way = if *asker == Asker::Person {
+                    format!("\"{label}\" starts only when you choose it yourself.")
+                } else if crate::control::consent::launch_reasons(
+                    store,
+                    &self.request.project_id,
+                    &row,
+                )?
+                .is_empty()
+                {
+                    format!("A person can start an agent on \"{label}\".")
+                } else {
+                    format!(
+                        "A person can start an agent on \"{label}\". If you name this account \
+                         yourself, adehq asks the person first."
+                    )
+                };
+                let refused = failure.message.trim_end_matches('.');
+                failure.message = format!("{refused}. {way}");
                 break;
             }
         }
@@ -1605,9 +1642,7 @@ fn choose_with(
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
-            if asker == Asker::Person {
-                criteria.name_by_hand(service, &store, &mut failure)?;
-            }
+            criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
         }
     }
@@ -2276,7 +2311,15 @@ pub(crate) fn first_account(
     let of_client = {
         let store = db.lock().expect("store poisoned");
         let clients = (Some(role.client), None);
-        let open = unchecked_account(service, &store, (&project, &plan), kind, clients)?;
+        let open = unchecked_account(
+            service,
+            &store,
+            (&project, &plan),
+            kind,
+            clients,
+            None,
+            &Asker::Person,
+        )?;
         if let Some((client, account)) = open {
             let row = store.account(&account).map_err(store_failure)?;
             let entry = gate::managed::entry(&plan, &account);
@@ -2375,7 +2418,7 @@ pub(crate) fn first_account(
     }
     let mut failure = no_room(&decision, Some(role.client), None);
     let store = db.lock().expect("store poisoned");
-    criteria.name_by_hand(service, &store, &mut failure)?;
+    criteria.name_by_hand(service, &store, &Asker::Person, &mut failure)?;
     Err(failure)
 }
 
@@ -2483,7 +2526,8 @@ pub(crate) fn preview(
                 let held = chosen_client(&store, role)?;
                 let plan = (project_id.as_str(), &plan.plan);
                 let clients = (held, Some(role.client));
-                unchecked = unchecked_account(service, &store, plan, kind, clients)?;
+                unchecked =
+                    unchecked_account(service, &store, plan, kind, clients, None, &Asker::Person)?;
                 let asks = Asks::within(held);
                 named_start(project_id, kind, false, asks)
             }
@@ -2494,7 +2538,15 @@ pub(crate) fn preview(
             let store = db.lock().expect("store poisoned");
             let plan = (project_id.as_str(), &plan.plan);
             let kind = Kind::Implementation;
-            unchecked = unchecked_account(service, &store, plan, kind, (chosen, None))?;
+            unchecked = unchecked_account(
+                service,
+                &store,
+                plan,
+                kind,
+                (chosen, None),
+                None,
+                &Asker::Person,
+            )?;
         }
         let asks = Asks::within(chosen);
         let request = named_start(project_id, Kind::Implementation, true, asks);

@@ -75,6 +75,11 @@
   font-weight: normal;
 }
 
+/* A row that is held at the height of its older answer keeps its lines at the top. */
+.account-choice-list > li {
+  align-content: start;
+}
+
 .account-choice-tick {
   display: grid;
   place-items: center;

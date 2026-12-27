@@ -4,8 +4,14 @@ import {
   askedAccounts,
   changedAnswers,
   chargedAccounts,
+  labelsOf,
+  leftAccounts,
+  leftReason,
+  leftToPerson,
+  leftWithStart,
   someFull,
 } from "./extra-charges";
+import { strings } from "../strings";
 
 const account = (
   id: string,
@@ -47,6 +53,56 @@ test("only a subscription marked as able to charge is left to the person", () =>
       accounts,
     ),
   ).toEqual([]);
+});
+
+// adehq cannot tell whose subscription a token is, and an answer on extra charges does not change it.
+test("an account on a token is left to the person for the token, whatever they answered", () => {
+  const signedIn = (method: string, state = "signed_in") =>
+    ({ sign_in: { state, method } }) as Partial<Common_Account>;
+  const token = signedIn("oauth_token");
+  const words = strings.accounts.extraCharges;
+  const refused = [
+    ["unknown", "metered"],
+    ["none", "billing_unverified"],
+  ] as const;
+  for (const [overage, reason] of refused) {
+    const own = account("own", overage, token);
+    const rows = [{ account_id: "own", reason }];
+    const left = leftToPerson(rows, "claude_code", [own]);
+    expect(left).toEqual({ charged: [], token: [own] });
+    expect(leftReason(labelsOf(left!))).toBe(words.leftByToken(["own"]));
+    expect(leftWithStart(labelsOf(left!))).toBe(words.byToken(["own"]));
+    expect(leftToPerson(rows, "codex", [own])).toBeUndefined();
+  }
+
+  // One that the person said can charge has both reasons, and is still one account.
+  const paid = account("own", "possible", token);
+  const twice = leftToPerson(passed("own"), undefined, [paid])!;
+  expect(twice).toEqual({ charged: [paid], token: [paid] });
+  expect(leftAccounts(twice)).toEqual([paid]);
+
+  // Each sort has its own sentence.
+  const mixed = [account("paid", "possible"), account("own", "none", token)];
+  const both = leftToPerson(passed("paid", "own"), undefined, mixed)!;
+  expect(leftReason(labelsOf(both))).toBe(
+    `${words.leftToPerson(["paid"])}. ${words.leftByToken(["own"])}`,
+  );
+  expect(leftWithStart(labelsOf(both))).toBe(
+    `${words.charged(["paid"])} ${words.byToken(["own"])}`,
+  );
+
+  // Nothing of it is said of the plan's sign-in, a key, a token that is signed out, or a limit.
+  const others = [
+    account("open", "unknown"),
+    account("key", "unknown", signedIn("api_key")),
+    account("out", "unknown", signedIn("oauth_token", "signed_out")),
+    account("other", "unknown", { ...token, client: "codex" }),
+  ];
+  const all = passed("open", "key", "out", "other");
+  expect(leftToPerson(all, undefined, others)).toBeUndefined();
+  const full = [{ account_id: "own", reason: "vendor_limit_reached" }];
+  const own = account("own", "unknown", token);
+  expect(leftToPerson(full, undefined, [own])).toBeUndefined();
 });
 
 test("a limit beside an account that can charge is said too", () => {

@@ -98,7 +98,7 @@ export function createSingleStartSelection(
           managed: true,
           id: preview.next?.account_id,
           preview,
-          reason: preview.charged
+          reason: preview.left
             ? unnamedReason(preview)
             : preview.reason
               ? planReason(

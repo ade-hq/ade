@@ -431,14 +431,19 @@ impl Service {
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
             // A complete report replaces the windows. Authentication required clears them.
-            let reading = windows.map(|windows| {
-                self.accounts
-                    .limits
-                    .reading(LimitSource::AgyUsage, windows, true, at)
-            });
-            store
-                .save_account_limits(&mut row, reading, at)
-                .map_err(store_error)?;
+            if let Some(windows) = windows {
+                let reading =
+                    self.accounts
+                        .limits
+                        .reading(LimitSource::AgyUsage, windows, true, at);
+                store
+                    .save_limit_answer(&mut row, reading, None, started, at)
+                    .map_err(store_error)?;
+            } else {
+                store
+                    .save_account_limits(&mut row, None, at)
+                    .map_err(store_error)?;
+            }
         } else if changed {
             store
                 .save_account_limits(&mut row, None, at)

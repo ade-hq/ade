@@ -16,7 +16,8 @@ fn plan_owner(core: &Core<'_>) -> Owner {
     };
     owner.send(&json!({"t":"hello","protocol":{"versions":[1]},
                       "client":{"name":"ade-test","version":"1"},
-                      "features":["agents","accounts","usage","control","tasks","account_plan","pick"],
+                      "features":["agents","accounts","usage","control","tasks","account_plan",
+                                  "account_plan_all","pick"],
                       "auth":{"scheme":"peer"}}));
     assert_eq!(owner.receive()["t"], "welcome");
     owner
@@ -206,4 +207,56 @@ fn role_start_holds_the_named_client_and_leaves_the_rest_to_the_plan() {
         "{words}"
     );
     assert!(words.contains("retry_at: "), "{words}");
+}
+
+/// Event: a lead starts a worker with `ade` in a project on all accounts, and the only one can charge
+/// extra. What `ade` prints says who can start there, and what naming it comes to.
+#[test]
+fn role_start_says_who_can_start_on_the_account_left_to_a_name() {
+    if !waiting::in_delegated_scope(
+        "named_model::role_start_says_who_can_start_on_the_account_left_to_a_name",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "lead", "lead");
+    owner.call(
+        "control.overage.set",
+        json!({"project_id":project,"account_id":account,"allowed":false}),
+        None,
+    );
+    owner.call(
+        "account.update",
+        json!({"account_id":account,"overage":"possible"}),
+        None,
+    );
+    let mut planner = plan_owner(&core);
+    let saved = planner.call("account.plan.get", json!({"project_id":project}), None);
+    planner.call(
+        "account.plan.set",
+        json!({"project_id":project,"revision":saved["revision"],"plan":{"accounts":"all",
+            "auto_move":false,"allowed":[],"overflow":[]}}),
+        None,
+    );
+
+    let brief = brief.to_str().unwrap();
+    let words = ["role", "start", "worker", "--main", "--brief", brief];
+    send(&root, "lead", &words);
+    let reply = answer(&root, "lead");
+    assert_eq!(reply["status"], 1, "{reply}");
+    let printed = reply["stderr"].as_str().unwrap();
+    // The operation's id stands on a line of its own before it.
+    let refusal = (printed.lines())
+        .find(|line| line.starts_with("ade: no_account: "))
+        .unwrap_or_else(|| panic!("no refusal in {printed}"));
+    assert!(
+        refusal.contains(
+            "A person can start an agent on \"Fixture\". If you name this account yourself, \
+             adehq asks the person first."
+        ),
+        "{printed}"
+    );
 }

@@ -504,6 +504,10 @@ pub(super) fn far_reset() -> i64 {
 /// The announced reset comes now. Every place where the product reads that time says so, and the
 /// wait for it is due. Returns the time.
 pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
+    reset_comes_with(core, reset, |_| {})
+}
+
+fn reset_comes_with(core: &Core, reset: i64, reading: impl FnOnce(i64)) -> i64 {
     // A look can still be writing the old time after it lets the store go.
     let service = core.service();
     let mut turn = None;
@@ -511,7 +515,7 @@ pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
         turn = service.recovery.try_writer();
         turn.is_some()
     });
-    under_lock(core, || {
+    let at = under_lock(core, || {
         let db = core.db();
         let at = now();
         let due = "UPDATE recovery_episodes SET due_at = ?2
@@ -543,7 +547,9 @@ pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
         db.execute(copy, [&was, &is]).unwrap();
         assert!(named > 0, "no stored place names that reset");
         at
-    })
+    });
+    reading(at);
+    at
 }
 
 /// The reset has passed, both accounts have room, and the recovery looks again.

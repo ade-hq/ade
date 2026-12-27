@@ -714,8 +714,8 @@ impl Service {
         {
             return Ok(());
         }
-        let changed = match (answer.outcome, answer.read_at) {
-            (Outcome::Reading(source, windows), Some(given)) => {
+        let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
+            (Outcome::Reading(source, windows), Some(given), Some(asked_at)) => {
                 let kept = current.account.limits.clone();
                 let newer = kept
                     .as_ref()
@@ -727,21 +727,20 @@ impl Service {
                 // Numbers from the client's own copy: the service gave nothing new.
                 let old = (ask != Ask::Beside && at - given > PROOF_MS)
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
-                let reading = if newer {
-                    let limits = &self.accounts.limits;
-                    Some(limits.reading(source, windows, true, given))
+                if newer {
+                    let reading = self.accounts.limits.reading(source, windows, true, given);
+                    store.save_limit_answer(&mut current, reading, old, asked_at, at)
                 } else {
-                    kept
-                };
-                store.save_claude_limits(&mut current, reading, old, at)
+                    store.save_claude_limits(&mut current, kept, old, at)
+                }
             }
-            (Outcome::Unavailable(why @ UsageNoneWhy::ClaudeVersionUnsupported), _)
+            (Outcome::Unavailable(why @ UsageNoneWhy::ClaudeVersionUnsupported), _, _)
                 if ask == Ask::Beside =>
             {
                 let kept = current.account.limits.clone();
                 store.save_claude_limits(&mut current, kept, Some(why), at)
             }
-            (Outcome::Unavailable(why) | Outcome::Block(why), _) if ask != Ask::Beside => {
+            (Outcome::Unavailable(why) | Outcome::Block(why), _, _) if ask != Ask::Beside => {
                 store.save_claude_limit_failure(&mut current, why, at)
             }
             _ => return Ok(()),

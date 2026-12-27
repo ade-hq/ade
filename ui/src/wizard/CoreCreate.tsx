@@ -22,6 +22,7 @@ import {
   heldModelOptions,
 } from "../clients/ModelPicker";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
+import { leftAccounts } from "../accounts/extra-charges";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "../core/RoleFieldRow";
 import { usesAccountLaunchOrder } from "../core/launch-account";
@@ -66,7 +67,6 @@ import {
   addedTitle,
   agentIntroduction,
   canDeferStarts,
-  chargedProblem,
   clientsToSetUp,
   creationLine,
   deferHint,
@@ -78,6 +78,7 @@ import {
   fullList,
   planChanges,
   isSetUp,
+  leftProblem,
   repositoryChanges,
   plannedSteps,
   problemActions,
@@ -991,12 +992,12 @@ function Problems(props: {
   };
   const charged = (problem: Problem) => {
     const role = problemRole(problem, props.plan.roles);
-    const found = role
-      ? chargedProblem(problem, role.client, props.accounts)
-      : [];
-    if (!role || found.length === 0) return null;
+    const left = role && leftProblem(problem, role.client, props.accounts);
+    if (!role || !left) return null;
+    const found = leftAccounts(left);
     const only = props.editable && found.length === 1 ? found[0] : undefined;
-    return { role, only };
+    /** An answer about extra charges changes nothing for a token. */
+    return { role, only, check: left.charged.length > 0 };
   };
   const actions = (problem: Problem) =>
     props.editable && charged(problem)
@@ -1070,14 +1071,16 @@ function Problems(props: {
                             </button>
                           )}
                         </Show>
-                        <button
-                          type="button"
-                          class="ov-button"
-                          aria-haspopup="dialog"
-                          onClick={() => props.onCheck()}
-                        >
-                          {strings.accounts.extraCharges.check}
-                        </button>
+                        <Show when={found().check}>
+                          <button
+                            type="button"
+                            class="ov-button"
+                            aria-haspopup="dialog"
+                            onClick={() => props.onCheck()}
+                          >
+                            {strings.accounts.extraCharges.check}
+                          </button>
+                        </Show>
                       </>
                     )}
                   </Show>

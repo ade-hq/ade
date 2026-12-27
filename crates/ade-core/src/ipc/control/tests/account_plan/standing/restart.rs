@@ -11,7 +11,9 @@ use crate::{
     wire::agents::RecoveryCause,
 };
 
+mod claude_reading_time;
 mod in_settings;
+mod reading_time;
 
 /// The commands that the turns of the fixture's Claude start.
 struct Commands {

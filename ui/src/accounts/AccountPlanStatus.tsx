@@ -144,30 +144,47 @@ export function usePlanPreview(input: {
   plan?: () => Plan | undefined;
   version: () => readonly unknown[];
 }) {
-  const [result, setResult] = createSignal<Result<"account.plan.preview">>();
-  const [error, setError] = createSignal<CoreError>();
   const [loading, setLoading] = createSignal(false);
-  const scope = createMemo(
-    () => [input.actions(), input.projectId(), input.roleId()] as const,
+  /** What an answer is about. A draft is judged by the accounts of its moment, so they belong to it. */
+  const subject = createMemo(
+    () => {
+      const actions = input.actions();
+      const plan = input.plan?.();
+      return [
+        actions,
+        input.projectId(),
+        input.roleId(),
+        plan,
+        plan && actions?.list(),
+      ] as const;
+    },
     { equals: sameStamp },
   );
-  const inputs = createMemo(
-    () => [scope(), input.plan?.(), ...input.version()] as const,
-    { equals: sameStamp },
-  );
+  const [answered, setAnswered] = createSignal<{
+    subject: ReturnType<typeof subject>;
+    result?: Result<"account.plan.preview">;
+    error?: CoreError;
+  }>();
+  /** An answer to an older question is no answer to this one. */
+  const current = () => {
+    const held = answered();
+    return held?.subject === subject() ? held : undefined;
+  };
+  const result = () => current()?.result;
+  const error = () => current()?.error;
+  const inputs = createMemo(() => [subject(), ...input.version()] as const, {
+    equals: sameStamp,
+  });
   let active = true;
   let skippedDirtyReply = false;
-  let shownPlan: Plan | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const pacer = createPacer(200, async () => {
     if (retry !== undefined) return;
     const asked = untrack(inputs);
-    const [[actions, project_id, role_id], plan] = asked;
+    const [about] = asked;
+    const [actions, project_id, role_id, plan] = about;
     if (!actions || !project_id || !role_id) return;
-    const stillWanted = () => {
-      const latest = untrack(inputs);
-      return active && latest[0] === asked[0] && latest[1] === plan;
-    };
+    const stillWanted = () => active && untrack(subject) === about;
     setLoading(true);
     try {
       const reply = await actions.previewPlan({
@@ -185,18 +202,14 @@ export function usePlanPreview(input: {
         return;
       }
       skippedDirtyReply = false;
-      shownPlan = plan;
-      setResult(reply);
-      setError(undefined);
+      setAnswered({ subject: about, result: reply });
       setLoading(false);
     } catch (problem) {
       if (!stillWanted() || notConnected(problem)) return;
       const refusal = problem instanceof CoreError ? problem : undefined;
       const retryable = refusal?.payload.retryable !== false;
-      if (!untrack(result) || shownPlan !== plan || !retryable) {
-        setResult(undefined);
-        setError(refusal);
-      }
+      if (!untrack(result) || !retryable)
+        setAnswered({ subject: about, error: refusal });
       setLoading(!refusal);
       if (retryable) {
         retry = setTimeout(() => {
@@ -206,15 +219,10 @@ export function usePlanPreview(input: {
       }
     }
   });
-  createEffect(inputs, ([current, plan], previous) => {
-    const [actions, project, role] = current;
-    if (previous?.[0] !== current) {
-      setResult(undefined);
-      shownPlan = undefined;
-    }
-    if (previous?.[0] !== current || previous[1] !== plan) {
+  createEffect(inputs, ([about], previous) => {
+    const [actions, project, role] = about;
+    if (previous?.[0] !== about) {
       skippedDirtyReply = false;
-      setError(undefined);
       clearTimeout(retry);
       retry = undefined;
     }

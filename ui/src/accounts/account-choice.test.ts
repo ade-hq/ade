@@ -1,15 +1,20 @@
 import { expect, test } from "vitest";
+import { en } from "../i18n/en";
+import { ru } from "../i18n/ru";
 import type {
   Common_Account,
   Common_AccountPlan as Plan,
 } from "../ipc/wire.generated";
 import {
   changed,
+  chargesLine,
   choiceOf,
   chosenIds,
   endedLimits,
   leaving,
   moved,
+  outsideBefore,
+  pickable,
   planOf,
   rowOrder,
   samePlan,
@@ -26,6 +31,7 @@ const account = (id: string, more: Partial<Common_Account> = {}) =>
     kind: "subscription",
     client: "claude_code",
     sign_in: { state: "signed_in", method: "claude.ai" },
+    home: { state: "ok" },
     ...more,
   }) as Common_Account;
 const one = account("one");
@@ -118,9 +124,20 @@ test("a moved account takes the place of the other in both directions", () => {
     accounts,
   );
   const ids = (choice: typeof saved) => chosenIds(choice, accounts);
-  expect(ids(moved(saved, "three", "one"))).toEqual(["three", "one", "two"]);
-  expect(ids(moved(saved, "one", "two"))).toEqual(["two", "one", "three"]);
-  expect(moved(saved, "one", undefined)).toBe(saved);
+  const to = (id: string, target?: string, connected = accounts) =>
+    moved(saved, id, target, connected);
+  expect(ids(to("three", "one"))).toEqual(["three", "one", "two"]);
+  expect(ids(to("one", "two"))).toEqual(["two", "one", "three"]);
+  expect(to("one")).toBe(saved);
+  // One connected while the choice is open takes its place as well.
+  const late = [...accounts, account("late")];
+  expect(to("late", "one", late).order.slice(0, 2)).toEqual(["late", "one"]);
+});
+
+test("«all» stands in the core's order: the default accounts, then the oldest", () => {
+  const connected = [key, one, account("main", { is_default: true }), three];
+  expect(rowOrder([], connected)).toEqual(["main", "one", "three", "key"]);
+  expect(rowOrder(["three"], connected)[0]).toBe("three");
 });
 
 test("a project without a plan shows the accounts of its old list first, in their order", () => {
@@ -160,21 +177,27 @@ test("what «all» ends is one limit only where every account has the same", () 
   );
 });
 
-test("an agent leaves an account that the choice held before, named or not", () => {
+test("a list keeps no agent outside it, and «all» only one that a person named the account for", () => {
   const before = new Set(["one", "two"]);
   const choice = choiceOf(list(entry("one")), accounts);
   const now = [agent("one"), agent("two"), agent("key")];
   const named = (roleId: string) => roleId === "key" || roleId === "two";
   expect(leaving(choice, before, accounts, now, named)).toEqual({
-    names: ["two"],
-    accounts: ["two"],
+    names: ["two", "key"],
+    accounts: ["two", "key"],
     goOn: true,
     unstopped: [],
   });
-  expect(leaving(choice, before, accounts, now, nobody).names).toEqual([
-    "two",
-    "key",
-  ]);
+  expect(outsideBefore(choice, before, accounts, now)).toEqual([]);
+
+  const every = choiceOf(all, accounts);
+  const left = (held: Set<string>, who: (roleId: string) => boolean = named) =>
+    leaving(every, held, accounts, now, who).names;
+  expect(outsideBefore(every, before, accounts, now)).toEqual(["key"]);
+  expect(left(before)).toEqual([]);
+  expect(left(before, nobody)).toEqual(["key"]);
+  // The list held the key, so its agent was there by the list.
+  expect(left(new Set(["one", "key"]))).toEqual(["key"]);
 });
 
 test("an agent goes on only where adehq may start one by itself", () => {
@@ -206,20 +229,24 @@ test("an agent goes on only where adehq may start one by itself", () => {
 });
 
 test("a program whose turns nobody sees end is named, not promised to stop", () => {
-  const qwen = account("qwen", { client: "qwen_code" });
-  const connected = [one, qwen];
-  const left = leaving(
-    choiceOf(list(entry("one")), connected),
-    new Set(["one", "qwen"]),
-    connected,
-    [agent("qwen")],
-    nobody,
-  );
-  expect(left.names).toEqual([]);
-  expect(left.unstopped).toEqual(["qwen_code"]);
+  // Neither on its subscription nor on a paid key.
+  for (const kind of ["api_key", "subscription"] as const) {
+    const qwen = account("qwen", { client: "qwen_code", kind });
+    const connected = [one, qwen];
+    const left = leaving(
+      choiceOf(list(entry("one")), connected),
+      new Set(["one", "qwen"]),
+      connected,
+      [agent("qwen")],
+      nobody,
+    );
+    expect(left.names, kind).toEqual([]);
+    expect(left.unstopped, kind).toEqual(["qwen_code"]);
+  }
 });
 
 test("only accounts that adehq could pick count as unchecked", () => {
+  const token = { state: "signed_in", method: "oauth_token" } as const;
   expect(
     uncheckedCharges([
       one,
@@ -227,8 +254,187 @@ test("only accounts that adehq could pick count as unchecked", () => {
       account("paid", { overage: "possible" }),
       account("qwen", { client: "qwen_code", overage: "unknown" }),
       key,
+      ...(["unknown", "none", "possible"] as const).map((overage) =>
+        account(`token ${overage}`, {
+          overage,
+          sign_in: token as Common_Account["sign_in"],
+        }),
+      ),
     ]),
-  ).toEqual({ unchecked: 1, checked: 1, of: 2 });
+  ).toEqual({
+    unchecked: 1,
+    checked: 1,
+    token: ["token unknown", "token none", "token possible"],
+    unseen: [],
+    of: 5,
+  });
+  // Antigravity never shows who pays, so an answer does not make adehq take it.
+  const antigravity = (overage: Common_Account["overage"]) =>
+    uncheckedCharges([
+      one,
+      account("google", { client: "antigravity", overage }),
+    ]);
+  const unseen = {
+    unchecked: 0,
+    checked: 1,
+    token: [],
+    unseen: ["antigravity"],
+    of: 2,
+  };
+  expect(antigravity("unknown")).toEqual(unseen);
+  expect(antigravity("none")).toEqual(unseen);
+  // It charges extra, which its row says.
+  expect(antigravity("possible")).toEqual({ ...unseen, unseen: [], of: 1 });
+});
+
+test("the line over the list counts every subscription but one with a paid key", () => {
+  let id = 0;
+  const some = (count: number, overage: Common_Account["overage"]) =>
+    Array.from({ length: count }, () => account(`${id++}`, { overage }));
+  const by = (method: string) =>
+    account(`by ${method}`, {
+      overage: "unknown",
+      sign_in: { state: "signed_in", method } as Common_Account["sign_in"],
+    });
+  const byKey = by("api_key");
+  const says = (...accounts: Common_Account[]) =>
+    chargesLine(accounts, ru.accounts);
+  const eight = [
+    ...some(3, "none"),
+    ...some(3, "unknown"),
+    ...some(2, "possible"),
+  ];
+  const three =
+    "adehq сам выбирает только 3 из 8 аккаунтов. Ещё на 3 не проверено, возможна ли доплата после лимита.";
+  expect(says(...eight)).toBe(three);
+  expect(says(...eight, byKey, key)).toBe(three);
+  expect(chargesLine(eight, en.accounts)).toBe(
+    "adehq picks only 3 of 8 accounts by itself. On 3 more it is not checked whether extra charges are possible after the limit.",
+  );
+  expect(
+    says(...some(1, "none"), ...some(1, "unknown"), ...some(1, "possible")),
+  ).toBe(
+    "adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита.",
+  );
+
+  // A sign-in that adehq does not know is asked about, so it counts.
+  expect(says(...some(2, "none"), by("new_way"))).toBe(
+    ru.accounts.choice.few(2, 3),
+  );
+
+  // Where it picks none, no count of the picked ones stands before.
+  const google = account("google", { client: "antigravity" });
+  expect(says(google, ...some(1, "unknown"), ...some(1, "possible"))).toBe(
+    `Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На одном из них не проверено, возможна ли доплата после лимита. ${ru.accounts.choice.unseen("Antigravity")}`,
+  );
+  expect(says(...some(2, "unknown"), ...some(1, "possible"))).toBe(
+    ru.accounts.choice.noneChecked,
+  );
+
+  // Nothing is left to check.
+  expect(says(google, ...some(1, "none"), ...some(1, "possible"))).toBe(
+    `adehq сам выбирает только 1 из 3 аккаунтов. ${ru.accounts.choice.unseen("Antigravity")}`,
+  );
+  expect(says(...some(1, "none"), ...some(1, "possible"), byKey)).toBeNull();
+});
+
+test("an account on a token takes over no agent of another", () => {
+  const sign_in = {
+    state: "signed_in",
+    method: "oauth_token",
+  } as Common_Account["sign_in"];
+  expect(pickable(one)).toBe(true);
+  expect(pickable(account("token", { sign_in }))).toBe(false);
+});
+
+test("adehq takes no account where the core refuses the start", () => {
+  const by = (method: string, client: Common_Account["client"]) =>
+    account("refused", {
+      client,
+      sign_in: { state: "signed_in", method } as Common_Account["sign_in"],
+    });
+  const folder = (home: Partial<Common_Account["home"]>) =>
+    account("refused", { home: { state: "ok", ...home } as never });
+  const refused = {
+    "a key of Claude Code": by("api_key", "claude_code"),
+    "a key of Codex": by("apiKey", "codex"),
+    Antigravity: account("refused", { client: "antigravity" }),
+    paused: account("refused", { limit_ceiling_percent: 0 }),
+    "no folder": folder({ state: "missing" }),
+    "another folder": folder({ changed: true }),
+  };
+  const taken = Object.entries(refused).filter(([, one]) => pickable(one));
+  expect(taken.map(([name]) => name)).toEqual([]);
+  expect(pickable(by("chatgpt", "codex"))).toBe(true);
+  expect(pickable(account("half", { limit_ceiling_percent: 50 }))).toBe(true);
+
+  // An account on hold takes nobody over until the hold ends.
+  const goes = (held: string) =>
+    leaving(
+      choiceOf(list(entry("one")), accounts),
+      new Set(["one", "two"]),
+      accounts,
+      [agent("two")],
+      nobody,
+      (id) => id === held,
+    ).goOn;
+  expect([goes("three"), goes("one")]).toEqual([true, false]);
+});
+
+test("the lines of the choice follow how many accounts and agents there are", () => {
+  const [russian, english] = [ru.accounts.choice, en.accounts.choice];
+  const token = "подключён по токену, и adehq не видит, чья это подписка.";
+  expect(russian.few(2, 3)).toBe(
+    "adehq сам выбирает только 2 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита.",
+  );
+  expect(russian.few(1, 8)).toBe(
+    "adehq сам выбирает только 1 из 8 аккаунтов. Ещё на 7 не проверено, возможна ли доплата после лимита.",
+  );
+  expect(russian.few(20, 21)).toContain("только 20 из 21 аккаунта. ");
+  expect(russian.few(2, 3, ["X"])).toBe(
+    `adehq сам выбирает только 2 из 3 аккаунтов. Аккаунт «X» ${token}`,
+  );
+  expect(russian.few(1, 3, ["X"])).toBe(
+    `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
+  );
+  const unseen =
+    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  expect(russian.few(1, 2, [], ["Antigravity"])).toBe(
+    `adehq сам выбирает только 1 из 2 аккаунтов. ${unseen}`,
+  );
+  expect(russian.few(0, 3, ["X"], ["Antigravity"])).toBe(
+    `Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token} ${unseen}`,
+  );
+  expect(english.few(1, 2, [], ["Antigravity"])).toBe(
+    "adehq picks only 1 of 2 accounts by itself. adehq does not pick the Antigravity account by itself: the program does not show who pays for the work.",
+  );
+  expect(russian.few(0, 4, ["X", "Y"])).toBe(
+    "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На 2 из них не проверено, возможна ли доплата после лимита. Аккаунты «X» и «Y» подключены по токену, и adehq не видит, чьи это подписки.",
+  );
+  expect(english.few(2, 3)).toBe(
+    "adehq picks only 2 of 3 accounts by itself. On one more it is not checked whether extra charges are possible after the limit.",
+  );
+  expect(english.few(1, 3, ["X"])).toBe(
+    "adehq picks only 1 of 3 accounts by itself. On one more it is not checked whether extra charges are possible after the limit. The account “X” is connected by a token, and adehq cannot tell whose subscription it is.",
+  );
+
+  expect(russian.moves(["A"])).toBe(
+    "Этот агент закончит ход и перейдёт на другой отмеченный аккаунт, а если места нет, остановится: A.",
+  );
+  expect(russian.moves(["A", "B"])).toContain("Эти агенты закончат ход");
+  expect(russian.movesAll(["A"])).toContain("перейдёт на другую подписку");
+  expect(russian.stops(["A"])).toBe("Остановится в конце хода: A.");
+  expect(russian.stops(["A", "B"])).toBe("Остановятся в конце хода: A, B.");
+  expect(russian.unticked(["S"])).toBe("Аккаунт «S» больше не отмечен.");
+  expect(russian.keyLeft(["S"])).toBe(
+    "Аккаунт «S» не входит во «все подписки».",
+  );
+  expect(english.moves(["A"])).toContain("This agent will finish its turn");
+  expect(english.movesAll(["A", "B"])).toContain("These agents will finish");
+  expect(english.stops(["A"])).toBe("Will stop at the end of its turn: A.");
+  expect(russian.nowListed(["A"], false)).not.toContain("первом из них");
+  expect(russian.nowListed(["A", "B"], false)).toContain("первом из них");
+  expect(russian.moveHint).not.toContain("Доплат не будет");
 });
 
 test("a changed limit is kept on a chosen account only", () => {

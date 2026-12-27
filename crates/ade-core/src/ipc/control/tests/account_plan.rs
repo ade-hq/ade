@@ -32,6 +32,7 @@ mod payer_files;
 mod permission;
 mod picked_client;
 mod private_server;
+mod reading_questions;
 mod role_profile;
 mod room_wakes;
 mod slowdown;
@@ -39,6 +40,7 @@ mod standing;
 mod team_dialogue;
 mod unknown_cost;
 mod unread_wait;
+mod unseen_payer;
 mod who_chose;
 mod window_close;
 
@@ -126,7 +128,7 @@ impl Account {
         };
         let full = percent >= 100;
         let reading = json!({
-            "source": source, "read_at": timestamp(at),
+            "source": source, "read_at": timestamp(at), "asked_at": at,
             "verdict": if full { "full" } else { "room" },
             "windows": [{"name":window, "used_percent":percent, "resets_at":timestamp(reset),
                          "window_minutes":300, "reached":full}],

@@ -278,7 +278,7 @@ pub(super) fn on_a_plan_without_numbers(core: &Core, account: &Account, told: bo
     let mut store = handle.lock().unwrap();
     if told {
         let source = "UPDATE account_readings
-                      SET reading = json_set(reading, '$.source', 'claude_statusline')
+                      SET reading = json_remove(json_set(reading, '$.source', 'claude_statusline'), '$.asked_at')
                       WHERE account_id = ?1";
         assert_eq!(core.db().execute(source, [&account.id]).unwrap(), 1);
     }

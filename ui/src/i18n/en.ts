@@ -145,6 +145,18 @@ const firstNames = (names: readonly string[]) =>
 const leftToPerson = (accounts: readonly string[]) =>
   `Extra charges are possible on ${namedAccounts(accounts)}, so adehq does not choose ${accounts.length === 1 ? "it" : "them"} by itself`;
 
+/** ADE-946: the client of the account is signed in with a token. */
+const onToken = (accounts: readonly string[]) =>
+  accounts.length === 1
+    ? `The account ${namedAccounts(accounts)} is connected by a token, and adehq cannot tell whose subscription it is`
+    : `The accounts ${namedAccounts(accounts)} are connected by a token, and adehq cannot tell whose subscriptions they are`;
+/** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const unseenPayer = (program: string) =>
+  `adehq does not pick the ${program} account by itself: the program does not show who pays for the work.`;
+/** So only the person starts an agent there. */
+const leftByToken = (accounts: readonly string[]) =>
+  `${onToken(accounts)}, so it does not choose ${accounts.length === 1 ? "it" : "them"} on its own`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
@@ -6309,6 +6321,10 @@ export const en = {
     extraCharges: {
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
+      /** The same two of accounts that are signed in with a token. */
+      leftByToken,
+      byToken: (accounts: readonly string[]) =>
+        `${leftByToken(accounts)}. ${accounts.length === 1 ? "You can start on it" : "You can start on one of them"}.`,
       /** At the account field of a form that was sent without one. */
       unchosen: "Choose an account.",
       charged: (accounts: readonly string[]) =>
@@ -6319,7 +6335,10 @@ export const en = {
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",
-      lead: "Look in the settings of each account. Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
+      lead: "Look in the settings of each account.",
+      /** Not for a program that never shows who pays. */
+      promise:
+        "Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
       signedIn: "Signed in as",
       inBrowser: "Sign in to this account in the browser.",
       where: {
@@ -6354,22 +6373,50 @@ export const en = {
       pick: "adehq picks a model for the task, then the first account from the top that has that model and some limit left.",
       move: "When a limit runs out, continue on another subscription",
       moveHint:
-        "No extra charges. If only a subscription of another program is free, the agent starts a new session there and gets the notes of the old one.",
+        "Only onto subscriptions you marked as having no extra charges. If only a subscription of another program is free, the agent starts a new session there and gets the notes of the old one.",
       moveOff: "Off now: the agent stops and waits for the reset.",
       moveUnsaved: "Off now. It turns on when you save.",
       nowhere:
         "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
-        `Order of the accounts: ${orderedAccounts(accounts)}. An agent starts where it worked last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
+        accounts.length === 1
+          ? `The project's account: ${namedAccounts(accounts)}. An agent starts where it worked last time, and a new one on this account if it works in the same program. When the limit runs out, the agent waits for the reset.`
+          : `Order of the accounts: ${orderedAccounts(accounts)}. An agent starts where it worked last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
       nowLimit: (percent: number) =>
         `Now the project uses at most ${percentOf(percent)} of every account.`,
       toAll: "Switch to all subscriptions",
       toChosen: "Choose accounts",
       toAllNote:
         "After the switch adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",
-      few: (checked: number, of: number) =>
-        `adehq picks only ${numbers.format(checked)} of ${numbers.format(of)} accounts by itself. Nobody has checked whether the others can charge extra after the limit.`,
+      /** The accounts that adehq does not pick by itself, each sort with its own reason. */
+      few: (
+        checked: number,
+        of: number,
+        token: readonly string[] = [],
+        /** The programs that never show who pays, one for each such account. */
+        unseen: readonly string[] = [],
+        /** Left out for a reason that only their own rows tell. */
+        others = 0,
+      ) => {
+        const unchecked = of - checked - token.length - unseen.length - others;
+        const count = unchecked === 1 ? "one" : numbers.format(unchecked);
+        return [
+          checked === 0
+            ? "Agents can start on these accounts, but adehq does not pick them by itself yet."
+            : `adehq picks only ${numbers.format(checked)} of ${numbers.format(of)} accounts by itself.`,
+          ...(unchecked > 0
+            ? [
+                checked === 0
+                  ? `Nobody has checked whether ${count} of them can charge extra after the limit.`
+                  : `On ${count} more it is not checked whether extra charges are possible after the limit.`,
+              ]
+            : []),
+          ...(token.length > 0 ? [`${onToken(token)}.`] : []),
+          ...unseen.map(unseenPayer),
+        ].join(" ");
+      },
+      unseen: unseenPayer,
       noneChecked:
         "Nobody has checked whether the accounts can charge extra after the limit. Agents can start on them, but adehq does not pick them by itself yet.",
       oneUnchecked:
@@ -6378,6 +6425,12 @@ export const en = {
         "adehq does not pick it by itself: nobody has checked whether it can charge extra after the limit.",
       possible:
         "adehq does not pick it by itself: extra charges beyond the subscription are possible here.",
+      byToken:
+        "adehq does not pick it by itself: it is connected by a token, and adehq cannot tell whose subscription it is.",
+      payerUnseen: (program: string) =>
+        `adehq does not pick it by itself: ${program} does not show who pays for the work.`,
+      signedByKey:
+        "adehq does not pick it by itself: it is signed in with a paid key.",
       held: (until: string) =>
         `On hold until ${moment(until)}. adehq does not use it before then.`,
       unmeasured:
@@ -6404,19 +6457,19 @@ export const en = {
       showAll: (count: number) => `Show all (${numbers.format(count)})`,
       showLess: "Show only the ones that matter now",
       moves: (names: readonly string[]) =>
-        `These agents will finish their turn and move to another ticked account, or stop if there is no room: ${firstNames(names)}.`,
+        `${names.length === 1 ? "This agent will finish its turn" : "These agents will finish their turn"} and move to another ticked account, or stop if there is no room: ${firstNames(names)}.`,
       movesAll: (names: readonly string[]) =>
-        `These agents will finish their turn and move to another subscription, or stop if there is no room: ${firstNames(names)}.`,
+        `${names.length === 1 ? "This agent will finish its turn" : "These agents will finish their turn"} and move to another subscription, or stop if there is no room: ${firstNames(names)}.`,
       stops: (names: readonly string[]) =>
-        `Will stop at the end of their turn: ${firstNames(names)}.`,
+        `Will stop at the end of ${names.length === 1 ? "its" : "their"} turn: ${firstNames(names)}.`,
       unticked: (accounts: readonly string[]) =>
         accounts.length === 1
-          ? `Their account ${namedAccounts(accounts)} is no longer ticked.`
-          : `Their accounts ${namedAccounts(accounts)} are no longer ticked.`,
+          ? `The account ${namedAccounts(accounts)} is no longer ticked.`
+          : `The accounts ${namedAccounts(accounts)} are no longer ticked.`,
       keyLeft: (accounts: readonly string[]) =>
         accounts.length === 1
-          ? `Their account ${namedAccounts(accounts)} is not part of “all subscriptions”.`
-          : `Their accounts ${namedAccounts(accounts)} are not part of “all subscriptions”.`,
+          ? `The account ${namedAccounts(accounts)} is not part of “all subscriptions”.`
+          : `The accounts ${namedAccounts(accounts)} are not part of “all subscriptions”.`,
       unstopped: (client: string) =>
         `${appName} does not stop a running ${client} agent. Stop it yourself.`,
       limitEnds: (percent: number) =>
@@ -6463,7 +6516,6 @@ export const en = {
       },
       title: "Account plan",
       edit: "Change the project’s accounts",
-      empty: "No accounts in this list",
       automatic: "Switch when the project limit or account limit is reached",
       handover:
         "Switching programs starts a new session with the role’s context.",
@@ -6475,21 +6527,14 @@ export const en = {
       weekWindow: "Week",
       shortWindow: "5 hours",
       unlimited: "No limit",
-      preview: "Preview by role",
       current: "Current",
       /** After the account in that row: the person picked it for this agent. */
       youChose: "you chose it",
       next: "Next",
-      account: "Account",
-      choose: "Choose an account",
-      add: "Add account",
-      remove: "Remove",
       up: "Move up",
       down: "Move down",
       drag: "Drag to reorder",
       actions: "Account actions",
-      save: "Save",
-      cancel: "Cancel",
       reload: "Load again",
       loading: "Loading the project’s accounts…",
       emptySave: "Tick at least one account to save.",

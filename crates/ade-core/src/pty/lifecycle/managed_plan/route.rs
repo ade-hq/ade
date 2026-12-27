@@ -82,6 +82,8 @@ pub(in crate::pty::lifecycle) struct Route {
     pub non_metered: bool,
     /// The plan or a move has asked right now who pays there.
     pub asked: bool,
+    /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
+    pub open: bool,
 }
 
 /// The session a relaunch goes on with, and the account it lives on.
@@ -553,6 +555,7 @@ impl Press {
                 pick: None,
                 non_metered: !unchecked,
                 asked: false,
+                open: false,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -570,6 +573,7 @@ impl Press {
                 pick: None,
                 non_metered: false,
                 asked: moves,
+                open: false,
             });
         }
         self.by_plan(service, db, false)
@@ -798,7 +802,9 @@ impl Press {
         let store = db.lock().expect("store poisoned");
         let project = (self.role.project_id.as_str(), plan);
         let clients = (bound, Some(self.role.client));
-        let found = super::unchecked_account(service, &store, project, kind, clients)?;
+        let own = source.map(|source| source.account_id.as_str());
+        let found =
+            super::unchecked_account(service, &store, project, kind, clients, own, &self.asker)?;
         let Some(source) = source else {
             return Ok(found);
         };
@@ -831,6 +837,7 @@ impl Press {
                 pick: None,
                 non_metered: false,
                 asked: false,
+                open: self.source.is_none(),
             });
         }
         let mut walk = Walk::begins(service, self.unpressed && !preview);
@@ -845,6 +852,7 @@ impl Press {
                         pick: None,
                         non_metered: true,
                         asked: self.unpressed && !preview,
+                        open: false,
                     });
                 }
                 Err(cause) if stands_in_the_way(&cause) => {
@@ -952,6 +960,7 @@ impl Press {
                 pick: Some(Arc::new(pick.only())),
                 non_metered: true,
                 asked: self.unpressed && !preview,
+                open: false,
             });
         }
     }

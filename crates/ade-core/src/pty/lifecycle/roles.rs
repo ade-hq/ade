@@ -102,6 +102,8 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
+    /// Nobody named the account of this start, no plan takes it, and no session goes on there.
+    unnamed: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
     /// Keep the saved model and effort until the moved session is verified.
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
@@ -216,6 +218,7 @@ impl RoleLaunch {
             session: (self.plan.generation.previous.as_ref())
                 .and_then(|session| session.id.clone()),
             payer,
+            unnamed: self.unnamed,
             new_role: !registered_role,
             managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
@@ -1207,12 +1210,15 @@ impl Manager {
                 let mut plan = plan.filter(|_| chosen.is_none());
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
+                    let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
                     unchecked = super::managed_plan::unchecked_account(
                         service,
                         &store,
                         (&project.id, &all.plan),
                         kind,
                         (bound, args.client.or(usual)),
+                        None,
+                        &asker,
                     )?;
                     if unchecked.is_some() {
                         plan = None;
@@ -1893,6 +1899,7 @@ impl Manager {
                 selection: None,
                 session: None,
                 payer: PayerAsked::ELSEWHERE,
+                unnamed: false,
                 new_role: !registered_role,
                 managed: false,
                 prompt: task_prompt
@@ -1955,6 +1962,7 @@ impl Manager {
         launch.saves_account =
             chosen.is_none() && unchecked.is_none() && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
+        launch.unnamed = unchecked.is_some() || (account_id.is_none() && past.is_none());
         launch.past = past;
         if let Some(pick) = account_pick {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
@@ -2341,6 +2349,7 @@ impl Manager {
                 selection: None,
                 session: None,
                 payer: PayerAsked::ELSEWHERE,
+                unnamed: false,
                 new_role: false,
                 managed: false,
                 prompt: prompt.clone(),
@@ -2395,6 +2404,9 @@ impl Manager {
         if let Some(route) = &route {
             launch.saves_account = false;
             launch.non_metered = route.non_metered;
+            launch.unnamed = route.open;
+        } else {
+            launch.unnamed = relaunch_account.is_none() && resume.is_none();
         }
         if let Some(pick) = pick {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
@@ -3023,6 +3035,8 @@ impl Manager {
             gates,
             rollback,
             non_metered,
+            // Only the question before the start needs it.
+            unnamed: _,
             mut handover,
             move_preferences,
             recovery,
@@ -4046,14 +4060,20 @@ fn plan_launch(
             if let Some(limit) = limit {
                 // The explicit resume is the person's try after the announced time. Account
                 // admission still decides whether this launch can take place.
-                let can_continue = limit.resets_at <= now()
-                    || store
-                        .account(&account.account_id)
-                        .map_err(store_failure)?
-                        .and_then(|account| account.account.limits)
-                        .is_some_and(|reading| {
-                            crate::agents::standing::proves_reset(&reading, limit.resets_at)
-                        });
+                let can_continue = if limit.resets_at <= now() {
+                    true
+                } else if let Some(reading) = store
+                    .account(&account.account_id)
+                    .map_err(store_failure)?
+                    .and_then(|account| account.account.limits)
+                {
+                    let answer_at = store
+                        .limit_evidence_at(&account.account_id, &reading)
+                        .map_err(store_failure)?;
+                    crate::agents::standing::proves_reset(&reading, answer_at, limit.resets_at)
+                } else {
+                    false
+                };
                 held_dispatch_for_reset = !can_continue;
                 if can_continue {
                     let line = continuation::launch_line(RecoveryCause::Reset);
@@ -4296,6 +4316,7 @@ fn plan_launch(
         gates: options.gates,
         rollback: false,
         non_metered: false,
+        unnamed: false,
         handover: None,
         move_preferences: None,
         recovery: None,
