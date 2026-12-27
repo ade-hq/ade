@@ -682,8 +682,10 @@ async fn an_orderly_close_cancels_the_restored_cut_reset_even_after_room_returns
     play(&mut role, "menu_open", in_an_hour()).await;
     let _ = received(&launches);
     let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
-    drop(owner);
-    core.restart();
+    ok(&owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await);
+    restart_after_window_close(&mut core, &role, &[3]);
     let _owner = core.owner().await;
     let tab = role.terminal["id"].as_str().unwrap();
     let reason = store(&core)
@@ -734,10 +736,101 @@ async fn an_orderly_shutdown_during_the_evidence_wait_keeps_the_role_stopped() {
         terminal_generation(&core, &role.terminal, 2)
     })
     .await;
-    drop(owner);
-    core.restart();
+    ok(&owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await);
+    restart_after_window_close(&mut core, &role, &[1, 2]);
     assert_closed_cut_turn(&core, &role).await;
     assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_orderly_restart_during_the_evidence_wait_restores_the_cut_turn_once() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    wait("the successor to be recorded", || {
+        terminal_generation(&core, &role.terminal, 2)
+    })
+    .await;
+    drop(owner);
+    core.restart();
+    let owner = core.owner().await;
+    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    show_room_and_age_proof(&core, &pair, &role, 3).await;
+    assert_continued(&core, &role, &pair, &restored, 4).await;
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 5).is_none());
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_orderly_restart_preserves_the_restored_cut_reset_and_its_hint() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let reset = shown_cut_reset(&mut owner, &pair, &role).await;
+    assert!(reset.is_string(), "the reset time is shown before restart");
+    drop(owner);
+    core.restart();
+    let mut owner = core.owner().await;
+    let reopened = last_launch(&core);
+    assert_resume(&reopened, &pair.first, &restored);
+    assert_eq!(first_message(&reopened), None);
+    let terminal = json!({"id":role.terminal["id"],"generation":4});
+    let peer = verified_claude(&core, &terminal, &reopened, true).await;
+    assert_eq!(shown_cut_reset(&mut owner, &pair, &role).await, reset);
+    show_room_and_age_proof(&core, &pair, &role, 4).await;
+    assert_continued(&core, &role, &pair, &reopened, 5).await;
+    drop(peer);
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 6).is_none());
+    assert!(launches.try_recv().is_err());
+}
+
+async fn shown_cut_reset(owner: &mut Client, pair: &Pair, role: &Role) -> Value {
+    let listed = owner
+        .req("terminal.list", json!({"project_id":pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    tab.unwrap()["cut_turn_reset_at"].clone()
+}
+
+fn restart_after_window_close(core: &mut Core, role: &Role, marked: &[i64]) {
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+    {
+        // Startup has a second chance to mark a saved close, including after a crash.
+        // Read the ordered shutdown's marks before that recovery can write them.
+        let db = rusqlite::Connection::open(&core.store).unwrap();
+        for generation in marked {
+            let reason: String = db
+                .query_row(
+                    "SELECT stop_reason FROM recovery_marks WHERE terminal_id = ?1 AND generation = ?2",
+                    rusqlite::params![role.terminal["id"].as_str(), generation],
+                    |row| row.get(0),
+                )
+                .expect("orderly close marked the cut turn before restart");
+            assert_eq!(reason, "window_close");
+        }
+    }
+    start_after_stop(core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -841,6 +934,10 @@ fn restart_from_crash_image(core: &mut Core) {
     assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
     core.thread.take().unwrap().join().unwrap().unwrap();
     fs::copy(snapshot, &core.store).unwrap();
+    start_after_stop(core);
+}
+
+fn start_after_stop(core: &mut Core) {
     let bin = core.root.path().canonicalize().unwrap().join("bin");
     let (service, thread) = Core::serve(
         core.machine.another_instance(),
