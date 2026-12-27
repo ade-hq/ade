@@ -45,7 +45,7 @@ async fn the_first_repeat_reaches_the_program_after_the_default_reader_interval(
     }
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        "recovery_tick_ms = 600000\nvendor_command_timeout_ms = 2600\n",
+        "recovery_tick_ms = 600000\nvendor_command_timeout_ms = 6000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let (mut core, vendor, mut owner, pair) = with_pair(core).await;
@@ -63,7 +63,20 @@ async fn the_first_repeat_reaches_the_program_after_the_default_reader_interval(
         .unwrap();
     vendor.silent.store(true, Ordering::SeqCst);
     let before = vendor.asked_of(account);
-    restart_and_look(&mut core).await;
+    core.restart();
+    let _owner = core.owner().await;
+    let service = core.service();
+    let first = tokio::task::spawn_blocking(move || crate::supervisor::duty::tick(&service));
+    wait("the first question at the stand-in", || {
+        (vendor.asked_of(account) == before + 1).then_some(())
+    })
+    .await;
+    // The first question takes longer than a recovery tick and ends without usable figures.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    *vendor.five_hour.lock().unwrap() = None;
+    vendor.silent.store(false, Ordering::SeqCst);
+    first.await.unwrap();
+    assert!(core.service().accounts.folders.wait_idle(BOUND));
     let waiting = waiting_role(&core, &started);
     assert_eq!(
         vendor.asked_of(account),
@@ -91,7 +104,7 @@ async fn the_first_repeat_reaches_the_program_after_the_default_reader_interval(
         params![waiting.id, next - shift],
     )
     .unwrap();
-    vendor.silent.store(false, Ordering::SeqCst);
+    vendor.says(30, now() + 60 * MINUTE);
     look(&core);
     assert_eq!(
         vendor.asked_of(account),
@@ -171,6 +184,8 @@ async fn one_episode_gets_a_new_charge_schedule_after_its_limit_wait() {
     let old = account_wait_started(&core, account);
 
     let mut owner = core.owner().await;
+    let last_read = parse_limit_timestamp(stored(&core, account)["read_at"].as_str().unwrap())
+        .expect("the first program reading has a timestamp");
     let reset = now() + 60 * MINUTE;
     account.reading(&core, 100, reset);
     know_charges(&mut owner, account, "none").await;
@@ -179,7 +194,8 @@ async fn one_episode_gets_a_new_charge_schedule_after_its_limit_wait() {
     let blocked = episode(&core, &started);
     assert_eq!(blocked.wait_reason.as_deref(), Some("limit"));
 
-    account.reading(&core, 30, now() + 60 * MINUTE);
+    // The limit clears on a reading that does not supersede the last program answer.
+    account.reading_at(&core, 30, now() + 60 * MINUTE, last_read - 1);
     know_charges(&mut owner, account, "unknown").await;
     move_due_look_into_the_past(&core, account, 1);
     due_episode(&core, &first.id);
@@ -204,11 +220,14 @@ async fn an_unknown_charge_answer_does_not_replace_a_reached_limit_reason() {
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
     let account = &pair.first;
     let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
+    know_charges(&mut owner, account, "unknown").await;
+    restart_and_look(&mut core).await;
+    let initial = waiting_role(&core, &started);
     let reset = now() + 60 * MINUTE;
     account.reading(&core, 100, reset);
-    know_charges(&mut owner, account, "unknown").await;
     let before = vendor.asked_of(account);
-    restart_and_look(&mut core).await;
+    due_episode(&core, &initial.id);
+    look(&core);
     let waiting = episode(&core, &started);
     assert_eq!(
         waiting.wait_reason.as_deref(),
@@ -409,4 +428,63 @@ async fn a_charge_wait_entered_after_an_ordinary_read_does_not_revive_an_old_not
     let (asked_at, next_at) = next_look(&core, account);
     assert_eq!(asked_at, 0);
     assert_eq!(next_at - account_wait_started(&core, account), MINUTE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_status_line_does_not_skip_the_waiting_roles_charge_question() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
+    let account = &pair.first;
+    let (stopped, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "stopped").await;
+    know_charges(&mut owner, account, "unknown").await;
+    restart_and_look(&mut core).await;
+    let waiting = waiting_role(&core, &stopped);
+    let mut owner = core.owner().await;
+    know_charges(&mut owner, account, "none").await;
+    let (started, launch) = core
+        .launch(&mut owner, &pair.project, &account.id, "reporter", "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut live = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    let reading = stored(&core, account);
+    let last_read = parse_limit_timestamp(reading["read_at"].as_str().unwrap()).unwrap();
+    live.reports("UserPromptSubmit", json!({"prompt":"Check the build"}))
+        .await;
+    live.reports("Stop", json!({"background_tasks":[]})).await;
+    let shown = json!({
+        "session_id": live.launch.session, "prompt_id": "charge-wait-turn",
+        "rate_limits": {"five_hour": {"used_percentage": 21, "resets_at": now() / 1000 + 3600}}
+    });
+    live.peer
+        .send(&json!({"t":"ntf", "op":"adapter.report", "args":{
+            "terminal_id":live.terminal["id"], "generation":live.terminal["generation"],
+            "source":"claude_statusline", "event":null, "payload":shown, "truncated":false,
+            "payload_bytes":shown.to_string().len()
+        }}))
+        .await;
+    wait("a newer reading from the live session", || {
+        let stored = stored(&core, account);
+        let at = stored["read_at"].as_str().and_then(parse_limit_timestamp)?;
+        (stored["source"] == "claude_statusline" && at > last_read).then_some(())
+    })
+    .await;
+    idle(&core, &mut live.peer, &live.terminal, &live.launch).await;
+    know_charges(&mut owner, account, "unknown").await;
+    move_due_look_into_the_past(&core, account, 1);
+    let before = vendor.asked_of(account);
+    look(&core);
+    assert_eq!(
+        vendor.asked_of(account),
+        before + 1,
+        "a real status report cannot answer the waiting roles' charge question"
+    );
+    assert_eq!(waiting_role(&core, &stopped).id, waiting.id);
 }
