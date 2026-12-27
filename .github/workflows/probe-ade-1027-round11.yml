@@ -1,0 +1,191 @@
+name: ADE-1027 round 11
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-round11"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  STORED_TAB_CASES: ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice
+  PLAN_SUMMARY_CASES: ipc::control::tests::account_plan::paid_sign_in::aged_charge_summary
+jobs:
+  clippy:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  core:
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    name: Core cases (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Stopped tabs
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$STORED_TAB_CASES" -- --nocapture
+      - name: Account plan summary
+        if: '!cancelled()'
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$PLAN_SUMMARY_CASES" -- --nocapture
+
+  controls:
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    name: Restore round 10 (${{ matrix.finding }})
+    strategy:
+      fail-fast: false
+      matrix:
+        finding: [B1, B2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: *bash
+    steps:
+      - *checkout
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Require both exact cases to fail at the finding
+        env:
+          FINDING: ${{ matrix.finding }}
+        run: |
+          if [ "$FINDING" = B1 ]; then
+            git restore --source=HEAD^^ -- crates/ade-core/src/accounts/{mod,limits,claude_question}.rs
+            prefix="$STORED_TAB_CASES"
+            cases=(
+              a_read_reporting_credits_updates_the_stopped_tab_after_charge_evidence_expires
+              a_failed_charge_check_updates_the_stopped_tab_after_charge_evidence_expires
+            )
+            assertions=(
+              'the read must update the subscribed tab after charge evidence expires'
+              'the read must update the subscribed tab after charge evidence expires'
+            )
+          else
+            git restore --source=HEAD^^ -- crates/ade-core/src/pty/lifecycle/managed_plan.rs
+            prefix="$PLAN_SUMMARY_CASES"
+            cases=(
+              a_project_key_stays_billing_unverified_when_the_charge_answer_ages
+              an_unaskable_account_stays_out_when_the_charge_answer_ages
+            )
+            assertions=(
+              "the project's key must stay unverified at age 360000"
+              'the unread limit still excludes the unaskable account'
+            )
+          fi
+          missed=0
+          for index in "${!cases[@]}"; do
+            log=$(mktemp)
+            case_name="$prefix::${cases[index]}"
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -ne 0 ] &&
+               grep -qE '^running 1 test[[:space:]]*$' "$log" &&
+               grep -qF "test $case_name ... FAILED" "$log" &&
+               grep -qF "${assertions[index]}" "$log"; then
+              echo "Observed expected failure: $case_name"
+            else
+              echo "::error::Control missed its assertion: $case_name"
+              missed=1
+            fi
+          done
+          if [ "$missed" -ne 0 ]; then exit 2; fi
+          exit 1
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Account choice (${{ matrix.project }})
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    defaults: *bash
+    steps:
+      - *checkout
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Enable the two targeted cases in the WebKit probe checkout
+        if: matrix.project == 'webkit'
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'ui/e2e/account-choice.spec.ts';
+          let source = readFileSync(path, 'utf8');
+          for (const title of ['a saved spare keeps its limit', 'the new-project plan mentions the dated answer']) {
+            const prefix = '@chromium @nightly-webkit ADE-1027 ' + title;
+            if (source.split(prefix).length !== 2) throw new Error('Missing case: ' + title);
+            source = source.replace(prefix, 'ADE-1027 ' + title);
+          }
+          writeFileSync(path, source);
+          JS
+      - name: Check the saved spare and the template switch
+        env:
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
+        run: >-
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" ui/e2e/account-choice.spec.ts
+          -g 'ADE-1027 (a saved spare keeps its limit|the new-project plan mentions the dated answer)'
