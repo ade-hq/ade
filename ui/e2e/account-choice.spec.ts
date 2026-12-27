@@ -1418,10 +1418,10 @@ test("@chromium @nightly-webkit a spare account keeps its limit beside a dated c
   });
   const spare = block.locator(`li[data-account="${home.id}"]`);
   const datedNo = spare.getByText(
-    /^Доплаты нет\. Проверено в \d{1,2}:\d{2}\.$/,
+    /^Доплаты нет\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
   );
   const datedYes = spare.getByText(
-    /^Доплата включена\. Проверено в \d{1,2}:\d{2}\.$/,
+    /^Доплата включена\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
   );
   const limit = spare.getByText(words.spareIs(80, "неделя"));
   await expect(datedNo).toBeVisible();
