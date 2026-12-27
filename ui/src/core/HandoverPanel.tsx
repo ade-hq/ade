@@ -205,6 +205,7 @@ export function HandoverPanel(props: {
   // ADE-485: in a project with a plan the core names the account until the
   // person picks one here, and only a pick is sent. Empty is «По плану».
   const { mode: planMode, atLimit } = usePlanRead({
+    reader: "HandoverPanel",
     actions: () => (props.sandbox ? null : props.controls.accounts()),
     projectId: props.controls.projectId,
     // Refused for another account than the one shown: the plan is read again.

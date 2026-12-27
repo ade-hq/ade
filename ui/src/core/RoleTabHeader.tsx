@@ -1,3 +1,4 @@
+import { fromPlanReader } from "../accounts/plan-read-probe";
 import {
   Match,
   Show,
@@ -434,6 +435,7 @@ export function RoleTabHeader(props: {
   const accountPlan =
     props.accountPlan ??
     useRoleAccountPlan({
+      reader: "RoleTabHeader",
       actions: props.controls.accounts,
       terminal: () =>
         props.rosterStart || props.sandbox || local()
@@ -758,7 +760,9 @@ export function RoleTabHeader(props: {
       if (!actions || !project) return;
       let active = true;
       const saved = plan
-        ? actions.getPlan(project).then((result) => result.plan)
+        ? fromPlanReader("RoleTabHeader", "automatic move", () =>
+            actions.getPlan(project),
+          ).then((result) => result.plan)
         : actions.getProject(project).then((result) => result.settings);
       void saved
         .then((rules) => {

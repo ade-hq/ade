@@ -7,6 +7,7 @@ import type {
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import type { Result } from "../src/ipc/wire";
+import type { PlanTrace } from "../src/accounts/plan-read-probe";
 import { shot } from "./support/core-build";
 import {
   accounts,
@@ -1161,107 +1162,183 @@ test(
 test(
   "open stopped rows read only one project plan, including with a local model and an unfinished move",
   { tag: "@chromium" },
-  async ({ page }) => {
-    await page.clock.install();
-    const moving = {
-      ...stopped(1, "Разработчик", true),
-      restore_limit: { resets_at: ahead(10) },
-    };
-    const worker = stopped(2, "Проверяющий");
-    const localTab = stopped(3, "Разработчик локальной модели");
-    const local = {
-      ...localTab,
-      accounts: [],
-      agent: {
-        ...localTab.agent,
-        client: "open_code2" as const,
-        session: { ...localTab.agent.session, client: "open_code2" as const },
-        model: "ade-local/work",
-      },
-    };
-    await open(page, [moving, worker, local], {
-      accounts: accounts.map((account) =>
-        account.id === nightAccount ? { ...account, overage: "none" } : account,
-      ),
-      localRole: local.agent.role_id,
-      launches: [],
-      planPreviews: {
-        [moving.agent.role_id]: planned,
-        [worker.agent.role_id]: planned,
-      },
-      accountMove: {
-        move_id: id(12),
-        terminal_id: moving.id,
-        role_id: moving.agent.role_id,
-        client: "claude_code",
-        from_account_id: mainAccount,
-        to_account_id: nightAccount,
-        trigger: "manual",
-        evidence: null,
-        vendor_session_id: moving.agent.session.id!,
-        state: "waiting_turn_end",
-        outcome: null,
-        lost: [],
-        failure: null,
-        created_at: ago(1),
-        updated_at: ago(1),
-      },
-    });
-    await opener(page, moving).click();
-    await page
-      .locator(".role-tab-limit")
-      .getByRole("button", {
-        name: "Перенести сессию на другой аккаунт…",
-        exact: true,
-      })
-      .click();
-    const move = page.getByRole("form", {
-      name: "Перенести на другой аккаунт",
-    });
-    await move.getByRole("button", { name: "Перенести", exact: true }).click();
-    await expect
-      .poll(async () =>
-        (await controlRequests(page)).some(({ op }) => op === "account.move"),
-      )
-      .toBe(true);
-    await expect(move).toBeHidden();
-    // The full terminal header can still poll its own move when the tab is hidden.
-    // Select the PM so any further move reads would come from stopped rows.
-    await page.locator(`[data-terminal="${pm.id}"]`).click();
+  async ({ page }, info) => {
+    const scenario = process.env.ADE_PLAN_PROBE_SCENARIO ?? "old";
+    const paused = scenario.startsWith("new");
+    const mode: PlanTrace["mode"] = scenario.endsWith("late")
+      ? "late-terminal"
+      : scenario.endsWith("double")
+        ? "double-limits"
+        : "plain";
+    await page.addInitScript((mode) => {
+      const trace: PlanTrace = { mode, events: [] };
+      Object.assign(window, { __adePlanTrace: trace });
+      document.addEventListener(
+        "click",
+        (event) => {
+          const target = event.target;
+          if (!(target instanceof Element)) return;
+          const tab = target.closest('.project-tabs [role="tab"]');
+          if (!tab) return;
+          trace.events.push({
+            event: "press",
+            at: Math.round(performance.now()),
+            to: tab.textContent?.trim(),
+            tab: document
+              .querySelector('.project-tabs [aria-selected="true"]')
+              ?.textContent?.trim(),
+          });
+        },
+        true,
+      );
+    }, mode);
+    let passed = false;
+    try {
+      await page.clock.install();
+      const moving = {
+        ...stopped(1, "Разработчик", true),
+        restore_limit: { resets_at: ahead(10) },
+      };
+      const worker = stopped(2, "Проверяющий");
+      const localTab = stopped(3, "Разработчик локальной модели");
+      const local = {
+        ...localTab,
+        accounts: [],
+        agent: {
+          ...localTab.agent,
+          client: "open_code2" as const,
+          session: { ...localTab.agent.session, client: "open_code2" as const },
+          model: "ade-local/work",
+        },
+      };
+      await open(page, [moving, worker, local], {
+        accounts: accounts.map((account) =>
+          account.id === nightAccount
+            ? { ...account, overage: "none" }
+            : account,
+        ),
+        localRole: local.agent.role_id,
+        launches: [],
+        planPreviews: {
+          [moving.agent.role_id]: planned,
+          [worker.agent.role_id]: planned,
+        },
+        accountMove: {
+          move_id: id(12),
+          terminal_id: moving.id,
+          role_id: moving.agent.role_id,
+          client: "claude_code",
+          from_account_id: mainAccount,
+          to_account_id: nightAccount,
+          trigger: "manual",
+          evidence: null,
+          vendor_session_id: moving.agent.session.id!,
+          state: "waiting_turn_end",
+          outcome: null,
+          lost: [],
+          failure: null,
+          created_at: ago(1),
+          updated_at: ago(1),
+        },
+      });
+      await opener(page, moving).click();
+      await page
+        .locator(".role-tab-limit")
+        .getByRole("button", {
+          name: "Перенести сессию на другой аккаунт…",
+          exact: true,
+        })
+        .click();
+      const move = page.getByRole("form", {
+        name: "Перенести на другой аккаунт",
+      });
+      await move
+        .getByRole("button", { name: "Перенести", exact: true })
+        .click();
+      await expect
+        .poll(async () =>
+          (await controlRequests(page)).some(({ op }) => op === "account.move"),
+        )
+        .toBe(true);
+      await expect(move).toBeHidden();
+      // The full terminal header can still poll its own move when the tab is hidden.
+      // Select the PM so any further move reads would come from stopped rows.
+      await page.locator(`[data-terminal="${pm.id}"]`).click();
 
-    const observed = [
-      "account.list",
-      "account.project.get",
-      "account.move.get",
-      "account.plan.get",
-    ];
-    const reads = async (after: number) =>
-      (await controlRequests(page))
-        .slice(after)
-        .map(({ op }) => op)
-        .filter((op) => observed.includes(op));
-    const leftAt = (await controlRequests(page)).length;
-    await projectTab(page, "Обзор").click();
-    // The limits on Overview read the plan once as their page opens.
-    await expect
-      .poll(() => reads(leftAt), { message: "Overview reads the plan once" })
-      .toEqual(["account.plan.get"]);
-    const closedAt = (await controlRequests(page)).length;
-    await page.clock.runFor(1250);
-    expect(
-      await reads(closedAt),
-      "the closed roster sends no account reads",
-    ).toEqual([]);
+      const observed = [
+        "account.list",
+        "account.project.get",
+        "account.move.get",
+        "account.plan.get",
+      ];
+      const reads = async (after: number) =>
+        (await controlRequests(page))
+          .slice(after)
+          .map(({ op }) => op)
+          .filter((op) => observed.includes(op));
+      if (paused)
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+      const leftAt = await page.evaluate(() => {
+        const { __adePlanTrace: trace, ADE_CONTROL_REQUESTS: requests } =
+          window as unknown as {
+            __adePlanTrace: PlanTrace;
+            ADE_CONTROL_REQUESTS: unknown[];
+          };
+        const count = requests.length;
+        trace.events.push({
+          event: "leftAt",
+          at: Math.round(performance.now()),
+          count,
+        });
+        if (trace.mode === "late-terminal") {
+          if (!trace.releaseTerminal)
+            throw new Error("No ProjectTerminals read was put on hold");
+          setTimeout(() => trace.releaseTerminal?.(), 40);
+        }
+        return count;
+      });
+      // Give the armed page timer the same real interval in both controls.
+      if (mode === "late-terminal")
+        await new Promise((done) => setTimeout(done, 650));
+      await projectTab(page, "Обзор").click();
+      if (paused) await page.clock.resume();
+      // The limits on Overview read the plan once as their page opens.
+      await expect
+        .poll(() => reads(leftAt), { message: "Overview reads the plan once" })
+        .toEqual(["account.plan.get"]);
+      const closedAt = (await controlRequests(page)).length;
+      await page.clock.runFor(1250);
+      expect(
+        await reads(closedAt),
+        "the closed roster sends no account reads",
+      ).toEqual([]);
 
-    const openedAt = (await controlRequests(page)).length;
-    await projectTab(page, "Агенты").click();
-    await expect(start(page, local)).toBeVisible();
-    await expect(start(page, moving)).toBeVisible();
-    await page.clock.runFor(1250);
-    expect(
-      await reads(openedAt),
-      "the open roster reads one plan and no lists, shares or moves",
-    ).toEqual(["account.plan.get"]);
+      const openedAt = (await controlRequests(page)).length;
+      await projectTab(page, "Агенты").click();
+      await expect(start(page, local)).toBeVisible();
+      await expect(start(page, moving)).toBeVisible();
+      await page.clock.runFor(1250);
+      expect(
+        await reads(openedAt),
+        "the open roster reads one plan and no lists, shares or moves",
+      ).toEqual(["account.plan.get"]);
+      passed = true;
+    } finally {
+      const events = await page.evaluate(
+        () =>
+          (window as unknown as { __adePlanTrace?: PlanTrace }).__adePlanTrace
+            ?.events ?? [],
+      );
+      console.log(
+        "ADE-938-plan " +
+          JSON.stringify({
+            scenario,
+            repeat: info.repeatEachIndex,
+            passed,
+            events,
+          }),
+      );
+    }
   },
 );
 

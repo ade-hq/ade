@@ -1191,6 +1191,7 @@ export function ProjectTerminals(props: {
       : text.role.disconnected;
   const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
+    reader: "ProjectTerminals",
     actions: props.controls.accounts,
     // The plan gives accounts, so it says nothing of a role on a person's own server.
     terminal: () => {

@@ -37,6 +37,8 @@ import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
+import { fromPlanReader, planTrace, recordPlan } from "./plan-read-probe";
+
 export const PLAN_RETRY_MS = 1_500;
 
 export function planReadRefusal(
@@ -428,6 +430,7 @@ export function PlanGate(props: { value: Gate }) {
 export type PlanMode = "loading" | "managed" | "none" | "unknown";
 
 type PlanInput = {
+  reader: string;
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   /** A new value asks once more; the last answer stands until then. */
@@ -470,17 +473,28 @@ export function usePlanRead(input: PlanInput) {
     return last?.scope === scope() ? last : undefined;
   };
   let active = true;
+  let why = "initial";
+  let forcedDuplicate = false;
   const pacer = createPacer(LIMITS_MS, async () => {
     const asked = untrack(scope);
     const [actions, project] = asked;
-    if (!project || !actions?.planAvailable()) return;
+    if (!project || !actions?.planAvailable()) {
+      recordPlan("skip", {
+        reader: input.reader,
+        why,
+        scoped: Boolean(project),
+      });
+      return;
+    }
     const connection = untrack(() => input.version?.());
     const wanted = () =>
       active &&
       untrack(scope) === asked &&
       untrack(() => input.version?.()) === connection;
     try {
-      const saved = await actions.getPlan(project);
+      const saved = await fromPlanReader(input.reader, why, () =>
+        actions.getPlan(project),
+      );
       if (!wanted()) return;
       setRead({
         scope: asked,
@@ -510,9 +524,49 @@ export function usePlanRead(input: PlanInput) {
     },
     { equals: sameStamp },
   );
-  createEffect(inputs, ([[actions, project]]) => {
-    if (!project || !actions) setRead(undefined);
+  type Inputs = ReturnType<typeof inputs>;
+  let previous: Inputs | undefined;
+  const names = ["scope", "revision", "asked", "connection"];
+  const poke = (reason: string) => {
+    why = reason;
+    recordPlan("poke", {
+      reader: input.reader,
+      why,
+      scoped: Boolean(untrack(projectId)),
+    });
     pacer.poke();
+  };
+  createEffect(inputs, (values) => {
+    const [[actions, project]] = values;
+    const changed = previous
+      ? names
+          .filter((_, index) => previous?.[index] !== values[index])
+          .join("+")
+      : "initial";
+    previous = values;
+    if (!project || !actions) setRead(undefined);
+    const probe = planTrace();
+    if (
+      input.reader === "ProjectTerminals" &&
+      probe?.mode === "late-terminal" &&
+      actions &&
+      project &&
+      !probe.releaseTerminal
+    ) {
+      recordPlan("hold", { reader: input.reader, why: changed });
+      probe.releaseTerminal = () => poke("held " + changed);
+      return;
+    }
+    poke(changed);
+    if (
+      input.reader === "LimitsCard" &&
+      probe?.mode === "double-limits" &&
+      project &&
+      !forcedDuplicate
+    ) {
+      forcedDuplicate = true;
+      setTimeout(() => poke("forced second LimitsCard read"), LIMITS_MS + 40);
+    }
   });
   onCleanup(() => {
     active = false;
@@ -535,6 +589,7 @@ export function usePlanRead(input: PlanInput) {
 }
 
 export function useRoleAccountPlan(input: {
+  reader: string;
   actions: () => AccountActions | null;
   terminal: () => Common_Terminal | undefined;
   /** The project roster reads the mode once, without a role preview. */
@@ -545,6 +600,7 @@ export function useRoleAccountPlan(input: {
   const projectId =
     input.projectId ?? (() => input.terminal()?.project_id ?? undefined);
   const { mode, atLimit } = usePlanRead({
+    reader: input.reader,
     actions: input.actions,
     projectId,
   });

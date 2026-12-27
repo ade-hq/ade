@@ -1,5 +1,6 @@
 // What a start without a chosen account comes to: the project's plan, and the
 // answer that hangs on the plan's mode.
+import { fromPlanReader } from "../accounts/plan-read-probe";
 import type { AccountActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 
@@ -29,7 +30,9 @@ export function createStartReads() {
         ...(chosen ? { client: chosen } : {}),
       });
     const known = last?.project === project_id ? last.managed : undefined;
-    const plan = reads.getPlan(project_id);
+    const plan = fromPlanReader("start-reads", "start selection", () =>
+      reads.getPlan(project_id),
+    );
     const previewed = known === true ? preview() : undefined;
     const resolved = known === false ? reads.resolve(input) : undefined;
     // Asked for the other mode, a refusal says as little as an answer.

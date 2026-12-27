@@ -81,6 +81,7 @@ export function LimitsCard(props: {
     runningAccounts(watch.result()?.accounts ?? [], agents()),
   );
   const plan = usePlanRead({
+    reader: "LimitsCard",
     actions: () => actions() ?? null,
     projectId: () => (props.open ? props.projectId : undefined),
     version: () => core?.terminalClient(),

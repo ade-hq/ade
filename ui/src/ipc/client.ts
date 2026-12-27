@@ -33,6 +33,8 @@ export class CoreBye extends Error {
 /** The core did not answer in time, and nothing said why. */
 export class CoreSilent extends Error {}
 
+import { planTrace, recordPlan } from "../accounts/plan-read-probe";
+
 /** This side closed the connection itself, so its end is no failure. */
 export class ClosedHere extends Error {
   constructor(
@@ -426,6 +428,14 @@ export class CoreClient {
       return Promise.reject(new Error("Core request limit reached"));
     }
     const id = this.nextId;
+    const caller =
+      op === "account.plan.get" && planTrace()
+        ? (planTrace()?.caller ?? {
+            reader: "unlabeled",
+            why: new Error().stack ?? "unknown",
+          })
+        : undefined;
+    if (caller) recordPlan("dispatch", { id, ...caller });
     this.nextId = (id + 1) >>> 0;
     if (this.pending.has(id)) {
       this.report?.({
@@ -480,6 +490,7 @@ export class CoreClient {
       },
       () => {
         request.sent = true;
+        if (caller) recordPlan("send", { id, ...caller });
       },
     ).catch((error: unknown) => {
       if (this.pending.has(id) && !this.failure)

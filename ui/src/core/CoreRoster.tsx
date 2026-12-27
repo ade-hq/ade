@@ -1095,6 +1095,7 @@ export function CoreRoster(props: {
       : undefined;
   });
   const startPlan = useRoleAccountPlan({
+    reader: "CoreRoster",
     actions: props.controls.accounts,
     projectId: planProject,
     terminal: () => undefined,

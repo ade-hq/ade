@@ -1227,6 +1227,7 @@ export function StartForm(props: {
     starts.starts()?.find((entry) => entry.client === client())?.start;
   const [asked, setAsked] = createSignal(0);
   const { mode: planMode, atLimit } = usePlanRead({
+    reader: "SingleAgent",
     actions: props.controls.accounts,
     projectId: props.controls.projectId,
     asked,

@@ -1,0 +1,58 @@
+name: ADE-938 plan read order
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-plan-reads
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Compare original and paused plan reads
+        run: |
+          mkdir -p plan-traces
+          run_rounds() {
+            local scenario=$1 count=$2 status=0
+            ADE_PLAN_PROBE_SCENARIO="$scenario" bun run e2e:browser --project=chromium \
+              --workers=4 --retries=0 --repeat-each="$count" --reporter=list \
+              --grep='open stopped rows read only one project plan' ui/e2e/roster-start.spec.ts \
+              > "plan-traces/$scenario.log" 2>&1 || status=$?
+            echo "$scenario exit=$status"
+            tail -32 "plan-traces/$scenario.log"
+            if (( status != 0 )); then failed=1; fi
+          }
+          failed=0
+          run_rounds old 100
+          run_rounds new 40
+          run_rounds old-late 1
+          run_rounds new-late 1
+          run_rounds new-double 1
+          node scripts/ci/ade-938-plan-order.mjs plan-traces
+          exit "$failed"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-plan-traces
+          path: plan-traces/
+          retention-days: 7

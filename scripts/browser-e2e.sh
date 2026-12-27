@@ -31,6 +31,7 @@ case ${ADE_CONTAINER_ENGINE:-podman} in
       --network="$network" --shm-size=1g --security-opt label=disable \
       --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
       --env ADE_BROWSER_TIMINGS --env ADE_BROWSER_NIGHT \
+      --env ADE_PLAN_PROBE_SCENARIO \
       --volume "$PWD:/work:O" --volume "$PWD/artifacts:/work/artifacts:rw" --workdir /work \
       "$image" node node_modules/@playwright/test/cli.js test --config "$config" "$@"
     ;;
@@ -41,6 +42,7 @@ case ${ADE_CONTAINER_ENGINE:-podman} in
       --network="$network" --shm-size=1g \
       --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
       --env ADE_BROWSER_TIMINGS --env ADE_BROWSER_NIGHT \
+      --env ADE_PLAN_PROBE_SCENARIO \
       --volume "$PWD:/work" --workdir /work \
       "$image" node node_modules/@playwright/test/cli.js test --config "$config" "$@"
     ;;

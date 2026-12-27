@@ -204,6 +204,7 @@ export function createWaitingLaunch(
     typeof keepClient === "function" ? keepClient() : keepClient;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
+    reader: "WaitingLaunch",
     actions: controls.accounts,
     projectId: () => (open() ? controls.projectId() : undefined),
     asked,
