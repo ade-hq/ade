@@ -1,0 +1,78 @@
+name: ADE-1025 resync event guard controls
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-1025-event-guard
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Linux event guard and resync controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      NO_COLOR: "1"
+      FORCE_COLOR: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check the source and install Bun
+        run: |
+          git cat-file -e bfa3cfb69d01ac8738c9a1c12339f4025b3171a9:ui/src/ipc/event-requests.test.ts
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check the event reader guard on the candidate
+        shell: bash
+        run: |
+          bun run test:ui --reporter=verbose src/ipc/event-requests.test.ts | tee "$RUNNER_TEMP/ade-event-guard.log"
+          grep -E 'Tests +2 passed' "$RUNNER_TEMP/ade-event-guard.log"
+      - name: Reject an unmarked read reached by subscription resync
+        shell: bash
+        run: |
+          node --input-type=module <<'PATCH'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/src/team/core-team-source.ts";
+          const source = readFileSync(path, "utf8");
+          const start = source.indexOf("  async function readTasks(");
+          const end = source.indexOf("\n  }", start);
+          if (start < 0 || end <= start) throw new Error("Missing readTasks");
+          const reader = source.slice(start, end);
+          const flag = "{ background: true }";
+          if (!reader.includes('"task.list"') || reader.split(flag).length !== 2) {
+            throw new Error("Expected one background flag in readTasks");
+          }
+          writeFileSync(path, source.slice(0, start) + reader.replace(flag, "{}") + source.slice(end));
+          PATCH
+          if bun run test:ui --reporter=verbose src/ipc/event-requests.test.ts \
+              > "$RUNNER_TEMP/ade-event-guard-unmarked.log" 2>&1; then
+            cat "$RUNNER_TEMP/ade-event-guard-unmarked.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/ade-event-guard-unmarked.log"
+          grep -E 'team/core-team-source.ts:[0-9]+ task.list' "$RUNNER_TEMP/ade-event-guard-unmarked.log"
+          grep -E 'Tests +1 failed' "$RUNNER_TEMP/ade-event-guard-unmarked.log"
+      - name: Show the shared map misses that same unmarked read
+        shell: bash
+        run: |
+          git restore --source=bfa3cfb69d01ac8738c9a1c12339f4025b3171a9 -- ui/src/ipc/event-requests.test.ts
+          bun run test:ui --reporter=verbose src/ipc/event-requests.test.ts | tee "$RUNNER_TEMP/ade-event-guard-shared-map.log"
+          grep -E 'Tests +2 passed' "$RUNNER_TEMP/ade-event-guard-shared-map.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
+        with:
+          name: ade-event-guard
+          path: ${{ runner.temp }}/ade-event-guard*.log
+          if-no-files-found: warn
+          retention-days: 7
