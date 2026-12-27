@@ -427,7 +427,8 @@ async fn the_word_ends(how: Ends) {
     };
     for &pays_still in still {
         println!("the key pays still {pays_still}");
-        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let recovers = "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\n";
+        let (mut core, _vendor, mut owner, pair) = with_pair(looks_often(recovers)).await;
         let role = at_rest(&core, &mut owner, &pair).await;
         let mut open = waits(&core, &role, 20_000).await;
         let file = Names::Key.written(&core, &pair.first);
@@ -446,7 +447,11 @@ async fn the_word_ends(how: Ends) {
             (queued(&core, &role) == 0).then_some(())
         })
         .await;
-        drop(open);
+        // One that it has not confirmed comes again to its next session.
+        let read = json!({"message_ids": [ok(&answer)["messages"][0]["id"]]});
+        let (mut agent, _) = core.capability(&role.launch).await;
+        ok(&agent.req("mail.ack", read).await);
+        drop((open, agent));
 
         if how == Ends::BroughtBack {
             reboot_policy(&mut owner, &json!({"role": {"id": role.id}})).await;

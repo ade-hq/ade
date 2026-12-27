@@ -290,7 +290,9 @@ async fn the_payer_of_the_start_is_another_one_once_it_was_gone() {
         some_looks().await;
         some_looks().await;
         let seen = changed_row(&core, &role).await;
-        assert_eq!(seen.is_object(), between.is_some(), "in between: {seen}");
+        // The agent has not read the first letter, and on the plan the row says only that.
+        let changed = seen["reason"] == "payer_changed";
+        assert_eq!(changed, between.is_some(), "in between: {seen}");
 
         Names::Key.written(&core, &pair.first);
         later(&core, 2 * MINUTE);
