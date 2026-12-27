@@ -8,7 +8,7 @@ use crate::{
     store::{Store, StoreError},
     supervisor::timestamp,
     wire::{
-        accounts::{AccountClient, PaidElsewhere, parse_limit_timestamp},
+        accounts::{AccountClient, MoveSignal, PaidElsewhere, parse_limit_timestamp},
         agents::{
             AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryCause,
@@ -151,6 +151,15 @@ pub(crate) fn read_with_mail(
     let moves = Moves {
         blocked: store
             .active_move_block(tab.id)?
+            // Cut-turn refusals are shown on Overview while Claude waits for its reset.
+            .filter(|block| {
+                !matches!(
+                    block.evidence.signal,
+                    MoveSignal::ClaudeCutTurnHandover
+                        | MoveSignal::ClaudeCutTurnCodexFailed
+                        | MoveSignal::ClaudeCutTurnAntigravityFailed
+                )
+            })
             .map(|block| (block.block_id, block.created_at)),
         running: store.running_move(&tab.binding.role_id)?.is_some(),
         automatic: match tab.project {

@@ -277,6 +277,61 @@ async fn a_reset_in_under_thirty_minutes_keeps_claude_at_its_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_move_block_with_the_same_skips_still_notifies_once() {
+    use crate::wire::accounts::MoveSignal;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, target, packs) = setup(&core, &mut owner).await;
+    let reset = now() / 1_000 * 1_000 + 29 * MINUTE;
+    refused(
+        &core,
+        &mut role,
+        &pair,
+        &target,
+        &packs,
+        &launches,
+        (reset, "reset_soon"),
+    )
+    .await;
+
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let terminal_id = role.terminal["id"].as_str().unwrap();
+    let publish = || {
+        let store = shared.lock().unwrap();
+        let terminal = store.terminal(terminal_id).unwrap().unwrap();
+        service
+            .pty
+            .publish_updated(&service, &store, terminal)
+            .unwrap();
+    };
+    {
+        let store = shared.lock().unwrap();
+        let mut block = store.active_move_block(terminal_id).unwrap().unwrap();
+        let at = now();
+        assert!(store.clear_move_block(terminal_id, at).unwrap());
+        block.block_id = Uuid::now_v7().to_string();
+        block.evidence.signal = MoveSignal::ClaudeUsageLimitLine;
+        store
+            .record_move_block(&block, role.id.as_str().unwrap(), at)
+            .unwrap();
+    }
+    publish();
+    let notices = || traced(&core, "notifications.owner_move_blocked");
+    wait("the ordinary blocked move notice", || {
+        (notices() == 1).then_some(())
+    })
+    .await;
+    publish();
+    tokio::time::sleep(LONG_ENOUGH).await;
+    assert_eq!(notices(), 1);
+    stays_where_it_is(&core, &role);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn input_during_the_cut_turn_preflight_cancels_the_handover() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
