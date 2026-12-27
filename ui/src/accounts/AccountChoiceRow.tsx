@@ -21,7 +21,12 @@ import {
   planReason,
 } from "./AccountPlanStatus";
 import { reportedKind } from "./clients";
-import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
+import {
+  askedAccounts,
+  payerUnseen,
+  programChargeLine,
+  signedInByToken,
+} from "./extra-charges";
 import {
   limitLeavesOut,
   notCounted,
@@ -175,7 +180,7 @@ export function AccountChoiceRow(props: {
       return [strings.accounts.gate.shareUnknown(percent)];
     return [words.limitIs(percent, name.toLowerCase())];
   };
-  const leftOut = () => !!props.heldUntil || signedOut() || !!chargeLine();
+  const leftOut = () => !!props.heldUntil || signedOut() || !!chargeExclusion();
   const limitLines = () => {
     const row = props.chosen;
     // A reason against the account stands alone: when a spare one is taken is no news then.
@@ -222,7 +227,7 @@ export function AccountChoiceRow(props: {
   const signInHref = () =>
     `${settingsHref("accounts")}#${accountSettingsId(account().id)}`;
   /** Why adehq does not take the account by itself, whatever is left there. */
-  const chargeLine = () => {
+  const chargeExclusion = () => {
     if (!subscription()) return words.key;
     if (props.now || signedOut()) return null;
     if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;
@@ -248,7 +253,11 @@ export function AccountChoiceRow(props: {
       if (signedInByToken(account())) return words.byToken;
       if (payerUnseen(account()))
         return words.payerUnseen(strings.accounts.clients[account().client]);
-      if (account().overage === "unknown") return words.unchecked;
+      if (account().overage === "unknown") {
+        const last = account().extra_charges?.last_known;
+        if (last?.overage !== "none" || last.check_failed)
+          return words.unchecked;
+      }
     }
     return props.known?.unavailable === "metered"
       ? planReason("metered")
@@ -390,7 +399,14 @@ export function AccountChoiceRow(props: {
       <Show when={props.automatic?.reason === "project_paused"}>
         <p class="muted">{text.paused}</p>
       </Show>
-      <Show when={chargeLine()}>{(line) => <p class="muted">{line()}</p>}</Show>
+      <Show when={chargeExclusion()}>
+        {(line) => <p class="muted">{line()}</p>}
+      </Show>
+      <Show
+        when={subscription() && !signedOut() && programChargeLine(account())}
+      >
+        {(line) => <p class="muted">{line()}</p>}
+      </Show>
       <For each={unmeasuredLines()}>
         {(line) => <p class="muted">{line}</p>}
       </For>

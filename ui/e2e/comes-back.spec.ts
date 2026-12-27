@@ -174,9 +174,14 @@ const separator = (shown: Locator) =>
   });
 
 /** The project with the stopped agent as its PM, so its overview has the PM card. */
-async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
+async function openCore(
+  page: Page,
+  own: Common_RoleRecovery,
+  url: string,
+  tab = stopped,
+) {
   const setup = nothingWaits();
-  setup.waiting.terminals = [stopped];
+  setup.waiting.terminals = [tab];
   await addControlCore(page, {
     available: true,
     sessions: [],
@@ -197,6 +202,43 @@ async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
+
+test(
+  "an Antigravity agent waiting for subscription proof says it will retry",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    const tab: Common_Terminal = {
+      ...stopped,
+      agent: {
+        ...stopped.agent!,
+        client: "antigravity",
+        session: { ...stopped.agent!.session, client: "antigravity" },
+      },
+    };
+    await openCore(
+      page,
+      recovery({
+        waiting: "antigravity_subscription_unverified",
+        next_check_at: ahead(5),
+      }),
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      tab,
+    );
+    const note = page.locator(
+      ".project-panel-terminals [data-comes-back-note]",
+    );
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(
+      "Не удалось подтвердить подписку Antigravity. adehq попробует снова сам.",
+    );
+  },
+);
 
 for (const width of [390, 1440] as const)
   for (const language of ["ru", "en"] as const)

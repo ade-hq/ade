@@ -230,3 +230,53 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
     }
 }
+
+const AGY_QUOTA_AT: i64 = 1_000_000;
+
+fn antigravity_quota() -> Vec<AccountLimitWindow> {
+    [
+        "Gemini Models.weekly",
+        "Gemini Models.5h",
+        "Claude and GPT models.weekly",
+        "Claude and GPT models.5h",
+    ]
+    .into_iter()
+    .map(|name| AccountLimitWindow {
+        name: name.into(),
+        model: None,
+        used_percent: Some(10.into()),
+        resets_at: Some(crate::supervisor::timestamp(AGY_QUOTA_AT + 60_000)),
+        window_minutes: None,
+        reached: false,
+    })
+    .collect()
+}
+
+#[test]
+fn an_unused_antigravity_window_needs_no_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = None;
+    assert_eq!(antigravity_windows(&quota, None, AGY_QUOTA_AT), Ok(()));
+}
+
+#[test]
+fn a_used_antigravity_window_needs_a_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].resets_at = None;
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}
+
+#[test]
+fn an_antigravity_window_with_a_past_reset_does_not_prove_the_subscription() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = Some(crate::supervisor::timestamp(AGY_QUOTA_AT - 1));
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}

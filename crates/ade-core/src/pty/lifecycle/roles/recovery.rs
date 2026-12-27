@@ -75,6 +75,7 @@ pub(crate) enum Attempt {
 
 /// The client of an account did not say who is signed in: it is asked again.
 pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
+pub(crate) const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
 
 impl Attempt {
     /// Something was slow or busy and passes.
@@ -169,7 +170,10 @@ impl Attempt {
                 account: own,
                 ..
             } => {
-                let theirs = !matches!(reason, "account_held" | "sign_in" | "sign_in_check");
+                let theirs = !matches!(
+                    reason,
+                    "account_held" | "sign_in" | SIGN_IN_CHECK | ANTIGRAVITY_PROOF
+                );
                 Self::Wait {
                     reason: if theirs { "limit" } else { reason },
                     until: Some(reset),
@@ -280,6 +284,15 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         ) =>
         {
             Attempt::Cancel(RecoveryEndReason::Superseded)
+        }
+        _ if policy == Some(ANTIGRAVITY_PROOF) => wait(ANTIGRAVITY_PROOF),
+        _ if policy == Some("metered") => Attempt::GiveUp(RecoveryEndReason::Metered),
+        _ if matches!(
+            policy,
+            Some("antigravity_adc" | "antigravity_settings" | "antigravity_version")
+        ) =>
+        {
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute)
         }
         _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
         // Who pays became known since the look, and the end is the one that the look would give.
@@ -1171,6 +1184,21 @@ impl Manager {
         if !exact.resume_supported {
             return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
         }
+        if !heard.limits
+            && matches!(
+                exact.refusal.as_ref(),
+                None | Some(RecoveryEndReason::Metered)
+            )
+        {
+            let db = store.lock().expect("store poisoned");
+            if let Some(account) = db.account(source).map_err(store_failure)?
+                && service.extra_charges_need_reading(&account)
+                && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
+            {
+                heard.open = Some(Question::Limits(source.clone()));
+                return Ok(Attempt::busy(source));
+            }
+        }
         let Some(account) = exact.account.clone() else {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
@@ -1263,7 +1291,14 @@ impl Manager {
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));
                 }
-                _ => return replace(wait("reading", recorded_reset, recorded_reset.is_some())),
+                _ => {
+                    let reason = if account.account.client == AccountClient::Antigravity {
+                        ANTIGRAVITY_PROOF
+                    } else {
+                        "reading"
+                    };
+                    return replace(wait(reason, recorded_reset, recorded_reset.is_some()));
+                }
             }
         }
         // Every blocker counts: the latest known reset among the full
@@ -1388,6 +1423,7 @@ impl Manager {
                 // look here could ask the client under the project's lock.
                 gated: false,
                 gates_judged: false,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -1405,7 +1441,29 @@ impl Manager {
         // The route the check proved is the one this spawn gets: the billing
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
-        if !super::super::moves::pin_plan_billing_route(
+        if account.account.client == AccountClient::Antigravity {
+            use crate::accounts::billing_route::{
+                AntigravityRefusal, pin_antigravity_subscription,
+            };
+
+            if let Err(cause) =
+                pin_antigravity_subscription(service, &account, &mut launch.plan, None)
+            {
+                let refused = match cause {
+                    AntigravityRefusal::SubscriptionUnverified => {
+                        wait(ANTIGRAVITY_PROOF, None, false)
+                    }
+                    AntigravityRefusal::Limit | AntigravityRefusal::Ceiling => {
+                        wait("limit", None, false)
+                    }
+                    AntigravityRefusal::ExtraCharges => Attempt::GiveUp(RecoveryEndReason::Metered),
+                    _ => Attempt::GiveUp(RecoveryEndReason::BillingRoute),
+                };
+                drop(_fence);
+                drop(turn);
+                return replace(refused);
+            }
+        } else if !super::super::moves::pin_plan_billing_route(
             service,
             &account,
             &mut launch.plan,
@@ -1479,8 +1537,26 @@ impl Manager {
                 if admitted {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
-                let refused = refused_start(&failure, Some(source));
-                Ok(refused
+                if account.account.client == AccountClient::Antigravity
+                    && matches!(
+                        failure
+                            .details
+                            .get("reason")
+                            .and_then(|value| value.as_str()),
+                        Some(
+                            ANTIGRAVITY_PROOF
+                                | "metered"
+                                | "antigravity_adc"
+                                | "antigravity_settings"
+                                | "antigravity_version"
+                        )
+                    )
+                    && let Some(refused) = refused_start(&failure, Some(source))
+                {
+                    drop(_fence);
+                    return replace(refused);
+                }
+                Ok(refused_start(&failure, Some(source))
                     .unwrap_or_else(|| Attempt::GiveUp(RecoveryEndReason::from_error_code(&code))))
             }
         }
@@ -1583,12 +1659,18 @@ impl Manager {
                         skipped.clone(),
                     )?;
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    if let Some(reason) = unanswered {
+                    let silent = cause
+                        .details
+                        .get(ANTIGRAVITY_PROOF)
+                        .and_then(|value| value.as_str());
+                    if let Some((reason, account)) =
+                        unanswered.or_else(|| silent.map(|id| (ANTIGRAVITY_PROOF, id.to_owned())))
+                    {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
                             evidence: false,
-                            account: Some(exact.source.clone()),
+                            account: Some(account),
                         }));
                     }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
@@ -1630,8 +1712,7 @@ impl Manager {
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             // A reading that shows room says nothing of who pays by now.
-            let on_time =
-                proven || spare.is_some() && by_time.is_some() || duty::cannot_be_asked(&account);
+            let on_time = proven || duty::cannot_be_asked(&account);
             let mut asked_at = None;
             if client == AccountClient::ClaudeCode {
                 let key = (route_key(&account), on_time);
@@ -1693,7 +1774,7 @@ impl Manager {
                     }
                     // Another account can take the agent now. With none, all are asked again.
                     Err(RouteFailure::Wait(_)) => {
-                        unanswered = Some(SIGN_IN_CHECK);
+                        unanswered = Some((SIGN_IN_CHECK, exact.source.clone()));
                         excluded.insert(account.account.id);
                         continue;
                     }
@@ -1812,10 +1893,14 @@ impl Manager {
             {
                 return Ok(Some(refused));
             }
-            if crate::accounts::moves::no_answer(&cause) {
-                unanswered = Some(SIGN_IN_CHECK);
+            if cause.details.get("reason").and_then(|value| value.as_str())
+                == Some(ANTIGRAVITY_PROOF)
+            {
+                unanswered = Some((ANTIGRAVITY_PROOF, account.account.id.clone()));
+            } else if crate::accounts::moves::no_answer(&cause) {
+                unanswered = Some((SIGN_IN_CHECK, exact.source.clone()));
             } else if codex_rights::unanswered(&cause) {
-                unanswered = unanswered.or(Some("busy"));
+                unanswered = unanswered.or_else(|| Some(("busy", exact.source.clone())));
             }
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
@@ -1910,6 +1995,7 @@ impl Manager {
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -1917,7 +2003,9 @@ impl Manager {
             Ok(launch) => launch,
             Err(cause) => return Ok(Err(cause)),
         };
-        pick.pin(service, &target, &mut launch.plan)?;
+        if let Err(cause) = pick.pin(service, &target, &mut launch.plan) {
+            return Ok(Err(cause));
+        }
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
@@ -2164,12 +2252,6 @@ impl Manager {
         } else {
             match &account {
                 None => Some(RecoveryEndReason::AccountRemoved),
-                Some(account) if account.account.has_no_plan() => {
-                    Some(RecoveryEndReason::BillingRoute)
-                }
-                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
-                    Some(RecoveryEndReason::Metered)
-                }
                 Some(account)
                     if matches!(
                         account.account.sign_in.state,
@@ -2177,6 +2259,12 @@ impl Manager {
                     ) =>
                 {
                     Some(RecoveryEndReason::SignIn)
+                }
+                Some(account) if account.account.has_no_plan() => {
+                    Some(RecoveryEndReason::BillingRoute)
+                }
+                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
+                    Some(RecoveryEndReason::Metered)
                 }
                 Some(_) => None,
             }
@@ -2189,11 +2277,13 @@ impl Manager {
                 .try_failed(&episode.role_id, episode.current_generation)
                 .map_err(store_failure)?
                 .is_some();
+        // Let the charge read run before a stored metered refusal ends this try.
         if !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
-            && let Some(reason) = refusal
+            && let Some(reason) = refusal.as_ref()
+            && !matches!(reason, RecoveryEndReason::Metered)
         {
-            return give_up(reason);
+            return give_up(reason.clone());
         }
         let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
             return give_up(RecoveryEndReason::Checkout);

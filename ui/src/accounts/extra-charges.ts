@@ -40,6 +40,48 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
       reportedKind(account.sign_in) === "subscription",
   );
 
+export const programChecksCharges = ({ client }: Common_Account) =>
+  client === "claude_code" || client === "codex" || client === "antigravity";
+
+export function programChargeLine(account: Common_Account) {
+  const result = account.extra_charges;
+  const words = strings.accounts.extraCharges;
+  if (result?.source === "person" && account.overage === "possible") {
+    return result.codex_top_up === "on" ? words.enabled : null;
+  }
+  const observation = result?.last_known;
+  if (!observation) {
+    return result?.source === "person" && account.overage === "none"
+      ? words.byYourAnswer
+      : null;
+  }
+  const at = observation.checked_at;
+  const line =
+    observation.overage === "none"
+      ? words.checked(at)
+      : observation.source === "codex_credits"
+        ? words.creditsMayBeSpent(at)
+        : words.checkedEnabled(at);
+  return observation.check_failed ? `${line} ${words.checkFailed}` : line;
+}
+
+export function manualChargeQuestion(account: Common_Account) {
+  const evidence = account.extra_charges;
+  return (
+    !evidence?.ask_codex_top_up &&
+    evidence?.codex_top_up !== "dont_know" &&
+    (!evidence?.source || evidence.source === "person")
+  );
+}
+
+export function creditBalance(account: Common_Account) {
+  if (account.client !== "codex") return null;
+  const balance = account.limits?.codex_credits?.balance;
+  return typeof balance === "number" && Number.isFinite(balance)
+    ? strings.accounts.extraCharges.credits(strings.number(balance))
+    : null;
+}
+
 /**
  * Signed in with a token: adehq cannot tell whose subscription it is, whatever the person has said
  * of extra charges.
@@ -50,9 +92,14 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
   sign_in.state !== "signed_out" &&
   sign_in.method === "oauth_token";
 
-/** Nothing shows there who pays for a session, whatever the person has said of extra charges. */
-export const payerUnseen = ({ client }: Pick<Common_Account, "client">) =>
-  !clientFacts[client].payerShown;
+/** An Antigravity subscription depends on this account's own reading. */
+export const payerUnseen = ({
+  client,
+  extra_charges,
+}: Pick<Common_Account, "client" | "extra_charges">) =>
+  client === "antigravity"
+    ? extra_charges?.source !== "antigravity_settings"
+    : !clientFacts[client].payerShown;
 
 /** One account that the core passed over, with the first reason against it. */
 export interface PassedOver {

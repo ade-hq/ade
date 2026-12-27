@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     Result,
-    billing_route::{CodexBilling, CodexResumeStore, NoPlan},
+    billing_route::{self, AntigravityRefusal, CodexBilling, CodexResumeStore, NoPlan},
     claude_question::{Live, Start},
     claude_usage::gets_no_numbers,
     departure::By,
@@ -407,6 +407,11 @@ impl Service {
         codex: CodexBilling<'_>,
         whose: Whose,
     ) -> std::result::Result<(), NoPlan> {
+        if row.account.client == AccountClient::Antigravity {
+            return super::billing_route::antigravity_can_prove_at_start(self, row, env)
+                .then_some(())
+                .ok_or(NoPlan::Unproven);
+        }
         let home = self.account_home(row).ok_or(NoPlan::Unproven)?;
         super::billing_route::prepare(self, row.account.client, &home, cwd, env, codex, whose)
     }
@@ -448,7 +453,7 @@ impl Service {
     fn check_move_target(&self, request: &TargetRequest<'_>, asks: Asks) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
-        let (row, source, departure) = {
+        let (mut row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             super::gate::refuse_held(&store, id)?;
@@ -570,15 +575,26 @@ impl Service {
             }
             _ => {}
         }
-        // 4. Non-metered is a positive finding: a subscription whose owner
-        // said it has no overage, and the sign-in the client reports now.
+        if asks != Asks::Nothing
+            && !request.by_hand
+            && (request.client != AccountClient::ClaudeCode || !non_metered(&row))
+            && self.extra_charges_need_reading(&row)
+        {
+            let _ = self.read_limits_for_start(id);
+            row = get(&handle.lock().expect("store poisoned"), id)?;
+        }
+        // 4. The target has a subscription with no extra charges and a plan sign-in now.
         if !non_metered(&row) {
             return Err(metered(&row, request.confirm_spend));
         }
-        if let Some(billing) = request.billing
-            && !self.move_billing_verified(&row, request.cwd, billing)
-        {
-            return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+        if let Some(billing) = request.billing {
+            if row.account.client == AccountClient::Antigravity {
+                let budget = (asks != Asks::Nothing).then_some(self.accounts.vendor_timeout);
+                self.antigravity_move_route(&row, billing.env, budget)
+                    .map_err(|cause| left_out(&row, cause))?;
+            } else if !self.move_billing_verified(&row, request.cwd, billing) {
+                return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+            }
         }
         // Nobody is asked between the stop and the start, so what the client named last counts.
         if asks == Asks::Nothing && self.accounts.proofs.names_a_key(&row) {
@@ -690,6 +706,10 @@ impl Service {
             self.plan_start_gates(id, request.project)?;
         } else {
             self.check_start_gates(id, request.project, Gates::Strict)?;
+        }
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        if !non_metered(&row) {
+            return Err(metered(&row, request.confirm_spend));
         }
         Ok(row)
     }
@@ -930,6 +950,37 @@ impl Service {
         )
     }
 
+    pub(crate) fn antigravity_move_route(
+        &self,
+        row: &AccountRecord,
+        env: &Environment,
+        budget: Option<Duration>,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.require_account_home(row)
+            .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
+        if matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        ) {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
+        }
+        if row.account.has_no_plan() {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+        }
+        if !non_metered(row) {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
+        }
+        billing_route::antigravity_settings(self, row)
+            .and_then(|()| billing_route::antigravity_version(self, env, budget))
+            .map_err(|cause| match cause {
+                AntigravityRefusal::ExtraCharges => {
+                    RouteFailure::GiveUp(RecoveryEndReason::Metered)
+                }
+                AntigravityRefusal::SubscriptionUnverified => RouteFailure::Wait(cause.reason()),
+                _ => RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
+            })
+    }
+
     fn route_for(
         &self,
         row: &AccountRecord,
@@ -939,6 +990,9 @@ impl Service {
         whose: Whose,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
+        if row.account.client == AccountClient::Antigravity {
+            return self.antigravity_move_route(row, env, Some(self.accounts.vendor_timeout));
+        }
         self.route_stands(row, cwd, env, whose, codex)?;
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
@@ -1099,6 +1153,9 @@ impl Service {
         env: &Environment,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
+        if row.account.client == AccountClient::Antigravity {
+            return self.antigravity_move_route(row, env, None);
+        }
         self.route_stands(row, cwd, env, Whose::AgentsOwn, codex)
     }
 

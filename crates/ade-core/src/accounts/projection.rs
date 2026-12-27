@@ -711,6 +711,8 @@ pub(super) mod fixture {
                         kind: AccountKind::Subscription,
                         limit_ceiling_percent: None,
                         overage: AccountOverage::None,
+                        extra_charges: None,
+                        antigravity_google_cloud: false,
                         home: WireHome {
                             path: canonical.as_str().into(),
                             canonical_path: Some(canonical.as_str().into()),
@@ -730,6 +732,7 @@ pub(super) mod fixture {
                         updated_at: timestamp(AT),
                     },
                     limit_failure: None,
+                    charges: Default::default(),
                     profile_retired: false,
                     file_id: paths.file_id(&home).unwrap(),
                     canonical,
