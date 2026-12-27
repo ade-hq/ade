@@ -952,6 +952,22 @@ for (const state of ["running", "exited"] as const) {
       const palette = page.getByRole("dialog", { name: "Палитра команд" });
       await palette.getByRole("combobox").fill("Запустить Codex");
       await palette.getByRole("option", { name: "Запустить Codex" }).click();
+      const question = page.getByRole("dialog", {
+        name: "Запустить Codex отдельно от агента проекта?",
+        exact: true,
+      });
+      await expect(
+        question.getByRole("heading", {
+          name: "Запустить Codex отдельно от агента проекта?",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        question.getByText("Аккаунт может быть платным.", { exact: true }),
+      ).toBeVisible();
+      await question
+        .getByRole("button", { name: "Запустить Codex", exact: true })
+        .click();
     } else {
       await openLaunches(terminals);
       await terminals
@@ -968,7 +984,9 @@ for (const state of ["running", "exited"] as const) {
     await shots(page, terminals, info, `codex-beside-${state}-role`);
 
     await tabs.locator(`[data-terminal="${roleTab}"]`).click();
-    await expect(role.getByText("Claude Code", { exact: true })).toBeVisible();
+    await expect(
+      role.locator(".role-tab-who").getByText("Claude Code", { exact: true }),
+    ).toBeVisible();
     await expect(roleState).toHaveAttribute(
       "data-state",
       state === "exited" ? "ended" : "running",
