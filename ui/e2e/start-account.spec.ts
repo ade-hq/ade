@@ -6548,6 +6548,28 @@ function savedLegacyRole(terminal: Common_Terminal) {
 }
 
 test(
+  "ADE-1021 opens a project terminal without a surcharge notice",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const view = await open(page, "en", 800, {
+      previews: byPlan,
+      accounts: [legacyIncluded, { ...planned, overage: "none" }],
+    });
+    const header = page.locator(".role-tab-header");
+    await expect(
+      header.getByRole("button", { name: view.role.more, exact: true }),
+    ).toBeVisible();
+    await expect(
+      header.getByRole("button", {
+        name: en.accounts.extraCharges.check,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(header.locator(".role-launch-cost")).toHaveCount(0);
+  },
+);
+
+test(
   "ADE-1021 Check reads the named account before asking the person",
   { tag: "@webkit" },
   async ({ page }) => {

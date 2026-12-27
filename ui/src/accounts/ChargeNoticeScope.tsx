@@ -10,10 +10,11 @@ import type { Common_Account } from "../ipc/wire.generated";
 import { paidBilling } from "./paid-billing";
 
 type Notices = Map<string, string>;
-const NoticeScope = createContext<{
+type NoticeContext = {
   notices: () => Notices;
   update: (row: string, account?: string) => void;
-}>();
+};
+const NoticeScope = createContext<NoticeContext | null>(null);
 
 /** A roster can offer several starts on the same subscription. One row explains its charge. */
 export function ChargeNoticeScope(props: { children: JSX.Element }) {
