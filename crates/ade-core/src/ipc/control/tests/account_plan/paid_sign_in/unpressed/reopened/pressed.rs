@@ -508,6 +508,25 @@ async fn a_setting_that_hides_who_pays_while_a_press_is_in_line_starts_nobody() 
     is_told_of_what_came_in_line(AccountClient::ClaudeCode, "unknown").await;
 }
 
+/// An open window reads the summary again only when it is told to. It ends once the agent's row is gone
+/// from what the window has read.
+async fn is_followed_to_its_end(case: &Case, agent: &Resting) -> tokio::task::JoinHandle<()> {
+    let (mut window, mut page) = (case.core.owner().await, case.core.owner().await);
+    let topics = json!({"topics": ["core"]});
+    ok(&window.req("events.subscribe", topics).await);
+    let own = agent.started["role"]["id"].clone();
+    tokio::spawn(async move {
+        loop {
+            if window.read().await["name"] == "core.updated" {
+                let read = rows(&mut page, "restore_summary").await;
+                if read.iter().all(|row| row["role_id"] != own) {
+                    return;
+                }
+            }
+        }
+    })
+}
+
 /// Event: the person starts an agent of a silent row while its client still hangs, and no look at the
 /// rows comes. The start itself ends the row and tells the open window. A press that was refused before
 /// that has ended nothing.
@@ -532,19 +551,80 @@ async fn a_start_from_a_silent_row_ends_the_row_at_once() {
     assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[1]));
     case.nobody_launched();
 
-    let mut window = case.core.owner().await;
-    let topics = json!({"topics": ["core"]});
-    ok(&window.req("events.subscribe", topics).await);
+    let window = is_followed_to_its_end(&case, &agent).await;
     let press = agent.is_pressed(&case, &case.own, Some("silent")).await;
     case.come_back(&[&agent]).await;
     ok(&press.await.unwrap());
     assert_eq!(agent.shown(&mut owner).await, None);
     assert!(rows(&mut owner, "held_agents").await.is_empty());
-    while window.read().await["name"] != "core.updated" {}
+    let told = tokio::time::timeout(BOUND, window).await;
+    assert!(
+        matches!(told, Ok(Ok(()))),
+        "the open window still shows the row"
+    );
     answers(&case);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(agent.shown(&mut owner).await, None);
     case.nobody_launched();
+}
+
+/// How the list of the accounts shows the sign-in of the agent's account.
+async fn shown_method(case: &Case, owner: &mut Client) -> Value {
+    let listed = owner.req("account.list", json!({})).await;
+    let accounts = ok(&listed)["accounts"].as_array().unwrap();
+    let own = accounts.iter().find(|one| one["id"] == json!(case.own.id));
+    own.unwrap()["sign_in"]["method"].clone()
+}
+
+/// Event: the person starts the agent from a silent row, and only then the client names a key. The agent
+/// works on by the person's word. The account shows the key at once, in the open window and in the list.
+async fn shows_a_key_named_after_the_start(client: AccountClient) {
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    let (by_plan, keys) = methods(client);
+    signs_in_with(&case, keys[0]);
+    hangs_at_the_opening(&mut case).await;
+    let mut owner = case.core.owner().await;
+    agent.is_silent(&case, &mut owner).await;
+    let press = agent.is_pressed(&case, &case.own, Some("silent")).await;
+    case.come_back(&[&agent]).await;
+    ok(&press.await.unwrap());
+    assert_eq!(shown_method(&case, &mut owner).await, by_plan, "{client:?}");
+
+    let mut window = case.core.owner().await;
+    let topics = json!({"topics": ["accounts"]});
+    ok(&window.req("events.subscribe", topics).await);
+    is_answered(&case).await;
+    let told = tokio::time::timeout(BOUND, async {
+        loop {
+            let event = window.read().await;
+            let account = &event["data"]["account"];
+            if event["name"] == "account.updated"
+                && account["id"] == json!(case.own.id)
+                && account["sign_in"]["method"] == keys[0]
+            {
+                return;
+            }
+        }
+    });
+    let told = told.await;
+    assert!(told.is_ok(), "{client:?}: no open window heard of the key");
+    assert_eq!(shown_method(&case, &mut owner).await, keys[0], "{client:?}");
+    assert_eq!(generation(&case, &agent), 2, "{client:?}");
+    assert_eq!(agent.shown(&mut owner).await, None, "{client:?}");
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_named_after_a_pressed_start_is_shown_at_the_account_claude() {
+    shows_a_key_named_after_the_start(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_named_after_a_pressed_start_is_shown_at_the_account_codex() {
+    shows_a_key_named_after_the_start(AccountClient::Codex).await;
 }
 
 /// Event: nobody was signed in when adehq was opened again. The person signs in, and now the client says
