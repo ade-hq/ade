@@ -328,6 +328,8 @@ export function createProjectTerminals(
       clearRosterAttempt();
     },
   };
+  const [chargeCheck, setChargeCheck] = createSignal<() => boolean>();
+  const checkingCharges = () => action.running() && Boolean(chargeCheck()?.());
   const client = () => core.terminalClient();
   // Read at once from what the core published: the checkout choice never
   // waits on a request, and the terminal view does not wait on it.
@@ -924,6 +926,8 @@ export function createProjectTerminals(
     /** The core's accounts, when it negotiated them (accounts.md 6.1). */
     accounts,
     action,
+    checkingCharges,
+    trackChargeCheck: (active: () => boolean) => setChargeCheck(() => active),
     operationError,
     pressedForm,
     setPressedForm,
@@ -1553,7 +1557,12 @@ export function ProjectTerminals(props: {
   const barAnswers = () => (
     <>
       <ManagedLaunchNotice controls={props.controls} answer={barAnswer} />
-      <Show when={!props.controls.managedPreparing()}>
+      <Show
+        when={
+          !props.controls.managedPreparing() &&
+          !props.controls.checkingCharges()
+        }
+      >
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>

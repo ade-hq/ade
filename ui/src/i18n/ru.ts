@@ -111,7 +111,8 @@ const tokenCount = (count: number) =>
   });
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
-const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+const at = (iso: string, space = " ") =>
+  isToday(iso) ? `в${space}${moment(iso)}` : moment(iso);
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
@@ -1106,6 +1107,7 @@ export const ru: typeof en = {
       checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanChargeCheck: "По плану проекта: доплату проверим при запуске",
       byPlanNoneUntil: (until: string) =>
         `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -6390,11 +6392,11 @@ export const ru: typeof en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
-      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso)}.`,
+      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso, "\u00a0")}.`,
       checkedEnabled: (iso: string) =>
-        `Доплата включена. Проверено ${at(iso)}.`,
+        `Доплата включена. Проверено ${at(iso, "\u00a0")}.`,
       creditsMayBeSpent: (iso: string) =>
-        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso)}.`,
+        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso, "\u00a0")}.`,
       byYourAnswer: "Доплаты нет, по вашему ответу.",
       checkFailed: "Сейчас проверить не удалось.",
       checkAgain: "Проверить ещё раз",

@@ -452,7 +452,7 @@ impl Service {
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?;
             }
-        } else if changed || rebinds {
+        } else if changed {
             store
                 .save_account_limits(&mut row, None, at)
                 .map_err(store_error)?;

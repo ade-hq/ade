@@ -146,8 +146,23 @@ impl Answers {
             self.evidence.sign_in = previous;
             return;
         }
+        if !replaced
+            && account.client == AccountClient::Codex
+            && observed.state == SignInState::Expired
+        {
+            self.evidence.sign_in = previous;
+            self.evidence.program = self.evidence.program.map(Observation::without_confirmation);
+            return;
+        }
         let current = SignInScope::of(observed);
+        let unidentified_return = account.client == AccountClient::Codex
+            && account.sign_in.state != SignInState::SignedIn
+            && previous
+                .as_ref()
+                .is_some_and(|scope| scope.identity.is_none())
+            && current.is_some();
         let changed = replaced
+            || unidentified_return
             || previous.is_some() && previous != current
             || matches!(
                 observed.state,
@@ -160,7 +175,7 @@ impl Answers {
     }
 
     fn reset_sign_in(&mut self, account: &Account) {
-        if account.client == AccountClient::Codex && self.person(account) == AccountOverage::None {
+        if self.person(account) == AccountOverage::None {
             self.person = Some(AccountOverage::Unknown);
         }
         self.codex_top_up = None;

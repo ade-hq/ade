@@ -471,7 +471,7 @@ function RoleRow(props: {
             roster
             answer={answer}
           />
-          <Show when={running() && !managed()}>
+          <Show when={running() && !managed() && !controls.checkingCharges()}>
             <Progress
               action={controls.action}
               what={strings.terminal[controls.activity()]}

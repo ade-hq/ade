@@ -1,3 +1,4 @@
+use super::super::holds::store;
 use super::*;
 
 const EXPIRY_MS: i64 = 1_500;
@@ -438,4 +439,231 @@ async fn a_silent_refresh_uses_one_pressed_budget_and_a_late_yes_leaves_the_agen
     assert_eq!(listed(&mut owner, &account).await["overage"], "possible");
     assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
     assert_eq!(vendor.launches.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claudes_old_no_does_not_return_after_a_new_sign_in() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(true)));
+    let mut owner = core.owner().await;
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "none").await;
+    read(&mut owner, &account).await;
+    assert_eq!(listed(&mut owner, &account).await["overage"], "possible");
+    *vendor.reply.lock().unwrap() = ClaudeReply::Missing;
+    check_after_the_sign_in_command(&core, &account).await;
+    let pending = listed(&mut owner, &account).await;
+    assert_eq!(pending["sign_in"]["state"], "signed_in");
+    assert_eq!(pending["overage"], "unknown");
+    *vendor.reply.lock().unwrap() = ClaudeReply::Enabled(json!(false));
+    read(&mut owner, &account).await;
+    let checked = listed(&mut owner, &account).await;
+    assert_eq!(checked["overage"], "none");
+    assert_eq!(checked["extra_charges"]["source"], "claude_usage");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_expiry_keeps_top_up_for_the_same_identified_sign_in() {
+    let core = core();
+    let _vendor = codex_probe(&core, serde_json::from_str(ZERO).unwrap());
+    let mut owner = core.owner().await;
+    let account = register(&core, &mut owner, AccountClient::Codex, "none").await;
+    read(&mut owner, &account).await;
+    {
+        let handle = store(&core);
+        let mut store = handle.lock().unwrap();
+        let mut row = store.account(&account.id).unwrap().unwrap();
+        assert!(row.account.sign_in.identity.is_some());
+        let mut expired = row.account.sign_in.clone();
+        expired.state = crate::wire::accounts::SignInState::Expired;
+        expired.identity = None;
+        store
+            .save_account_sign_in(&mut row, expired, now())
+            .unwrap();
+    }
+    check_after_the_sign_in_command(&core, &account).await;
+    read(&mut owner, &account).await;
+    let restored = listed(&mut owner, &account).await;
+    assert_eq!(restored["sign_in"]["state"], "signed_in");
+    assert_eq!(restored["extra_charges"]["codex_top_up"], "off");
+    assert_eq!(restored["overage"], "none");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_dont_know_retracts_a_saved_no() {
+    let core = core();
+    let _vendor = codex_probe(&core, serde_json::from_str(ZERO).unwrap());
+    let mut owner = core.owner().await;
+    let account = register(&core, &mut owner, AccountClient::Codex, "none").await;
+    read(&mut owner, &account).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": account.id, "codex_top_up": "dont_know"}),
+        )
+        .await);
+    let answer = listed(&mut owner, &account).await;
+    assert_eq!(answer["overage"], "unknown");
+    assert_eq!(answer["extra_charges"]["codex_top_up"], "dont_know");
+    assert_ne!(answer["extra_charges"]["ask_codex_top_up"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_charge_note_distinguishes_a_person_a_fresh_reading_and_an_old_sign_in() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Missing);
+    let mut owner = core.owner().await;
+    let personal = register(&core, &mut owner, AccountClient::ClaudeCode, "possible").await;
+    let shown = listed(&mut owner, &personal).await;
+    assert_eq!(shown["overage"], "possible");
+    assert_eq!(shown["extra_charges"]["source"], "person");
+    assert!(shown["extra_charges"]["checked_at"].is_null());
+    assert!(shown["extra_charges"]["last_known"].is_null());
+
+    let account = register_with_home(
+        &core,
+        &mut owner,
+        AccountClient::ClaudeCode,
+        "unknown",
+        "program-answer",
+    )
+    .await;
+    for (enabled, answer) in [(false, "none"), (true, "possible")] {
+        *vendor.reply.lock().unwrap() = ClaudeReply::Enabled(json!(enabled));
+        read(&mut owner, &account).await;
+        let shown = listed(&mut owner, &account).await;
+        let note = &shown["extra_charges"];
+        assert_eq!(shown["overage"], answer);
+        assert_eq!(note["source"], "claude_usage");
+        assert!(note["checked_at"].is_string());
+        assert_eq!(note["last_known"]["checked_at"], note["checked_at"]);
+        assert_eq!(note["last_known"]["overage"], answer);
+    }
+
+    let old = now() - HOUR_MS / 10;
+    core.db()
+        .execute(
+            "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence, '$.program.at', ?2) WHERE id = ?1",
+            params![account.id, old],
+        )
+        .unwrap();
+    let shown = listed(&mut owner, &account).await;
+    assert_eq!(shown["overage"], "possible");
+    assert!(shown["extra_charges"]["checked_at"].is_null());
+    assert_eq!(
+        shown["extra_charges"]["last_known"]["checked_at"],
+        timestamp(old)
+    );
+
+    *vendor.reply.lock().unwrap() = ClaudeReply::Missing;
+    check_after_the_sign_in_command(&core, &account).await;
+    let shown = listed(&mut owner, &account).await;
+    assert_eq!(shown["overage"], "unknown");
+    assert!(shown["extra_charges"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_stale_accounts_share_the_five_second_wait_of_one_press() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let first = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    let second = register_with_home(
+        &core,
+        &mut owner,
+        AccountClient::ClaudeCode,
+        "unknown",
+        "second",
+    )
+    .await;
+    plan(
+        &core,
+        &project,
+        &[(&first, None), (&second, None)],
+        &[],
+        false,
+    );
+    for account in [&first, &second] {
+        read(&mut owner, account).await;
+        assert_eq!(listed(&mut owner, account).await["overage"], "none");
+        core.db().execute(
+            "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence, '$.program.at', ?2) WHERE id = ?1",
+            params![account.id, now() - HOUR_MS / 10],
+        ).unwrap();
+    }
+    let release_first = Arc::new(AtomicBool::new(false));
+    let release_second = Arc::new(AtomicBool::new(false));
+    *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+        release: release_first.clone(),
+        enabled: true,
+    };
+    let before = vendor.reads.load(Ordering::SeqCst);
+    let send = async {
+        wait("the first charge question", || {
+            (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_second.clone(),
+            enabled: false,
+        };
+        release_first.store(true, Ordering::SeqCst);
+    };
+    let pressed_at = Instant::now();
+    let (answer, ()) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(7),
+            start(&mut owner, &project, "worker")
+        ),
+        send,
+    );
+    release_second.store(true, Ordering::SeqCst);
+    let answer = answer.expect("the second account shares the first account's five seconds");
+    assert!(pressed_at.elapsed() >= Duration::from_secs(5));
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 2);
+    assert_eq!(answer["error"]["code"], "no_account", "{answer}");
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_expiry_needs_a_new_top_up_answer_when_the_returning_identity_is_unclear() {
+    use crate::wire::accounts::{AccountOverage, SignInState};
+
+    for identity in [None, Some("someone-else@example.invalid")] {
+        let core = core();
+        let _vendor = codex_probe(&core, serde_json::from_str(ZERO).unwrap());
+        let mut owner = core.owner().await;
+        let account = register(&core, &mut owner, AccountClient::Codex, "none").await;
+        read(&mut owner, &account).await;
+        let handle = store(&core);
+        let mut store = handle.lock().unwrap();
+        let mut row = store.account(&account.id).unwrap().unwrap();
+        let mut expired = row.account.sign_in.clone();
+        expired.state = SignInState::Expired;
+        expired.identity = None;
+        store
+            .save_account_sign_in(&mut row, expired, now())
+            .unwrap();
+        let expired = store.account(&account.id).unwrap().unwrap();
+        assert!(expired.charges.codex_top_up.is_some());
+        let mut returned = row.account.sign_in.clone();
+        returned.state = SignInState::SignedIn;
+        returned.identity = identity.map(str::to_owned);
+        store
+            .save_account_sign_in(&mut row, returned, now())
+            .unwrap();
+        let fresh = store.account(&account.id).unwrap().unwrap();
+        assert_eq!(fresh.account.overage, AccountOverage::Unknown);
+        assert!(fresh.charges.codex_top_up.is_none());
+    }
 }

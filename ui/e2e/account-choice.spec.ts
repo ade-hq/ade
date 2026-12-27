@@ -1744,6 +1744,12 @@ for (const language of ["ru", "en"] as const) {
         dialog.getByText(text.automaticTopUp(unasked.label)),
       ).toBeVisible();
       await expect(
+        dialog.getByRole("heading", { name: paid.label, exact: true }),
+      ).toBeVisible();
+      await expect(
+        dialog.getByRole("heading", { name: unasked.label, exact: true }),
+      ).toBeVisible();
+      await expect(
         dialog.getByText(text.credits("14"), { exact: true }),
       ).toBeVisible();
       await expect(

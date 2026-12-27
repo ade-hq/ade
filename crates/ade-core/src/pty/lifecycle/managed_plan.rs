@@ -75,15 +75,18 @@ fn passes(reason: &str) -> bool {
 
 /// The same, or the core has no reading to tell by.
 fn passes_or_unread(reason: &str) -> bool {
-    passes(reason)
-        || matches!(
-            reason,
-            "limits_unknown"
-                | "vendor_limit_unknown"
-                | "share_unknown"
-                | "ceiling_unknown"
-                | "overflow_maximum_unknown"
-        )
+    passes(reason) || unread_gate(reason)
+}
+
+fn unread_gate(reason: &str) -> bool {
+    matches!(
+        reason,
+        "limits_unknown"
+            | gate::VENDOR_UNKNOWN
+            | "share_unknown"
+            | "ceiling_unknown"
+            | "overflow_maximum_unknown"
+    )
 }
 
 /// The earliest next try after one that has just been made. Other agents use the account too, and
@@ -214,6 +217,7 @@ pub(super) fn unchecked_account(
 }
 
 const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+const CHARGE_CHECK_ACCOUNT: &str = "charge_check_account_id";
 
 /// The one charge-check budget for a person's start, including any fallback after a refusal.
 #[derive(Default)]
@@ -267,29 +271,19 @@ impl PressedCharges {
         let Some(row) = store.account(id).map_err(store_failure)? else {
             return Ok(None);
         };
-        let at = now();
-        let checks = gate::checks(
-            store,
-            &row,
-            Some(project),
-            at,
-            service.accounts.limits.fresh_ms,
-        )
-        .map_err(store_failure)?;
-        Ok((stale_for_press(service, &row)
-            && gate::refuse_held(store, id).is_ok()
-            && checks.iter().all(|check| {
-                check
-                    .reason()
-                    .is_none_or(|reason| reason == gate::VENDOR_UNKNOWN)
-            }))
-        .then_some(row))
+        Ok(charge_read_gates(service, store, &row, project)?
+            .filter(|unknown| *unknown || stale_for_press(service, &row))
+            .map(|_| row))
     }
 }
 
-/// A read can fill in missing or expired evidence. A yes given by the person still decides, and
-/// an old program yes stays in force until the program gives a new answer.
-fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
+/// An unknown gate may be settled by the same read. A known refusal cannot.
+pub(super) fn charge_read_gates(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: &str,
+) -> Result<Option<bool>> {
     let account = &row.account;
     if account.kind != AccountKind::Subscription
         || account.sign_in.state != SignInState::SignedIn
@@ -301,9 +295,36 @@ fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
             .limit_probe
             .is_none()
         || service.accounts.proofs.names_a_key(row)
+        || account.extra_charges.as_ref().is_some_and(|answer| {
+            account.overage == AccountOverage::Possible
+                && answer.source == Some(ExtraChargeSource::Person)
+        })
+        || gate::refuse_held(store, &account.id).is_err()
     {
-        return false;
+        return Ok(None);
     }
+    let checks = gate::checks(
+        store,
+        row,
+        Some(project),
+        now(),
+        service.accounts.limits.fresh_ms,
+    )
+    .map_err(store_failure)?;
+    let mut unknown = false;
+    for reason in checks.iter().filter_map(gate::Check::reason) {
+        if !unread_gate(reason) {
+            return Ok(None);
+        }
+        unknown = true;
+    }
+    Ok(Some(unknown))
+}
+
+/// A read can fill in missing or expired evidence. An old program yes stays in force until the
+/// program gives a new answer.
+fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
+    let account = &row.account;
     let charges_due = service.extra_charges_need_reading(row);
     if account.overage == AccountOverage::Possible {
         return charges_due
@@ -1370,6 +1391,7 @@ pub(super) fn wait_for_account(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        false,
         at,
     )?;
     service.hub.publish(
@@ -1747,11 +1769,30 @@ fn choose_with(
         let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
             break (store, policy, criteria, inputs, decision);
         };
-        let Some(account) = pressed_target(service, &store, &decision, pressed)? else {
+        let Some(target) = pressed_target(
+            service,
+            &store,
+            &criteria.request.project_id,
+            &decision,
+            pressed,
+        )?
+        else {
             break (store, policy, criteria, inputs, decision);
         };
         drop(store);
-        pressed.ask(service, account, cwd)?;
+        pressed.ask(service, target.account, cwd)?;
+    };
+    let charge_check = if !scan.refresh && asker == Asker::Person {
+        pressed_target(
+            service,
+            &store,
+            &criteria.request.project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
     };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
@@ -1790,6 +1831,11 @@ fn choose_with(
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
+            if let Some(account) = charge_check {
+                failure
+                    .details
+                    .insert(CHARGE_CHECK_ACCOUNT.into(), json!(account));
+            }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
         }
@@ -1798,12 +1844,24 @@ fn choose_with(
 
 /// The ranking is the real picker's order. Only removable reading blockers may be ignored
 /// here, and only to choose which account to ask. The result never admits a launch.
+struct PressedTarget {
+    account: AccountRecord,
+    only_charge: bool,
+}
+
+impl PressedTarget {
+    fn charge_check(self) -> Option<String> {
+        self.only_charge.then_some(self.account.account.id)
+    }
+}
+
 fn pressed_target(
     service: &Service,
     store: &Store,
+    project: &str,
     decision: &Decision,
     pressed: &PressedCharges,
-) -> Result<Option<AccountRecord>> {
+) -> Result<Option<PressedTarget>> {
     if matches!(decision.outcome, pick::Outcome::Selected(_)) {
         return Ok(None);
     }
@@ -1815,19 +1873,31 @@ fn pressed_target(
         else {
             continue;
         };
-        if !candidate.blockers.iter().all(|blocker| {
-            matches!(
-                blocker.reason,
-                "metered" | "limits_unknown" | "vendor_limit_unknown"
-            )
-        }) {
+        if !candidate
+            .blockers
+            .iter()
+            .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
+        {
             continue;
         }
         let Some(row) = store.account(id).map_err(store_failure)? else {
             continue;
         };
-        if stale_for_press(service, &row) {
-            return Ok(Some(row));
+        let unknown = candidate
+            .blockers
+            .iter()
+            .any(|blocker| unread_gate(blocker.reason));
+        if let Some(gate) = charge_read_gates(service, store, &row, project)?
+            && (gate || unknown || stale_for_press(service, &row))
+        {
+            let only_charge = !gate
+                && !unknown
+                && !candidate.blockers.is_empty()
+                && service.extra_charges_need_reading(&row);
+            return Ok(Some(PressedTarget {
+                account: row,
+                only_charge,
+            }));
         }
     }
     Ok(None)
@@ -2047,9 +2117,22 @@ fn prepare(
     let refresh_until = Instant::now() + service.accounts.vendor_timeout;
     let refresh_limits = scan.refresh && scan.asker != Asker::Person;
     for mut row in accounts {
+        // A Claude move asks who pays on the selected account. That question also reads charges.
+        // Read here only when the charge answer can change which account the plan selects.
+        let asks_at_move = request.purpose == pick::Purpose::Move
+            && row.account.client == AccountClient::ClaudeCode
+            && crate::accounts::moves::metered_refusal(&row).is_none();
         let renewed_charges = refresh_limits
+            && !asks_at_move
             && service.extra_charges_need_reading(&row)
-            && Instant::now() < refresh_until;
+            && Instant::now() < refresh_until
+            && charge_read_gates(
+                service,
+                &db.lock().expect("store poisoned"),
+                &row,
+                &request.project_id,
+            )?
+            .is_some();
         if renewed_charges {
             let _ = service.read_limits_for_start(&row.account.id);
             let Some(refreshed) = db
@@ -2780,6 +2863,18 @@ pub(crate) fn preview(
     let inputs = criteria.inputs_now(&store)?;
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
+    let charge_check = if active.is_none() && unchecked.is_none() && role.is_none() {
+        pressed_target(
+            service,
+            &store,
+            project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
+    };
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
     if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
@@ -2860,6 +2955,11 @@ pub(crate) fn preview(
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     }));
+    if next.is_none()
+        && let Some(account) = charge_check
+    {
+        answer.insert(CHARGE_CHECK_ACCOUNT.into(), json!(account));
+    }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)
 }

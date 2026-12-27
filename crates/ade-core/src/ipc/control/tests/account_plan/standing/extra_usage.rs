@@ -366,3 +366,117 @@ async fn a_new_possible_answer_does_not_stop_a_working_claude_agent() {
     );
     assert_no_launch(&core);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpressed_plan_does_not_read_held_signed_out_or_personally_chargeable_accounts() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    let (mut caller, args) = plan_start(&core, &mut owner, &pair, false).await;
+    let signed_out = Account::register(
+        &core,
+        &mut owner,
+        "signed-out",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let possible = Account::register(
+        &core,
+        &mut owner,
+        "possible",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let good = Account::register(&core, &mut owner, "free", AccountClient::ClaudeCode, false).await;
+    extra_usage_for(&vendor, &mut owner, &good, false).await;
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+                 WHERE id = ?1",
+                params![signed_out.id],
+            )
+            .unwrap(),
+        1
+    );
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":possible.id, "overage":"possible"}),
+        )
+        .await);
+    crate::ipc::control::tests::account_plan::holds::write_hold(
+        &store(&core),
+        &pair.second.id,
+        now() + HOUR_MS,
+    );
+    plan(
+        &core,
+        &pair.project,
+        &[
+            (&pair.second, None),
+            (&signed_out, None),
+            (&possible, None),
+            (&good, None),
+        ],
+        &[],
+        false,
+    );
+    let blocked = [&pair.second, &signed_out, &possible];
+    let before = blocked.map(|account| vendor.asked_of(account));
+    let answer = caller.mutation("agent.start", args, Uuid::now_v7()).await;
+    for (account, before) in blocked.into_iter().zip(before) {
+        assert_eq!(
+            vendor.asked_of(account),
+            before,
+            "{:?}: {answer}",
+            account.home
+        );
+    }
+    assert_account(ok(&answer), &good);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_preview_names_a_due_charge_read_only_if_it_alone_blocks_the_plan() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    let account = &pair.second;
+    extra_usage_for(&vendor, &mut owner, account, true).await;
+    under_lock(&core, || {
+        let expired = now() - 6 * MINUTE;
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE accounts SET extra_charge_evidence = json_set(
+                         extra_charge_evidence, '$.program.at', ?1
+                     ) WHERE id = ?2",
+                    params![expired, account.id],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    let before = vendor.asked_of(account);
+    let mut window = directory_test_picker(&core).await;
+    let args = json!({"project_id":pair.project,"target":"new_agent","client":"claude_code"});
+    plan(&core, &pair.project, &[(account, None)], &[], false);
+    let clear_share = window.req("account.plan.preview", args.clone()).await;
+    let preview = ok(&clear_share);
+    assert!(preview["next"].is_null(), "{preview}");
+    assert_eq!(preview["charge_check_account_id"], account.id, "{preview}");
+
+    plan(&core, &pair.project, &[(account, Some(0))], &[], false);
+    let full_share = window.req("account.plan.preview", args).await;
+    let preview = ok(&full_share);
+    assert!(preview["next"].is_null(), "{preview}");
+    assert!(
+        preview.get("charge_check_account_id").is_none(),
+        "{preview}"
+    );
+    assert_eq!(vendor.asked_of(account), before);
+}

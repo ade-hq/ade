@@ -1817,6 +1817,7 @@ for (const language of ["ru", "en"] as const) {
               next: null,
               reason: "no_account",
               skipped: [{ account_id: account.id, reason: "metered" }],
+              charge_check_account_id: account.id,
             },
           },
           launches: ["started"],
@@ -1835,6 +1836,11 @@ for (const language of ["ru", "en"] as const) {
           animations: "disabled",
         });
       await expect(button).toBeEnabled();
+      await expect(
+        item.getByText(copy.core.launchAccount.byPlanChargeCheck, {
+          exact: true,
+        }),
+      ).toBeVisible();
       await frame("before");
       await button.click();
       await expect.poll(() => heldRelaunches(page)).toBe(1);
@@ -1853,3 +1859,56 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+test("@chromium @nightly-webkit a stopped tab names the charge check only when the plan says it alone is due", async ({
+  page,
+}) => {
+  for (const chargeOnly of [false, true]) {
+    const tab = stopped(1, "Проверяющий доплату");
+    const account: Common_Account = {
+      ...includedAccount,
+      overage: "possible",
+      extra_charges: {
+        source: "claude_usage",
+        checked_at: ago(6),
+        last_known: {
+          overage: "possible",
+          source: "claude_usage",
+          checked_at: ago(6),
+        },
+      },
+    };
+    await open(page, [tab], {
+      accounts: [account],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          ...(chargeOnly ? { charge_check_account_id: account.id } : {}),
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+    });
+    await opener(page, tab).click();
+    const stoppedTab = page.locator(".stopped-role");
+    const button = stoppedTab.locator(".role-tab-action > button");
+    const hint = page.getByText(ru.core.launchAccount.byPlanChargeCheck, {
+      exact: true,
+    });
+    await expect(button).toBeEnabled();
+    if (!chargeOnly) {
+      await expect(hint).toHaveCount(0);
+      continue;
+    }
+    await expect(hint).toBeVisible();
+    await button.click();
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    await expect(button).toContainText(ru.core.launchAccount.checkingCharges);
+    await expect(
+      page.getByText(ru.terminal.startingRole, { exact: true }),
+    ).toHaveCount(0);
+    await heldRelaunches(page, true);
+  }
+});
