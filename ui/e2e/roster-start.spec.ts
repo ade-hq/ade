@@ -20,6 +20,7 @@ import {
   planQuestions,
   publishTerminal,
   roles,
+  singleProject,
   teamId,
   terminals,
   type ControlSetup,
@@ -1750,3 +1751,44 @@ for (const width of [390, 1200])
       expect(await starts(page)).toHaveLength(1);
     },
   );
+
+test(
+  "ADE-1008 a start that takes long goes on while the person looks at another project",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 844 });
+    await page.clock.install();
+    const tab = stopped(1, "Разработчик");
+    await open(page, [tab], { launches: ["started"], holdRelaunch: true });
+    await expect(start(page, tab)).toBeEnabled();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    const line = row(page, tab).locator(".core-progress");
+    const card = (projectId: string) =>
+      page.locator(`.project-item[data-project-id="${projectId}"]`);
+
+    await start(page, tab).click();
+    await expect(line).toHaveText(ru.terminal.startingRole);
+    await card(singleProject.id).click();
+    await expect(card(singleProject.id)).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(row(page, tab), "the other project is open").toHaveCount(0);
+    await page.clock.runFor(2_100);
+    await card(teamId).click();
+    await expect(
+      line,
+      "the row still says that the start goes on",
+    ).toContainText(ru.terminal.startLate);
+
+    await start(page, tab).dispatchEvent("click");
+    await page.clock.resume();
+    expect(
+      await heldRelaunches(page, true),
+      "a press after the way back sends nothing",
+    ).toBe(1);
+    await expect(start(page, tab)).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    expect(await starts(page), "one start in all").toHaveLength(1);
+  },
+);
