@@ -448,8 +448,8 @@ An implicit managed role start uses the per-kind model, effort and account selec
 
 **Starts one after another (ADE-1008).** The starts and restarts of a project go one after another, but none of them waits for the client of another's account. A client that is asked who is signed in, or for its limits, can stay silent for a minute and more. Meanwhile the start keeps only the turn of its own agent, so a second press for the same agent waits and starts nobody more. After the answer the core reads the agent once more:
 
-- it was stopped meanwhile: the start ends with `interrupted`; it was removed: with `not_found`;
-- what the start had read of it has changed (its account, client, model, effort, permission, folder, title, place or session): the core chooses and asks again. In the task queue the next pass does so, and a promotion is refused with `conflict`, which can be tried again;
+- it was stopped meanwhile: the start ends with `interrupted`; it was removed: with `not_found`. This counts from the first time the core read the agent for this request, also when it has chosen again since;
+- what the start had read of it has changed (its account, client, model, effort, permission, folder, title, place or session): the core chooses and asks again. In the task queue the next pass does so, and a stop between the two passes refuses the task with `conflict`; a promotion is refused with `conflict`, which can be tried again;
 - its use, its mail and the state of its session change all the time and do not count.
 
 The check of the billing right before the process starts stays as it is. The page says after 2 s that the start goes on by itself.

@@ -120,6 +120,8 @@ impl Manager {
         };
         let mut unanswered = self.unanswered.lock().expect("unanswered poisoned");
         unanswered.retain(|id, _| ids.contains(id));
+        let mut changed = self.changed_dispatches.lock().expect("dispatches poisoned");
+        changed.retain(|id, _| ids.contains(id));
         for id in ids {
             let asked = unanswered.get(&id).copied();
             if asked.is_some_and(|asked: Unanswered| Instant::now() < asked.again_at) {
@@ -127,7 +129,15 @@ impl Manager {
             }
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
-            if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
+            let mut first = changed.get(&id).cloned().unwrap_or_default();
+            if let Err(error) = self.resume_dispatch(service, &shared, &entry, &mut first) {
+                if roles::changed_while_asked(&error) {
+                    // The next pass takes the agent as it is then, unless somebody stops it before.
+                    changed.insert(id, first);
+                    #[cfg(test)]
+                    self.pass_choice();
+                    continue;
+                }
                 let times = asked.map_or(1, |asked| asked.times + 1);
                 let silent = codex_rights::unanswered(&error)
                     || super::managed_plan::is_payer_unanswered(&error);
@@ -151,7 +161,13 @@ impl Manager {
         service: &Arc<Service>,
         shared: &SharedStore,
         entry: &QueuedDispatch,
+        first: &mut roles::First,
     ) -> Result<()> {
+        // A stop or a removal that came since the first reading.
+        let mut holds = |now: &roles::Basis| {
+            let held = first.holds(now);
+            held.map_err(|_| chain::conflict("changed"))
+        };
         let (project_id, key, managed) = {
             let store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
@@ -254,6 +270,7 @@ impl Manager {
             let store = shared.lock().expect("store poisoned");
             roles::Basis::read(self, &store, &role, &row, &location, true)?
         };
+        holds(&before)?;
         drop(turn);
         drop(order);
         let args = TaskAssignArgs {
@@ -383,12 +400,8 @@ impl Manager {
                 roles::role_location(service, &store, &project_id, &roles::role_cwd(&row))?;
             let registered = role.removed_at.is_none();
             let now = roles::Basis::read(self, &store, &role, &row, &location, registered)?;
-            match before.stands(&now) {
-                Ok(()) => {}
-                // The next pass takes the agent as it is then.
-                Err(cause) if roles::changed_while_asked(&cause) => return Ok(()),
-                Err(_) => return Err(chain::conflict("changed")),
-            }
+            holds(&now)?;
+            before.stands(&now)?;
         }
         super::moves::refuse_moving(&session)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");

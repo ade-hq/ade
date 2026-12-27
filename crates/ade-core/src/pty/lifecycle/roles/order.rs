@@ -58,19 +58,8 @@ impl Basis {
         })
     }
 
-    /// Whether the start may go on. A stop or a removal that came meanwhile wins over it.
+    /// Whether the start may go on with what it has chosen.
     pub(in crate::pty::lifecycle) fn stands(self, now: &Self) -> Result<()> {
-        if self.registered && !now.registered {
-            return Err(not_found("role", &self.role.id));
-        }
-        if self.stops != now.stops {
-            return Err(error(
-                ErrorCode::Interrupted,
-                "The agent was stopped before it started",
-                false,
-                json!({"phase": "checking"}),
-            ));
-        }
         let mut before = self.role;
         let mut tab = self.tab;
         if !self.registered && !now.registered {
@@ -89,6 +78,49 @@ impl Basis {
             && self.choice == now.choice
             && self.client == now.client;
         if same { Ok(()) } else { Err(changed()) }
+    }
+}
+
+/// The agent as a request read it first. The request can choose again several times, and a stop or a
+/// removal that came since then wins over every later attempt too.
+#[derive(Clone, Default)]
+pub(in crate::pty) struct First(Option<Found>);
+
+#[derive(Clone)]
+struct Found {
+    /// The saved agent; `None` when the request makes a new one.
+    role: Option<String>,
+    tab: String,
+    stops: u64,
+}
+
+impl First {
+    /// Asked at every reading of the agent.
+    pub(in crate::pty::lifecycle) fn holds(&mut self, now: &Basis) -> Result<()> {
+        let role = now.registered.then_some(&now.role.id);
+        let first = self.0.get_or_insert_with(|| Found {
+            role: role.cloned(),
+            tab: now.tab.0.clone(),
+            stops: now.stops,
+        });
+        if let Some(removed) = first.role.as_ref().filter(|first| Some(*first) != role) {
+            return Err(not_found("role", removed));
+        }
+        // A tab that has come since then counts its stops from nothing.
+        let before = if first.tab == now.tab.0 {
+            first.stops
+        } else {
+            0
+        };
+        if before != now.stops {
+            return Err(error(
+                ErrorCode::Interrupted,
+                "The agent was stopped before it started",
+                false,
+                json!({"phase": "checking"}),
+            ));
+        }
+        Ok(())
     }
 }
 

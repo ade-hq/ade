@@ -98,6 +98,7 @@ impl Manager {
                 caller,
                 task: args.task.as_ref(),
             }),
+            &mut First::default(),
         )
     }
 }

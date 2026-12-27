@@ -109,32 +109,78 @@ async fn a_choice_made_while_the_client_is_asked_is_the_one_that_pays() {
     case.nobody_launched();
 }
 
+/// How the lead asks for the agent `worker`, how the person ends it, and what the lead then hears.
+const ENDS: [(Road, &str, &str); 3] = [
+    (Road::StartedAgain, "agent.stop", "interrupted"),
+    (Road::StartedAgain, "role.remove", "not_found"),
+    (Road::Resumed, "agent.stop", "interrupted"),
+];
+
+fn asked_for(case: &Case, road: Road, role: &Working) -> (&'static str, Value) {
+    if road == Road::Resumed {
+        let resumes = role.args(1, json!({"session": "resume"}));
+        ("agent.relaunch", resumes)
+    } else {
+        ("agent.start", again(case))
+    }
+}
+
+fn ended_by(op: &str, role: &Working) -> Value {
+    if op == "agent.stop" {
+        stop(&role.started)
+    } else {
+        json!({"role_id": role.started["role"]["id"]})
+    }
+}
+
 /// Event: the person stops the agent while its client is asked, or removes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_while_the_client_is_asked_wins_over_the_start() {
-    for (road, op, refusal) in [
-        (Road::StartedAgain, "agent.stop", "interrupted"),
-        (Road::StartedAgain, "role.remove", "not_found"),
-        (Road::Resumed, "agent.stop", "interrupted"),
-    ] {
+    for (road, op, refusal) in ENDS {
         let (case, lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
-        let asks = if road == Road::Resumed {
-            let resumes = role.args(1, json!({"session": "resume"}));
-            ("agent.relaunch", resumes)
-        } else {
-            ("agent.start", again(&case))
-        };
+        let asks = asked_for(&case, road, &role);
         let person = case.core.owner().await;
         let waits = Asked::begins(&case, lead, asks, &case.own).await;
-        let args = if op == "agent.stop" {
-            stop(&role.started)
-        } else {
-            json!({"role_id": role.started["role"]["id"]})
-        };
+        let args = ended_by(op, &role);
         ok(&meanwhile(person, op, args, "the stop waits for the client").await);
 
         let answer = waits.ends(&case).await;
         assert_eq!(answer["error"]["code"], refusal, "{road:?}, {op}: {answer}");
+        case.nobody_launched();
+    }
+}
+
+/// Event: the person chooses another account while the first one's client is asked, so the start is
+/// to choose again. Before it does, they stop the agent or remove it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_before_the_start_chooses_again_wins_over_it() {
+    for (road, op, refusal) in ENDS {
+        let (case, lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
+        let asks = asked_for(&case, road, &role);
+        let person = case.core.owner().await;
+        let waits = Asked::begins(&case, lead, asks, &case.own).await;
+        let gate = case.core.service().pty.park_choice();
+        super::super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
+        let before = asked_who(&case.other);
+        *case.answer.lock().unwrap() = Some("claude.ai");
+        assert!(
+            gate.parks_within(BOUND),
+            "{road:?}: it does not choose again"
+        );
+        let args = ended_by(op, &role);
+        ok(&meanwhile(person, op, args, "the stop waits for the start").await);
+        gate.open();
+
+        let answer = waits.ends(&case).await;
+        assert_eq!(
+            answer["error"]["code"], refusal,
+            "the start goes on after {op}, {road:?}: {answer}"
+        );
+        assert_eq!(
+            asked_who(&case.other),
+            before,
+            "{road:?}: asked for nothing"
+        );
         case.nobody_launched();
     }
 }

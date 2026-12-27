@@ -19,6 +19,7 @@ use crate::agents::opencode::local;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
 pub(super) mod roles_approval;
+pub(in crate::pty) use order::First;
 pub(super) use order::{Basis, changed_while_asked};
 use roles_approval::{LaunchApproval, resume_source};
 
@@ -1090,9 +1091,18 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        let mut first = First::default();
         loop {
-            let result =
-                self.start_role_once(service, store, receipt, caller, args, approval_id, choice);
+            let result = self.start_role_once(
+                service,
+                store,
+                receipt,
+                caller,
+                args,
+                approval_id,
+                choice,
+                &mut first,
+            );
             // The chosen account was put on hold before the start was admitted, or the agent changed
             // while its client was asked: choose again.
             // Once admitted, the receipt has the outcome and a new start chooses.
@@ -1103,7 +1113,11 @@ impl Manager {
                         && matches!(
                             receipt.check(&*store.lock().expect("store poisoned")),
                             Ok(None)
-                        ) => {}
+                        ) =>
+                {
+                    #[cfg(test)]
+                    self.pass_choice();
+                }
                 result => return result,
             }
         }
@@ -1119,6 +1133,7 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
         choice: Choice,
+        first: &mut First,
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
@@ -1380,7 +1395,7 @@ impl Manager {
             })
             .transpose()?;
         let past_cwd = past.as_ref().map(|selection| selection.cwd.clone());
-        let read = || -> Result<StartRead> {
+        let mut read = || -> Result<StartRead> {
             let scan = args.resume_from_session.as_ref().map(|request| {
                 adoption::Scan::read(
                     self,
@@ -1622,6 +1637,7 @@ impl Manager {
                 )?,
             };
             let basis = Basis::read(self, &store, &role, &row, &location, registered_role)?;
+            first.holds(&basis)?;
             Ok(StartRead::Goes(Box::new(StartFacts {
                 role,
                 row,
@@ -2073,8 +2089,17 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        let mut first = First::default();
         loop {
-            let result = self.relaunch_role_with(service, store, receipt, args, approval_id, None);
+            let result = self.relaunch_role_with(
+                service,
+                store,
+                receipt,
+                args,
+                approval_id,
+                None,
+                &mut first,
+            );
             // As on a first start (`start_role_choosing`).
             match result {
                 Err(cause)
@@ -2082,12 +2107,17 @@ impl Manager {
                         && matches!(
                             receipt.check(&*store.lock().expect("store poisoned")),
                             Ok(None)
-                        ) => {}
+                        ) =>
+                {
+                    #[cfg(test)]
+                    self.pass_choice();
+                }
                 result => return result,
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn relaunch_role_with(
         &self,
         service: &Arc<Service>,
@@ -2096,6 +2126,7 @@ impl Manager {
         args: &RelaunchArgs,
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
+        first: &mut First,
     ) -> Result<JsonObject> {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
@@ -2183,9 +2214,12 @@ impl Manager {
         let own_turn = self.role_turn(&project, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
         let mut order = operations.lock().expect("role operations poisoned");
-        let basis = |store: &Store, role: &AdapterRole, row: &TerminalRecord| {
+        let mut basis = |store: &Store, role: &AdapterRole, row: &TerminalRecord| {
             let location = role_location(service, store, &project, &role_cwd(row))?;
-            Basis::read(self, store, role, row, &location, role.removed_at.is_none())
+            let registered = role.removed_at.is_none();
+            let read = Basis::read(self, store, role, row, &location, registered)?;
+            first.holds(&read)?;
+            Ok::<_, Failure>(read)
         };
         let mut before = None;
         let store_handle = store;

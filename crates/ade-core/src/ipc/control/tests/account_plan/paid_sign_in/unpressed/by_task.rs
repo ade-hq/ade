@@ -192,3 +192,44 @@ async fn a_task_to_a_resting_role_whose_client_never_says_who_pays_starts_nobody
     let next = launches.recv_timeout(Duration::from_millis(1_200));
     assert!(next.is_err(), "the worker was started again");
 }
+
+/// Event: a lead gives its resting worker a task, and the worker gets another title while its client
+/// is asked who pays. The queue looks again and starts it, unless the person stops it before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_before_the_queue_looks_again_wins_over_the_task() {
+    for stops in [false, true] {
+        let (case, mut lead, role) = at_rest(AccountClient::ClaudeCode, "", Now::Plan).await;
+        let mut person = case.core.owner().await;
+        *case.answer.lock().unwrap() = Some(HELD);
+        let before = asked_who(&case.own);
+        gives(&case, &mut lead, &role.started).await;
+        wait("the question to the client", || {
+            (asked_who(&case.own) > before).then_some(())
+        })
+        .await;
+        let gate = case.core.service().pty.park_choice();
+        let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+        let id = role.started["role"]["id"].as_str();
+        assert_eq!(case.core.db().execute(title, [id]).unwrap(), 1);
+        *case.answer.lock().unwrap() = Some("claude.ai");
+        assert!(gate.parks_within(BOUND), "the queue does not look again");
+        if stops {
+            let stopped = person.mutation("agent.stop", stop(&role.started), Uuid::now_v7());
+            ok(&stopped.await);
+        }
+        gate.open();
+
+        if !stops {
+            assert_eq!(case.launched().session, role.launch.session);
+            continue;
+        }
+        let (state, error) = wait("the end of the task's start", || {
+            let (state, _, error) = queue(&case);
+            (state != "queued").then_some((state, error))
+        })
+        .await;
+        assert_eq!(state, "refused", "the task starts the agent after the stop");
+        assert_eq!(error["details"]["reason"], "changed", "{error}");
+        case.nobody_launched();
+    }
+}
