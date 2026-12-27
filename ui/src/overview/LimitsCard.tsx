@@ -321,29 +321,19 @@ export function LimitsCard(props: {
       .slice(0, visibleCount())
       .some((account) => projectLimitWindows(account).length > 0),
   );
-  // A full status-only preview stays short. A preview with two working quota
-  // rows and an idle group has extra headings and controls, even when folded.
+  // The old rule fills the track for any preview with fewer than three rows.
   const shortPreview = createMemo<
     { projectId: string; short: boolean } | undefined
   >((previous) => {
     const projectId = props.projectId;
     const last = previous?.projectId === projectId ? previous : undefined;
     const result = watch.result();
-    if (
-      !result ||
-      watch.problem() ||
-      pendingPlan() ||
-      failedPlan() ||
-      (last && result === visit().cached)
-    )
+    if (!result || watch.problem() || pendingPlan() || failedPlan())
       return last;
     const count = visibleCount();
-    const twoWorking = activeCount() === 2 && accounts().length > count;
     return {
       projectId,
-      short:
-        (count < idlePreview && !(twoWorking && hasWindows())) ||
-        (count === idlePreview && !hasWindows()),
+      short: count < idlePreview || (count === idlePreview && !hasWindows()),
     };
   });
   if (props.onModelsPlacement) {
@@ -383,7 +373,7 @@ export function LimitsCard(props: {
     <Card
       area="limits"
       title={props.title ?? text.title}
-      shortPreview={!expanded() && shortPreview()?.short}
+      shortPreview={!all() && shortPreview()?.short}
       head={
         <a
           class="icon-button"
