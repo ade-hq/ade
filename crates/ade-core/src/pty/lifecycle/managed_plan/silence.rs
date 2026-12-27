@@ -365,5 +365,17 @@ pub(super) fn end_block(
         return store.update_move_block_skips(&block).map_err(store_failure);
     };
     let from = block.from_account_id;
-    end(service, store, &role, row.generation, &from, block.skipped)
+    let billing = store
+        .move_block_for_letter(&block.block_id)
+        .map_err(store_failure)?
+        .map(|(_, letter)| letter.billing)
+        .unwrap_or_default();
+    end(
+        service,
+        store,
+        &role,
+        row.generation,
+        &from,
+        (block.skipped, &billing),
+    )
 }
