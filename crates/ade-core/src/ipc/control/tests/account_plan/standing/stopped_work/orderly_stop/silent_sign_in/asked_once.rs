@@ -179,14 +179,33 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
     stays_down(&team, &role, &work);
 }
 
+/// The account's last numbers are this old, and nothing in the core's memory is younger.
+fn last_read(team: &Team, age: i64) {
+    team.core.service().accounts.proofs.age(MINUTE);
+    under_lock(&team.core, || {
+        let read = now() - age;
+        (team.pair.second).reading_at(&team.core, 20, now() + HOUR, read);
+    });
+}
+
+/// Whether the end of the agent stands in the file.
+fn end_is_stored(saved: &Path, role: &Role) -> bool {
+    let ended = "SELECT ended_at IS NOT NULL FROM generations WHERE terminal_id = ?1";
+    let file = Connection::open(saved).unwrap();
+    file.query_row(ended, [role.terminal["id"].as_str()], |row| row.get(0))
+        .unwrap()
+}
+
 /// Event: adehq is closed while the core looks for an account by itself and the client does not say who
-/// is signed in. That client is not cut off, and the store does not wait for it: it closes with all
-/// that is stored, and the window hears so while the client still runs. The same where somebody in the
-/// core holds the store for longer than the stop does.
+/// is signed in. The last numbers prove no sign-in any more, so the client can be renewing it. It is
+/// not cut off, and the store does not wait for it: it closes with all that is stored, and the window
+/// hears so while the client still runs. The same where somebody in the core holds the store for longer
+/// than the stop does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_close_beside_a_silent_client_is_told_while_that_client_still_runs() {
     for held in [false, true] {
         let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
+        last_read(&team, 2 * MINUTE);
         client_says(&team.pair.second, "open");
         within_the_hour("the one look", || asked(&team) > 1).await;
         let service = team.core.service();
@@ -211,13 +230,7 @@ async fn a_close_beside_a_silent_client_is_told_while_that_client_still_runs() {
         drop(service);
 
         // Everything is there already.
-        let file = Connection::open(&saved).unwrap();
-        let ended = "SELECT ended_at IS NOT NULL FROM generations WHERE terminal_id = ?1";
-        let ended: bool = file
-            .query_row(ended, [role.terminal["id"].as_str()], |row| row.get(0))
-            .unwrap();
-        assert!(ended, "the agent's end is stored");
-        drop(file);
+        assert!(end_is_stored(&saved, &role), "the agent's end is stored");
 
         client_says(&team.pair.second, "claude.ai");
         team.restarts().await;
@@ -228,6 +241,32 @@ async fn a_close_beside_a_silent_client_is_told_while_that_client_still_runs() {
         assert_eq!(asked(&team), 2, "questions to the client, held {held}");
         stays_down(&team, &role, &work);
     }
+}
+
+/// Event: the same a moment after numbers that prove the sign-in. The client has nothing to renew then
+/// (accounts.md 1.5, rules 6 and 8), so the stop ends it, and the word for the window names nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_beside_a_silent_client_with_nothing_to_renew_names_nobody() {
+    let (team, role, _work) = waits_for_the_client().await;
+    last_read(&team, 0);
+    let before = asked(&team);
+    client_says(&team.pair.second, "open");
+    within_the_hour("the next look", || asked(&team) > before).await;
+    // It holds the instance's record, so what the window was told can be read after the core's end.
+    let service = team.core.service();
+    let saved = team.core.db().path().unwrap().to_owned();
+    let folders = service.accounts.folders.clone();
+    assert!(folders.still_running().is_some(), "the client is silent");
+    let asked_to_stop = team.core.lifetime.stop_in_order(Duration::ZERO);
+    assert!(asked_to_stop.is_err(), "the core has just been asked");
+    let told = wait("the word that the store is closed", || {
+        team.core.lifetime.running().unwrap()?.shutdown_ready
+    })
+    .await;
+    assert_eq!(told.held_client, None);
+    assert!(folders.wait_idle(Duration::ZERO), "a client goes on");
+    assert_eq!(traced(&team.core, "store.closed"), 1);
+    assert!(end_is_stored(&saved, &role), "the agent's end is stored");
 }
 
 /// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old
