@@ -35,11 +35,10 @@ export function TerminalAgentPrompt(props: {
     (!props.needsModel ||
       /^[a-z\d][\w.:@+[\]-]*\/[\w.:/@+[\]-]+$/i.test(model().trim())) &&
     !props.controls.busy();
-  const paidFresh = () => props.restoreFocus && props.choices.confirmKey;
   const cancel = () => {
-    const restore = paidFresh() && props.restoreFocus;
+    const restore = props.restoreFocus;
     props.close();
-    if (restore) restore();
+    restore?.();
   };
   let dialog: HTMLDialogElement | undefined;
   onSettled(() => {
@@ -81,7 +80,7 @@ export function TerminalAgentPrompt(props: {
           <button
             type="button"
             class="quiet"
-            autofocus={Boolean(paidFresh())}
+            autofocus={Boolean(props.choices.confirmKey)}
             onClick={cancel}
           >
             {strings.terminal.role.cancel}

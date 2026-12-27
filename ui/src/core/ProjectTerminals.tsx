@@ -2237,12 +2237,14 @@ export function ProjectTerminals(props: {
               start={(model) => launchFresh(program, model)}
               operationError={() => operationError()}
               close={() => setPrompt(undefined)}
-              restoreFocus={restoreLaunchFocus}
+              restoreFocus={
+                menu.choice(program).confirmKey ? restoreLaunchFocus : undefined
+              }
             />
           )}
         </Show>
         <Show when={props.controls.respawnPrompt()} keyed>
-          {({ account }) => (
+          {({ account, terminal: restarting }) => (
             <TerminalAgentPrompt
               choices={{
                 state: "ready",
@@ -2257,6 +2259,16 @@ export function ProjectTerminals(props: {
               start={props.controls.confirmRespawn}
               operationError={() => operationError()}
               close={props.controls.dismissRespawn}
+              restoreFocus={() =>
+                onSettled(() => {
+                  if (terminal()?.id === restarting.id)
+                    section
+                      ?.querySelector<HTMLButtonElement>(
+                        ".terminal-standalone-menu > button",
+                      )
+                      ?.focus({ preventScroll: true });
+                })
+              }
             />
           )}
         </Show>
