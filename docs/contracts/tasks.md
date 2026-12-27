@@ -423,6 +423,8 @@ Who: the PM and the lead when they are in the task's chain, and the owner. `task
 
 `task.close` with `merged` needs a task that offers a report (`conflict`, `details.reason: "has_commit"` otherwise). If the task was ever sent to review, `review_approved`, `review_independent` and `findings_settled` must pass for the report it offers now, by the rules of 5.4, else `merge_refused`. So after a CHANGES verdict there must be a new report with a new review or the lead's verification, or the task closes as `abandoned`. A report nobody was asked to review may be accepted by the lead alone, and the close record says `reviews: 0`.
 
+When a background CI poll has already admitted a Git command for a head that is closing, `task.close` and `merge.record` wait up to five seconds for that command before answering. After five seconds the reply goes out even if Git is still busy. The close is committed before this wait.
+
 The close record keeps what a team counts later. It covers the time since the task was last opened, except `rollback`, which runs over all of it. The core derives each field from its own records. A field without any evidence is null and is listed in `missing`; no view may read it as zero or as a pass. That goes for `commits` too: null means that nobody knows them, and an empty list that there are none, as for a report.
 
 | Field | Derived from |
