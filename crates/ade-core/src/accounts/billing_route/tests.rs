@@ -915,3 +915,64 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
     }
 }
+
+#[cfg(feature = "test-loopback")]
+#[test]
+#[ignore = "writes the launch arguments for the hosted Codex route probe"]
+fn write_owned_codex_arguments_for_provider_probe() {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let output = PathBuf::from(std::env::var_os("ADE_924_PROBE_ARGUMENTS").unwrap());
+    let forwarder = PathBuf::from(std::env::var_os("ADE_924_PROBE_HELPER").unwrap());
+    let root = output.parent().unwrap();
+    let account = LaunchAccount {
+        account_id: "fixture".into(),
+        resolved_by: ResolvedBy::Explicit,
+        kind: AccountKind::ApiKey,
+        program: root.join("codex"),
+        home: Some(root.join("codex-home")),
+        client_version: Some("0.180.0".into()),
+    };
+    let request = LaunchRequest {
+        terminal_id: "terminal",
+        role_id: "role",
+        generation: 1,
+        cwd: root,
+        owner_home: root,
+        account: &account,
+        resume: None,
+        model: None,
+        effort: None,
+        prompt: None,
+        title: "Agent",
+        forwarder: &forwarder,
+        generation_dir: root,
+    };
+    let mut env = Environment::new();
+    env.set("OPENAI_BASE_URL", "https://alternate.example/v1");
+    let mut plan = LaunchPlan::build_codex(request, env, 1_797_000_000_000).unwrap();
+    plan.install_codex_account_key_helper(&forwarder).unwrap();
+    assert!(plan.spec.env.get(OsStr::new("OPENAI_BASE_URL")).is_none());
+    let args = plan.spec.args[..4]
+        .iter()
+        .map(|arg| arg.to_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(&args[..3], &["-c", "model_provider=\"adehq_key\"", "-c"]);
+    assert_eq!(args[3].lines().count(), 1);
+    let parsed: toml::Table = toml::from_str(args[3]).unwrap();
+    let provider = &parsed["model_providers"]["adehq_key"];
+    assert_eq!(
+        provider["base_url"].as_str(),
+        Some("https://api.openai.com/v1"),
+    );
+    assert_eq!(provider["wire_api"].as_str(), Some("responses"));
+    assert_eq!(provider["auth"]["command"].as_str(), forwarder.to_str());
+    assert_eq!(
+        provider["auth"]["args"].as_array().unwrap(),
+        &["--ade-cli", "account-key"].map(|arg| toml::Value::String(arg.into())),
+    );
+    fs::write(output, serde_json::to_vec(&args).unwrap()).unwrap();
+}

@@ -1,0 +1,79 @@
+name: ADE-924 Codex route precedence
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-codex-provider]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  codex-provider:
+    name: Product Codex route arguments and controls (both versions)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Fetch both official builds pinned by Codex Real
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ade-924-codex"
+          mkdir -m 700 "$root"
+          fetch() {
+            local version=$1 sha=$2 archive codex
+            codex=codex-x86_64-unknown-linux-musl
+            archive="$root/$version.tar.gz"
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+              "https://github.com/openai/codex/releases/download/rust-v$version/$codex.tar.gz" \
+              --output "$archive"
+            printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --strict
+            mkdir "$root/$version"
+            tar -xzf "$archive" -C "$root/$version" "$codex"
+            mv "$root/$version/$codex" "$root/$version/codex"
+          }
+          fetch 0.178.0 0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f
+          fetch 0.180.0 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+      - name: Install pinned Bun and build libraries
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Build the actual account-key helper and extract the product provider arguments
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build
+          cargo build --locked -p ade-core --bin ade-core --features test-loopback
+          export ADE_924_PROBE_HELPER="$GITHUB_WORKSPACE/target/debug/ade-core"
+          export ADE_924_PROBE_ARGUMENTS="$RUNNER_TEMP/ade-924-codex/args.json"
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback --lib \
+            accounts::billing_route::tests::write_owned_codex_arguments_for_provider_probe \
+            -- --exact --ignored | tee "$output"
+          grep -F 'test result: ok. 1 passed; 0 failed' "$output"
+          rm "$output"
+      - name: Run the actual clients and the controls on loopback only
+        timeout-minutes: 14
+        run: |
+          set -euo pipefail
+          probe_home="$RUNNER_TEMP/ade-924-codex-home"
+          mkdir -m 700 "$probe_home"
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            other_up=$(ip -o link show up | cut -d: -f2 | tr -d " " | grep -vx lo || :)
+            [[ -z "$other_up" && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
+            failed=0
+            for version in 0.178.0 0.180.0; do
+              sudo -u "$1" -- env -i HOME="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                "$3" "$4" "$5/$version/codex" "$version" "$5/args.json" || failed=1
+            done
+            exit "$failed"
+          ' _ "$(id -un)" "$probe_home" "$(command -v node)" \
+            "$GITHUB_WORKSPACE/.github/probe-924-codex/run.mjs" "$RUNNER_TEMP/ade-924-codex"
