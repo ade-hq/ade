@@ -176,7 +176,30 @@ async function helperPeer(root, terminal, key) {
   return { server, count };
 }
 
-function cliTurn(cli, lines, exited) {
+function diagnosticResult(event, sensitive) {
+  const message =
+    [
+      event.result,
+      event.message,
+      ...(Array.isArray(event.errors) ? event.errors : []),
+    ].find((part) => typeof part === "string" && part.length > 0) ?? "";
+  const redacted = sensitive
+    .reduce((text, value) => text.replaceAll(value, "[redacted]"), message)
+    .replace(/\bsk-ant-[\w-]+/giu, "[redacted]")
+    .replace(
+      /\b(?:authorization|x-api-key)\s*[:=][^\r\n]*/giu,
+      "[redacted header]",
+    );
+  console.log(
+    JSON.stringify({
+      result: event.is_error === false ? "ok" : "error",
+      subtype: errorName({ name: event.subtype }),
+      message: redacted.slice(0, 200),
+    }),
+  );
+}
+
+function cliTurn(cli, lines, exited, diagnostic) {
   return new Promise((resolve) => {
     function finish(value) {
       clearTimeout(timer);
@@ -191,12 +214,14 @@ function cliTurn(cli, lines, exited) {
     function onLine(line) {
       try {
         const event = JSON.parse(line);
-        if (event.type === "result")
+        if (event.type === "result") {
+          diagnostic?.(event);
           finish(
             event.is_error === false && event.result === answer
               ? "answered"
               : "client-result",
           );
+        }
       } catch {
         // The probe does not publish client output.
       }
@@ -361,7 +386,21 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
     });
     const lines = createInterface({ input: cli.stdout });
     step = "first-turn";
-    const first = await cliTurn(cli, lines, exited);
+    const first = await cliTurn(
+      cli,
+      lines,
+      exited,
+      mode === "baseline"
+        ? (event) =>
+            diagnosticResult(event, [
+              key,
+              root,
+              process.env.HOME,
+              helper,
+              binary,
+            ])
+        : undefined,
+    );
     const initialA = a.count.messages;
     const initialB = b.count.requests;
     const firstAtA =
@@ -409,7 +448,12 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
         ` B=${b.count.requests}/${b.count.authorized}`,
     );
     return {
-      shown: mode === "control" ? control : protectedRoute,
+      shown:
+        mode === "baseline"
+          ? firstAtA
+          : mode === "control"
+            ? control
+            : protectedRoute,
       error: Boolean(cliError),
     };
   } catch (error) {
@@ -471,7 +515,7 @@ function passed(results) {
   );
 }
 
-async function probe(helper, binary, expected) {
+async function probe(helper, binary, expected, baseline) {
   console.log(
     "Vendor-documented host switch effects: settings-file provider selection, endpoint and auth ignored.",
   );
@@ -512,6 +556,15 @@ async function probe(helper, binary, expected) {
     return;
   }
   console.log(`Claude Code ${release}`);
+  if (baseline) {
+    const result = await runCase(binary, helper, "baseline", {
+      phase: "initial",
+      layer: "clean-settings",
+      change: "none",
+    });
+    if (!result.shown || result.error) process.exitCode = 1;
+    return;
+  }
   const controls = await matrix(binary, helper, "control", cases);
   const host = await matrix(binary, helper, "host-managed", cases, controls);
   const hostManaged = passed(host);
@@ -542,11 +595,11 @@ try {
     if (
       !process.env.HOME ||
       !command ||
-      args.length !== 2 ||
+      (args.length !== 2 && !(args.length === 3 && args[2] === "baseline")) ||
       process.getuid() === 0
     ) {
       throw new Error(
-        "expected the isolated runner user, helper and two CLI versions",
+        "expected the isolated runner user, helper and pinned CLI",
       );
     }
     await probe(command, ...args);
