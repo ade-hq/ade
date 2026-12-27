@@ -1,0 +1,64 @@
+name: ADE-996 forced late Codex answer
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-late-answer"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  late-answer:
+    name: Force the Codex answer order on Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install locked dependencies and build the web UI
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          bun install --frozen-lockfile
+          bun run build
+      - name: Read the unchanged case and the forced order
+        run: |
+          module=ipc::control::tests::account_plan::dispatch_wake
+          run_case() {
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              "$module::$1" -- --exact --show-output > "$2" 2>&1
+          }
+          control=codex_keeps_its_unread_task_at_its_own_limit_on_resume
+          forced=codex_resume_at_its_limit_with_a_late_account_answer
+          if run_case "$forced" forced.log; then
+            tail -n 50 forced.log
+            grep -aF "test $module::$forced ... ok" forced.log
+            grep -aF "ADE996 forced order" forced.log
+            echo "The forced order did not reproduce the report."
+          else
+            tail -n 100 forced.log
+            grep -aF "test $module::$forced ... FAILED" forced.log
+            grep -aF "ADE996 forced order" forced.log
+            grep -aF "Codex must receive no first prompt at its limit" forced.log
+            grep -aF 'left: Some("You have 1 unread message. Read it: ade mail inbox.' forced.log
+            echo "The forced order reproduced the reported assertion and prompt."
+          fi
+          if run_case "$control" control.log; then
+            grep -aF "test $module::$control ... ok" control.log
+          else
+            tail -n 80 control.log
+            exit 1
+          fi

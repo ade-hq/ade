@@ -984,6 +984,103 @@ async fn codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn(
     assert!(continued["unread_dispatch_after_reset"].is_null());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_resume_at_its_limit_with_a_late_account_answer() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_queue_turn_gates();
+    let armed = Arc::new(AtomicBool::new(false));
+    let hold_once = armed.clone();
+    let (asked, first_question) = mpsc::channel();
+    let (release, held_answer) = mpsc::channel();
+    let held_answer = Mutex::new(held_answer);
+    let launches = fake_codex_with_requests(&core, move |_, method| {
+        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
+            asked.send(now()).unwrap();
+            held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
+        }
+    });
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    wait("the fixture account can be read again", {
+        let at = now();
+        move || (now() > at).then_some(())
+    })
+    .await;
+    armed.store(true, Ordering::SeqCst);
+    let reader = service.clone();
+    let id = account.id.clone();
+    let reading = std::thread::spawn(move || reader.read_account_limits(&id).unwrap());
+    let question = first_question.recv_timeout(BOUND).unwrap();
+    wait("the question predates the limit", || {
+        (now() > question).then_some(())
+    })
+    .await;
+
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let stopped = adapter(&core, &worker["terminal"]).unwrap();
+    let stop = parse_limit_timestamp(stopped["binding"]["state_since"].as_str().unwrap()).unwrap();
+    assert!(question < stop, "the held question must precede the stop");
+    let reset = now() + 60 * 60_000;
+    let full_at = now();
+    let shared = service.store_handle().unwrap();
+    {
+        let store = shared.lock().unwrap();
+        account.reading_at(&core, 100, reset, full_at);
+        let full = store
+            .account(&account.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .limits
+            .unwrap();
+        assert_eq!(
+            full.windows[0]
+                .used_percent
+                .as_ref()
+                .and_then(|value| value.as_u64()),
+            Some(100)
+        );
+    }
+    wait("the full reading predates the released answer", || {
+        (now() > full_at).then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+    let answered = reading.join().unwrap().reading.unwrap();
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    {
+        let store = shared.lock().unwrap();
+        let saved_at = store.limits_stored_at(&account.id).unwrap().unwrap();
+        let asked_at = store.limits_asked_at(&account.id).unwrap().unwrap();
+        let window = &answered.windows[0];
+        println!(
+            "ADE996 forced order question={question} stop={stop} full_at={full_at} saved_at={saved_at} asked_at={asked_at} read_at={} used_percent={:?} reached={}",
+            answered.read_at, window.used_percent, window.reached
+        );
+    }
+
+    let args = team
+        .assignment(&worker, "Dispatch to Codex at its limit")
+        .await;
+    let given = dispatch(&mut team.owner, args).await;
+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+    assert!(launches.try_recv().is_err());
+
+    let (_, launch) = team.resume(&worker, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert_eq!(
+        launch.args.last(),
+        Some(&first.session),
+        "Codex must receive no first prompt at its limit: {:?}",
+        launch.args
+    );
+}
+
 async fn codex_reaches_limit(core: &Core, account: &Account, worker: &Value, launch: &Launch) {
     codex_turn(core, account, worker, launch, "task_started").await;
     let rollout = account.home.join("sessions/2026/12/18").join(format!(
