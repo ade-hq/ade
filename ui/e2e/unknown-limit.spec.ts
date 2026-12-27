@@ -203,7 +203,7 @@ async function startWaitingRoleAtLimit(
 
   const text = en.core.launchAccount.fullLimit;
   const dialog = page.getByRole("dialog", {
-    name: text.unknown(account.label),
+    name: resetAt ? text.full(account.label) : text.unknown(account.label),
   });
   await expect(dialog.getByText(text.startQuestion)).toBeVisible();
   await expect(dialog.getByRole("button", { name: text.cancel })).toBeFocused();
