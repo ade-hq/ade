@@ -1,0 +1,129 @@
+name: ADE probe 78 join
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-78-join"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  clippy:
+    name: Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &public
+        run: node scripts/check-public.mjs
+      - &setup
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &install
+        run: bun install --frozen-lockfile
+      - &cargo
+        name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run format:rust
+      - &build
+        run: bun run build
+      - name: Clippy
+        run: bun run lint:rust
+  unit:
+    name: Cases (${{ matrix.suite }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: core-library, command: "bun run test:ui && bun run test:rust:library"}
+          - {suite: core-control, command: "bun run test:rust:library:control"}
+          - {suite: workspace, command: "bun run test:rust:rest"}
+          - {suite: loopback-library, command: "bun run test:rust:loopback:library"}
+          - {suite: loopback-tasks, command: "bun run test:rust:loopback:tasks"}
+          - {suite: features, command: "bun run test:rust:loopback:rest && bun run test:rust:desktop-e2e"}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *node
+      - *public
+      - *setup
+      - *install
+      - *cargo
+      - *build
+      - &memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The suite
+        env:
+          SUITE: ${{ matrix.command }}
+        run: bash -e -o pipefail -c "$SUITE" 2>&1 | tee "$RUNNER_TEMP/suite.log"
+      - name: What failed, and the store cases that ran
+        if: ${{ !cancelled() }}
+        run: |
+          grep -aE "^test result|FAILED|panicked at|^error" "$RUNNER_TEMP/suite.log" | cut -c1-300 | tail -80 || true
+          echo "store cases that passed: $(grep -acE '^test (store::|store_).* \.\.\. ok' "$RUNNER_TEMP/suite.log")"
+          grep -aE '^test .*(upgrade|populated|v39|v40|v41|step_4[01]).* \.\.\. ' "$RUNNER_TEMP/suite.log" || true
+  halves:
+    name: Halves (${{ matrix.group }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ["986", "987", "985a", "985b", "969a", "969b", "web"]
+    env:
+      CARGO_INCREMENTAL: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *node
+      - *public
+      - *setup
+      - *install
+      - *cargo
+      - *build
+      - *memory
+      - name: Green with each protection, red without it at its own assertion
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          cp .github/probe/halves78.py "$RUNNER_TEMP/halves78.py"
+          python3 -I "$RUNNER_TEMP/halves78.py" check
+          python3 -I "$RUNNER_TEMP/halves78.py" run "$GROUP" "$RUNNER_TEMP/halves"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: halves-${{ matrix.group }}
+          path: ${{ runner.temp }}/halves
+          retention-days: 14
