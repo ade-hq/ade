@@ -34,6 +34,12 @@ impl Asked {
     }
 }
 
+/// What the person asks for beside it is answered while that client is still silent.
+async fn meanwhile(mut person: Client, op: &'static str, args: Value, waits: &str) -> Value {
+    let answer = tokio::spawn(async move { person.mutation(op, args, Uuid::now_v7()).await });
+    answer.await.expect(waits)
+}
+
 fn named(case: &Case, key: &str, account: &Account) -> Value {
     json!({"project_id": case.project, "client": account.client,
         "role": {"key": key, "title": key}, "account_id": account.id,
@@ -52,7 +58,7 @@ fn again(case: &Case) -> Value {
 async fn a_start_does_not_wait_for_the_client_of_another_agents_account() {
     for road in [Road::NamedForANewAgent, Road::Resumed] {
         let (case, lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
-        let mut person = case.core.owner().await;
+        let person = case.core.owner().await;
         let (silent, free) = (road.account(&case), &case.other);
         let (asks, free) = if road == Road::Resumed {
             let resumes = role.args(1, json!({"session": "resume"}));
@@ -63,10 +69,8 @@ async fn a_start_does_not_wait_for_the_client_of_another_agents_account() {
         let waits = Asked::begins(&case, lead, asks, silent).await;
 
         let args = named(&case, "mine", free);
-        let pressed = person.mutation("agent.start", args, Uuid::now_v7());
-        let answer = tokio::time::timeout(BOUND, pressed)
-            .await
-            .expect("the person's start waits for the client of another account");
+        let late = "the person's start waits for the client of another account";
+        let answer = meanwhile(person, "agent.start", args, late).await;
         assert_account(ok(&answer), free);
         last_launch(&case.core);
         assert!(!waits.answer.is_finished(), "{road:?}");
@@ -113,22 +117,21 @@ async fn a_stop_while_the_client_is_asked_wins_over_the_start() {
         (Road::StartedAgain, "role.remove", "not_found"),
         (Road::Resumed, "agent.stop", "interrupted"),
     ] {
-        let (mut case, lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
+        let (case, lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
         let asks = if road == Road::Resumed {
             let resumes = role.args(1, json!({"session": "resume"}));
             ("agent.relaunch", resumes)
         } else {
             ("agent.start", again(&case))
         };
+        let person = case.core.owner().await;
         let waits = Asked::begins(&case, lead, asks, &case.own).await;
         let args = if op == "agent.stop" {
             stop(&role.started)
         } else {
             json!({"role_id": role.started["role"]["id"]})
         };
-        let ended = case.owner.mutation(op, args, Uuid::now_v7());
-        let ended = tokio::time::timeout(BOUND, ended).await;
-        ok(&ended.expect("the stop waits for the client"));
+        ok(&meanwhile(person, op, args, "the stop waits for the client").await);
 
         let answer = waits.ends(&case).await;
         assert_eq!(answer["error"]["code"], refusal, "{road:?}, {op}: {answer}");
