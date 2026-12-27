@@ -109,10 +109,11 @@ pub(crate) struct Evidence {
 pub(crate) struct RecoveryWait {
     pub(crate) home: ade_platform::CanonicalPath,
     pub(crate) file_id: ade_platform::FileId,
-    pub(crate) asked_by: String,
     pub(crate) started_at: i64,
     pub(crate) asked_at: i64,
     pub(crate) next_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) floor_until: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) notified: bool,
 }

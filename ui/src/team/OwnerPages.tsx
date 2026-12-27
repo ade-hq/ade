@@ -812,7 +812,7 @@ function ProjectStatus(props: {
                     <article class="owner-page-card">
                       <h3>{shownRoleTitle(role)}</h3>
                       <p class="owner-pages-meta">
-                        {recoveryStatus(role.recovery)}
+                        {recoveryStatus(role.recovery, role.client)}
                       </p>
                     </article>
                   )}

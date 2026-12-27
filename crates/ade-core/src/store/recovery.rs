@@ -318,18 +318,30 @@ impl Store {
         )
     }
 
-    pub(crate) fn extra_charge_wait_is_active(
+    /// Live roles whose current recovery policy still waits for an answer on this account.
+    /// With no account filter, the first row of each account is its oldest live waiter.
+    pub(crate) fn extra_charge_waiters(
         &self,
-        account: &str,
-        asked_by: &str,
-    ) -> Result<bool, StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM recovery_episodes
-             WHERE closed_at IS NULL AND state = 'waiting'
-               AND (id = ?2 OR (account_id = ?1 AND wait_reason = ?3)))",
-            params![account, asked_by, crate::pty::EXTRA_CHARGES_UNANSWERED],
-            |row| row.get(0),
-        )?)
+        account: Option<&str>,
+    ) -> Result<Vec<Episode>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT e.* FROM recovery_episodes e
+             JOIN roles r ON r.id = e.role_id AND r.removed_at IS NULL
+             JOIN projects p ON p.id = e.project_id AND p.removed_at IS NULL
+             JOIN role_recovery policy ON policy.role_id = e.role_id
+             WHERE e.closed_at IS NULL AND e.state = 'waiting' AND e.wait_reason = ?2
+               AND e.account_id IS NOT NULL AND (?1 IS NULL OR e.account_id = ?1)
+               AND policy.revision = e.revision AND policy.authority IN ('ade', 'duty')
+               AND CASE e.cause
+                     WHEN 'reboot' THEN policy.on_reboot
+                     WHEN 'reset' THEN policy.on_reset
+                     WHEN 'crash' THEN policy.on_crash
+                   END = 1
+             ORDER BY e.opened_at, e.id",
+            params![account, crate::pty::EXTRA_CHARGES_UNANSWERED],
+            episode,
+        )
     }
 
     pub(crate) fn episode_of(

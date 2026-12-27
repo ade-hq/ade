@@ -82,6 +82,8 @@ pub(crate) struct Duty {
     closed: Mutex<HashSet<Option<String>>>,
     /// The accounts that a start was admitted on in the running pass.
     taken: Mutex<HashSet<String>>,
+    /// Reservations only live for the current attempt and never survive a core restart.
+    charge_looks: Mutex<HashSet<String>>,
     ready: AtomicBool,
     running: Mutex<()>,
     #[cfg(test)]
@@ -104,6 +106,7 @@ impl Default for Duty {
             scan: AtomicBool::new(false),
             closed: Mutex::default(),
             taken: Mutex::default(),
+            charge_looks: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
             #[cfg(test)]
@@ -268,7 +271,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
         charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
-                at >= episode.deadline_at
+                deadline_reached(&episode, at)
             }
             EpisodeState::Waiting => {
                 episode.due_at.is_none_or(|due| due <= at)
@@ -298,17 +301,14 @@ pub(crate) fn tick(service: &Arc<Service>) {
 fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) {
     let pending = {
         let db = store.lock().expect("store poisoned");
-        let Ok(episodes) = db.open_episodes() else {
+        let Ok(episodes) = db.extra_charge_waiters(None) else {
             service.trace("recovery.read_failed");
             return;
         };
         // The store returns the oldest open episode first, including across projects.
         let mut waiting = BTreeMap::new();
         for episode in episodes {
-            if episode.state == EpisodeState::Waiting
-                && episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED)
-                && let Some(id) = &episode.account_id
-            {
+            if let Some(id) = &episode.account_id {
                 let (_, count) = waiting.entry(id.clone()).or_insert_with(|| (episode, 0));
                 *count += 1;
             }
@@ -328,10 +328,9 @@ fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) 
                     return Ok(None);
                 };
                 let single = if count == 1 {
-                    let (Some(role), Some(project)) = (
-                        db.role_record(&first.role_id, true)?,
-                        db.project(&first.project_id)?,
-                    ) else {
+                    let (Some(role), Some(project)) =
+                        (db.role(&first.role_id)?, db.project(&first.project_id)?)
+                    else {
                         return Ok(None);
                     };
                     Some((role.shown_title().to_owned(), project.name))
@@ -960,9 +959,12 @@ pub(crate) enum By<'a> {
     Duty { role: &'a str, receipt: &'a Receipt },
 }
 
-/// A due waiting episode of the writer's tick. An integrated duty's episode
-/// waits for the duty's request: the writer enforces only its deadline and
-/// leaves the due time, the duty's not-before time, as the last wait set it.
+fn deadline_reached(episode: &Episode, at: i64) -> bool {
+    at >= episode.deadline_at && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
+}
+
+/// An integrated duty's episode waits for its request. The core enforces its deadline
+/// while the ordinary recovery clock is running.
 fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
     let authority = store
         .lock()
@@ -970,7 +972,7 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
         .recovery_policy(&episode.role_id)?
         .map(|policy| policy.authority);
     if authority == Some(RecoveryAuthority::Duty) {
-        if now() >= episode.deadline_at {
+        if deadline_reached(&episode, now()) {
             return fail(service, store, &episode.id, &RecoveryEndReason::Deadline);
         }
         return Ok(());
@@ -986,9 +988,7 @@ fn advance(
     by: &By<'_>,
 ) -> Result<Attempt> {
     let began = now();
-    let exhausted = if began >= episode.deadline_at
-        && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
-    {
+    let exhausted = if deadline_reached(&episode, began) {
         Some(RecoveryEndReason::Deadline)
     } else if episode.attempts >= MAX_ATTEMPTS {
         Some(RecoveryEndReason::Attempts)
@@ -1007,7 +1007,7 @@ fn advance(
         By::Core => (Uuid::now_v7().to_string(), None),
         By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
     };
-    let (result, seen) = service
+    let (result, seen, charge_look) = service
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
     if matches!(result, Attempt::Later) {
@@ -1065,6 +1065,7 @@ fn advance(
                 (*reason, *until, *evidence, account.clone()),
                 (began, seen, episode.due_at),
                 at,
+                charge_look.as_deref(),
             )?;
             drop(guard);
             publish_role(service, store, &episode);
@@ -1255,6 +1256,7 @@ fn schedule_wait(
     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
     (began, seen, read): (i64, Option<i64>, Option<i64>),
     at: i64,
+    charge_look: Option<&ChargeLook>,
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
@@ -1282,22 +1284,32 @@ fn schedule_wait(
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
     let due = if reason == EXTRA_CHARGES_UNANSWERED {
-        let schedule = account
+        let same_charge_wait =
+            episode.wait_reason.as_deref() == Some(reason) && episode.account_id == account;
+        if !same_charge_wait {
+            episode.finish_charge_wait(at);
+            episode.wait_started_at = Some(at);
+        }
+        let row = account
             .as_deref()
             .map(|id| store.account(id))
             .transpose()?
             .flatten();
-        let shared = schedule
-            .as_ref()
-            .and_then(AccountRecord::extra_charge_recovery_wait);
-        episode.wait_started_at = Some(shared.map_or(at, |wait| wait.started_at));
-        let next = shared.filter(|wait| wait.next_at > at).map_or_else(
+        let shared = match row.as_ref() {
+            Some(row) => match charge_look.filter(|look| look.matches(row)) {
+                Some(look) => look.finish(store, row)?,
+                None => live_charge_wait(store, row)?.cloned(),
+            },
+            None => None,
+        };
+        let next = shared.as_ref().map_or_else(
             || at.saturating_add(FIRST_CHARGE_RECHECK_MS),
-            |wait| wait.next_at,
+            |wait| wait.next_at.max(at),
         );
-        until
+        let next = until
             .filter(|reset| *reset > at)
-            .map_or(next, |reset| next.min(reset))
+            .map_or(next, |reset| next.min(reset));
+        next.max(shared.and_then(|wait| wait.floor_until).unwrap_or(at))
     } else if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
@@ -1381,48 +1393,107 @@ fn schedule_wait(
     Ok(())
 }
 
-/// Claim one due usage question under the store lock. Its caller makes the question after
-/// releasing the store and project locks. A late tick advances from this look, never from each
-/// missed interval.
+fn live_charge_wait<'a>(store: &Store, row: &'a AccountRecord) -> Result<Option<&'a RecoveryWait>> {
+    let Some(wait) = row.extra_charge_recovery_wait() else {
+        return Ok(None);
+    };
+    Ok((!store
+        .extra_charge_waiters(Some(&row.account.id))?
+        .is_empty())
+    .then_some(wait))
+}
+
+/// One due account question, reserved before the store lock is released. Its new schedule is
+/// saved only after the reader ends and the attempt is still waiting for that same answer.
+pub(crate) struct ChargeLook {
+    service: Arc<Service>,
+    account: AccountRecord,
+    began: i64,
+    finished: Option<(i64, Option<i64>)>,
+}
+
+impl ChargeLook {
+    pub(crate) fn ask(&mut self) {
+        let floor = self
+            .service
+            .read_recovery_charge_limits(&self.account.account.id);
+        self.finished = Some((now(), floor));
+    }
+
+    fn matches(&self, row: &AccountRecord) -> bool {
+        row.account.id == self.account.account.id
+            && row.account.overage == AccountOverage::Unknown
+            && row.account.sign_in == self.account.account.sign_in
+            && row.canonical == self.account.canonical
+            && row.file_id.same_object(&self.account.file_id)
+    }
+
+    fn finish(&self, store: &Store, row: &AccountRecord) -> Result<Option<RecoveryWait>> {
+        let previous = live_charge_wait(store, row)?;
+        let Some((finished, floor)) = self.finished else {
+            return Ok(previous.cloned());
+        };
+        if self.service.pty.check_stopping().is_err() {
+            return Ok(previous.cloned());
+        }
+        let asked = previous.map_or(0, |wait| wait.asked_at);
+        let delay = if asked == 0 {
+            FIRST_CHARGE_RECHECK_MS
+        } else {
+            CHARGE_RECHECK_MS
+        };
+        let wait = RecoveryWait {
+            home: row.canonical.clone(),
+            file_id: row.file_id.clone(),
+            started_at: previous.map_or(self.began, |wait| wait.started_at),
+            asked_at: floor.map_or(finished, |_| asked),
+            next_at: floor.unwrap_or_else(|| {
+                finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
+            }),
+            floor_until: floor,
+            notified: previous.is_some_and(|wait| wait.notified),
+        };
+        store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
+        Ok(Some(wait))
+    }
+}
+
+impl Drop for ChargeLook {
+    fn drop(&mut self) {
+        self.service
+            .recovery
+            .charge_looks
+            .lock()
+            .expect("recovery charge looks poisoned")
+            .remove(&self.account.account.id);
+    }
+}
+
 pub(crate) fn claim_charge_look(
+    service: &Arc<Service>,
     store: &Store,
-    id: &str,
-    episode: &str,
+    row: &AccountRecord,
     reset: Option<i64>,
     at: i64,
-) -> Result<bool> {
-    let Some(row) = store.account(id)? else {
-        return Ok(false);
-    };
-    if row.account.overage != AccountOverage::Unknown {
-        return Ok(false);
-    }
-    let mut previous = row.extra_charge_recovery_wait();
-    if let Some(wait) = previous
-        && !store.extra_charge_wait_is_active(id, &wait.asked_by)?
-    {
-        previous = None;
-    }
-    if previous.is_some_and(|wait| {
-        wait.next_at > at && !reset.is_some_and(|reset| wait.asked_at < reset && reset <= at)
+) -> Result<Option<ChargeLook>> {
+    if live_charge_wait(store, row)?.is_some_and(|wait| {
+        wait.floor_until.is_some_and(|floor| floor > at)
+            || wait.next_at > at && !reset.is_some_and(|reset| wait.asked_at < reset && reset <= at)
     }) {
-        return Ok(false);
+        return Ok(None);
     }
-    let wait = RecoveryWait {
-        home: row.canonical.clone(),
-        file_id: row.file_id.clone(),
-        asked_by: episode.into(),
-        started_at: previous.map_or(at, |wait| wait.started_at),
-        asked_at: at,
-        next_at: at.saturating_add(if previous.is_some() {
-            CHARGE_RECHECK_MS
-        } else {
-            FIRST_CHARGE_RECHECK_MS
-        }),
-        notified: previous.is_some_and(|wait| wait.notified),
-    };
-    store.save_extra_charge_recovery_wait(&row, Some(wait))?;
-    Ok(true)
+    let claimed = service
+        .recovery
+        .charge_looks
+        .lock()
+        .expect("recovery charge looks poisoned")
+        .insert(row.account.id.clone());
+    Ok(claimed.then(|| ChargeLook {
+        service: Arc::clone(service),
+        account: row.clone(),
+        began: at,
+        finished: None,
+    }))
 }
 
 /// Whether the account that this wait is for has had the one try that its announced time allowed.

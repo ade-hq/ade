@@ -25,7 +25,8 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{
-            AccountOverage, LimitVerdict, MoveSkipReason, Payer, SignInState, parse_limit_timestamp,
+            AccountOverage, LimitGateState, LimitVerdict, MoveSkipReason, SignInState,
+            parse_limit_timestamp,
         },
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
@@ -82,9 +83,21 @@ pub(crate) const EXTRA_CHARGES_UNANSWERED: &str = "extra_charges_unanswered";
 fn unanswered_charges(row: &AccountRecord) -> bool {
     matches!(
         row.account.client,
-        AccountClient::ClaudeCode | AccountClient::Codex
+        AccountClient::ClaudeCode
+            | AccountClient::Codex
+            | AccountClient::QwenCode
+            | AccountClient::Antigravity
     ) && row.account.overage == AccountOverage::Unknown
         && crate::accounts::moves::unchecked(row)
+}
+
+fn reached_blocker(
+    blockers: &[(&'static str, Option<i64>)],
+) -> Option<(&'static str, Option<i64>, bool)> {
+    let &(reason, _) = blockers.first()?;
+    let known = blockers.iter().all(|(_, reset)| reset.is_some());
+    let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
+    Some((reason, until.filter(|_| known), known))
 }
 
 impl Attempt {
@@ -156,7 +169,7 @@ impl Attempt {
 
     /// An account passed over because the role left it at a limit takes the role again at `reset`.
     /// A wait with no time, a past one or a later one gets that hour, so that it neither ends nor
-    /// asks on before it. A wait for a hold or a sign-in keeps its reason: the person can end it.
+    /// asks on before it. A hold, sign-in, or charges wait keeps its account and reason.
     /// `nobody`: the session's own account cannot take it and there was no other to choose. That
     /// end waits for this account too, but for a missing client, which no account of it mends.
     fn or_left(self, account: &str, reset: i64, now: i64, nobody: bool) -> Self {
@@ -180,7 +193,10 @@ impl Attempt {
                 account: own,
                 ..
             } => {
-                let theirs = !matches!(reason, "account_held" | "sign_in" | "sign_in_check");
+                let theirs = !matches!(
+                    reason,
+                    "account_held" | "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED
+                );
                 Self::Wait {
                     reason: if theirs { "limit" } else { reason },
                     until: Some(reset),
@@ -384,6 +400,7 @@ fn route_key(row: &AccountRecord) -> String {
 /// is asked while no lock is held, and the attempt then begins anew.
 enum Question {
     Limits(String),
+    Charges(Box<duty::ChargeLook>),
     Route(Box<RouteQuestion>),
 }
 
@@ -432,6 +449,7 @@ struct Timed {
 struct Heard {
     open: Option<Question>,
     limits: bool,
+    charge_look: Option<Box<duty::ChargeLook>>,
     routes: u8,
     route: Option<RouteAnswer>,
 }
@@ -442,6 +460,11 @@ impl Heard {
             Question::Limits(account) => {
                 self.limits = true;
                 let _ = service.read_limits_for_start(&account);
+            }
+            Question::Charges(mut look) => {
+                self.limits = true;
+                look.ask();
+                self.charge_look = Some(look);
             }
             Question::Route(question) => {
                 self.routes += 1;
@@ -849,16 +872,31 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-    ) -> (Attempt, Option<i64>) {
+    ) -> (Attempt, Option<i64>, Option<Box<duty::ChargeLook>>) {
         let mut seen = None;
-        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        let mut heard = Heard::default();
+        let mut done = self.recover_role_inner(
+            service,
+            store,
+            episode,
+            op_id,
+            duty,
+            (&mut seen, &mut heard),
+        );
         // No lock is held while the package is downloaded, so every check is made again.
         if done.as_ref().is_err_and(managed_package::is_missing)
             && managed_package::prepare(service).is_ok()
         {
             #[cfg(test)]
             self.pass_gate(&episode.role_id);
-            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+            done = self.recover_role_inner(
+                service,
+                store,
+                episode,
+                op_id,
+                duty,
+                (&mut seen, &mut heard),
+            );
         }
         let attempt = match done {
             Ok(attempt) => {
@@ -917,7 +955,7 @@ impl Manager {
         let attempt = or_sign_in(store, episode, attempt, &mut seen);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
-        (attempt, seen)
+        (attempt, seen, heard.charge_look)
     }
 
     /// The role is stopped, and a hold keeps it from its own account or from every other one:
@@ -970,9 +1008,8 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        seen: &mut Option<i64>,
+        (seen, heard): (&mut Option<i64>, &mut Heard),
     ) -> Result<Attempt> {
-        let mut heard = Heard::default();
         let mut timed = Timed::default();
         loop {
             let attempt = self.recover_role_once(
@@ -982,7 +1019,7 @@ impl Manager {
                 op_id,
                 duty,
                 seen,
-                (&mut heard, &mut timed),
+                (heard, &mut timed),
             )?;
             let Some(question) = heard.open.take() else {
                 // The account that was left can still answer, so the recovery does not end on what
@@ -1209,29 +1246,76 @@ impl Manager {
                 {
                     return replace(Attempt::GiveUp(RecoveryEndReason::Metered));
                 }
-                if account.account.payer() != Payer::Plan
-                    || account
-                        .account
-                        .client
-                        .definition()
-                        .capabilities
-                        .limit_probe
-                        .is_none()
-                    || account.account.client == AccountClient::ClaudeCode
-                        && crate::accounts::claude_usage::not_asked(&account)
-                {
+                if !matches!(
+                    account.account.client,
+                    AccountClient::ClaudeCode | AccountClient::Codex
+                ) {
                     return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
                 }
+                if account.account.sign_in.state != SignInState::SignedIn {
+                    return replace(wait(SIGN_IN_CHECK, None, false));
+                }
+
                 let db = store.lock().expect("store poisoned");
+                if let Some(hold) = Hold::on(&db, source, now()).map_err(store_failure)? {
+                    drop(db);
+                    return replace(wait("account_held", Some(hold.until), true));
+                }
                 let reset =
                     duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
-                if !heard.limits
-                    && managed_plan::charge_read_gates(service, &db, &account, &project.id)?
-                        .is_some()
-                    && duty::claim_charge_look(&db, source, &episode.id, reset, now())
-                        .map_err(store_failure)?
+                let mut blockers = Vec::new();
+                if service.start_verdict(&account) == LimitVerdict::Full {
+                    let limit = account
+                        .account
+                        .limits
+                        .as_ref()
+                        .and_then(|reading| service.accounts.limits.closed_until(reading));
+                    blockers.push(("limit", limit.or(reset)));
+                }
+                blockers.extend(
+                    gate::checks(
+                        &db,
+                        &account,
+                        Some(&project.id),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .filter(|check| check.gate.state == LimitGateState::At)
+                    .map(|check| {
+                        let reason =
+                            if check.kind == crate::wire::accounts::LimitGateKind::VendorLimit {
+                                "limit"
+                            } else {
+                                "gate"
+                            };
+                        (
+                            reason,
+                            parse_limit_timestamp(
+                                check.gate.resets_at.as_deref().unwrap_or_default(),
+                            ),
+                        )
+                    }),
+                );
+                if let Some((reason, until, known)) = reached_blocker(&blockers) {
+                    drop(db);
+                    return replace(wait(reason, until, known));
+                }
+                if account.account.client == AccountClient::ClaudeCode
+                    && crate::accounts::claude_usage::not_asked(&account)
+                    || managed_plan::charge_read_gates(service, &db, &account, &project.id)?
+                        .is_none()
                 {
-                    heard.open = Some(Question::Limits(source.clone()));
+                    drop(db);
+                    return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
+                }
+                if !heard.limits
+                    && let Some(look) =
+                        duty::claim_charge_look(service, &db, &account, reset, now())
+                            .map_err(store_failure)?
+                {
+                    heard.open = Some(Question::Charges(Box::new(look)));
                     return Ok(Attempt::busy(source));
                 }
                 drop(db);
@@ -1370,10 +1454,8 @@ impl Manager {
             .filter(|(reason, _)| !undated || *reason != gate::VENDOR_UNKNOWN)
             .map(|(_, reset)| ("gate", reset)),
         );
-        if let Some((reason, _)) = blockers.first() {
-            let known = blockers.iter().all(|(_, reset)| reset.is_some());
-            let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
-            return replace(wait(reason, until.filter(|_| known), known));
+        if let Some((reason, until, known)) = reached_blocker(&blockers) {
+            return replace(wait(reason, until, known));
         }
         // Prove the billing route and live sign-in for this continuation.
         let env = super::super::moves::billing_environment(service, binding.client)?;
