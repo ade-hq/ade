@@ -1999,17 +1999,17 @@ index 000000000..e42b3e2fa
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/reads.rs b/crates/ade-core/src/ipc/control/tests/reads.rs
 new file mode 100644
-index 000000000..cdea60e96
+index 000000000..93d1f3a1d
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/reads.rs
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,151 @@
 +//! What only shows stored rows is read beside the store's lock (docs/contracts/core-ipc.md 7.2).
 +use super::*;
 +
 +const HOUR: i64 = 3_600_000;
 +
 +/// The operations that read this way. Nothing has the ids, and the usage has the rows of `spends`.
-+fn reads() -> [(&'static str, Value); 8] {
++fn reads() -> [(&'static str, Value); 9] {
 +    let nobody = Uuid::now_v7();
 +    [
 +        ("account.move.get", json!({"move_id": nobody})),
@@ -2023,6 +2023,7 @@ index 000000000..cdea60e96
 +        ("task.events", json!({"task_id": nobody})),
 +        ("mail.list", json!({"project_id": nobody})),
 +        ("project.run.show", json!({"project_id": nobody})),
++        ("dialogue.read", json!({"terminal_id": nobody})),
 +    ]
 +}
 +
@@ -2154,7 +2155,7 @@ index 000000000..cdea60e96
 +    assert_eq!((busy, left), (0, 0), "a view of a read is still open");
 +}
 diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
-index 162fdb382..267194c4f 100644
+index 162fdb382..69ded1e5a 100644
 --- a/crates/ade-core/src/ipc/dispatch.rs
 +++ b/crates/ade-core/src/ipc/dispatch.rs
 @@ -39,7 +39,7 @@ use crate::{
@@ -2258,7 +2259,17 @@ index 162fdb382..267194c4f 100644
                  object(crate::wire::accounts::MoveResult {
                      r#move: moved.view(),
                  })
-@@ -1468,10 +1475,13 @@ impl Service {
+@@ -1440,7 +1447,8 @@ impl Service {
+                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
+             }
+             Request::DialogueRead(call) => {
+-                object(self.read_dialogue(&call.args, matches!(caller, Caller::Owner))?)
++                let owner = matches!(caller, Caller::Owner);
++                object(self.read_dialogue(&call.args, owner, &mut effects.read_at)?)
+             }
+             Request::DialogueConfigureCodex(call) => {
+                 if !matches!(caller, Caller::Owner) {
+@@ -1468,10 +1476,13 @@ impl Service {
                          .set_role_recovery(self, &store, principal, &call.args)?,
                  )
              }
@@ -2275,7 +2286,7 @@ index 162fdb382..267194c4f 100644
              }
              Request::RoleList(call) => {
                  let store = self.store_handle().ok_or_else(internal)?;
-@@ -1500,13 +1510,11 @@ impl Service {
+@@ -1500,13 +1511,11 @@ impl Service {
                      .as_ref()
                      .map(|key| usage_timestamp(&key.hour, "/args/after/hour"))
                      .transpose()?;
@@ -2292,7 +2303,127 @@ index 162fdb382..267194c4f 100644
              }
              Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
              Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
-@@ -2368,11 +2376,6 @@ fn dispatch_module(
+@@ -1722,6 +1731,7 @@ impl Service {
+         &self,
+         args: &crate::wire::agents::DialogueReadArgs,
+         owner: bool,
++        at: &mut Option<Seq>,
+     ) -> Result<crate::wire::agents::DialogueReadResult, Error<ErrorCode>> {
+         if args.before.is_some() && args.after.is_some() {
+             return Err(error(
+@@ -1731,7 +1741,8 @@ impl Service {
+                 json!({"pointer": "/args/after"}),
+             ));
+         }
+-        let target = self.dialogue_target(&args.terminal_id, owner)?;
++        let target =
++            self.read_rows(at, |store| dialogue_target(store, &args.terminal_id, owner))?;
+         let read_error = |failure| match failure {
+             crate::dialogue::ReadError::Expired => error(
+                 ErrorCode::CursorExpired,
+@@ -1772,51 +1783,11 @@ impl Service {
+         terminal_id: &str,
+         owner: bool,
+     ) -> Result<(crate::claude::Generation, bool), Error<ErrorCode>> {
+-        self.dialogue_target(terminal_id, owner)?
+-            .role
+-            .ok_or_else(|| not_found("role_tab", terminal_id))
+-    }
+-
+-    fn dialogue_target(
+-        &self,
+-        terminal_id: &str,
+-        owner: bool,
+-    ) -> Result<DialogueTarget, Error<ErrorCode>> {
+         let store = self.store_handle().ok_or_else(internal)?;
+         let store = store.lock().expect("store poisoned");
+-        let terminal = store
+-            .terminal(terminal_id)
+-            .map_err(|_| internal())?
+-            .filter(|terminal| terminal.closed_at.is_none())
+-            .ok_or_else(|| not_found("terminal", terminal_id))?;
+-        let Some(generation) = store
+-            .claude_generation(&terminal.id, terminal.generation)
+-            .map_err(|_| internal())?
+-        else {
+-            return Ok(DialogueTarget {
+-                terminal_generation: terminal.generation,
+-                role: None,
+-            });
+-        };
+-        let mut managed = false;
+-        if owner
+-            && generation.binding.client == AccountClient::Codex
+-            && generation.binding.session.verification == AdapterVerification::Pending
+-            && let Some(binding) = store
+-                .claude_account(&terminal.id, terminal.generation)
+-                .map_err(|_| internal())?
+-        {
+-            managed = store
+-                .account(&binding.account_id)
+-                .map_err(|_| internal())?
+-                .is_some_and(|record| {
+-                    record.account.projection == crate::wire::accounts::Projection::Ade
+-                });
+-        }
+-        Ok(DialogueTarget {
+-            terminal_generation: terminal.generation,
+-            role: Some((generation, managed)),
+-        })
++        dialogue_target(&store, terminal_id, owner)?
++            .role
++            .ok_or_else(|| not_found("role_tab", terminal_id))
+     }
+ 
+     pub(super) fn overload(&self, connection: ConnectionId, principal: &Principal, mut call: Call) {
+@@ -1944,6 +1915,46 @@ impl CallTrace {
+     }
+ }
+ 
++fn dialogue_target(
++    store: &Store,
++    terminal_id: &str,
++    owner: bool,
++) -> Result<DialogueTarget, Error<ErrorCode>> {
++    let terminal = store
++        .terminal(terminal_id)
++        .map_err(|_| internal())?
++        .filter(|terminal| terminal.closed_at.is_none())
++        .ok_or_else(|| not_found("terminal", terminal_id))?;
++    let Some(generation) = store
++        .claude_generation(&terminal.id, terminal.generation)
++        .map_err(|_| internal())?
++    else {
++        return Ok(DialogueTarget {
++            terminal_generation: terminal.generation,
++            role: None,
++        });
++    };
++    let mut managed = false;
++    if owner
++        && generation.binding.client == AccountClient::Codex
++        && generation.binding.session.verification == AdapterVerification::Pending
++        && let Some(binding) = store
++            .claude_account(&terminal.id, terminal.generation)
++            .map_err(|_| internal())?
++    {
++        managed = store
++            .account(&binding.account_id)
++            .map_err(|_| internal())?
++            .is_some_and(|record| {
++                record.account.projection == crate::wire::accounts::Projection::Ade
++            });
++    }
++    Ok(DialogueTarget {
++        terminal_generation: terminal.generation,
++        role: Some((generation, managed)),
++    })
++}
++
+ fn log_caller(principal: &Principal) -> &'static str {
+     use crate::wire::common::AuthScheme;
+     match principal.kind {
+@@ -2368,11 +2379,6 @@ fn dispatch_module(
          | Request::OwnerPagesImportPreview(_)
          | Request::OwnerPagesImportConfirm(_)
          | Request::OwnerPagesImportCancel(_) => Err(internal()),
@@ -3308,6 +3439,83 @@ index bb30bab4d..71f044bac 100644
              }
              let checked = if let Some(approval) = &approval {
                  if admitted {
+diff --git a/crates/ade-core/src/pty/managed.rs b/crates/ade-core/src/pty/managed.rs
+index d2902870c..0840ae913 100644
+--- a/crates/ade-core/src/pty/managed.rs
++++ b/crates/ade-core/src/pty/managed.rs
+@@ -243,38 +243,41 @@ impl Manager {
+         };
+         let path = queue_path(service.platform.paths.as_ref(), terminal, session);
+         let queue = Queue::load(&path).map_err(|_| internal())?;
+-        let shared = service.store_handle().ok_or_else(internal)?;
+-        let store = shared.lock().expect("store poisoned");
+-        for (id, mail, from) in queue.sent_by_others() {
+-            let id = id.to_string();
+-            let from = if mail {
+-                store
+-                    .mail(&id)
+-                    .map_err(super::store_failure)?
+-                    .map(|message| message.from)
+-            } else {
+-                from.cloned()
+-            };
+-            let role = match &from {
+-                // A role removed since then keeps its name on what it sent.
+-                Some(TaskActor::Role { role_id, .. }) => store
+-                    .role_record(role_id, true)
+-                    .map_err(super::store_failure)?,
+-                _ => None,
+-            };
+-            senders.insert(
+-                id,
+-                match (from, role) {
+-                    (_, Some(role)) => DialogueSender::Role {
+-                        title: role.shown_title().into(),
++        // The answer has the number from before its first read, not the one from before this.
++        service.read_rows(&mut None, |store| {
++            for (id, mail, from) in queue.sent_by_others() {
++                let id = id.to_string();
++                let from = if mail {
++                    store
++                        .mail(&id)
++                        .map_err(super::store_failure)?
++                        .map(|message| message.from)
++                } else {
++                    from.cloned()
++                };
++                let role = match &from {
++                    // A role removed since then keeps its name on what it sent.
++                    Some(TaskActor::Role { role_id, .. }) => store
++                        .role_record(role_id, true)
++                        .map_err(super::store_failure)?,
++                    _ => None,
++                };
++                senders.insert(
++                    id,
++                    match (from, role) {
++                        (_, Some(role)) => DialogueSender::Role {
++                            title: role.shown_title().into(),
++                        },
++                        (Some(TaskActor::Cli { session }), _) => {
++                            DialogueSender::Session { session }
++                        }
++                        // The notice itself is adehq's, also when the person wrote the letter.
++                        _ => DialogueSender::Core,
+                     },
+-                    (Some(TaskActor::Cli { session }), _) => DialogueSender::Session { session },
+-                    // The notice itself is adehq's, also when the person wrote the letter.
+-                    _ => DialogueSender::Core,
+-                },
+-            );
+-        }
+-        Ok(senders)
++                );
++            }
++            Ok(senders)
++        })
+     }
+ 
+     /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
 index 7688a92fa..060740ef7 100644
 --- a/crates/ade-core/src/pty/mod.rs
@@ -3848,10 +4056,10 @@ index 69f622d02..8fe9dd7c7 100644
              goes_on: way.goes_on,
 diff --git a/crates/ade-core/src/tasks/ended/press.rs b/crates/ade-core/src/tasks/ended/press.rs
 new file mode 100644
-index 000000000..29a82193f
+index 000000000..7ef0d202b
 --- /dev/null
 +++ b/crates/ade-core/src/tasks/ended/press.rs
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,152 @@
 +//! A press that failed (tasks.md 2.4). Somebody asked for the stopped agent on another account, and
 +//! it runs nowhere now. The stop from before the press is still why it is down.
 +use super::*;
@@ -3911,7 +4119,8 @@ index 000000000..29a82193f
 +
 +/// The press has failed. Where the agent is down and nobody goes on with it, its work keeps the
 +/// reason and the time of the stop, and whoever gave it out hears once of that stop that it stays. A
-+/// press that was refused before it started anybody has changed nothing, and nobody hears of it.
++/// press that was refused before it started anybody puts no earlier stop back and sends no notice;
++/// the ordinary change of a wait still applies.
 +pub(crate) fn failed_press(service: &Service, store: &mut Store, terminal: &str, stood: Stood) {
 +    // What was promised meanwhile follows first.
 +    account_follows(service, store, terminal);
@@ -4166,7 +4375,7 @@ index 4c62eb6f8..c5dca26e6 100644
  In some places Claude Code gets no question about the limits (4.4): on Windows, and on every system in a folder with an organisation's settings, on a plan of an organisation for as long as no session has told its numbers, and with a version older than 2.1.318. There every start that nobody pressed asks who is signed in beside a client that is only introduced (1.5, rule 11), right before the start: ADE's own automatic move of a session that stands at its limit, a new session that ADE begins by itself and the recovery alike. So a key with which a person has signed the account in outside ADE starts nobody there (ADE-967), and when nobody answers, the start waits.
  
 diff --git a/docs/contracts/core-ipc.md b/docs/contracts/core-ipc.md
-index c59a53238..523660aec 100644
+index c59a53238..719496424 100644
 --- a/docs/contracts/core-ipc.md
 +++ b/docs/contracts/core-ipc.md
 @@ -1711,7 +1711,7 @@ Any change to a project's worktree or terminal counts also publishes `project.up
@@ -4174,7 +4383,7 @@ index c59a53238..523660aec 100644
  1. Every subscription event has `ev`, from one counter per core instance, strictly increasing. A subscription receives its events in `ev` order; filtering leaves gaps and never reorders.
  2. `events.subscribe`: the `res` comes before every event of the new subscription. With `snapshot: true` the snapshot reflects at least the position in the result's `cursor`, and the events that follow have a higher `ev`. For projects, worktrees and operations, the snapshot may already contain the effect of subsequent whole-entity events. For a request with `cursor`, `result.cursor` equals the request's `cursor` and names where the replay starts. With `cursor` the core first replays the journal after it, then sends live events.
 -3. Responses: before it writes a `res`, the core has written, for each subscription the connection had when the operation finished, either every journal event with `ev <= res.ev` that matches it, or that subscription's `events.lagged` notice (rule 8). A mutation's own events have `ev <= res.ev`, so they reach that connection before its response unless the subscription lagged.
-+3. Responses: before it writes a `res`, the core has written, for each subscription the connection had when the operation finished, either every journal event with `ev <= res.ev` that matches it, or that subscription's `events.lagged` notice (rule 8). A mutation's own events have `ev <= res.ev`, so they reach that connection before its response unless the subscription lagged. A read that only shows stored rows can be answered beside the core's writes (`account.move.get`, `role.recovery.history`, `agent.usage`, `sprint.list`, `sprint.get`, `task.events`, `mail.list`, `project.run.show`). Its `res.ev` is the number of the last event before its rows were read, so an event that came between the rows and the `res` has a higher one and the client reads again.
++3. Responses: before it writes a `res`, the core has written, for each subscription the connection had when the operation finished, either every journal event with `ev <= res.ev` that matches it, or that subscription's `events.lagged` notice (rule 8). A mutation's own events have `ev <= res.ev`, so they reach that connection before its response unless the subscription lagged. A read that only shows stored rows can be answered beside the core's writes (`account.move.get`, `role.recovery.history`, `agent.usage`, `sprint.list`, `sprint.get`, `task.events`, `mail.list`, `project.run.show`, `dialogue.read`). Its `res.ev` is the number of the last event before its rows were read, so an event that came between the rows and the `res` has a higher one and the client reads again.
  4. The cursor a client keeps is, per subscription, `{epoch, ev}` of the last event it applied. Once it has applied everything received before a `res`, it may raise the cursor of each subscription that is still active to that `res.ev` (rule 3), and never the cursor of a subscription it has received `events.lagged` for.
  5. Within one attachment, OUTPUT arrives in `seq` order without gaps; a gap comes only after `stream.resync` and a snapshot; marks arrive at their positions (5.3).
  6. `terminal.exited` carries `final_seq`: on each attachment the output up to it has arrived, is still queued, or is covered by the next snapshot.
@@ -4202,7 +4411,7 @@ index 56fa28fbf..3ee4dd978 100644
  | `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
  | `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |
 diff --git a/docs/contracts/tasks.md b/docs/contracts/tasks.md
-index 126a4fe4e..1e603cd0e 100644
+index 126a4fe4e..1376c95a1 100644
 --- a/docs/contracts/tasks.md
 +++ b/docs/contracts/tasks.md
 @@ -104,7 +104,7 @@ Every change of a task adds one row to `task_events` in the transaction that mak
@@ -4219,7 +4428,7 @@ index 126a4fe4e..1e603cd0e 100644
  At the vendor's limit with no account left for it, the core stops the agent itself (accounts.md 4.4 and 5.2), and nobody looks at a stopped agent again. `no_account` is therefore told as the core finds that out, and it has no `wait` where the stopped tab keeps none.
  
 -The same holds for every stop that ADE makes itself at the end of a turn (accounts.md 4.4). Where the project lets ADE move its agents, ADE first looks for another account, and an agent that runs again was never stopped for the lead: nothing is told. When it finds none, or may not look, `gate_stop`, `account_removed` or `at_limit` is told, with the time of the end. `no_account` stays the reason where the vendor's limit is reached and no account is left, or where a hold, an overloaded model or, until a known time, a kept reserve keeps the others away. When ADE's move after such a stop leaves no agent running (no account takes it, or its client does not start or never shows its session), the reason of that stop stays, with its evidence, `gate` and `until`; `goes_on` and any promise are set only where a recovery of ADE's own will bring this agent back. When a move that no such stop came before loses the agent, such as one on the way back, the reason is `exited`. A core that ends before it has told such a stop tells it at the next start-up. That includes a move of ADE's own that the end of the core cut after the stop of the agent and before its start: it has failed, and nothing brings the agent back. An ended turn that was not yet told is not told after such a stop, which says more; one that was told stays a stop of its own (rule 1).
-+The same holds for every stop that ADE makes itself at the end of a turn (accounts.md 4.4). Where the project lets ADE move its agents, ADE first looks for another account, and an agent that runs again was never stopped for the lead: nothing is told. When it finds none, or may not look, `gate_stop`, `account_removed` or `at_limit` is told, with the time of the end. `no_account` stays the reason where the vendor's limit is reached and no account is left, or where a hold, an overloaded model or, until a known time, a kept reserve keeps the others away. When ADE's move after such a stop leaves no agent running (no account takes it, or its client does not start or never shows its session), the reason of that stop stays, with its evidence, `gate` and `until`; `goes_on` and any promise are set only where a recovery of ADE's own will bring this agent back. The same holds for a move that somebody asked for, a person's start on another account for example: when it leaves no agent running, the record of the stop from before it stands again with its `at`, and the dispatcher gets one more notice of that stop, also after several such presses, and also where none had told of it before. A person's own stop comes back without a notice. A move that was refused before it started anybody changes nothing on the record, and nobody is told. When a move that no such stop came before loses the agent, such as one on the way back, the reason is `exited`. A core that ends before it has told such a stop tells it at the next start-up. That includes a move of ADE's own that the end of the core cut after the stop of the agent and before its start: it has failed, and nothing brings the agent back. An ended turn that was not yet told is not told after such a stop, which says more; one that was told stays a stop of its own (rule 1).
++The same holds for every stop that ADE makes itself at the end of a turn (accounts.md 4.4). Where the project lets ADE move its agents, ADE first looks for another account, and an agent that runs again was never stopped for the lead: nothing is told. When it finds none, or may not look, `gate_stop`, `account_removed` or `at_limit` is told, with the time of the end. `no_account` stays the reason where the vendor's limit is reached and no account is left, or where a hold, an overloaded model or, until a known time, a kept reserve keeps the others away. When ADE's move after such a stop leaves no agent running (no account takes it, or its client does not start or never shows its session), the reason of that stop stays, with its evidence, `gate` and `until`; `goes_on` and any promise are set only where a recovery of ADE's own will bring this agent back. The same holds for a move that somebody asked for, a person's start on another account for example: when it leaves no agent running, the record of the stop from before it stands again with its `at`, and the dispatcher gets one more notice of that stop, also after several such presses, and also where none had told of it before. A person's own stop comes back without a notice. A move that was refused before it started anybody does not put the earlier stop back and sends no notice; the ordinary change of a wait still reaches the record. When a move that no such stop came before loses the agent, such as one on the way back, the reason is `exited`. A core that ends before it has told such a stop tells it at the next start-up. That includes a move of ADE's own that the end of the core cut after the stop of the agent and before its start: it has failed, and nothing brings the agent back. An ended turn that was not yet told is not told after such a stop, which says more; one that was told stays a stop of its own (rule 1).
  
  An orderly stop of the core, for an update for example, ends every agent that runs. The next start-up tells it, after the recovery has settled its episodes: `exited`, with `goes_on` where a recovery is open for the agent, that of an integrated duty included. It knows such an agent by the intent that the stop left (`recovery_drains`, recovery.md), and removes the intents only afterwards. A start that ends in between therefore loses nothing, and the next one tells nobody twice. What stands on the work already still counts. After `turn_ended`, `turn_failed`, `signed_out` and `refused` nothing is told, since that turn was over. `at_limit` and `no_account` stay, and `goes_on` follows. `exited` is told when `no_account` said that the agent goes on and nobody goes on with it now, and when nobody goes on with an agent that ended at a limit without a known reset, since no time comes at which it would be told. Any other wait of the tab ended with the process, so `exited` is told after it. The person gets no notice for each of these agents. A window that the person closes is their own stop: it leaves no intent, and nobody is told.
  
@@ -4477,6 +4686,142 @@ index 340f81eb5..d921f5daa 100644
    if (!said) return moveBlockedText(terminal);
    return blockedText(
      terminal,
+diff --git a/ui/src/dialogue/reader.test.ts b/ui/src/dialogue/reader.test.ts
+index b599a954f..8162ea34c 100644
+--- a/ui/src/dialogue/reader.test.ts
++++ b/ui/src/dialogue/reader.test.ts
+@@ -78,9 +78,16 @@ function expired() {
+   });
+ }
+ 
+-function mount(file: FakeFile, options: { atEnd?: () => boolean } = {}) {
++function mount(
++  file: FakeFile,
++  options: { atEnd?: () => boolean; answered?: () => Promise<void> } = {},
++) {
+   const client = {
+-    request: async (_op: string, args: object) => file.read(args),
++    request: async (_op: string, args: object) => {
++      const page = file.read(args);
++      await options.answered?.();
++      return page;
++    },
+   } as unknown as CoreClient;
+   return createRoot((dispose) => {
+     const [grown, setGrown] = createSignal<unknown>(undefined);
+@@ -194,6 +201,57 @@ test("events taken up again after a gap read what the journal lost", async () =>
+   dispose();
+ });
+ 
++test("growth that is told while the newest page loads is read after it", async () => {
++  const file = new FakeFile();
++  file.add(3);
++  let answer = () => {};
++  const { dialogue, setGrown, dispose } = mount(file, {
++    // The page is of before the growth, and its answer comes after the event.
++    answered: () => new Promise<void>((done) => (answer = done)),
++  });
++  flush();
++  await until(() => expect(file.requests).toHaveLength(1));
++  file.add(1, "later");
++  setGrown({ size: file.lines.length * 10 });
++  flush();
++  expect(file.requests, "the first page is still awaited").toHaveLength(1);
++  answer();
++  await until(() => expect(file.requests).toHaveLength(2));
++  answer();
++  await until(() =>
++    expect(texts(dialogue.feed.blocks())).toEqual([
++      "line 0",
++      "line 1",
++      "line 2",
++      "later 3",
++    ]),
++  );
++  expect(file.requests, "one read more, from the end held").toHaveLength(2);
++  expect(file.requests.at(-1)?.after).toBe(30);
++  dispose();
++});
++
++test("a record that comes while its absence is answered is read after it", async () => {
++  const file = new FakeFile();
++  file.add(3);
++  file.missing = true;
++  let answer = () => {};
++  const { dialogue, setGrown, dispose } = mount(file, {
++    answered: () => new Promise<void>((done) => (answer = done)),
++  });
++  flush();
++  await until(() => expect(file.requests).toHaveLength(1));
++  file.missing = false;
++  setGrown({ size: file.lines.length * 10 });
++  flush();
++  answer();
++  await until(() => expect(file.requests).toHaveLength(2));
++  answer();
++  await until(() => expect(dialogue.state().phase).toBe("ready"));
++  expect(dialogue.feed.blocks()).toHaveLength(3);
++  dispose();
++});
++
+ test("a record that grows while the owner reads above the end keeps the cap and the place read", async () => {
+   const file = new FakeFile();
+   file.add(10);
+diff --git a/ui/src/dialogue/reader.ts b/ui/src/dialogue/reader.ts
+index eaced5926..bb8557e95 100644
+--- a/ui/src/dialogue/reader.ts
++++ b/ui/src/dialogue/reader.ts
+@@ -8,7 +8,7 @@ import type {
+   Common_DialogueUnavailable,
+   Common_dialogue_configure_codex_args,
+ } from "../ipc/wire.generated";
+-import { createChangeEffect } from "../on-change";
++import { createChangeEffect, same } from "../on-change";
+ import { createFeed } from "./feed";
+ 
+ /** Items the newest page and each older page ask for at least. */
+@@ -90,7 +90,16 @@ export function createDialogue(input: {
+   let again = false;
+   let started = false;
+ 
++  /** What the core has told so far that asks for a read. */
++  const told = () => [untrack(input.grown), untrack(input.nudge)] as const;
++
+   async function load(client: CoreClient, id: string, token: number) {
++    const [grown, nudge] = told();
++    // What comes during the load can be newer than the page it brings (core-ipc.md 7.2).
++    const overtaken = () => {
++      const now = told();
++      return !same(grown, now[0]) || !same(nudge, now[1]);
++    };
+     try {
+       const result = await client.request("dialogue.read", {
+         terminal_id: id,
+@@ -107,6 +116,7 @@ export function createDialogue(input: {
+           reason: unavailable,
+           codexSetup: result.codex_setup,
+         });
++        if (overtaken()) reload();
+         return;
+       }
+       unavailable = undefined;
+@@ -117,7 +127,7 @@ export function createDialogue(input: {
+       showLatest(true);
+       feed.reset(result.items ?? []);
+       showState({ phase: "ready" });
+-      if (result.more) void follow();
++      if (result.more || overtaken()) void follow();
+     } catch (problem) {
+       if (token !== epoch) return;
+       // The terminal exists, but the core has no adapter record for its generation.
+@@ -127,6 +137,7 @@ export function createDialogue(input: {
+         problem.payload.details.kind === "role_tab"
+       ) {
+         showState({ phase: "empty" });
++        if (overtaken()) reload();
+       } else {
+         showState({ phase: "failed" });
+       }
 diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
 index e88a64fef..d8e2924de 100644
 --- a/ui/src/i18n/en.ts
@@ -4535,3 +4880,15 @@ index d81f50564..5af16a8db 100644
    client_version?: "too_old" | "blocked";
    asked?: "no_room" | "no_answer";
  };
+diff --git a/ui/src/on-change.ts b/ui/src/on-change.ts
+index 3faf10bb6..200ea1fd8 100644
+--- a/ui/src/on-change.ts
++++ b/ui/src/on-change.ts
+@@ -1,6 +1,6 @@
+ import { createEffect, createMemo } from "solid-js";
+ 
+-const same = (before: unknown, after: unknown): boolean =>
++export const same = (before: unknown, after: unknown): boolean =>
+   before === after ||
+   (Array.isArray(before) &&
+     Array.isArray(after) &&
