@@ -1730,7 +1730,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
-            asked_account,
+            asked_account: asked_account.map(crate::claude::LaunchRead::Limits),
             gates: if asked { Gates::Pressed } else { Gates::Strict },
             codex_rights: None,
         },
