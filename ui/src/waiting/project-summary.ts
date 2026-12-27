@@ -233,12 +233,3 @@ export function limitNow(
     unknown: others.filter((other) => pressure(other) < 0).length,
   };
 }
-
-/**
- * The percent left where the rings show the percent used: the two make 100.
- * Null while less than one percent is left and the window is not spent.
- */
-export function percentLeft(used: number): number | null {
-  const left = Math.max(0, 100 - Math.round(used));
-  return left === 0 && used < 100 ? null : left;
-}

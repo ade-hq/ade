@@ -20,29 +20,31 @@ function pace(estimate: Estimate) {
 }
 
 /** The ring uses this line only when the current window is projected to run out. */
+export function riskForecastDetail(
+  forecast: Estimate,
+  resetsAt: string | null,
+) {
+  return strings.usage.list([
+    verdict(forecast, resetsAt),
+    pace(forecast),
+    text[forecast.uncertainty],
+    ...(forecast.boundary ? [text[forecast.boundary]] : []),
+  ]);
+}
+
 export function RiskForecast(props: {
   forecast: Estimate;
-  resetsAt: string | null;
+  description: string;
 }) {
-  const details = () => {
-    const forecast = props.forecast;
-    return strings.usage.list([
-      verdict(forecast, props.resetsAt),
-      pace(forecast),
-      text[forecast.uncertainty],
-      ...(forecast.boundary ? [text[forecast.boundary]] : []),
-    ]);
-  };
   return (
     <span
       class="ov-limit-note"
       data-forecast={props.forecast.verdict}
-      title={details()}
+      title={props.description}
     >
       <span aria-hidden="true">
         {text.riskShort(props.forecast.runs_out_at)}
       </span>
-      <span class="visually-hidden">{details()}</span>
     </span>
   );
 }
