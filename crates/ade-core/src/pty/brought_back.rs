@@ -21,6 +21,7 @@ use crate::{
     supervisor::{Service, now},
     wire::{
         accounts::{AccountClient, AccountKind, PaidElsewhere, PaidElsewhereKind},
+        agents::AdapterState,
         common::CoreState,
     },
 };
@@ -313,7 +314,7 @@ impl Manager {
 
     /// Whether the end of an open wait of this generation may begin a turn now. `ends`: it brings what
     /// has come, or the agent's own time for it is over, so the client may have to be asked first. Any
-    /// other answer is held only where another payer is known already.
+    /// other answer, and a single look, is held only where another payer is known already.
     pub(crate) fn wait_may_end(
         &self,
         service: &Service,
@@ -335,6 +336,25 @@ impl Manager {
             Ok(None) => true,
             Err(_) => false,
         }
+    }
+
+    /// Whether a turn of this generation goes on, so that nothing the agent waits for begins one. Not
+    /// where the state is not known.
+    pub(crate) fn turn_runs(&self, store: &Store, (terminal, generation): (&str, u64)) -> bool {
+        let process = self.get(terminal).and_then(|session| session.running());
+        let Some(process) = process.filter(|process| process.generation == generation) else {
+            return false;
+        };
+        if let Some(runtime) = (process.managed.lock())
+            .expect("managed transport poisoned")
+            .as_ref()
+        {
+            return runtime.turn_runs();
+        }
+        let adapter = store.claude_generation(terminal, generation);
+        adapter.is_ok_and(|adapter| {
+            adapter.is_some_and(|adapter| adapter.binding.state == AdapterState::Running)
+        })
     }
 
     /// Asks each client for which a letter waits who pays, at most once in the time that one answer

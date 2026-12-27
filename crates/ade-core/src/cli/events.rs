@@ -151,6 +151,19 @@ fn own_end(end: Option<Instant>, now: Instant, wait_ms: u32) -> Option<u64> {
     (left <= u128::from(wait_ms)).then_some(left as u64)
 }
 
+/// Whether the wait goes on after a slice that brought nothing. Its own end does not come while the
+/// core holds it back, but a single look is over at once.
+fn goes_on(slice: &Value, end: Option<Instant>, now: Instant, looks: bool) -> bool {
+    slice["state"] == "timeout"
+        && !looks
+        && (slice["held"] == true || end.is_none_or(|end| now < end))
+}
+
+/// The agent only looked, and would take it for an empty mailbox.
+fn say_it_is_held(result: &mut Value) {
+    result["note"] = "Something other than the plan may pay for your work now, so adehq keeps letters and events for you until a person lets you go on.".into();
+}
+
 /// The agent set this end itself, and may go by it.
 fn say_it_ran_out(result: &mut Value, ago: Duration) {
     let at = crate::supervisor::now() - ago.as_millis() as i64;
@@ -171,6 +184,7 @@ pub(super) async fn wait(
 ) -> Result<Value, Failure> {
     let end = timeout.map(|timeout| Instant::now() + timeout);
     let conditions = json!({"for": conditions});
+    let looks = timeout.is_some_and(|timeout| timeout.is_zero());
     let mut held = false;
     loop {
         let now = Instant::now();
@@ -178,7 +192,7 @@ pub(super) async fn wait(
         let mut input = conditions.clone();
         // `ade` is replaced with an update, and the core goes on until its restart.
         let known = &client.welcome.features;
-        if let Some(ms) = own_end(end, now, wait_ms)
+        if let Some(ms) = own_end(end, now, wait_ms).filter(|_| !looks)
             && known.iter().any(|name| name == WAIT_END_FEATURE)
         {
             input["ends_in_ms"] = ms.into();
@@ -186,13 +200,13 @@ pub(super) async fn wait(
         // The end begins a turn of the agent, so while the core holds that back it does not come.
         let past_end = held && end != Some(deadline);
         match terminals::wait_slice(client, "event.wait", input, wait_ms, deadline).await {
-            Ok(result)
-                if result["state"] == "timeout"
-                    && (result["held"] == true || end.is_none_or(|end| Instant::now() < end)) =>
-            {
+            Ok(result) if goes_on(&result, end, Instant::now(), looks) => {
                 held = result["held"] == true;
             }
             Ok(mut result) => {
+                if result["held"] == true {
+                    say_it_is_held(&mut result);
+                }
                 if let Some(end) = end.filter(|_| past_end) {
                     let ago = Instant::now() - end;
                     if ago > ASKING {
@@ -345,6 +359,25 @@ mod tests {
         assert_eq!(own_end(Some(end), later, 10_000), Some(10_000));
         assert_eq!(own_end(Some(end), end + TIMEOUT, 60_000), Some(0));
         assert_eq!(own_end(None, now, 60_000), None);
+    }
+
+    /// Event: an agent looks with `--timeout 0` while another payer is there. It hears that at once and
+    /// does not wait, where a wait with an end goes on.
+    #[test]
+    fn a_single_look_is_over_at_once_and_says_what_is_held() {
+        let now = Instant::now();
+        let mut held = json!({"state": "timeout", "held": true});
+        assert!(goes_on(&held, Some(now), now, false));
+        assert!(!goes_on(&held, Some(now), now, true), "a look that waits");
+        say_it_is_held(&mut held);
+        let note = held["note"].as_str().unwrap();
+        assert!(note.contains("until a person lets you go on"), "{note}");
+
+        let empty = json!({"state": "timeout"});
+        let later = now + Duration::from_secs(5);
+        assert!(goes_on(&empty, Some(later), now, false));
+        assert!(!goes_on(&empty, Some(now), now, false));
+        assert!(!goes_on(&json!({"state": "met"}), None, now, false));
     }
 
     #[test]

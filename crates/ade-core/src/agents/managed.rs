@@ -1104,6 +1104,11 @@ impl Runtime {
             && !self.queue.0.iter().any(Turn::active)
     }
 
+    /// Whether a turn goes on for certain.
+    pub(crate) fn turn_runs(&self) -> bool {
+        self.transport.vendor_busy || self.queue.0.iter().any(Turn::active)
+    }
+
     /// The place of the turn that goes out next.
     fn upcoming(&self) -> Option<usize> {
         let held = self.held_until().is_some();

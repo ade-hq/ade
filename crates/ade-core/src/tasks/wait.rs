@@ -536,6 +536,10 @@ pub(crate) struct EventWait {
     deadline: Instant,
     /// When the caller itself stops waiting, which begins a turn of its agent.
     end: Option<Instant>,
+    /// A single look, as with `--timeout 0`. It asks no client.
+    looks: bool,
+    /// It asks for nothing but the delivery of the agent's own messages.
+    confirms: bool,
     place: Option<Place>,
     _slot: WaitSlot,
 }
@@ -638,6 +642,7 @@ pub(crate) fn prepare(
     }
     let slot = service.pty.wait_slot()?;
     let mail_alone = (args.r#for.iter()).all(|target| matches!(target, TaskWaitFor::Mail));
+    let confirms = (args.r#for.iter()).all(|on| matches!(on, TaskWaitFor::Delivered { .. }));
     let role = TrackedRole::of(&store, caller, mail_alone)?;
     let place = service.mail.waits.register(
         reader
@@ -653,6 +658,8 @@ pub(crate) fn prepare(
         ci,
         deadline,
         end,
+        looks: args.wait_ms == 0 && args.ends_in_ms.is_none(),
+        confirms,
         place: Some(place),
         _slot: slot,
     })
@@ -795,7 +802,13 @@ impl EventWait {
         let held = self.tab().is_some_and(|(terminal, generation)| {
             let tab = (terminal.as_str(), generation);
             let pty = &self.service.pty;
-            !pty.wait_may_end(&self.service, store, tab, ends || !met.is_empty())
+            // The word that a message has come belongs to the command that sent it. It begins a turn
+            // only where that one is over.
+            if self.confirms && pty.turn_runs(store, tab) {
+                return false;
+            }
+            let ends = ends || !met.is_empty() && !self.looks;
+            !pty.wait_may_end(&self.service, store, tab, ends)
         });
         if held {
             let mut later = answer(EventWaitResultState::Timeout, Vec::new(), Vec::new());

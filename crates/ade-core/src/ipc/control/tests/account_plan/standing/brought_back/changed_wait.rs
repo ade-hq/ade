@@ -181,6 +181,61 @@ async fn an_open_wait_asks_the_client_once_for_a_letter() {
     assert_eq!(asked_who(&vendor) - before, 1, "questions");
 }
 
+/// Events: an agent looks once with `--timeout 0`. While a key is there it gets nothing and is told so.
+/// The look asks no client, so while nothing is known the letter comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_look_hands_nothing_over_and_asks_nobody() {
+    for (method, held) in [("api_key", true), ("silent", false)] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        *vendor.method.lock().unwrap() = Some(method);
+        if held {
+            let check = json!({"account_id": pair.first.id});
+            ok(&owner.req("account.check_sign_in", check).await);
+        }
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        let before = asked_who(&vendor);
+        let answer = waits(&core, &role, 0).await.read().await;
+        println!("{method}: {answer}");
+        let seen = ok(&answer);
+        let state = if held { "timeout" } else { "met" };
+        assert_eq!(seen["state"], state, "the look: {answer}");
+        assert_eq!(seen["held"] == true, held, "the look says it: {answer}");
+        some_looks().await;
+        assert_eq!(asked_who(&vendor), before, "{method}: questions by a look");
+    }
+}
+
+/// Events: a key is there, and the agent waits only for the word that a message has come. While its
+/// turn runs the word belongs to that turn and comes. Once the turn is over it would begin one, so it
+/// is held like the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_word_of_a_delivery_comes_only_while_the_turn_runs() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut role = at_rest(&core, &mut owner, &pair).await;
+    letter(&core, &pair, &role);
+    let (mut agent, _) = core.capability(&role.launch).await;
+    let inbox = agent.req("mail.inbox", json!({})).await;
+    let message = ok(&inbox)["messages"][0]["id"].clone();
+    *vendor.method.lock().unwrap() = Some("api_key");
+    let check = json!({"account_id": pair.first.id});
+    ok(&owner.req("account.check_sign_in", check).await);
+    later(&core, 2 * MINUTE);
+    let args = json!({"for": [{"kind": "delivered", "message_id": message}], "wait_ms": 700});
+
+    let answer = agent.req("event.wait", args.clone()).await;
+    let over = ok(&answer);
+    assert_eq!(over["state"], "timeout", "after the turn: {answer}");
+    assert_eq!(over["held"], true, "after the turn: {answer}");
+
+    role.reports("UserPromptSubmit", json!({"prompt": "Send it"}))
+        .await;
+    let answer = agent.req("event.wait", args).await;
+    let met = ok(&answer);
+    assert_eq!(met["state"], "met", "while the turn runs: {answer}");
+}
+
 /// Events: the payer has changed and nobody knows it yet, or the client does not answer, and the wait
 /// of an agent runs out by itself with nothing to bring. The client is asked once before that end, and
 /// the wait goes on past it until the plan pays. Where the plan pays from the start it ends at the
