@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_ConfirmFullLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -703,7 +704,12 @@ export type ControlSetup = {
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
   /** A saved full Claude window requires the same reading to be confirmed. */
-  fullLimit?: { account: string; readAt: string; resetsAt?: string };
+  fullLimit?: {
+    account: string;
+    readAt: string;
+    resetsAt?: string;
+    mayChargeExtra?: boolean;
+  };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1856,15 +1862,21 @@ function controlBridge(setup: BridgeSetup) {
         if (!setup.launches) break;
         requests.push({ op, args });
         if (setup.fullLimit) {
-          const { account, readAt, resetsAt } = setup.fullLimit;
+          const { account, readAt, resetsAt, mayChargeExtra } = setup.fullLimit;
           const confirmation = args.confirm_full_limit as
-            { read_at: string } | undefined;
-          if (confirmation?.read_at !== readAt)
+            Common_ConfirmFullLimit | undefined;
+          if (
+            confirmation?.read_at !== readAt ||
+            (mayChargeExtra && !confirmation.confirm_extra_charge)
+          )
             return refuse(id, "account_unusable", {
               account_id: account,
               reason: "vendor_limit_reached",
               resets_at: resetsAt,
-              confirm_full_limit: { read_at: readAt },
+              confirm_full_limit: {
+                read_at: readAt,
+                ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
             });
         }
         const launch = setup.launches.shift();

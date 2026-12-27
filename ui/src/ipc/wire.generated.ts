@@ -4802,6 +4802,7 @@ export type Common_AdapterCwd =
 
 export type Common_ConfirmFullLimit = {
   read_at: Common_Timestamp;
+  confirm_extra_charge?: boolean;
 };
 
 export type Common_AdapterModel = string;

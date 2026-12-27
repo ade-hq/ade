@@ -15,6 +15,7 @@ interface Refusal {
   accountId: string;
   readAt: string;
   resetsAt?: string;
+  mayChargeExtra: boolean;
 }
 
 interface Offer extends Refusal {
@@ -65,6 +66,9 @@ export function fullLimitRefusal(
     accountId,
     readAt: confirmation.read_at,
     resetsAt: typeof resetsAt === "string" ? resetsAt : undefined,
+    mayChargeExtra:
+      "may_charge_extra" in confirmation &&
+      confirmation.may_charge_extra === true,
   };
 }
 

@@ -48,7 +48,11 @@ export async function openFullLimit(
     roles: [{ ...roles[1]!, title }],
     terminals: [lost],
     launches: ["started"],
-    fullLimit: { account: account.id, readAt, ...(mayPay ? {} : { resetsAt }) },
+    fullLimit: {
+      account: account.id,
+      readAt,
+      ...(mayPay ? { mayChargeExtra: true } : { resetsAt }),
+    },
   });
   await page.goto("/?section=agents");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();

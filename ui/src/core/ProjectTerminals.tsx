@@ -610,7 +610,9 @@ export function createProjectTerminals(
         if (
           !refusal ||
           sent.by_plan ||
-          sent.confirm_full_limit?.read_at === refusal.readAt ||
+          (sent.confirm_full_limit?.read_at === refusal.readAt &&
+            (!refusal.mayChargeExtra ||
+              sent.confirm_full_limit.confirm_extra_charge)) ||
           (sent.expect_account_id &&
             sent.expect_account_id !== refusal.accountId)
         )
@@ -623,13 +625,14 @@ export function createProjectTerminals(
           "session" in sent
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
-        const accepted = await askFullLimit({
-          ...refusal,
-          resume,
-          cost: account
-            ? accountCostHint(account)
-            : strings.core.launchAccount.maybePaidStart,
-        });
+        const cost =
+          accountCostHint(account) ??
+          (refusal.mayChargeExtra
+            ? strings.core.launchAccount.overageStart
+            : account
+              ? undefined
+              : strings.core.launchAccount.maybePaidStart);
+        const accepted = await askFullLimit({ ...refusal, resume, cost });
         if (
           !accepted ||
           !mounted ||
@@ -640,7 +643,10 @@ export function createProjectTerminals(
         sent = {
           ...sent,
           expect_account_id: refusal.accountId,
-          confirm_full_limit: { read_at: refusal.readAt },
+          confirm_full_limit: {
+            read_at: refusal.readAt,
+            ...(cost ? { confirm_extra_charge: true } : {}),
+          },
         };
       }
     }

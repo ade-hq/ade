@@ -773,6 +773,8 @@ pub struct PastSessionRef {
 #[serde(deny_unknown_fields)]
 pub struct ConfirmFullLimit {
     pub read_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_extra_charge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

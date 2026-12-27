@@ -55,7 +55,13 @@ pub(crate) enum Gates {
     /// A person did.
     Pressed,
     /// The person confirmed this unaskable account's saved vendor reading.
-    PressedAtFull(i64),
+    PressedAtFull(FullLimitPress),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FullLimitPress {
+    pub(crate) read_at: i64,
+    pub(crate) confirm_extra_charge: bool,
 }
 
 impl Gates {
@@ -83,11 +89,13 @@ impl Gates {
     }
 
     pub(crate) fn confirms_full_reading(self, row: &AccountRecord) -> bool {
-        let Self::PressedAtFull(shown_at) = self else {
+        let Self::PressedAtFull(confirmation) = self else {
             return false;
         };
-        full_confirmation_reading(row).and_then(|reading| parse_limit_timestamp(&reading.read_at))
-            == Some(shown_at)
+        (confirmation.confirm_extra_charge || !row.account.is_metered())
+            && full_confirmation_reading(row)
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+                == Some(confirmation.read_at)
     }
 }
 
@@ -757,7 +765,6 @@ pub(crate) fn confirmed_full_at(
     gates: Gates,
 ) -> Option<i64> {
     if !gates.confirms_full_reading(row)
-        || row.account.payer() == Payer::Key
         || used_up(&judged(&service.accounts.limits, row, at), at).is_none()
     {
         return None;
@@ -774,6 +781,9 @@ pub(crate) fn asked_refusal(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    if matches!(gates, Gates::PressedAtFull(_)) && row.account.has_no_plan() {
+        return Ok(super::moves::metered_refusal(row));
+    }
     let unread = service.never_numbered(store, row, at, gates)?;
     let limits = &service.accounts.limits;
     Ok(
@@ -785,9 +795,11 @@ pub(crate) fn asked_refusal(
 }
 
 fn full_confirmation_reading(row: &AccountRecord) -> Option<&AccountLimitReading> {
-    (row.account.client == AccountClient::ClaudeCode && duty::cannot_be_asked(row))
-        .then_some(row.account.limits.as_ref())
-        .flatten()
+    (row.account.client == AccountClient::ClaudeCode
+        && !row.account.has_no_plan()
+        && duty::cannot_be_asked(row))
+    .then_some(row.account.limits.as_ref())
+    .flatten()
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
@@ -812,10 +824,13 @@ pub(crate) fn says_unaskable(
             if matches!(gates, Gates::Pressed | Gates::PressedAtFull(_)) =>
         {
             if let Some(reading) = full_confirmation_reading(row) {
-                refusal.details.insert(
-                    "confirm_full_limit".into(),
-                    json!({"read_at": reading.read_at}),
-                );
+                let mut confirmation = json!({"read_at": reading.read_at});
+                if row.account.is_metered() {
+                    confirmation["may_charge_extra"] = json!(true);
+                }
+                refusal
+                    .details
+                    .insert("confirm_full_limit".into(), confirmation);
             }
         }
         _ => {}
@@ -944,6 +959,12 @@ impl Service {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
+                if matches!(gates, Gates::PressedAtFull(_))
+                    && row.account.has_no_plan()
+                    && let Some(refusal) = super::moves::metered_refusal(&row)
+                {
+                    return Err(refusal);
+                }
                 let (limits, at) = (&self.accounts.limits, now());
                 let checks = if gates.asked() {
                     // The client is asked once before its silence counts for nothing.

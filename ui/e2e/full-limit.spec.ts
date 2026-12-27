@@ -31,7 +31,10 @@ test(
     expect((await relaunches())[2]?.args).toMatchObject({
       session: "resume",
       expect_account_id: snapshot.account,
-      confirm_full_limit: { read_at: snapshot.readAt },
+      confirm_full_limit: {
+        read_at: snapshot.readAt,
+        confirm_extra_charge: true,
+      },
     });
     await expect(press).toHaveCount(0);
   },
