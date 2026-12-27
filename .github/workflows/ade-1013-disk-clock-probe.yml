@@ -32,9 +32,10 @@ jobs:
           package-manager-cache: false
       - name: Private-content check
         run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
-          bash scripts/ci/hosted-setup.sh bun
           bun install --frozen-lockfile
           bun run build
       - name: Match the gate's Windows test volume
