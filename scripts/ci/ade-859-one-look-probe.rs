@@ -24,7 +24,7 @@ impl Drop for OneLookStopTrace {
 
 fn commit_marker(core: &Core, id: &str) {
     let handle = core.service().store_handle().unwrap();
-    let store = handle.lock().unwrap();
+    let mut store = handle.lock().unwrap();
     let mut project = store.project(id).unwrap().unwrap();
     // Use the repository already modelled by the Git fixture on all three heads.
     project.name = "Saved before silent close".into();

@@ -61,7 +61,7 @@ observe_silent_client() {
   cp "$copies/core-tests.rs" "$core_tests"
 }
 
-build_and_measure() {
+prepare_fixture() {
   local reference="$1" ref="$2"
   git switch --detach "$ref"
   git log -1 --format="ADE859_HEAD ref=$reference %H %s"
@@ -75,8 +75,24 @@ build_and_measure() {
     cat "$copies/common.rs" "$copies/control.rs" > "$copies/candidate.rs"
     export ADE_859_PROBE_FIXTURE="$copies/candidate.rs"
   fi
-  cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
 }
+
+reference_commit() {
+  case "$1" in
+    baseline) printf '%s\n' "$baseline" ;;
+    without859) printf '%s\n' "$without" ;;
+    candidate) printf '%s\n' "$fix" ;;
+    *) printf 'Unknown comparison head: %s\n' "$1" >&2; return 1 ;;
+  esac
+}
+
+if [[ "${1:-}" == check ]]; then
+  reference="$2"
+  ref=$(reference_commit "$reference")
+  prepare_fixture "$reference" "$ref"
+  cargo check --locked -p ade-core --features test-loopback,sandbox --tests
+  exit
+fi
 
 run_test() {
   cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
@@ -91,12 +107,9 @@ passed() {
 
 failed=0
 for reference in baseline without859 candidate; do
-  case "$reference" in
-    baseline) ref="$baseline" ;;
-    without859) ref="$without" ;;
-    candidate) ref="$fix" ;;
-  esac
-  build_and_measure "$reference" "$ref"
+  ref=$(reference_commit "$reference")
+  prepare_fixture "$reference" "$ref"
+  cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
   for round in 1 2 3 4; do
     export ADE_859_SILENCE_SECS=4
     if [[ "$round" == 4 ]]; then export ADE_859_SILENCE_SECS=8; fi
