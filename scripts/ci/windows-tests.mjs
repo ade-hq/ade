@@ -76,7 +76,7 @@ export function countsOf(lines) {
   return { announced, end, counts, complete };
 }
 
-function readProgram(lines) {
+export function readProgram(lines) {
   const rerun = lines
     .map((line) =>
       line.match(/^error: (?:doc)?test failed, to rerun pass `(?:-p )?(.+)`$/),
@@ -163,7 +163,7 @@ function readVitest({ report, exit }) {
   return { passed: numPassedTests, failures, problems };
 }
 
-function readPart(folder, { id, script, read }) {
+export function readPart(folder, { id, script, read }) {
   const file = (suffix) => {
     const path = join(folder, `${id}.${suffix}`);
     return existsSync(path) ? readFileSync(path, "utf8") : undefined;

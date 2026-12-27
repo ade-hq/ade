@@ -5,15 +5,24 @@ import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { appendFile, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { linesOf } from "./windows-tests.mjs";
+import {
+  LIST,
+  linesOf,
+  parts,
+  programsOf,
+  readList,
+  readPart,
+  readProgram,
+} from "./windows-tests.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const slowMs = 300;
 const cycleMs = 1000;
 const snapshotMs = 10_000;
+const samplerStopMs = 10_000;
 
 // This child owns every clock write, including the diagnostic journal.
 // Losing the parent's IPC handle also stops it on a Windows step cutoff.
@@ -51,7 +60,7 @@ export async function sampleDisk(stem, sync = (file) => file.sync()) {
       const until = Date.now();
       count += 1;
       max = Math.max(max, ms);
-      process.send({ kind: "done", count, max });
+      process.send({ kind: "done", count });
       await pending;
       if (ms > slowMs) await append({ kind: "slow", at, ms });
       if (until - lastSnapshot >= snapshotMs || pending || ms > slowMs) {
@@ -74,10 +83,10 @@ export async function runWithDiskClock(
   samplerProgram = script,
 ) {
   let sampler;
+  let samplerExited;
   let broken = false;
   let pending;
   let count = 0;
-  let max = 0;
   try {
     sampler = fork(samplerProgram, ["sample", stem], {
       stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -86,14 +95,17 @@ export async function runWithDiskClock(
     sampler.on("error", () => {
       broken = true;
     });
-    sampler.on("exit", () => {
-      broken = true;
+    samplerExited = new Promise((resolve) => {
+      sampler.once("exit", () => {
+        broken = true;
+        resolve(true);
+      });
     });
     sampler.on("message", (message) => {
       if (message.kind === "write") pending = message.at;
       if (message.kind === "done") {
         pending = undefined;
-        ({ count, max } = message);
+        count = message.count;
       }
       if (message.kind === "failed") broken = true;
     });
@@ -107,17 +119,35 @@ export async function runWithDiskClock(
     return exit ?? 1;
   } finally {
     const hung = pending !== undefined && Date.now() - pending >= slowMs;
-    if (broken || hung || !count) {
-      console.log(`${stem}: disk clock no data`);
-    } else {
-      console.log(
-        `${stem}: disk clock sampled ${count} writes, longest ${max} ms`,
-      );
+    let noData = broken || hung || !count;
+    let stillAlive;
+    if (sampler?.pid !== undefined) {
+      try {
+        if (sampler.connected) sampler.disconnect();
+        sampler.kill("SIGKILL");
+      } catch {
+        noData = true;
+      }
+      let timer;
+      const stopped = await Promise.race([
+        samplerExited,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), samplerStopMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (!stopped) {
+        stillAlive = sampler.pid;
+        sampler.unref();
+      }
     }
-    // Terminate the child even if its filesystem request has not returned.
-    // The ChildProcess handle stays referenced until the OS reports exit.
-    if (sampler?.connected) sampler.disconnect();
-    sampler?.kill("SIGKILL");
+    if (stillAlive !== undefined) {
+      console.log(
+        `${stem}: disk clock no data, sampler PID ${stillAlive} did not exit within 10 s`,
+      );
+    } else if (noData) {
+      console.log(`${stem}: disk clock no data`);
+    }
   }
 }
 
@@ -138,22 +168,24 @@ function readJournal(stem) {
     });
 }
 
-function failureBlocks(log) {
-  const blocks = [];
+function failureBlocks(lines) {
+  const blocks = new Map();
   let block;
-  for (const line of linesOf(log)) {
-    if (/^---- \S.* (stdout|stderr) ----$/.test(line)) {
+  for (const line of lines) {
+    const header = line.match(/^---- (\S.*) (?:stdout|stderr) ----$/);
+    if (header) {
       block = [line];
-      blocks.push(block);
+      const name = header[1];
+      const previous = blocks.get(name) ?? [];
+      previous.push(block);
+      blocks.set(name, previous);
     } else if (/^(failures:|test result:)/.test(line)) {
       block = undefined;
     } else {
       block?.push(line);
     }
   }
-  return blocks.filter((lines) =>
-    lines.some((line) => line.includes("panicked at")),
-  );
+  return blocks;
 }
 
 function caseTimes(block) {
@@ -210,27 +242,47 @@ function printIntervals(records, range) {
 }
 
 function report(stem) {
-  const exit = `${stem}.exit`;
-  if (existsSync(exit) && readFileSync(exit, "utf8").trim() === "0") return;
+  const part = parts.find(({ id }) => id === basename(stem));
+  if (!part) throw new Error(`Unknown Windows test part: ${stem}`);
+  const { failures, problems } = readPart(dirname(stem), part);
+  const { known, flaky } = readList(readFileSync(LIST, "utf8"));
+  const fresh = new Set(
+    failures.filter((name) => !known.has(name) && !flaky.has(name)),
+  );
+  if (!fresh.size && !problems.length) return;
+
   const records = readJournal(stem);
   const log = `${stem}.log`;
-  const blocks = existsSync(log)
-    ? failureBlocks(readFileSync(log, "utf8"))
-    : [];
   console.log(`Windows disk clock for ${stem}`);
-  if (!blocks.length) {
+  for (const problem of problems) console.log(`${part.script}: ${problem}`);
+  if (
+    !existsSync(`${stem}.exit`) ||
+    problems.includes("it was cut off before its end")
+  ) {
     console.log("Shard-level disk timeline");
     printIntervals(records);
   }
-  for (const block of blocks) {
-    console.log(block.join("\n").trimEnd());
-    const range = caseTimes(block);
-    console.log(
-      range
-        ? `Case steps: ${utc(range[0])} to ${utc(range[1])} UTC, with the preceding 30 seconds`
-        : "Shard-level disk timeline, no case timestamps",
-    );
-    printIntervals(records, range);
+  if (!fresh.size || !existsSync(log)) return;
+  for (const program of programsOf(linesOf(readFileSync(log, "utf8")))) {
+    const { rerun, failures = [] } = readProgram(program);
+    if (!rerun) continue;
+    const blocks = failureBlocks(program);
+    for (const failure of failures) {
+      if (!fresh.delete(failure)) continue;
+      console.log(failure);
+      const name = failure.slice(rerun.length + 2);
+      const block = blocks.get(name)?.flat() ?? [];
+      if (block.length) console.log(block.join("\n").trimEnd());
+      const range = caseTimes(block);
+      if (range) {
+        console.log(
+          `Case steps: ${utc(range[0])} to ${utc(range[1])} UTC, with the preceding 30 seconds`,
+        );
+        printIntervals(records, range);
+      } else {
+        console.log("Disk clock: no case timestamps");
+      }
+    }
   }
 }
 
