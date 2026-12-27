@@ -1050,8 +1050,9 @@ test("@chromium who leaves is not said in part while the core is asked", async (
     id: accountId(6),
     label: "Второй ключ",
   };
+  // The saved list holds the account of neither agent, so the core is asked about both.
   const block = await open(page, {
-    plan: list([row(work), row(key)]),
+    plan: list([row(work)]),
     accounts: [work, studio, key, other],
     working: [key, other],
     holdQuestions: true,
