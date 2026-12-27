@@ -25,7 +25,8 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: mkdir -p ui/dist
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - run: bash scripts/ci/tests-in-memory.sh
       - name: Clippy and targeted recovery cases
         shell: bash
@@ -57,7 +58,8 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: mkdir -p ui/dist
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - run: bash scripts/ci/tests-in-memory.sh
       - name: Change one recovery rule and require its assertion to fail
         shell: bash
