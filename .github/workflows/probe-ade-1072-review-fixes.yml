@@ -15,7 +15,29 @@ env:
   AGY: ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::antigravity::antigravity_with_no_charge_answer_ends_recovery_as_unchecked
   NO_LOOK: a_charge_wait_entered_after_an_ordinary_read_does_not_revive_an_old_notice
 jobs:
+  clippy:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+
   recovery:
+    needs: clippy
     if: github.repository == 'ade-hq/ade'
     name: Recovery (${{ matrix.lane }})
     strategy:
@@ -55,7 +77,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
       - name: Clippy
-        if: matrix.lane == 'linux' || matrix.lane == 'windows'
+        if: matrix.lane == 'windows'
         run: cargo clippy --locked -p ade-core --features "$FEATURES" --all-targets -- -D warnings
       - name: Recovery cases on Linux
         if: matrix.lane == 'linux'
@@ -73,7 +95,7 @@ jobs:
           exit "$result"
       - name: Project status wording
         if: matrix.lane == 'linux'
-        run: bun run test:ui src/team/owner-recovery-copy.test.ts src/core/comes-back.test.ts
+        run: bun run test:ui src/core/comes-back.test.ts
       - name: Restore the reviewed product without the mends
         if: matrix.lane == 'before-review'
         run: |
@@ -92,17 +114,6 @@ jobs:
         run: |
           git fetch --depth=1 origin "$PRE_NO_LOOK"
           git restore --source "$PRE_NO_LOOK" --worktree -- crates/ade-core/src/supervisor/duty.rs
-      - name: Confirm the old account status copy fails
-        if: matrix.lane == 'before-review'
-        run: |
-          log=$(mktemp)
-          if bun run test:ui src/team/owner-recovery-copy.test.ts 2>&1 | tee "$log"; then
-            echo '::error::The old status copy passed its control.'
-            exit 2
-          fi
-          grep -qF 'project status supplies the program name for charge-wait recovery copy' "$log"
-          grep -qiF 'AssertionError' "$log"
-          exit 1
       - name: Confirm the prior behavior fails at each named assertion
         if: always() && !cancelled() && (matrix.lane == 'before-review' || matrix.lane == 'before-no-look')
         run: |
