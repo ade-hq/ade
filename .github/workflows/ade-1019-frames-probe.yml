@@ -28,9 +28,10 @@ jobs:
         run: |
           node scripts/check-public.mjs
           test "$(git rev-parse HEAD:ui)" = ac743a216b8689ea51abab27da896a2812498f57
-      - name: Install Bun and build the checked-out product
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the checked-out product
         run: |
-          bash scripts/ci/hosted-setup.sh bun
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
