@@ -14127,7 +14127,7 @@ index 0e714c2af..0226adaa3 100644
      /// can only prove what was true when asked, and a cached sample can be older still.
      pub(crate) fn limit_evidence_at(
 diff --git a/crates/ade-core/src/store/entities.rs b/crates/ade-core/src/store/entities.rs
-index 746ca2cdc..26ac4007d 100644
+index 746ca2cdc..b66a89a52 100644
 --- a/crates/ade-core/src/store/entities.rs
 +++ b/crates/ade-core/src/store/entities.rs
 @@ -267,6 +267,26 @@ impl Store {
@@ -14139,8 +14139,8 @@ index 746ca2cdc..26ac4007d 100644
 +    pub(crate) fn stopped_at_limit_between(
 +        &self,
 +        account: &str,
-+        from: Option<Millis>,
-+        to: Millis,
++        from: Option<i64>,
++        to: i64,
 +    ) -> Result<bool, StoreError> {
 +        Ok(self.connection.query_row(
 +            "SELECT EXISTS (SELECT 1 FROM terminals t JOIN generations g
