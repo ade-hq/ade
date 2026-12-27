@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use ade_platform::Environment;
+use ade_platform::{Environment, Paths, is_link};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
@@ -26,6 +26,7 @@ use super::{
 };
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
+const CODEX_STATE_DB: &str = "state_5.sqlite";
 /// The token of a subscription, which `claude setup-token` makes.
 const CLAUDE_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const CLAUDE_KEY: &str = "ANTHROPIC_API_KEY";
@@ -79,6 +80,8 @@ pub(crate) enum CodexResumeStore {
     Legacy,
     /// ADE-969: for an adopted account, the sign-in is enough without an explicit location.
     Plain,
+    /// Automatic recovery of an adopted account requires its own rollout as proof.
+    Adopted,
 }
 
 fn in_file(kind: Kind, path: &Path) -> NoPlan {
@@ -114,19 +117,28 @@ pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
 /// `None` where the thread or its record cannot be read, or does not name a provider.
 fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
     let store = service.ensure_codex_store().ok()?;
-    let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
-        .ok()
-        .flatten()
-        .and_then(|path| crate::dialogue::codex::session_meta(&path))
-        .filter(|meta| meta["id"] == id)?;
+    codex_provider_at(
+        &store.join("sessions"),
+        &store.join("sqlite").join(CODEX_STATE_DB),
+        id,
+        None,
+    )
+}
+
+fn codex_provider_at(
+    sessions: &Path,
+    database: &Path,
+    id: &str,
+    confined: Option<&dyn Paths>,
+) -> Option<bool> {
+    let rollout = crate::dialogue::codex::find_session_meta(sessions, id, confined)?;
     if rollout["model_provider"].as_str()? != "openai" {
         return Some(false);
     }
-    let path = store.join("sqlite/state_5.sqlite");
-    match std::fs::symlink_metadata(&path) {
+    match std::fs::symlink_metadata(database) {
         Err(error) => (error.kind() == ErrorKind::NotFound).then_some(true),
-        Ok(meta) if meta.is_file() => {
-            sqlite_provider(&path, id).map(|openai| openai.unwrap_or(true))
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {
+            sqlite_provider(database, id).map(|openai| openai.unwrap_or(true))
         }
         Ok(_) => None,
     }
@@ -175,8 +187,8 @@ fn sqlite_directory(value: &str, base: &Path, user_home: &Path) -> Option<PathBu
 }
 
 /// Use the same history location for plan admission and the approval shown on a named resume.
-/// An explicit location needs a readable thread record. Only the legacy shared-store check can
-/// return `Ok(None)` for an unknown provider.
+/// An explicit location needs a readable thread record. A rollout lookup can also find that
+/// the provider is unknown.
 pub(super) fn resume_codex_provider(
     service: &Service,
     home: &Path,
@@ -216,6 +228,17 @@ pub(super) fn resume_codex_provider(
     } else {
         return match store {
             CodexResumeStore::Plain => Ok(Some(true)),
+            CodexResumeStore::Adopted => {
+                let paths = service.platform.paths.as_ref();
+                let home = paths.canonicalize(home).map_err(|_| NoPlan::Unproven)?;
+                let home = home.as_path();
+                Ok(codex_provider_at(
+                    &home.join("sessions"),
+                    &home.join(CODEX_STATE_DB),
+                    id,
+                    Some(paths),
+                ))
+            }
             CodexResumeStore::Assigned | CodexResumeStore::Legacy => {
                 Ok(codex_saved_by_openai(service, id))
             }
@@ -224,7 +247,7 @@ pub(super) fn resume_codex_provider(
     let directory = fs
         .canonicalize(&directory.ok_or(NoPlan::Unproven)?)
         .map_err(|_| NoPlan::Unproven)?;
-    let database = directory.join("state_5.sqlite");
+    let database = directory.join(CODEX_STATE_DB);
     sqlite_provider(&database, id)
         .flatten()
         .map(Some)
