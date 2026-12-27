@@ -916,6 +916,65 @@ async fn an_opening_within_the_last_half_minute_brings_each_agent_back_once() {
     case.nobody_launched();
 }
 
+impl Case {
+    /// The next core finds the store as `lost` has it, not as the ordered stop left it.
+    fn starts_from(&mut self, lost: &Path) {
+        let state = self.core.service().platform.paths.dirs().state.clone();
+        assert_eq!(self.core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+        (self.core.thread.take().unwrap().join().unwrap()).unwrap();
+        // A new file: a connection that is still open to the old one would hold its lock.
+        wait_blocking("the first core's last hold on its store", || {
+            fs::remove_file(state.join("ade.sqlite3")).is_ok()
+        });
+        for name in ["ade.sqlite3-wal", "ade.sqlite3-shm"] {
+            let _ = fs::remove_file(state.join(name));
+        }
+        fs::copy(lost, state.join("ade.sqlite3")).unwrap();
+        let platform = self.core.machine.another_instance();
+        {
+            // The copy is not in WAL mode, and the store of a crashed core is.
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            drop(crate::store::Store::open(platform.paths.as_ref(), &guard).unwrap());
+        }
+        let bin = self.core.root.path().canonicalize().unwrap().join("bin");
+        let files = self.core.program_files.as_deref();
+        let without = self.core.without_program_files;
+        let machine = self.core.machine.another_instance();
+        let (service, thread) = Core::serve(machine, &bin, files, without, None);
+        self.core.service = service;
+        self.core.thread = Some(thread);
+    }
+}
+
+/// Event: the core dies while it stops, after the agents to bring back are stored and before its own
+/// end is. The window has gone. The next opening brings back the agent whose plan pays, and names the
+/// one whose account pays by a key by now, with that reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_that_dies_in_the_stop_loses_no_agent_of_the_list() {
+    let client = AccountClient::ClaudeCode;
+    let mut case = Case::of_a_window(client).await;
+    let free = Resting::new(&case, "free", &case.own).await;
+    let keyed = Resting::new(&case, "keyed", &case.other).await;
+    let _window = case.closes().await;
+    for account in [&case.own, &case.other] {
+        case.since_the_reading(account, Now::Plan);
+    }
+    let method = methods(client).1[0];
+    fs::write(case.other.home.join(CLAUDE_SIGNED_IN_WITH), method).unwrap();
+    // What the disk holds at that moment.
+    let lost = case.core.root.path().join("at-the-crash.sqlite3");
+    let copy = [lost.to_str().unwrap()];
+    case.core.db().execute("VACUUM INTO ?1", copy).unwrap();
+    case.starts_from(&lost);
+    case.come_back(&[&free]).await;
+    assert_eq!(free.line(&case.core).await, "continued");
+    assert_eq!(keyed.line(&case.core).await, "unavailable");
+    let mut owner = case.core.owner().await;
+    let row = keyed.row(&mut owner).await.unwrap();
+    assert_eq!(row["reason"], "key", "{row}");
+    case.nobody_launched();
+}
+
 /// Waits until adehq has an outcome in its hand that is not stored yet.
 async fn is_held(held: &crate::supervisor::HeldOutcome) {
     wait("the outcome", || {
