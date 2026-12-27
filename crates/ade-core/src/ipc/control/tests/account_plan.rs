@@ -2280,7 +2280,13 @@ async fn a_hand_move_to_an_account_that_still_shows_no_room_says_that_it_was_che
     answers_about(&core, &pair.first.home, Some((100, reset)));
     // What is kept shows room, so only the answer to the press can say that there is none.
     read_two_minutes_ago(&core, &pair.first, 50, reset);
-    refused_as_left(&mut owner, &current, &pair.first, "no_room").await;
+    // Claude Code cannot be asked about its limits on Windows until ADE-473, so the press gets no
+    // answer there.
+    let asked = match ade_platform::host_os() {
+        ade_platform::HostOs::Windows => "no_answer",
+        _ => "no_room",
+    };
+    refused_as_left(&mut owner, &current, &pair.first, asked).await;
 }
 
 fn pending_failback(core: &Core, started: &Value) -> bool {
