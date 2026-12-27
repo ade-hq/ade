@@ -412,6 +412,7 @@ impl Store {
                     json_extract(g.launch, '$.adapter.ended_in') AS ended_in
              FROM generations g
              LEFT JOIN recovery_marks m ON m.terminal_id = g.terminal_id AND m.generation = g.n
+                 AND m.at_limit = 1
              WHERE json_extract(g.launch, '$.account_id') = ?1
                AND (g.ended_at IS NULL OR g.ended_at > ?2 OR m.resets_at > ?3)",
             params![id, at.saturating_sub(WEEK_MS), at],

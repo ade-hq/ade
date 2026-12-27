@@ -14,7 +14,7 @@ use super::{
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
-    agents::{opencode::choice::Model, overload::Overload, turn_end::ToldUnread},
+    agents::{opencode::choice::Model, overload::Overload, standing, turn_end::ToldUnread},
     claude::{
         CarriedLimit, Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope,
         Transcript, UsageRecord, compaction,
@@ -445,10 +445,15 @@ impl Store {
             (Some(id), Some(reading)) => self.limit_evidence_at(id, reading)?,
             _ => None,
         };
+        let claude = binding.client == AccountClient::ClaudeCode;
         let read_reset = |since| {
-            reading
-                .filter(|_| binding.client != AccountClient::ClaudeCode)
-                .and_then(|reading| crate::agents::standing::read_reset(reading, since))
+            reading.and_then(|reading| {
+                if claude {
+                    standing::claude_read_reset(reading, since)
+                } else {
+                    standing::read_reset(reading, since)
+                }
+            })
         };
         let codex = binding.client == AccountClient::Codex;
         let still_waits = |limit: CarriedLimit| {
@@ -494,19 +499,31 @@ impl Store {
                 if let Some(carried) = past.carried() {
                     let mut limit = carried.clone();
                     limit.resets_at = limit.resets_at.or_else(|| read_reset(limit.since));
+                    if claude && limit.resets_at.is_none() {
+                        limit.resets_at = self.live_limit_reset(terminal, n, limit.since)?;
+                    }
                     return Ok(still_waits(limit));
                 }
-                let since = crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since);
-                return Ok(since.map_or((None, false), |since| {
-                    let resets_at = past
-                        .limit_reset(i64::MIN)
-                        .or_else(|| read_reset(ended.unwrap_or(since)));
-                    still_waits(CarriedLimit {
-                        generation: n,
-                        since,
-                        resets_at,
-                        by_person,
+                let Some(since) =
+                    crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since)
+                else {
+                    return Ok((None, false));
+                };
+                let mut resets_at = past.limit_reset(i64::MIN).or_else(|| {
+                    read_reset(if claude {
+                        since
+                    } else {
+                        ended.unwrap_or(since)
                     })
+                });
+                if claude && resets_at.is_none() {
+                    resets_at = self.live_limit_reset(terminal, n, since)?;
+                }
+                return Ok(still_waits(CarriedLimit {
+                    generation: n,
+                    since,
+                    resets_at,
+                    by_person,
                 }));
             }
             if same {
@@ -519,7 +536,7 @@ impl Store {
                 }) {
                     let mut carried = carried.clone();
                     carried.by_person |= by_person;
-                    carried.resets_at = read_reset(carried.since);
+                    carried.resets_at = mark.resets_at.or_else(|| read_reset(carried.since));
                     return Ok(still_waits(carried));
                 }
                 if past.released_undated_resume
@@ -551,6 +568,38 @@ impl Store {
             }));
         }
         Ok((None, false))
+    }
+
+    /// The date seen during this stop survives the adapter clearing its live state at exit.
+    pub(crate) fn limit_at_end(
+        &self,
+        terminal: &str,
+        state: &Generation,
+    ) -> Result<Option<Option<Millis>>, StoreError> {
+        let held = super::recovery::held_limit(state);
+        if held != Some(None)
+            || state.binding.client != AccountClient::ClaudeCode
+            || state.binding.state != AdapterState::AtLimit
+        {
+            return Ok(held);
+        }
+        let Some(since) = crate::wire::accounts::parse_limit_timestamp(&state.binding.state_since)
+        else {
+            return Ok(held);
+        };
+        let reading = self
+            .claude_account(terminal, state.generation)?
+            .map(|account| self.account(&account.account_id))
+            .transpose()?
+            .flatten()
+            .and_then(|account| account.account.limits);
+        let reset = reading
+            .as_ref()
+            .and_then(|reading| standing::claude_read_reset(reading, since));
+        Ok(Some(match reset {
+            Some(reset) => Some(reset),
+            None => self.live_limit_reset(terminal, state.generation, since)?,
+        }))
     }
 
     /// Whether a move to another account ended this generation, on either side of it. A move ends
@@ -1146,7 +1195,7 @@ impl Store {
                 // crash keeps the limit it held, as an orderly end records it,
                 // before the adapter's end clears it.
                 if state.profile.current()
-                    && let Some(resets_at) = super::recovery::held_limit(&state)
+                    && let Some(resets_at) = self.limit_at_end(&terminal, &state)?
                 {
                     super::recovery::put_limit_mark(
                         &self.connection,
@@ -1928,6 +1977,110 @@ mod tests {
             .save_limit_answer(&mut account, reading(20, 2_300), None, 2_250, 2_300)
             .unwrap();
         assert!(limit(&fixture.store).is_none());
+    }
+
+    #[test]
+    fn claude_full_window_dates_only_a_stop_inside_the_window() {
+        use crate::{
+            accounts::limits::Policy,
+            pty::synthetic_account,
+            store::Change,
+            wire::accounts::{AccountLimitWindow, LimitSource},
+        };
+
+        let mut fixture = fixture();
+        let client = AccountClient::ClaudeCode;
+        let home = fixture._platform.paths.home().join(client.plain_home());
+        fs::create_dir_all(&home).unwrap();
+        let mut account =
+            synthetic_account(fixture._platform.paths.as_ref(), "claude", &home, client, 0);
+        let store = &mut fixture.store;
+        store.apply(&[Change::PutAccount(&account)]).unwrap();
+        let mut state = generation();
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.binding.state = AdapterState::AtLimit;
+        let since = 2_000;
+        state.binding.state_since = timestamp(since);
+        let launch = serde_json::json!({
+            "account_id": &account.account.id, "client": client, "resolved_by": "explicit",
+            "adapter_version": client.definition().adapter.version(), "adapter": &state,
+        });
+        store
+            .connection
+            .execute(
+                "UPDATE generations SET launch = ?1 WHERE terminal_id = ?2 AND n = 1",
+                params![launch.to_string(), TERMINAL],
+            )
+            .unwrap();
+        let reading = |used, sample, reset| {
+            Policy::default().reading(
+                LimitSource::ClaudeUsageCommand,
+                vec![AccountLimitWindow {
+                    name: "five_hour".into(),
+                    model: None,
+                    used_percent: Some(serde_json::Number::from(used)),
+                    resets_at: Some(timestamp(reset)),
+                    window_minutes: Some(300),
+                    reached: used == 100_u32,
+                }],
+                true,
+                sample,
+            )
+        };
+        for (sample, reset, expected) in [
+            (1_000, 1_500, None),
+            (1_000, since, None),
+            (1_000, 5_000, Some(5_000)),
+            (2_500, 2_400, None),
+            (2_500, 5_000, Some(5_000)),
+        ] {
+            store
+                .save_limit_answer(
+                    &mut account,
+                    reading(100, sample, reset),
+                    None,
+                    sample,
+                    6_000,
+                )
+                .unwrap();
+            let carried = store
+                .limit_left_by_session(TERMINAL, 2, &state.binding.session, Some("claude"))
+                .unwrap()
+                .expect("a full reading does not lift the stop");
+            assert_eq!(
+                carried.resets_at, expected,
+                "sample {sample}, reset {reset}"
+            );
+            assert_eq!(
+                store.undated_limit(TERMINAL, 1).unwrap().is_some(),
+                expected.is_none()
+            );
+        }
+
+        store.mark_stop(TERMINAL, 1, "owner", 3_000).unwrap();
+        store
+            .remember_live_limit_reset(TERMINAL, 1, since, 5_000)
+            .unwrap();
+        let live_mark = store.recovery_mark(TERMINAL, 1).unwrap();
+        assert_eq!(live_mark.stop.as_deref(), Some("owner"));
+        assert!(!live_mark.at_limit);
+        assert_eq!(live_mark.resets_at, None);
+        store.mark_stop(TERMINAL, 1, "another stop", 4_000).unwrap();
+        store
+            .save_limit_answer(&mut account, reading(20, 5_500, 9_000), None, 5_500, 6_000)
+            .unwrap();
+        assert_eq!(
+            store.limit_at_end(TERMINAL, &state).unwrap(),
+            Some(Some(5_000))
+        );
+
+        state.binding.state_since = timestamp(5_600);
+        assert_eq!(store.limit_at_end(TERMINAL, &state).unwrap(), Some(None));
+        super::super::recovery::put_limit_mark(&store.connection, TERMINAL, 1, None, 6_000)
+            .unwrap();
+        let ended_mark = store.recovery_mark(TERMINAL, 1).unwrap();
+        assert!(ended_mark.at_limit);
+        assert_eq!(ended_mark.resets_at, None);
     }
 
     struct Fixture {

@@ -41,7 +41,8 @@ use crate::{
 /// The role's session is open in a plain terminal: it goes on when that one has ended.
 pub(crate) const SESSION_OPEN: &str = "session_open";
 
-/// The session's own verified stop can only be lifted by evidence at or after it.
+/// An undated stop cannot use old room. A dated Claude stop follows the ordinary
+/// reset and admission checks without using the process exit as a new stop.
 fn room_predates_stop(
     store: &Store,
     episode: &Episode,
@@ -52,7 +53,8 @@ fn room_predates_stop(
     let Some(reading) = account.account.limits.as_ref() else {
         return Ok(false);
     };
-    if !store.recovery_mark(terminal, generation)?.at_limit
+    let mark = store.recovery_mark(terminal, generation)?;
+    if !mark.at_limit
         || !store
             .claude_account(terminal, generation)?
             .is_some_and(|bound| bound.account_id == account.account.id)
@@ -74,6 +76,14 @@ fn room_predates_stop(
             .generation(terminal, generation)?
             .and_then(|row| row.ended_at),
     };
+    if account.account.client == AccountClient::ClaudeCode
+        && (mark.resets_at.is_some_and(|reset| reset <= now())
+            || since.is_some_and(|since| {
+                crate::agents::standing::claude_read_reset(reading, since).is_some()
+            }))
+    {
+        return Ok(false);
+    }
     Ok(store
         .limit_evidence_at(&account.account.id, reading)?
         .zip(since)
@@ -1581,15 +1591,16 @@ impl Manager {
             .resets_at
             .filter(|reset| *reset > now());
         let verdict = service.start_verdict(&account);
-        if unresolved || (verdict == LimitVerdict::Room && older && !by_time) {
-            return replace(wait("limit", due, due.is_some()));
-        }
+        let limit_due = due.or(recorded_reset);
         let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {
             match service.undated_verdict(&account).filter(|_| undated) {
                 Some((LimitVerdict::Room, _)) => {}
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));
+                }
+                _ if unresolved || (older && recorded_reset.is_some()) => {
+                    return replace(wait("limit", limit_due, limit_due.is_some()));
                 }
                 _ => {
                     let reason = if account.account.client == AccountClient::Antigravity {
@@ -1600,6 +1611,9 @@ impl Manager {
                     return replace(wait(reason, recorded_reset, recorded_reset.is_some()));
                 }
             }
+        }
+        if unresolved || (verdict != LimitVerdict::Full && older && !by_time) {
+            return replace(wait("limit", limit_due, limit_due.is_some()));
         }
         // Every blocker counts: the latest known reset among the full
         // windows and the gates schedules the wake when all of them have one

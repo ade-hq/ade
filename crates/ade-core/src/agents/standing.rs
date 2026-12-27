@@ -271,6 +271,12 @@ pub(crate) fn read_reset(reading: &AccountLimitReading, since: i64) -> Option<i6
         .filter(|reset| *reset > at)
 }
 
+/// A full Claude window can date a later stop while its reset is still ahead of both.
+pub(crate) fn claude_read_reset(reading: &AccountLimitReading, since: i64) -> Option<i64> {
+    let at = parse_limit_timestamp(&reading.read_at)?;
+    used_up_reset(reading).filter(|reset| *reset > at.max(since))
+}
+
 /// One role at one limit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Standing {

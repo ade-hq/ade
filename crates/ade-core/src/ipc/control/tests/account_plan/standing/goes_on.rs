@@ -623,6 +623,48 @@ async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
     client.leaves(&core);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_stop() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reboot", "reset"], 0).await;
+    let binding = adapter(&core, &role.terminal).unwrap();
+    let since = parse_limit_timestamp(binding["binding"]["state_since"].as_str().unwrap()).unwrap();
+    five_hour(&core, &pair.first, (100, reset), now());
+    two_looks(&core).await;
+
+    client.leaves(&core);
+    let _owner = restarts_after(&mut core, |db| {
+        let sample = now();
+        let reading = json!({
+            "source": "claude_usage_control", "read_at": timestamp(sample),
+            "asked_at": since - 1, "verdict": "room",
+            "windows": [{"name": "five_hour", "used_percent": 30, "resets_at": timestamp(reset),
+                         "window_minutes": 300, "reached": false}],
+        });
+        assert_eq!(
+            db.execute(
+                "UPDATE account_readings SET reading = ?2, read_at = ?3 WHERE account_id = ?1",
+                params![pair.first.id, reading.to_string(), sample],
+            )
+            .unwrap(),
+            1
+        );
+    })
+    .await;
+    waits_with(&core, &role, "limit").await;
+    assert_eq!(recovery(&core, &role, "wait_due_at"), Some(reset));
+    assert_no_launch(&core);
+
+    five_hour(&core, &pair.first, (30, reset), now());
+    let (_, resumed) = comes_back(&core, &[role]).await;
+    assert_eq!(resumed.terminal["generation"], 2);
+    client.leaves(&core);
+}
+
 /// An agent in adehq's dialogue gets the line only once its session is proved, and the account is
 /// looked at again for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -859,6 +901,45 @@ async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
 
     comes_back(&core, &[crashed]).await;
     assert_eq!(client.asked.load(Ordering::SeqCst), 1);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["crash"], 0).await;
+    five_hour(&core, &pair.first, (100, reset), now());
+    two_looks(&core).await;
+    let terminal = role.terminal["id"].as_str().unwrap().to_owned();
+    let mark = |column: &str| -> Option<i64> {
+        let query = format!(
+            "SELECT {column} FROM recovery_marks WHERE terminal_id = ?1 AND generation = 1"
+        );
+        core.db()
+            .query_row(&query, [&terminal], |row| row.get(0))
+            .ok()
+            .flatten()
+    };
+    assert_eq!(mark("resets_at"), Some(reset));
+    assert_eq!(mark("at_limit"), Some(0));
+
+    five_hour(&core, &pair.first, (30, reset), now());
+    role.reports("UserPromptSubmit", json!({"prompt": "Check the build"}))
+        .await;
+    role.reports("Stop", json!({"background_tasks": []})).await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    assert_ne!(role.state(&core), "at_limit");
+    core.service().pty.test_type(&terminal, b"exit\r");
+
+    let (_, returned) = comes_back(&core, &[role]).await;
+    assert_eq!(
+        recovery::<String>(&core, &returned, "cause").as_deref(),
+        Some("crash")
+    );
+    assert_eq!(mark("at_limit"), Some(0));
     client.leaves(&core);
 }
 

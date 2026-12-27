@@ -298,10 +298,18 @@ impl Manager {
             .contains_key(&role.terminal);
         let (reading, answer_at, held, spent) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let account = store.account(&role.account).map_err(store_failure)?;
+            if let Some(account) = account.as_ref()
+                && account.account.client == AccountClient::ClaudeCode
+                && let Some(reset) = account.account.limits.as_ref().and_then(|reading| {
+                    crate::agents::standing::claude_read_reset(reading, role.since)
+                })
+            {
+                store
+                    .remember_live_limit_reset(&role.terminal, role.generation, role.since, reset)
+                    .map_err(store_failure)?;
+            }
+            let reading = account.and_then(|account| account.account.limits);
             let answer_at = match &reading {
                 Some(reading) => store
                     .limit_evidence_at(&role.account, reading)
