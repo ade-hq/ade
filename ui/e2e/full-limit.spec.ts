@@ -441,19 +441,12 @@ test(
 );
 
 test(
-  "ADE-1010 switching terminal tabs cancels the full Codex credit question",
+  "ADE-1010 switching terminal tabs cancels the full account question",
   { tag: "@webkit" },
   async ({ page }) => {
-    const matchedKey = accounts[2]!;
-    const account = {
-      ...matchedKey,
-      label: "Codex subscription",
-      kind: "subscription" as const,
-      overage: "none" as const,
-      sign_in: { ...matchedKey.sign_in, method: "chatgpt" as const },
-    };
+    const account = { ...accounts[0]!, overage: "possible" as const };
     const previous = terminals[0]!;
-    const role = { ...roles[1]!, client: "codex" as const, model: "gpt-5.6" };
+    const role = roles[1]!;
     const other = {
       ...terminals[1]!,
       project_id: role.project_id,
@@ -466,7 +459,8 @@ test(
     const readAt = "2026-12-27T07:00:00.000Z";
     const stopped = {
       ...previous,
-      state: "exited" as const,
+      state: "lost" as const,
+      restore_limit: { resets_at: null },
       accounts: [
         {
           client: account.client,
@@ -481,7 +475,8 @@ test(
         session: {
           ...previous.agent!.session,
           client: account.client,
-          resumable: false,
+          resumable: true,
+          verification: "verified" as const,
         },
       },
     };
