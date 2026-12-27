@@ -4265,6 +4265,7 @@
         "done": {"type": "boolean"},
         "share_percent": {"type": ["integer", "null"]},
         "failure": {"enum": ["moved", "rolled_back", "old_lost",null]},
+        "early_return": {"description": "The agent came back to the account before the announced reset of the limit that it left it on. Omitted otherwise, and by a core older than the field.", "type": "boolean"},
         "model": {"description": "Only for a new session that the core opened by itself on another model. Omitted when the old model has no name, and by a core older than the field.", "$ref": "#/$defs/AccountPlanOtherModel"}
       },
       "required": ["id", "from_account_id", "to_account_id", "transition", "done", "share_percent", "failure"],

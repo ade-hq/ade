@@ -248,7 +248,8 @@ own model back when the account it left resets.
 | the list of models | Codex and Qwen Code list models per account, and the target has to offer this one. Claude Code has no such list. ADE's own list of Claude models limits the table and not a model that the session has already run on. |
 
 **Failback.** It takes the agent back to the account it left, with its own pair and never with a
-third one.
+third one. It comes after that account's reset, or before it on the proof of an early one
+([accounts.md 5.3](accounts.md), check 2).
 
 - While the agent runs on its own model, the account it left has to come first in the plan among the
   accounts that can take this pair.

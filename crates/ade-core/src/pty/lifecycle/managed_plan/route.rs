@@ -104,6 +104,8 @@ pub(in crate::pty::lifecycle) struct Press {
     managed: bool,
     /// "Restart and go on" brings the session back as it was: its own account or none.
     stays: bool,
+    /// A person made this press.
+    by_person: bool,
     /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
     full: Option<String>,
     /// Absent for a preview, which writes nothing.
@@ -296,6 +298,7 @@ impl Press {
         let asked = Asked::by(store, &request.principal, request.op_id, &role)?;
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
+        press.by_person = super::is_person(&request.principal);
         press.gates = gates;
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
@@ -359,6 +362,7 @@ impl Press {
             source: None,
             managed: false,
             stays: false,
+            by_person: false,
             asked: None,
             gates: Gates::Asked,
         })
@@ -482,6 +486,7 @@ impl Press {
             confirm_spend: false,
             billing: None,
             permission: self.role.permission(),
+            by_hand: self.by_person && self.choice.as_ref().is_some_and(|(_, id)| id == target),
         }
     }
 

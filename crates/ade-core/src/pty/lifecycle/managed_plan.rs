@@ -2022,6 +2022,27 @@ fn account_chosen_by(
     })
 }
 
+/// Whether the role came back to `account` before the announced reset of the limit that it left
+/// it on, which only a reading that proves an early reset lets it do (accounts.md 5.3, check 2).
+fn came_back_early(
+    store: &Store,
+    terminal: &str,
+    account: &str,
+    before: u64,
+    back: i64,
+) -> Result<bool> {
+    let last = store.last_generation_on(terminal, account, before);
+    let Some(left) = last.map_err(store_failure)? else {
+        return Ok(false);
+    };
+    let stop = store
+        .claude_generation(terminal, left)
+        .map_err(store_failure)?
+        .and_then(|row| row.binding.gate_stop);
+    let reset = stop.and_then(|stop| parse_limit_timestamp(stop.resets_at.as_deref()?));
+    Ok(reset.is_some_and(|reset| back < reset))
+}
+
 /// The last switch of the role's account, while it still explains the agent: a finished one as
 /// long as the role stays on the account it went to, a failed one until the next launch.
 fn switch_outcome(
@@ -2075,6 +2096,10 @@ fn switch_outcome(
         ),
         _ => return Ok(None),
     };
+    let early = match (to, ended.as_deref().and_then(parse_limit_timestamp)) {
+        (Some(to), Some(back)) if done => came_back_early(store, terminal, to, source, back)?,
+        _ => false,
+    };
     let explains = if done {
         stay.after == source
     } else {
@@ -2098,6 +2123,9 @@ fn switch_outcome(
         "id": id, "from_account_id": from, "to_account_id": to, "transition": transition,
         "done": done, "share_percent": share, "failure": failure,
     });
+    if early {
+        outcome["early_return"] = json!(true);
+    }
     if done
         && transition == "handover"
         && let Some(change) = other_model::of_handover(store, id)?

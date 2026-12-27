@@ -6271,6 +6271,8 @@ export const ru: typeof en = {
       reviewSubject: "Для ревью ещё не выбран предмет проверки",
       handoverFailed: "Не удалось передать сессию другому аккаунту",
       switched: (to: string, from: string) => `Переключил с ${from} на ${to}`,
+      /** ADE-985: back before the reset that was announced for that account. */
+      returnedEarly: "Вернулся раньше срока: лимит аккаунта снова свободен",
       /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
       slowedFrom: (to: string, from: string, until?: string) =>
         `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,

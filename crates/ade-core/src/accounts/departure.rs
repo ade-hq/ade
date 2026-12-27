@@ -9,7 +9,7 @@ use crate::{
     supervisor::Service,
     terminals::now,
     wire::{
-        accounts::{LimitSource, LimitVerdict, parse_limit_timestamp},
+        accounts::{AccountLimitReading, LimitSource, LimitVerdict, parse_limit_timestamp},
         agents::AccountClient,
     },
 };
@@ -28,6 +28,17 @@ pub(crate) enum By<'a> {
 }
 
 impl Service {
+    /// The account's own answer while it still says something, with what it says. A status line
+    /// repeats old figures and has no windows of single models.
+    pub(crate) fn own_answer<'a>(
+        &self,
+        reading: Option<&'a AccountLimitReading>,
+    ) -> Option<(&'a AccountLimitReading, LimitVerdict)> {
+        let reading = reading.filter(|one| one.source != LimitSource::ClaudeStatusline)?;
+        let verdict = reading.verdict_at(now(), Some(self.accounts.limits.fresh_ms));
+        (verdict != LimitVerdict::Unknown).then_some((reading, verdict))
+    }
+
     /// Whether the account's own reading proves that the window the role left it on was reset.
     pub(crate) fn reset_early(
         &self,
@@ -39,26 +50,25 @@ impl Service {
         let Some(row) = store.account(account)? else {
             return Ok(false);
         };
-        let Some(reading) = row.account.limits.as_ref() else {
+        let Some((reading, verdict)) = self.own_answer(row.account.limits.as_ref()) else {
             return Ok(false);
         };
         let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
             return Ok(false);
         };
-        let (limits, at) = (&self.accounts.limits, now());
-        // A status line repeats old figures and has no windows of single models.
-        let own_room = reading.source != LimitSource::ClaudeStatusline
-            && reading.verdict_at(at, Some(limits.fresh_ms)) == LimitVerdict::Room
-            && shows_room(reading, read_at);
+        if verdict != LimitVerdict::Room || !shows_room(reading, read_at) {
+            return Ok(false);
+        }
         let By::Itself { project } = by else {
-            return Ok(own_room);
+            return Ok(true);
         };
         let Some(left) = store.left_at(role_key, account)? else {
             return Ok(false);
         };
-        if !own_room || read_at < left.saturating_add(EARLY_AFTER_MS) {
+        if read_at < left.saturating_add(EARLY_AFTER_MS) {
             return Ok(false);
         }
+        let (limits, at) = (&self.accounts.limits, now());
         let move_bound = limits.room_percent.percent(Purpose::Move);
         let share = gate::share_percent(store, &row, project, at, limits.fresh_ms)?;
         let bound = share.map_or(move_bound, |share| share.min(move_bound));

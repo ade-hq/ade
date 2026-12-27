@@ -318,7 +318,7 @@ impl Store {
         )
     }
 
-    /// When the role left `account`: its last move from there, else the end of its last
+    /// When the role left `account`: the later of its last move from there and the end of its last
     /// generation on it, as after a recovery or a handover. `None` when neither is kept.
     pub fn left_at(&self, role_key: &str, account: &str) -> Result<Option<Millis>, StoreError> {
         let moved: Option<Millis> = self.connection.query_row(
@@ -327,16 +327,30 @@ impl Store {
             [role_key, account],
             |row| row.get(0),
         )?;
-        if moved.is_some() {
-            return Ok(moved);
-        }
-        Ok(self.connection.query_row(
+        let ended: Option<Millis> = self.connection.query_row(
             "SELECT MAX(g.ended_at) FROM generations g JOIN terminals t ON t.id = g.terminal_id
              WHERE (t.role_id = ?1 OR t.id = ?1)
              AND json_extract(g.launch, '$.account_id') = ?2",
             [role_key, account],
             |row| row.get(0),
-        )?)
+        )?;
+        Ok(moved.max(ended))
+    }
+
+    /// The last generation of the terminal before `before` that ran on `account`.
+    pub fn last_generation_on(
+        &self,
+        terminal_id: &str,
+        account: &str,
+        before: u64,
+    ) -> Result<Option<u64>, StoreError> {
+        let n: Option<i64> = self.connection.query_row(
+            "SELECT MAX(n) FROM generations WHERE terminal_id = ?1 AND n < ?2
+             AND json_extract(launch, '$.account_id') = ?3",
+            params![terminal_id, sqlite_integer(before)?, account],
+            |row| row.get(0),
+        )?;
+        n.map(unsigned).transpose()
     }
 
     /// Qwen Code: a successful subscription turn on `account` ends every departure from it that

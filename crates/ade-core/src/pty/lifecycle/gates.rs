@@ -784,6 +784,18 @@ impl Manager {
                         })
                 }))
         };
+        // The announced reset, or before it the proof of an early one (accounts.md 5.3, check 2),
+        // which this return takes from what was read anyway.
+        let is_back = |db: &Store, role: &str, project: &str, source: &str, reset, window: &str| {
+            if reset <= now() {
+                return reset_proved(db, source, reset, window);
+            }
+            let by = crate::accounts::departure::By::Itself {
+                project: Some(project),
+            };
+            let early = service.reset_early(db, role, source, by);
+            early.map_err(store_failure)
+        };
         // Another client gets a new session, so the agent would lose the conversation that it still
         // needs for its task.
         let keeps_task = |db: &Store, role: &str, source: &str| -> Result<bool> {
@@ -868,19 +880,16 @@ impl Manager {
                 .map_err(store_failure)?
                 .filter(|adapter| adapter.failback_plan == Some(revision))
                 .and_then(|adapter| adapter.binding.gate_stop);
-            let Some((reset, window)) = stop
-                .and_then(|stop| {
-                    let reset = parse_limit_timestamp(stop.resets_at.as_deref()?)?;
-                    Some((reset, stop.window?))
-                })
-                .filter(|(reset, _)| *reset <= now())
-            else {
+            let Some((reset, window)) = stop.and_then(|stop| {
+                let reset = parse_limit_timestamp(stop.resets_at.as_deref()?)?;
+                Some((reset, stop.window?))
+            }) else {
                 return Ok(());
             };
             if keeps_task(&db, &role, &source)? {
                 return Ok(());
             }
-            let proved = reset_proved(&db, &source, reset, &window)?;
+            let proved = is_back(&db, &role, &target.project, &source, reset, &window)?;
             (
                 target.project,
                 source,
@@ -892,6 +901,10 @@ impl Manager {
             )
         };
         if !proved {
+            // Ahead of the announced reset the account is not asked for this.
+            if reset > now() {
+                return Ok(());
+            }
             let _ = service.read_account_limits(&source);
         }
         {
@@ -946,7 +959,7 @@ impl Manager {
             // stop evidence remain available in the ended generation. Another
             // check can have been refused since this one began.
             if waits()
-                || !reset_proved(&db, &source, reset, &window)?
+                || !is_back(&db, &role.id, &project, &source, reset, &window)?
                 || !db
                     .consume_failback(&session.id, generation)
                     .map_err(store_failure)?

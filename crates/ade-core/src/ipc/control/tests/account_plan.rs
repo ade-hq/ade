@@ -1832,6 +1832,61 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
     .await;
 }
 
+/// As if the role had left the account `by` earlier.
+fn left_ago(core: &Core, account: &Account, by: i64) {
+    let moved =
+        "UPDATE account_moves SET finished_at = finished_at - ?1 WHERE from_account_id = ?2";
+    let ended = "UPDATE generations SET ended_at = ended_at - ?1
+                 WHERE json_extract(launch, '$.account_id') = ?2";
+    let mut changed = 0;
+    for statement in [moved, ended] {
+        changed += core
+            .db()
+            .execute(statement, params![by, account.id])
+            .unwrap();
+    }
+    assert!(changed > 0, "the role never left this account");
+}
+
+/// Before the announced reset the account that was left takes the agent back only on its own
+/// reading, made a quarter of an hour or more after the leave and well under the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an_hour_on() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    let stays = |why: &str| {
+        let launch = core.launches.recv_timeout(Duration::from_millis(500));
+        assert!(launch.is_err(), "{why}");
+    };
+    pair.first.reading(&core, 20, reset);
+    idle(&core, &mut peer, &current, &second).await;
+    observe_clear(&core, &pair).await;
+    stays("room right after the leave");
+    left_ago(&core, &pair.first, 16 * 60_000);
+    pair.first.reading(&core, 85, reset);
+    observe_clear(&core, &pair).await;
+    stays("room with nothing to spare");
+    pair.first.reading(&core, 20, reset);
+    check_gates(&core, &pair.project);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &second);
+    let terminal = json!({"id":first["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &terminal, &resumed, true).await;
+    wait("the failback to settle", || {
+        (move_states(&core, &terminal) == ["done", "done"]).then_some(())
+    })
+    .await;
+    let mut picker = directory_test_picker(&core).await;
+    let asked = json!({"project_id":pair.project, "role_id":first["role"]["id"]});
+    let preview = picker.req("account.plan.preview", asked).await;
+    let outcome = &ok(&preview)["outcome"];
+    assert_eq!(outcome["early_return"], true, "{preview}");
+}
+
 fn pending_failback(core: &Core, started: &Value) -> bool {
     adapter(core, &started["terminal"]).is_some_and(|adapter| !adapter["failback_plan"].is_null())
 }

@@ -5119,6 +5119,7 @@ export type Common_AccountPlanOutcome = {
   done: boolean;
   share_percent: number | null;
   failure: "moved" | "rolled_back" | "old_lost" | null;
+  early_return?: boolean;
   model?: Common_AccountPlanOtherModel;
 };
 

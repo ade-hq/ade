@@ -452,6 +452,8 @@ impl Pending<'_> {
             confirm_spend: false,
             billing: None,
             permission: role.permission(),
+            by_hand: launch.pick.is_none()
+                && managed_plan::is_person(&launch.receipt.request.principal),
         })
     }
 

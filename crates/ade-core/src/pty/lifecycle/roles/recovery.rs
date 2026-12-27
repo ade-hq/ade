@@ -926,7 +926,9 @@ impl Manager {
             let guard = store.lock().expect("store poisoned");
             match duty::left_bound(&guard, episode).map_err(store_failure)? {
                 Some(left) => (left.reset <= now()
-                    || duty::signed_out(&guard, &left.account).map_err(store_failure)?)
+                    || duty::signed_out(&guard, &left.account).map_err(store_failure)?
+                    || duty::left_is_back(service, &guard, episode, &left)
+                        .map_err(store_failure)?)
                 .then_some(left),
                 None => None,
             }
@@ -1380,6 +1382,19 @@ impl Manager {
             .ok_or_else(|| refused("unverified"))?;
         let mut excluded = std::collections::BTreeSet::from([exact.source.clone()]);
         excluded.extend(managed_plan::needing_person(service, store, plan)?);
+        // An account that the role left at its limit is passed over, as by a move.
+        {
+            let db = store.lock().expect("store poisoned");
+            let by = crate::accounts::departure::By::Itself {
+                project: Some(&exact.role.project_id),
+            };
+            for left in db.departures(&exact.role.id).map_err(store_failure)? {
+                let holds = service.departure_holds(&db, &exact.role.id, &left, by);
+                if holds.map_err(store_failure)?.is_some() {
+                    excluded.insert(left);
+                }
+            }
+        }
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
         let (asked, mut request) = {
             let db = store.lock().expect("store poisoned");

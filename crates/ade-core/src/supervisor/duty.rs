@@ -22,7 +22,7 @@ use super::{
     recovery_reason::RecoveryEndReason,
 };
 use crate::{
-    accounts::{claude_usage, gate, limits},
+    accounts::{claude_usage, departure::By, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words},
     pick::CAPACITY_BLOCK_MS,
@@ -1738,7 +1738,10 @@ pub(crate) fn proven_reset(
     let Some(bound) = moved_off(store, episode)? else {
         return Ok(None);
     };
-    Ok(room_since(service, store, episode, &bound)?.then_some(bound.reset))
+    // A try made on the proof of an early reset is one made after it: it uses up the last one.
+    let proven = left_is_back(service, store, episode, &bound)?
+        || room_since(service, store, episode, &bound)?;
+    Ok(proven.then_some(bound.reset))
 }
 
 /// What a reading says of an account that a move left.
@@ -1800,6 +1803,23 @@ pub(crate) fn signed_out(store: &Store, account: &str) -> Result<bool> {
     }))
 }
 
+/// Whether the account that was left is proven reset before its announced time (accounts.md 5.3,
+/// check 2).
+pub(crate) fn left_is_back(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    bound: &LeftBound,
+) -> Result<bool> {
+    if bound.reset <= now() {
+        return Ok(false);
+    }
+    let by = By::Itself {
+        project: Some(&episode.project_id),
+    };
+    service.reset_early(store, &episode.role_id, &bound.account, by)
+}
+
 /// The try that is left goes to another account than the one that a move left only behind a reset
 /// of that one. A reading with room proves it. Else one try is made for each reset that was
 /// announced, and only on a reading of the account taken since.
@@ -1811,7 +1831,10 @@ pub(crate) fn kept_try_waits(
     bound: &LeftBound,
 ) -> Result<Option<(&'static str, Option<i64>)>> {
     // A signed-out account gives no number, so nobody waits for one.
-    if signed_out(store, &bound.account)? || room_since(service, store, episode, bound)? {
+    if signed_out(store, &bound.account)?
+        || left_is_back(service, store, episode, bound)?
+        || room_since(service, store, episode, bound)?
+    {
         return Ok(None);
     }
     // The time of a wait for that account, not of one for the account where the agent is.
@@ -1844,7 +1867,7 @@ fn only_the_kept_try_is_left(store: &Store, episode: &Episode) -> Result<bool> {
 
 /// The account that was left and the time of its reset, while the kept try is behind it: until
 /// then nothing is started by itself, whatever woke the wait. Its client saying that nobody is
-/// signed in ends that (`kept_try_waits`), and so does a reading of it with room, for one launch.
+/// signed in ends that (`kept_try_waits`), and so does the proof that it was reset early.
 pub(crate) fn kept_try_behind(
     service: &Service,
     store: &Store,
@@ -1856,39 +1879,10 @@ pub(crate) fn kept_try_behind(
     let Some(left) = left_bound(store, episode)? else {
         return Ok(None);
     };
-    // The first kept launch only: what the next reading with room says, the reset itself brings.
-    if store.launches_of(&episode.id)? == MAX_ATTEMPTS
-        && room_since_it_was_left(service, store, episode, &left)?
-    {
-        return Ok(None);
-    }
     Ok(match kept_try_waits(service, store, episode, &left)? {
         Some(("limit", Some(until))) if until > now() => Some((left, until)),
         _ => None,
     })
-}
-
-/// Whether a reading of the account that a move left, taken since the agent left it, takes a start:
-/// the vendor or the person has made room before the announced time.
-fn room_since_it_was_left(
-    service: &Service,
-    store: &Store,
-    episode: &Episode,
-    bound: &LeftBound,
-) -> Result<bool> {
-    let terminal = &episode.terminal_id;
-    let Some(left) = store.left_by_a_move(&episode.role_id, terminal, episode.generation, false)?
-    else {
-        return Ok(false);
-    };
-    let ended = store
-        .generation(terminal, left)?
-        .and_then(|launched| launched.ended_at);
-    let Some(since) = ended else {
-        return Ok(false);
-    };
-    let read = read_since(service, store, episode, &bound.account, since)?;
-    Ok(read.is_some_and(|read| !read.full))
 }
 
 /// What the attempted generation proved about its session.

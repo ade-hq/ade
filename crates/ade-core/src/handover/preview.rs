@@ -6,7 +6,7 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    accounts::{self, gate},
+    accounts::{self, departure::By, gate},
     claude::{Generation, Transcript, carry},
     ipc::{internal, not_found},
     store::{AccountRecord, HandoverRecord, HandoverSide, Store, TerminalRecord},
@@ -450,12 +450,27 @@ impl Snapshot {
         let departure = store
             .departure(&self.role.id, &target.account.id)
             .map_err(|_| internal())?;
-        if departure.is_some_and(|until| {
-            until.map_or(self.from.client == AccountClient::QwenCode, |until| {
-                until > now()
-            })
-        }) {
-            resume.reasons.push(Reason::LeftOnLimit);
+        // The press asks the account (accounts.md 5.3, check 2), so a departure with a reset ahead
+        // refuses here only where a current answer of the account's own shows no room.
+        let mut asked_at_press = false;
+        match departure {
+            Some(Some(until)) if until > now() => {
+                let proved = service
+                    .reset_early(store, &self.role.id, &target.account.id, By::Hand)
+                    .map_err(|_| internal())?;
+                if !proved {
+                    let answer = service.own_answer(target.account.limits.as_ref());
+                    if answer.is_some() {
+                        resume.reasons.push(Reason::LeftOnLimit);
+                    } else {
+                        asked_at_press = true;
+                    }
+                }
+            }
+            Some(None) if self.from.client == AccountClient::QwenCode => {
+                resume.reasons.push(Reason::LeftOnLimit);
+            }
+            _ => {}
         }
         if accounts::moves::metered_refusal(target).is_some() {
             resume.reasons.push(Reason::Metered);
@@ -482,6 +497,9 @@ impl Snapshot {
             LimitVerdict::Full => resume.reasons.push(Reason::ReadingFull),
             LimitVerdict::Unknown => resume.deferred.push(Deferred::ReadingNow),
             LimitVerdict::Room => {}
+        }
+        if asked_at_press && !resume.deferred.contains(&Deferred::ReadingNow) {
+            resume.deferred.push(Deferred::ReadingNow);
         }
         if gate::refuse_held(store, &target.account.id).is_err() {
             resume.reasons.push(Reason::AccountHeld);

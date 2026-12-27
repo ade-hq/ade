@@ -6222,6 +6222,8 @@ export const en = {
       reviewSubject: "The review still needs a subject",
       handoverFailed: "Account handover failed",
       switched: (to: string, from: string) => `Switched from ${from} to ${to}`,
+      /** ADE-985: back before the reset that was announced for that account. */
+      returnedEarly: "Back early: the account's limit has room again",
       /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
       slowedFrom: (to: string, from: string, until?: string) =>
         `The agent runs on “${to}”: account “${from}” is slowed down until ${until ? moment(until) : "the limit resets"}.`,
