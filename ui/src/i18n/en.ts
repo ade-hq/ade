@@ -145,6 +145,14 @@ const roleQuotaUsage = (fiveHour: number, week: number) => {
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
+const accountLimitReset = (iso: string, now: number) => {
+  const time = moment(iso, new Date(now)).replace(
+    /,? (\d{2}:\d{2})$/,
+    " at $1",
+  );
+  return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
+};
+
 /** Behind the reason of a blocked move, or alone where that stands above. */
 /** A role's state, in its row and in the count of a folded branch (ADE-933). */
 const roleState = { running: "Running", idle: "Idle", ended: "Stopped" };
@@ -1154,13 +1162,7 @@ export const en = {
       left: (windows: string) => `Left: ${windows}`,
       reached: "Limit reached",
       reachedWindow: (window: string) => `Limit reached (${window})`,
-      reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now)).replace(
-          /,? (\d{2}:\d{2})$/,
-          " at $1",
-        );
-        return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
-      },
+      reset: accountLimitReset,
       unknown: "Limit unknown",
       awaitingReading: "The limit has reset, waiting for new numbers",
       asOf: (line: string, iso: string, now: number) =>
@@ -2890,7 +2892,7 @@ export const en = {
         `It is unknown when the ${program} limit resets. Letters are waiting.`,
       sender: (program: string, reset?: string | null) =>
         reset
-          ? `The letter is waiting: the agent is at its ${program} limit. It resets ${at(reset)}.`
+          ? `The letter is waiting: the agent is at its ${program} limit. It ${accountLimitReset(reset, Date.now())}.`
           : `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
     },
     kinds: {
