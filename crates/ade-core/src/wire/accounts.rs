@@ -26,6 +26,7 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const CONFIRM_FULL_LIMIT_FEATURE: &str = "confirm_full_limit";
+pub(crate) const CONFIRM_UNKNOWN_LIMIT_FEATURE: &str = "confirm_unknown_limit";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
 /// `accounts: "all"` in a plan. A window offers it only where the core names it.
 pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";

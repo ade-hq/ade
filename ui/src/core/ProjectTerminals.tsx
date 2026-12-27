@@ -658,10 +658,13 @@ export function createProjectTerminals(
         const refusal = fullLimitRefusal(connected, error);
         if (
           !refusal ||
-          sent.by_plan ||
-          (sent.confirm_full_limit?.read_at === refusal.readAt &&
-            (!refusal.mayChargeExtra ||
-              sent.confirm_full_limit.confirm_extra_charge)) ||
+          (refusal.kind === "full" &&
+            (sent.by_plan ||
+              (sent.confirm_full_limit?.read_at === refusal.readAt &&
+                (!refusal.mayChargeExtra ||
+                  sent.confirm_full_limit.confirm_extra_charge)))) ||
+          (refusal.kind === "unknown" &&
+            sent.confirm_unknown_limit?.offer_id === refusal.offerId) ||
           (sent.expect_account_id &&
             sent.expect_account_id !== refusal.accountId)
         )
@@ -675,7 +678,7 @@ export function createProjectTerminals(
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
         const cost = refusal.mayChargeExtra
-          ? (accountCostHint(account) ??
+          ? ((refusal.kind === "full" ? accountCostHint(account) : undefined) ??
             strings.core.launchAccount.overageStart)
           : undefined;
         if (!mounted || client() !== connected || projectId() !== project)
@@ -683,13 +686,16 @@ export function createProjectTerminals(
         const abort = new AbortController();
         const question = { abort, client: connected, project };
         setFullLimitQuestion(question);
-        const accepted = await askFullLimit(
-          { ...refusal, accountName: account?.label, resume, cost },
-          abort.signal,
-          here,
-        ).finally(() => {
-          if (fullLimitQuestion() === question) setFullLimitQuestion(undefined);
-        });
+        const offer =
+          refusal.kind === "full"
+            ? { ...refusal, accountName: account?.label, resume, cost }
+            : { ...refusal, resume, cost };
+        const accepted = await askFullLimit(offer, abort.signal, here).finally(
+          () => {
+            if (fullLimitQuestion() === question)
+              setFullLimitQuestion(undefined);
+          },
+        );
         if (
           !accepted ||
           !here() ||
@@ -700,17 +706,29 @@ export function createProjectTerminals(
           if (accepted === false && here()) dismissed();
           return undefined;
         }
-        const accountClient = account?.client ?? refusal.client ?? sent.client;
+        const accountClient = refusal.client ?? account?.client ?? sent.client;
         sent = {
           ...sent,
           ...(!resume && accountClient
             ? { account_id: refusal.accountId, client: accountClient }
             : {}),
           expect_account_id: refusal.accountId,
-          confirm_full_limit: {
-            read_at: refusal.readAt,
-            ...(cost ? { confirm_extra_charge: true } : {}),
-          },
+          ...(refusal.kind === "unknown"
+            ? {
+                by_plan: false,
+                confirm_full_limit: undefined,
+                confirm_unknown_limit: {
+                  offer_id: refusal.offerId,
+                  ...(cost ? { confirm_extra_charge: true } : {}),
+                },
+              }
+            : {
+                confirm_unknown_limit: undefined,
+                confirm_full_limit: {
+                  read_at: refusal.readAt,
+                  ...(cost ? { confirm_extra_charge: true } : {}),
+                },
+              }),
         };
       }
     }

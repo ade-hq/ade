@@ -21,7 +21,10 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
-    accounts::gate::{self, Gates},
+    accounts::{
+        gate::{self, Gates},
+        unknown_limit,
+    },
     agents::{
         antigravity,
         codex::resume_rights::ResumeRights,
@@ -1083,15 +1086,31 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
-        if args.confirm_full_limit.is_some() && !is_person(&receipt.request.principal) {
-            direct_launch_gates(receipt, args.confirm_full_limit.as_ref(), false, false)?;
+        if !is_person(&receipt.request.principal) {
+            if let Some(confirmation) = &args.confirm_unknown_limit {
+                service
+                    .accounts
+                    .unknown_limits
+                    .claim(receipt, args, confirmation)?;
+            }
+            if args.confirm_full_limit.is_some() {
+                direct_launch_gates(receipt, args.confirm_full_limit.as_ref(), false, false)?;
+            }
         }
         if crate::ipc::control::grants::asks_lead_promotion(&receipt.request.principal, args) {
             return self.promote_role(service, store, receipt, caller, args, approval_id);
         }
-        let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
+        let named = args.account_id.is_some()
+            && args.confirm_full_limit.is_none()
+            && args.confirm_unknown_limit.is_none();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         self.start_role_choosing(service, store, receipt, caller, args, approval_id, choice)
+            .map_err(|cause| {
+                service
+                    .accounts
+                    .unknown_limits
+                    .issue(service, store, receipt, args, cause)
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1195,12 +1214,42 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
-        let gates = direct_launch_gates(
-            receipt,
-            args.confirm_full_limit.as_ref(),
-            args.account_id.is_some() || args.expect_account_id.is_some(),
-            args.by_plan,
-        )?;
+        let gates = if let Some(confirmation) = &args.confirm_unknown_limit {
+            if args.confirm_full_limit.is_some()
+                || args.by_plan
+                || args.local.is_some()
+                || resumes_plain
+                || args.resume_past.is_some()
+                || args.account_id.is_none()
+            {
+                return Err(invalid(unknown_limit::POINTER));
+            }
+            Gates::PressedAtUnknown(service.accounts.unknown_limits.claim(
+                receipt,
+                args,
+                confirmation,
+            )?)
+        } else {
+            let gates = direct_launch_gates(
+                receipt,
+                args.confirm_full_limit.as_ref(),
+                args.account_id.is_some() || args.expect_account_id.is_some(),
+                args.by_plan,
+            )?;
+            if gates == Gates::Pressed
+                && !resumes_plain
+                && args.resume_past.is_none()
+                && args.local.is_none()
+            {
+                if args.by_plan {
+                    Gates::PressedByPlan
+                } else {
+                    Gates::PressedWithUnknown
+                }
+            } else {
+                gates
+            }
+        };
         let mut held_client = None;
         let mut unchecked = None;
         let mut pressed_charges = super::managed_plan::PressedCharges::default();
@@ -1297,7 +1346,7 @@ impl Manager {
                         }
                     }
                     if let Some((_, account)) = &unchecked {
-                        if !args.by_plan {
+                        if !args.by_plan || gates.offers_unknown_confirmation() {
                             super::managed_plan::refuse_ambiguous_full(
                                 service,
                                 &store,
@@ -1316,10 +1365,14 @@ impl Manager {
             }
         };
         let gates = if managed_plan.is_some() || unchecked.is_some() && args.by_plan {
-            if args.confirm_full_limit.is_some() {
-                return Err(invalid("/args/confirm_full_limit"));
+            if let Some(pointer) = gates.confirmation_pointer() {
+                return Err(invalid(pointer));
             }
-            gates.without_full_confirmation()
+            if gates.offers_unknown_confirmation() {
+                Gates::PressedByPlan
+            } else {
+                gates.without_full_confirmation()
+            }
         } else {
             gates
         };
@@ -1814,7 +1867,11 @@ impl Manager {
                     asker.clone(),
                     excluded.clone(),
                     asked.clone(),
-                    !args.by_plan,
+                    if args.by_plan {
+                        Gates::PressedByPlan
+                    } else {
+                        Gates::PressedWithUnknown
+                    },
                     &mut pressed_charges,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
@@ -2072,6 +2129,7 @@ impl Manager {
         launch.saves_account = chosen.is_none()
             && unchecked.is_none()
             && args.confirm_full_limit.is_none()
+            && args.confirm_unknown_limit.is_none()
             && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.unnamed = unchecked.is_some() || (account_id.is_none() && past.is_none());
@@ -2129,6 +2187,12 @@ impl Manager {
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
         self.relaunch_role_with(service, store, receipt, args, approval_id, None)
+            .map_err(|cause| {
+                service
+                    .accounts
+                    .unknown_limits
+                    .issue(service, store, receipt, args, cause)
+            })
     }
 
     fn relaunch_role_with(
@@ -2140,16 +2204,45 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
     ) -> Result<JsonObject> {
-        let gates = direct_launch_gates(
-            receipt,
-            args.confirm_full_limit.as_ref(),
-            args.account_id.is_some() || args.expect_account_id.is_some() || args.go_on.is_some(),
-            args.by_plan || args.handover.is_some() || args.recovery_revision.is_some(),
-        )?;
-        let gates = if args.by_plan {
-            gates.without_full_confirmation()
+        let gates = if let Some(confirmation) = &args.confirm_unknown_limit {
+            if args.confirm_full_limit.is_some()
+                || args.by_plan
+                || args.local.is_some()
+                || args.handover.is_some()
+                || args.recovery_revision.is_some()
+                || promotion.is_some()
+            {
+                return Err(invalid(unknown_limit::POINTER));
+            }
+            Gates::PressedAtUnknown(service.accounts.unknown_limits.claim(
+                receipt,
+                args,
+                confirmation,
+            )?)
         } else {
-            gates
+            let gates = direct_launch_gates(
+                receipt,
+                args.confirm_full_limit.as_ref(),
+                args.account_id.is_some()
+                    || args.expect_account_id.is_some()
+                    || args.go_on.is_some(),
+                args.by_plan || args.handover.is_some() || args.recovery_revision.is_some(),
+            )?;
+            if gates == Gates::Pressed
+                && args.handover.is_none()
+                && args.local.is_none()
+                && promotion.is_none()
+            {
+                if args.by_plan {
+                    Gates::PressedByPlan
+                } else {
+                    Gates::PressedWithUnknown
+                }
+            } else if args.by_plan {
+                gates.without_full_confirmation()
+            } else {
+                gates
+            }
         };
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
@@ -2256,7 +2349,9 @@ impl Manager {
                 None
             }
         };
-        let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
+        let named = args.account_id.is_some()
+            && args.confirm_full_limit.is_none()
+            && args.confirm_unknown_limit.is_none();
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = press.map(|press| press.route(service, store)).transpose()?;
@@ -2306,8 +2401,8 @@ impl Manager {
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
                     let target = args.account_id.as_deref();
                     if let Some(target) = target.filter(|id| *id != source && !shares) {
-                        if matches!(gates, Gates::PressedAtFull(_)) {
-                            return Err(invalid("/args/confirm_full_limit"));
+                        if let Some(pointer) = gates.confirmation_pointer() {
+                            return Err(invalid(pointer));
                         }
                         if args.managed.is_some() {
                             return Err(invalid("/args/managed"));
@@ -2345,8 +2440,8 @@ impl Manager {
                         },
                     )?;
                     if target != source {
-                        if matches!(gates, Gates::PressedAtFull(_)) {
-                            return Err(invalid("/args/confirm_full_limit"));
+                        if let Some(pointer) = gates.confirmation_pointer() {
+                            return Err(invalid(pointer));
                         }
                         if binding.client == AccountClient::OpenCode2 {
                             return Err(not_resumable("account_mismatch"));
@@ -2510,7 +2605,7 @@ impl Manager {
                     until: route.charge_until,
                 }
             });
-        if gates == Gates::Pressed
+        if gates.direct_press()
             && let Some(target) = &moved_to
             && service.check_full_limit_without_confirmation(target, limit_check)?
         {
@@ -2556,7 +2651,7 @@ impl Manager {
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
-        if pristine_account.is_some() || args.confirm_full_limit.is_some() {
+        if pristine_account.is_some() || gates.confirmation_pointer().is_some() {
             launch.saves_account = false;
         }
         if let Some(route) = &route {
