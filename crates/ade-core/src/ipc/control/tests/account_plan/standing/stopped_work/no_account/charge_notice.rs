@@ -140,3 +140,66 @@ async fn a_claude_usage_read_changes_the_stopped_tabs_answer_even_when_its_numbe
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        RECOVERY,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    vendor.updated.store(true, Ordering::SeqCst);
+    let account = &pair.first;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    let terminal = &worker.started["terminal"];
+    recovers(&core, &mut owner, &worker, true).await;
+    plan(&core, &pair.project, &[(account, None)], &[], false);
+    let reset = now() + 3 * HOUR;
+    account.reading(&core, 100, reset);
+    check_gates(&core, &pair.project);
+    stopped(&core, terminal).await;
+    waits_for(&core, "limit").await;
+
+    // With no answer from the person, only the vendor's confirmation allows recovery.
+    let change = json!({"account_id":account.id, "overage":"unknown"});
+    ok(&owner.req("account.update", change).await);
+    let older = now() - 2 * MINUTE;
+    under_lock(&core, || account.reading_at(&core, 100, reset, older));
+    crate::ipc::control::tests::account_plan::standing::extra_usage::extra_usage_for(
+        &vendor, &mut owner, account, false,
+    )
+    .await;
+    let confirmed = listed_account(&mut owner, account).await;
+    assert_eq!(confirmed["overage"], "none", "{confirmed}");
+    assert_eq!(
+        confirmed["extra_charges"]["source"], "claude_usage",
+        "{confirmed}"
+    );
+    shows_automatic_recovery(&core, &pair.project, terminal).await;
+
+    under_lock(&core, || account.reading_at(&core, 100, reset, older));
+    let mut events = limit_tab_events(&core).await;
+    let before = vendor.asked_of(account);
+    // Closing folder admission makes the reader reach no_claude_answer without
+    // another vendor reply. The rest of the core is still available to the window.
+    core.service().accounts.folders.begin_stop();
+    ok(&owner
+        .req("account.read_limits", json!({"account_id":account.id}))
+        .await);
+    assert_eq!(vendor.asked_of(account), before);
+    let unconfirmed = listed_account(&mut owner, account).await;
+    assert_eq!(unconfirmed["overage"], "unknown", "{unconfirmed}");
+    assert_eq!(
+        unconfirmed["extra_charges"]["last_known"]["check_failed"], true,
+        "{unconfirmed}"
+    );
+    assert_eq!(
+        limit_answers_for(&mut events, terminal).await,
+        vec![json!(false)],
+        "the unsuccessful Claude read must tell the stopped tab once"
+    );
+}

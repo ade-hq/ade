@@ -651,6 +651,7 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
+        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         // The answer can have come in the meantime.
         if current.account.limits == row.account.limits
             && current.limit_failure == row.limit_failure
@@ -659,7 +660,7 @@ impl Service {
                 .save_claude_limit_failure(&mut current, UsageNoneWhy::ClaudeNoAnswer, now())
                 .map_err(store_error)?
         {
-            self.publish_account(current, false);
+            self.publish_account_with_limit_answer(&store, current, limit_terms);
         }
         Ok(())
     }
