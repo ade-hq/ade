@@ -499,6 +499,43 @@ impl Manager {
                 }
                 Some(_) => {}
             }
+            #[cfg(feature = "test-loopback")]
+            if report.source == AdapterReportSource::ClaudeHook
+                && let Some(path) = std::env::var_os("ADE_924_PROBE_HOOK_TRACE")
+                && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path)
+            {
+                let event = match report.event.as_deref() {
+                    Some(
+                        event @ ("SessionStart" | "UserPromptSubmit" | "PermissionRequest"
+                        | "PostToolUse" | "Stop" | "StopFailure" | "Notification"
+                        | "SessionEnd" | "Interrupt" | "PreCompact" | "PostCompact"
+                        | "ConfigChange"),
+                    ) => event,
+                    Some(_) => "unrecognized",
+                    None => "none",
+                };
+                let error = match report.payload.get("error") {
+                    Some(value) => match value.as_str() {
+                        Some(
+                            error @ ("rate_limit"
+                            | "authentication_failed"
+                            | "oauth_org_not_allowed"
+                            | "account_on_hold"
+                            | "billing_error"
+                            | "invalid_request"
+                            | "model_not_found"
+                            | "server_error"
+                            | "max_output_tokens"
+                            | "cloud_credential_error"
+                            | "unknown"),
+                        ) => error,
+                        _ => "unrecognized",
+                    },
+                    None => "none",
+                };
+                let line = format!("at_ms={} hook={event} error={error}\n", now());
+                let _ = std::io::Write::write_all(&mut file, line.as_bytes());
+            }
             // homes.md 3.3: a `codex_hook` report counts only from the exact native Codex
             // process of the tab; a nested `codex` in its tool shell, or a wrapper shape, is
             // dropped and changes nothing.

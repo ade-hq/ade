@@ -1,4 +1,4 @@
-name: ADE-924 real Claude launch with a linked key
+name: ADE-924 real Claude launch on an API key rejected with 401
 on:
   push:
     branches: [DXVSI/probe-ade-924-claude-launch]
@@ -12,14 +12,14 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   real-launch:
-    name: Real adehq Claude launch (${{ matrix.mode }})
+    name: Real adehq Claude 401 (${{ matrix.row }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        mode: [pinned, control]
+        row: [auth-start, auth-live]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,11 +47,9 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Build the isolated fixture
-        env:
-          MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
-          python3 .github/probe-924-claude-launch/prepare.py "$MODE"
+          python3 .github/probe-924-claude-launch/prepare.py pinned
           build="$RUNNER_TEMP/ade-924-claude-launch/build.json"
           cargo test --locked -p ade-core --features test-loopback --test claude_real --no-run \
             --message-format=json-render-diagnostics > "$build"
@@ -61,7 +59,7 @@ jobs:
       - name: Run the actual core and Claude with loopback and a throwaway keyring
         timeout-minutes: 15
         env:
-          MODE: ${{ matrix.mode }}
+          ROW: ${{ matrix.row }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/ade-924-claude-launch"
@@ -89,4 +87,4 @@ jobs:
               systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
               bash "$2/run.sh" "$2/claude" "$2" "$4" "$5" "$6" "$7"
           ' _ "$(id -un)" "$root" "$runtime" "$(command -v node)" \
-            "$GITHUB_WORKSPACE/.github/probe-924-claude-launch/stand-ins.mjs" "$CASES" "$MODE"
+            "$GITHUB_WORKSPACE/.github/probe-924-claude-launch/stand-ins.mjs" "$CASES" "$ROW"

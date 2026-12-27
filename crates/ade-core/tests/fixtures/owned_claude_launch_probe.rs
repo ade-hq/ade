@@ -81,6 +81,72 @@ fn start_result(stage: &str, reply: &Value) {
     );
 }
 
+fn observe_auth_refusal(
+    core: &mut Core,
+    terminal: &Value,
+    generation: &Value,
+    observed: &Path,
+    row: &str,
+) {
+    let trace = PathBuf::from(std::env::var_os("ADE_924_PROBE_HOOK_TRACE").unwrap());
+    let revoked = PathBuf::from(std::env::var_os("ADE_924_PROBE_REVOKED").unwrap());
+    let hooks = || fs::read_to_string(&trace).unwrap_or_default();
+    if row == "auth-live" {
+        wait(
+            || {
+                hooks()
+                    .lines()
+                    .any(|line| line.ends_with(" hook=Stop error=none"))
+                    && core.tab(terminal)["agent"]["state"] == "waiting_input"
+            },
+            "successful first turn before revocation",
+        );
+        assert!(counter(observed, "A", "owned") >= 1);
+        assert_eq!(counter(observed, "A", "rejected"), 0);
+        fs::write(revoked, b"revoked").unwrap();
+        println!("ADE924 stage=revoked");
+        core.types(terminal, "Go on");
+        core.types(terminal, "\r");
+    }
+    let deadline = Instant::now() + Duration::from_secs(10 * 60);
+    let (outcome, running) = loop {
+        let state = core.tab(terminal);
+        assert_eq!(&state["generation"], generation);
+        let running = matches!(state["state"].as_str(), Some("starting" | "running"));
+        let trace = hooks();
+        let failure = trace
+            .lines()
+            .find(|line| line.contains(" hook=StopFailure error="));
+        if let Some(failure) = failure {
+            break (
+                if failure.ends_with(" error=authentication_failed") {
+                    "typed-authentication-failed"
+                } else {
+                    "typed-other-error"
+                },
+                running,
+            );
+        }
+        if !running {
+            break ("exited-without-stop-failure", false);
+        }
+        if Instant::now() >= deadline {
+            break ("deadline-without-stop-failure", true);
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
+    let rejected = counter(observed, "A", "rejected");
+    let owned = counter(observed, "A", "owned");
+    let alternate = counter(observed, "B", "requests");
+    println!(
+        "{row} observed={outcome} running={running} authorized-A={owned} rejected-A={rejected} B={alternate}"
+    );
+    assert!(rejected > 0, "fixture did not serve a 401");
+    assert_eq!(owned, counter(observed, "A", "messages"));
+    assert_eq!(alternate, 0);
+    assert_eq!(outcome, "typed-authentication-failed");
+}
+
 #[test]
 #[ignore = "real client and isolated carrier admission fixture"]
 fn linked_key_turn_uses_the_real_ade_launch() {
@@ -118,7 +184,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
         "provider" => json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1",
             "AWS_REGION": "us-east-1", "ANTHROPIC_BEDROCK_BASE_URL": B,
             "AWS_BEARER_TOKEN_BEDROCK": format!("fixture-{seed}")}}),
-        "inherited" | "live" => json!({}),
+        "inherited" | "live" | "auth-start" | "auth-live" => json!({}),
         _ => panic!("unknown fixture row"),
     };
     fs::write(&file, project_override.to_string()).unwrap();
@@ -188,6 +254,11 @@ fn linked_key_turn_uses_the_real_ade_launch() {
     let generation = started["result"]["terminal"]["generation"].clone();
     assert!(terminal.is_string());
     println!("ADE924 stage=first-turn");
+    if matches!(row.as_str(), "auth-start" | "auth-live") {
+        observe_auth_refusal(&mut core, terminal, &generation, &observed, &row);
+        fs::remove_file(admission).unwrap();
+        return;
+    }
     let first_at_a = fixed || row == "live";
     if first_at_a {
         wait(

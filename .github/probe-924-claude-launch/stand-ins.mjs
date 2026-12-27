@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
@@ -57,11 +58,14 @@ async function caseRun(executable, binary, mode, row) {
   const dir = await mkdtemp(join(process.env.TMPDIR, "fixture-"));
   const observation = join(dir, "counts.json");
   const admission = join(dir, "admission");
+  const hookTrace = join(dir, "hooks.log");
+  const revoked = join(dir, "revoked");
+  const authRow = row === "auth-start" || row === "auth-live";
   const seed = randomUUID();
   const key = `sk-ant-api03-probe-${seed}`;
   const foreign = `sk-ant-api03-foreign-${seed}`;
   const counters = Object.fromEntries(["A", "B"].map((name) => [
-    name, { requests: 0, messages: 0, owned: 0, foreign: 0 },
+    name, { requests: 0, messages: 0, owned: 0, foreign: 0, rejected: 0 },
   ]));
   let saves = Promise.resolve();
   const servers = [];
@@ -75,13 +79,20 @@ async function caseRun(executable, binary, mode, row) {
     return saves;
   };
   try {
+    if (authRow) await writeFile(hookTrace, "", { mode: 0o600 });
     for (const [name, port] of [["A", 47124], ["B", 47125]]) {
       const server = createServer(async (request, response) => {
+        const receivedAt = Date.now();
         const count = counters[name];
         const path = request.url.split("?")[0];
         const showed = (value) => request.headers["x-api-key"] === value ||
           request.headers.authorization === `Bearer ${value}`;
         const authorized = showed(key);
+        const trace = (endpoint, status) => {
+          if (authRow) console.log(
+            `${row} at_ms=${receivedAt} server=${name} endpoint=${endpoint} status=${status} fixture-key=${authorized}`,
+          );
+        };
         if (path === "/v1/models" && name === "A") {
           // The enrollment request is separate from any client launch request.
           request.resume();
@@ -91,6 +102,7 @@ async function caseRun(executable, binary, mode, row) {
           };
           response.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
           response.end(JSON.stringify(result));
+          trace("models", authorized ? 200 : 401);
           return;
         }
         count.requests++;
@@ -105,19 +117,31 @@ async function caseRun(executable, binary, mode, row) {
           if (path === "/v1/messages" && request.method === "POST") {
             count.messages++;
             if (authorized) count.owned++;
+            const reject = !authorized || row === "auth-start" ||
+              (row === "auth-live" && existsSync(revoked));
+            if (reject) count.rejected++;
             await save();
-            if (authorized) transcripts(JSON.parse(body), response);
-            else response.writeHead(401).end();
+            trace("messages", reject ? 401 : 200);
+            if (reject) {
+              response.writeHead(401, { "content-type": "application/json" });
+              response.end(JSON.stringify({
+                type: "error",
+                error: { type: "authentication_error", message: "Fixture rejected this API key." },
+              }));
+            } else transcripts(JSON.parse(body), response);
           } else {
             await save();
+            trace("other", 404);
             response.writeHead(404).end();
           }
         } catch {
+          trace("invalid", "closed");
           response.destroy();
         }
       });
       server.on("clientError", (_, socket) => {
         counters[name].requests++;
+        if (authRow) console.log(`${row} at_ms=${Date.now()} server=${name} invalid-request`);
         void save();
         socket.destroy();
       });
@@ -133,6 +157,7 @@ async function caseRun(executable, binary, mode, row) {
       ADE_924_PROBE_MODE: mode,
       ADE_924_PROBE_ROW: row,
       ADE_924_PROBE_SEED: seed,
+      ...(authRow ? { ADE_924_PROBE_HOOK_TRACE: hookTrace, ADE_924_PROBE_REVOKED: revoked } : {}),
       DISABLE_AUTOUPDATER: "1",
       DISABLE_TELEMETRY: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -148,7 +173,13 @@ async function caseRun(executable, binary, mode, row) {
     child.stderr.on("data", (data) => errors.push(data));
     const [exit] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
-    const result = output.split("\n").find((line) => line.startsWith(`${row} fixed=`));
+    const resultPrefix = authRow ? "observed" : "fixed";
+    const result = output.split("\n").find((line) => line.startsWith(`${row} ${resultPrefix}=`));
+    if (authRow) {
+      const hooks = await readFile(hookTrace, "utf8");
+      for (const line of hooks.split("\n"))
+        if (/^at_ms=\d+ hook=[A-Za-z]+ error=[a-z_]+$/u.test(line)) console.log(`${row} ${line}`);
+    }
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
     else {
       for (const line of output.split("\n")) {
@@ -182,10 +213,12 @@ async function caseRun(executable, binary, mode, row) {
 }
 
 try {
-  const [executable, binary, mode, row] = process.argv.slice(2);
+  const [executable, binary, selection, row] = process.argv.slice(2);
+  const authRow = selection === "auth-start" || selection === "auth-live";
+  const mode = authRow ? "pinned" : selection;
   if (!binary || !["pinned", "control"].includes(mode) || process.getuid() === 0)
     throw new Error("FixtureArgs");
-  const rows = ["project", "inherited", "foreign-key", "foreign-token", "provider", "live"];
+  const rows = authRow ? [selection] : ["project", "inherited", "foreign-key", "foreign-token", "provider", "live"];
   if (row && !rows.includes(row)) throw new Error("FixtureRow");
   const selected = row ? [row] : rows;
   let passed = 0;
