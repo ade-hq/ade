@@ -38,6 +38,14 @@ export function placeUnder(
     () => (open() ? { expanded: expanded?.() } : undefined),
     (state) => {
       if (!state) return;
+      const showMore = () => {
+        const box = panel();
+        if (box && state.expanded && viewportTop)
+          box.toggleAttribute(
+            "data-more-below",
+            box.scrollHeight - box.clientHeight - box.scrollTop > 1,
+          );
+      };
       const place = () => {
         const button = toggle();
         const box = panel();
@@ -100,6 +108,7 @@ export function placeUnder(
         box.style.left = `${Math.max(margin, left)}px`;
         box.style.top = `${top}px`;
         box.style.maxBlockSize = `${limit}px`;
+        showMore();
       };
       place();
       window.addEventListener("resize", place);
@@ -124,10 +133,18 @@ export function placeUnder(
       const box = panel();
       const observer =
         box && state.expanded ? new ResizeObserver(place) : undefined;
-      if (observer && box) observer.observe(box);
+      if (observer && box) {
+        observer.observe(box);
+        if (viewportTop) {
+          // A wrapped or replaced hint can change overflow at the same cap.
+          for (const row of box.children) observer.observe(row);
+          box.addEventListener("scroll", showMore);
+        }
+      }
       window.addEventListener("scroll", scrolled, true);
       return () => {
         observer?.disconnect();
+        box?.removeEventListener("scroll", showMore);
         cancelAnimationFrame(frame);
         window.removeEventListener("scroll", scrolled, true);
         window.removeEventListener("resize", place);

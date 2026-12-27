@@ -963,7 +963,10 @@ for (const state of ["running", "exited"] as const) {
         }),
       ).toBeVisible();
       await expect(
-        question.getByText("Аккаунт может быть платным.", { exact: true }),
+        question.getByText(
+          "Аккаунт может быть платным. Сверх подписки возможна доплата.",
+          { exact: true },
+        ),
       ).toBeVisible();
       await question
         .getByRole("button", { name: "Запустить Codex", exact: true })
@@ -1120,7 +1123,7 @@ test("enables the start button again once the client's program is back", async (
   // ADE-73 review 2, N2: described by the account it uses, no longer by the
   // line saying the program is missing.
   await expect(start).toHaveAccessibleDescription(
-    "«Claude рабочий», по умолчанию",
+    "«Claude рабочий», по умолчанию Аккаунт может быть платным. Сверх подписки возможна доплата.",
   );
 
   // So does the window getting focus back.
