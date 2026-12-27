@@ -83,6 +83,11 @@ mend-halves-payer)
   half "the key of the client hides what the settings name" "$both=one payer hides the other"
   change $M '.filter(|_| !meant && self.sign_in != agreed.sign_in)' '.filter(|_| !meant && self.settings.is_none() && self.sign_in != agreed.sign_in)'
   half "what the settings name hides the key of the client" "$both=one payer hides the other"
+  only="lifted::a_payer_of lifted::a_stored_key changed_payer::an_agent_that"
+  change $M '        if row.account.kind != AccountKind::Subscription {
+            return Payers::by_kind();' '        if row.account.has_no_plan() {
+            return Payers::by_kind();'
+  half "a key that the client names takes the settings out of sight" "$both=one payer hides the other" "a_stored_key_does_not_hide_the_key_of_the_settings=the stored key hides the one in the settings" "an_agent_that_was_started_on_another_payer_gets_its_letters=the message"
   only=cli::events
   change $E 'slice["held"] == true || asks || end' 'slice["held"] == true || (asks && false) || end'
   half "a late answer to an earlier slice ends the wait" "a_late_answer_to_an_earlier_slice_does_not_end_the_wait=ended without a word of the core" ;;
