@@ -5389,6 +5389,46 @@ test("ADE-947 keeps the project and the month of an old Matrix address @chromium
   await expectLimitsCoreReady(page);
 });
 
+test("ADE-947 the Limits rail returns from the unscoped breakdown @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "section=limits");
+  await page
+    .getByRole("link", { name: "Расход по моделям, ролям и видам задач" })
+    .click();
+  await expect(page).toHaveURL(/[?&]section=limits&by=project$/);
+  await page
+    .getByRole("navigation", { name: "Разделы" })
+    .getByRole("link", { name: "Лимиты", exact: true })
+    .click();
+  await expect(page, "the Limits rail leaves the unscoped breakdown").toHaveURL(
+    /[?&]section=limits$/,
+  );
+  await expect(page.locator('[data-usage="limits"] .usage-matrix')).toBeVisible();
+});
+
+test("ADE-947 a legacy Spend link keeps the scope, calendar month and breakdown @webkit", async ({
+  page,
+}) => {
+  await open(page, "section=spend&scope=demo-lotos&period=2026-11&by=role");
+  await expect(
+    page,
+    "the legacy Spend section opens its Limits breakdown",
+  ).toHaveURL(
+    /[?&]section=limits&scope=demo-lotos&period=2026-11&by=role$/,
+  );
+  await expect(page.locator(".usage-scope")).toContainText("Лотос");
+  await expect(page.getByRole("combobox", { name: "Месяц" })).toContainText(
+    "ноябрь",
+  );
+  await expect(
+    page.getByRole("group", { name: "Разбивка" }).getByRole("button", {
+      name: "По ролям",
+    }),
+  ).toHaveAttribute("aria-pressed", "true");
+});
+
 test.describe("ADE-947 account summary at 390", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
