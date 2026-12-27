@@ -1,0 +1,151 @@
+import {
+  Show,
+  createContext,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  useContext,
+  type ParentProps,
+} from "solid-js";
+import { CoreError, type CoreClient } from "../ipc/client";
+import { strings } from "../strings";
+
+interface Refusal {
+  accountId: string;
+  readAt: string;
+  resetsAt?: string;
+}
+
+interface Offer extends Refusal {
+  resume: boolean;
+  cost?: string;
+}
+
+interface Question extends Offer {
+  answer: (yes: boolean) => void;
+}
+
+export const fullLimitFeature = "confirm_full_limit";
+
+export function supportsFullLimit(client: CoreClient | undefined): boolean {
+  return Boolean(
+    client?.welcome.features.includes(fullLimitFeature) &&
+    ["owner", "phone"].includes(client.welcome.principal.kind),
+  );
+}
+
+export function fullLimitRefusal(
+  client: CoreClient,
+  error: unknown,
+): Refusal | undefined {
+  if (
+    !supportsFullLimit(client) ||
+    !(error instanceof CoreError) ||
+    error.payload.admitted ||
+    error.code !== "account_unusable"
+  )
+    return;
+  const {
+    account_id: accountId,
+    reason,
+    resets_at: resetsAt,
+    confirm_full_limit: confirmation,
+  } = error.payload.details;
+  if (
+    reason !== "vendor_limit_reached" ||
+    typeof accountId !== "string" ||
+    !confirmation ||
+    typeof confirmation !== "object" ||
+    !("read_at" in confirmation) ||
+    typeof confirmation.read_at !== "string"
+  )
+    return;
+  return {
+    accountId,
+    readAt: confirmation.read_at,
+    resetsAt: typeof resetsAt === "string" ? resetsAt : undefined,
+  };
+}
+
+const Context = createContext<(offer: Offer) => Promise<boolean>>();
+
+export const useFullLimitConfirmation = () => useContext(Context);
+
+export function FullLimitConfirmationProvider(props: ParentProps) {
+  const [pending, setPending] = createSignal<Question>();
+  const heading = createUniqueId();
+  const details = createUniqueId();
+  let dialog: HTMLDialogElement | undefined;
+  let opener: HTMLElement | undefined;
+  const ask = (offer: Offer) =>
+    new Promise<boolean>((answer) => {
+      if (pending()) {
+        answer(false);
+        return;
+      }
+      const active = document.activeElement;
+      opener = active instanceof HTMLElement ? active : undefined;
+      setPending({ ...offer, answer });
+    });
+  const finish = (yes: boolean) => {
+    const question = pending();
+    setPending(undefined);
+    if (dialog?.open) dialog.close();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    opener = undefined;
+    question?.answer(yes);
+  };
+  createEffect(pending, (question) => {
+    if (question && dialog?.isConnected && !dialog.open) dialog.showModal();
+  });
+  onCleanup(() => pending()?.answer(false));
+  const text = strings.core.launchAccount.fullLimit;
+  const reset = (when?: string) => {
+    return when && Number.isFinite(Date.parse(when))
+      ? text.reset(strings.usage.moment(when))
+      : text.noReset;
+  };
+  return (
+    <Context value={ask}>
+      {props.children}
+      <dialog
+        class="team-dialog"
+        ref={(element) => (dialog = element)}
+        aria-labelledby={heading}
+        aria-describedby={details}
+        onCancel={(event) => {
+          event.preventDefault();
+          finish(false);
+        }}
+      >
+        <Show when={pending()}>
+          {(question) => (
+            <div class="team-dialog-body">
+              <h4 id={heading}>{text.full}</h4>
+              <div id={details}>
+                <p>{reset(question().resetsAt)}</p>
+                <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>
+                <p>
+                  {question().resume ? text.resumeQuestion : text.startQuestion}
+                </p>
+              </div>
+              <div class="team-dialog-actions">
+                <button type="button" autofocus onClick={() => finish(false)}>
+                  {text.cancel}
+                </button>
+                <button
+                  type="button"
+                  class="team-confirm"
+                  onClick={() => finish(true)}
+                >
+                  {question().resume ? text.resume : text.start}
+                </button>
+              </div>
+            </div>
+          )}
+        </Show>
+      </dialog>
+    </Context>
+  );
+}
