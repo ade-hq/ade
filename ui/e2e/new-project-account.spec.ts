@@ -809,13 +809,14 @@ test("a client already set up in its usual folder is taken with one press", asyn
     name: "Добавить папку /home/owner/.claude",
   });
   await expect(take).toBeVisible();
-  // The found folder first, then a new account and another folder.
+  // The found folder first, then a new account, an API key and another folder.
   const shown = await accounts.getByRole("button").allTextContents();
   expect(shown.map((text) => text.trim())).toEqual([
     "Найдено: 1",
     "Проверить вход",
     "Добавить",
     "Новый аккаунт",
+    "Добавить ключ API",
     "Добавить папку",
     "Закрыть",
   ]);
