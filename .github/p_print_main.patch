@@ -1,0 +1,75 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+index 7885c71..b1a3e27 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+@@ -347,6 +347,7 @@ async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value>
+         }
+         let tab = &frame["data"]["terminal"];
+         if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
++            println!("TAB {} {} {frame}", std::thread::current().name().unwrap_or("?"), tab["id"]);
+             answers.push(tab["limit_goes_on"].clone());
+         }
+     }
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index 5c56b1f..3e39b6c 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -1836,12 +1836,14 @@ impl Manager {
+         Ok(view.stopped_at_vendor_limit().then_some(view))
+     }
+ 
++    #[track_caller]
+     pub(crate) fn publish_limit_answer_change(
+         &self,
+         service: &Service,
+         store: &Store,
+         terminal: &str,
+     ) {
++        eprintln!("SENT {} {terminal} asks for the limit answer, by {}", now(), std::panic::Location::caller());
+         let send = || -> Result<()> {
+             if let Some(row) = store.terminal(terminal).map_err(store_failure)? {
+                 self.refresh_stopped_limit(service, store, &row)?;
+@@ -1853,6 +1855,7 @@ impl Manager {
+         }
+     }
+ 
++    #[track_caller]
+     fn refresh_stopped_limit(
+         &self,
+         service: &Service,
+@@ -1862,7 +1865,10 @@ impl Manager {
+         let Some(view) = self.stopped_limit_view(service, store, row)? else {
+             return Ok(false);
+         };
+-        if service.hub.publish_if_limit_changed(view) {
++        let said = format!("state {:?} goes_on {:?} blocked {}", view.state, view.limit_goes_on, view.account_move_blocked.is_some());
++        let sent = service.hub.publish_if_limit_changed(view);
++        eprintln!("SENT {} {} limit answer, sent {sent}, {said}, by {}", now(), row.id, std::panic::Location::caller());
++        if sent {
+             crate::tasks::status::terminal_changed(service, store, row);
+             self.wait_changed.notify_waiters();
+         }
+@@ -1902,6 +1908,7 @@ impl Manager {
+         }
+     }
+ 
++    #[track_caller]
+     pub(crate) fn refresh_limit_tabs(
+         &self,
+         service: &Service,
+@@ -1935,6 +1942,7 @@ impl Manager {
+         }
+     }
+ 
++    #[track_caller]
+     pub(crate) fn publish_updated(
+         &self,
+         service: &Service,
+@@ -1942,6 +1950,7 @@ impl Manager {
+         row: TerminalRecord,
+     ) -> Result<()> {
+         let terminal = self.load_view(service, store, row.clone())?;
++        eprintln!("SENT {} {} whole tab, state {:?} goes_on {:?} blocked {}, by {}", now(), row.id, terminal.state, terminal.limit_goes_on, terminal.account_move_blocked.is_some(), std::panic::Location::caller());
+         let project = terminal.project_id.clone();
+         service
+             .hub
