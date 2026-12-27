@@ -334,8 +334,11 @@ function bridge(setup: Setup) {
           },
         });
       case "account.plan.preview": {
-        const draft = (args as { plan?: { auto_move: boolean } }).plan;
-        if (setup.scenario === "preview") {
+        const { plan: draft, role_id } = args as {
+          plan?: { auto_move: boolean };
+          role_id?: string;
+        };
+        if (setup.scenario === "preview" && role_id) {
           probe.previewDrafts.push(draft?.auto_move ?? null);
           if (refusePreview) {
             refusePreview = false;
