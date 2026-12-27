@@ -151,7 +151,7 @@ A launch on a `subscription` account removes them from the child's environment. 
 
 **Another payer in the settings or the environment (ADE-986).** A start by a person goes on whatever these say. adehq itself starts no turn on an account where one of them names something else than the plan:
 
-- Claude Code's `settings.json` in the account's folder, the client's own copy of what its server sets for an organisation (`remote-settings.json`, same folder), `.claude/settings.json` and `.claude/settings.local.json` of the session's folder and its parents up to the repository's root, and the managed settings;
+- Claude Code's `settings.json` in the account's folder, the client's own copy of what its server sets for an organisation (`remote-settings.json`, same folder), `.claude/settings.json` and `.claude/settings.local.json` of the session's folder and its parents up to the repository's root, for a linked worktree also the `.claude/settings.local.json` of the main checkout, which Claude Code reads there except on Windows, and the managed settings;
 - Codex's `config.toml` in the account's folder, in `.codex` of the session's folder and its parents, and in `/etc/codex` on Linux, with the profile that such a file selects and holds, and the provider that the session was begun with;
 - the environment that adehq gives its agents, after a launch has taken out the variables above.
 
