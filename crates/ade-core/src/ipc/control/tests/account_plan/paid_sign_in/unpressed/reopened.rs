@@ -80,12 +80,15 @@ impl Case {
         case
     }
 
-    async fn closes(&self) {
+    /// The window has to stay until the core has stopped: one that goes away cancels its close.
+    #[must_use]
+    async fn closes(&self) -> Client {
         let mut window = self.core.owner().await;
         let closed = window
             .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
             .await;
         assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+        window
     }
 
     /// The sessions that go on, in one new process each, and nobody besides them.
@@ -123,7 +126,7 @@ async fn go_on_where_the_plan_pays(client: AccountClient) {
         let mut case = Case::of_a_window(client).await;
         let first = Resting::new(&case, "first", &case.own).await;
         let second = Resting::new(&case, "second", &case.own).await;
-        case.closes().await;
+        let _window = case.closes().await;
         case.since_the_reading(&case.own, now_stands);
         let before = questions(&case.own);
         case.core.restart();
@@ -166,7 +169,7 @@ async fn one_of_two_accounts_has_a_key(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let keyed = Resting::new(&case, "keyed", &case.own).await;
     let free = Resting::new(&case, "free", &case.other).await;
-    case.closes().await;
+    let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Key);
     if client == AccountClient::ClaudeCode {
         fs::write(case.other.home.join(CLAUDE_SIGNED_IN_WITH), "claude.ai").unwrap();
@@ -198,7 +201,7 @@ async fn wait_for_a_silent_client(client: AccountClient) {
         let mut case = Case::of_a_window(client).await;
         let first = Resting::new(&case, "first", &case.own).await;
         let second = Resting::new(&case, "second", &case.own).await;
-        case.closes().await;
+        let _window = case.closes().await;
         case.since_the_reading(&case.own, Now::Silent);
         let before = questions(&case.own);
         case.core.restart();
@@ -256,7 +259,7 @@ async fn an_agent_that_the_person_starts_meanwhile_is_not_started_again() {
     let mut case = Case::of_a_window(client).await;
     let pressed = Resting::new(&case, "pressed", &case.own).await;
     let waits = Resting::new(&case, "waits", &case.own).await;
-    case.closes().await;
+    let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Silent);
     case.core.restart();
     let mut owner = case.core.owner().await;
@@ -286,10 +289,10 @@ async fn are_closed_again_while_they_wait(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let first = Resting::new(&case, "first", &case.own).await;
     let second = Resting::new(&case, "second", &case.own).await;
-    case.closes().await;
+    let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Silent);
     case.core.restart();
-    case.closes().await;
+    let _again = case.closes().await;
     case.nobody_launched();
     *case.answer.lock().unwrap() = Some(methods(client).0);
     case.core.restart();
@@ -311,7 +314,7 @@ async fn a_second_close_while_the_agents_wait_loses_none_of_them_codex() {
 async fn comes_back_after_a_night(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
-    case.closes().await;
+    let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Plan);
     (case.own).reading_at(&case.core, 20, now() - 6 * HOUR, now() - 10 * HOUR);
     case.core.restart();
@@ -336,7 +339,7 @@ async fn an_agent_comes_back_after_a_night_codex() {
 async fn goes_on_where_the_person_pays(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "paid", &case.own).await;
-    case.closes().await;
+    let _window = case.closes().await;
     stands(
         &case.core,
         &case.own,
