@@ -106,6 +106,9 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
+    /// This pin proves the payer for an account named by an agent. The approval
+    /// still checks the person's current answer about extra charges.
+    named_antigravity_pin: bool,
     /// Nobody named the account of this start, no plan takes it, and no session goes on there.
     unnamed: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
@@ -170,7 +173,11 @@ impl NamedAntigravity {
             )
         });
         match proof {
-            Ok(()) | Err(AntigravityRefusal::Key) => Ok(PayerAsked::ELSEWHERE),
+            Ok(()) => {
+                launch.named_antigravity_pin = true;
+                Ok(PayerAsked::ELSEWHERE)
+            }
+            Err(AntigravityRefusal::Key) => Ok(PayerAsked::ELSEWHERE),
             Err(cause @ (AntigravityRefusal::Limit | AntigravityRefusal::Ceiling)) => {
                 Err(cause.error(id))
             }
@@ -3389,6 +3396,7 @@ impl Manager {
             gates,
             rollback,
             non_metered,
+            named_antigravity_pin,
             // Only the question before the start needs it.
             unnamed: _,
             mut handover,
@@ -3486,7 +3494,9 @@ impl Manager {
                 // commits the spawn, because the planning before it ran without
                 // the store's lock and the owner can edit the account meanwhile.
                 if gated
-                    && (non_metered || plan.antigravity_pin.is_some() || paused_since_stop)
+                    && (non_metered
+                        || (plan.antigravity_pin.is_some() && !named_antigravity_pin)
+                        || paused_since_stop)
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
@@ -4715,6 +4725,7 @@ fn plan_launch(
         gates: options.gates,
         rollback: false,
         non_metered: false,
+        named_antigravity_pin: false,
         unnamed: false,
         handover: None,
         move_preferences: None,

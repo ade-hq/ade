@@ -209,6 +209,93 @@ async fn a_consent_to_extra_charges_ends_no_question_of_an_unnamed_start_on_anti
     launches.recv_timeout(BOUND).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_account_that_can_charge_starts_after_approval() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "possible", true).await;
+    let mut args = unnamed(&project, "named", "antigravity");
+    args["account_id"] = json!(account.id);
+
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    assert!(
+        asked["error"]["details"]["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("overage_account"))),
+        "{asked}"
+    );
+    assert!(launches.try_recv().is_err(), "started before approval");
+
+    let started = after_a_yes(&mut owner, &mut pm, (&asked, &args)).await;
+    assert_account(ok(&started), &account);
+    launches.recv_timeout(BOUND).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_account_that_can_now_charge_needs_a_new_approval() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = beside_a_pm(&core, &mut owner).await;
+    let mut args = unnamed(&project, "named", "antigravity");
+    args["account_id"] = json!(account.id);
+
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    assert_eq!(
+        asked["error"]["details"]["reasons"],
+        json!(["overage_account"])
+    );
+    let approval = &asked["error"]["details"]["approval_id"];
+    let yes = json!({"approval_id": approval, "decision": "approve"});
+    ok(&owner.req("control.approval.decide", yes).await);
+    says(&mut owner, &account, "possible").await;
+
+    pm.id += 1;
+    pm.send(
+        &json!({"t":"req", "id":pm.id, "op":"agent.start", "op_id":Uuid::now_v7(),
+            "approval":{"approval_id":approval}, "args":args}),
+    )
+    .await;
+    let refused = pm.read().await;
+    assert_eq!(refused["error"]["code"], "approval_invalid", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "terms_changed",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["details"]["changed"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("overage"))),
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err(), "started on the old approval");
+
+    let asked_again = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(
+        asked_again["error"]["code"], "approval_required",
+        "{asked_again}"
+    );
+    assert_ne!(
+        asked_again["error"]["details"]["approval_id"], *approval,
+        "{asked_again}"
+    );
+    assert!(
+        asked_again["error"]["details"]["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("overage_account"))),
+        "{asked_again}"
+    );
+    assert!(
+        launches.try_recv().is_err(),
+        "started before the new approval"
+    );
+}
+
 /// Event: while such a request waits, the person allows paid work after the limit for the account at
 /// another request of the project, and then says yes to this one. Who pays was asked from the start,
 /// so the consent brings no new question and the yes still holds.
