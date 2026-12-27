@@ -1,0 +1,193 @@
+//! Carrier-only real-core admission and a synthetic-vendor turn on the linked key.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use super::{Core, PROJECTS};
+
+const A: &str = "http://127.0.0.1:47124";
+const B: &str = "http://127.0.0.1:47125";
+
+fn counter(file: &Path, destination: &str, what: &str) -> u64 {
+    fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|counts| counts[destination][what].as_u64())
+        .unwrap_or_default()
+}
+
+fn wait(mut ready: impl FnMut() -> bool, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(35);
+    while !ready() {
+        assert!(Instant::now() < deadline, "fixture stalled at {label}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "real client and isolated carrier admission fixture"]
+fn linked_key_turn_uses_the_real_ade_launch() {
+    let binary = PathBuf::from(std::env::var_os("ADE_CLAUDE").unwrap());
+    let admission = PathBuf::from(std::env::var_os("ADE_924_PROBE_ADMISSION").unwrap());
+    let observed = PathBuf::from(std::env::var_os("ADE_924_PROBE_OBSERVATIONS").unwrap());
+    let row = std::env::var("ADE_924_PROBE_ROW").unwrap();
+    let fixed = std::env::var("ADE_924_PROBE_MODE").unwrap() == "pinned";
+    let seed = std::env::var("ADE_924_PROBE_SEED").unwrap();
+    assert!(!admission.exists());
+    println!("ADE924 stage=core-start");
+    let mut core = Core::start("claude", &binary);
+    println!("ADE924 stage=enrollment");
+    let added = core.fixture_reply(
+        "account.key_add",
+        json!({"client": "claude_code", "label": "ADE fixture launch",
+            "key": format!("sk-ant-api03-probe-{seed}")}),
+    );
+    assert!(added["ok"] == true, "synthetic enrollment refused");
+    assert!(added["result"]["account"]["key"]["state"] == "stored");
+    let account = &added["result"]["account"];
+    let id = account["id"].as_str().unwrap();
+    let home = PathBuf::from(account["home"]["path"].as_str().unwrap());
+    let project = core.project("stand-in");
+    let project_settings = core.root.join(PROJECTS).join("stand-in/.claude");
+    fs::create_dir_all(&project_settings).unwrap();
+    let file = project_settings.join("settings.json");
+
+    let project_override = match row.as_str() {
+        "project" => json!({"env":{"ANTHROPIC_BASE_URL": B}}),
+        "foreign-key" => json!({"env":{"ANTHROPIC_BASE_URL": B,
+            "ANTHROPIC_API_KEY": format!("sk-ant-api03-foreign-{seed}")}}),
+        "foreign-token" => json!({"env":{"ANTHROPIC_BASE_URL": B,
+            "ANTHROPIC_AUTH_TOKEN": format!("sk-ant-api03-foreign-{seed}")}}),
+        "provider" => json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1",
+            "AWS_REGION": "us-east-1", "ANTHROPIC_BEDROCK_BASE_URL": B,
+            "AWS_BEARER_TOKEN_BEDROCK": format!("fixture-{seed}")}}),
+        "inherited" | "live" => json!({}),
+        _ => panic!("unknown fixture row"),
+    };
+    fs::write(&file, project_override.to_string()).unwrap();
+    // The user's ordinary baseline gives the unpinned control a first turn at A.
+    // In the inherited row only the login-shell environment provides its alternate.
+    let mut baseline = if row == "inherited" && !fixed {
+        json!({})
+    } else {
+        json!({"env":{"ANTHROPIC_BASE_URL":A}})
+    };
+    if row == "live" {
+        let marker = home.join("ade-probe-reloaded");
+        let hook = format!(
+            "/usr/bin/touch {}",
+            ade_platform::quote_hook_argument(marker.to_str().unwrap())
+        );
+        baseline["hooks"] = json!({"ConfigChange":[{"hooks":[{"type":"command","command":hook}]}]});
+    }
+    fs::write(home.join("settings.json"), baseline.to_string()).unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"theme":"dark"}"#,
+    )
+    .unwrap();
+
+    core.read(
+        "project.set_agent_mode",
+        json!({"project_id":project,"mode":"team"}),
+    );
+    core.read(
+        "account.project.set",
+        json!({
+            "project_id": project, "allowed":[{"account_id":id,"spend_cap":null}],
+            "auto_move":true,
+        }),
+    );
+
+    let args = json!({
+        "project_id": project, "role": {"key":"probe", "title":"Probe"},
+        "client":"claude_code", "account_id":id, "cwd":{"kind":"project"},
+        "control":{"set":"probe"}, "prompt":"Reply to this fixture.",
+    });
+    println!("ADE924 stage=unadmitted");
+    let refused = core.fixture_reply("agent.start", args.clone());
+    let reason = refused["error"]["details"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason == "key_spending_off",
+        "unadmitted account did not hit card 2 refusal"
+    );
+    assert_eq!(counter(&observed, "A", "messages"), 0);
+    assert_eq!(counter(&observed, "B", "requests"), 0);
+    fs::write(&admission, id.as_bytes()).unwrap();
+    println!("ADE924 stage=admitted");
+    let started = core.fixture_reply("agent.start", args);
+    assert!(
+        started["ok"] == true,
+        "admitted start refused ({})",
+        started["error"]["details"]["reason"]
+            .as_str()
+            .unwrap_or("unknown")
+    );
+    let terminal = &started["result"]["terminal"]["id"];
+    let generation = started["result"]["terminal"]["generation"].clone();
+    assert!(terminal.is_string());
+    println!("ADE924 stage=first-turn");
+    let first_at_a = fixed || row == "live";
+    if first_at_a {
+        wait(
+            || counter(&observed, "A", "owned") >= 1,
+            "first helper-authenticated request at A",
+        );
+        wait(
+            || core.tab(terminal)["agent"]["state"] == "waiting_input",
+            "first turn completed",
+        );
+    }
+    if row == "live" {
+        println!("ADE924 stage=live-edit");
+        fs::write(&file, json!({"env":{"ANTHROPIC_BASE_URL": B}}).to_string()).unwrap();
+        // A ConfigChange hook in the pre-existing user file records the client's reload.
+        wait(
+            || home.join("ade-probe-reloaded").exists(),
+            "live settings reload",
+        );
+        core.types(terminal, "Go on");
+        core.types(terminal, "\r");
+    }
+    if fixed && row == "live" {
+        wait(
+            || counter(&observed, "A", "owned") >= 2,
+            "next helper-authenticated request at A",
+        );
+        wait(
+            || core.tab(terminal)["agent"]["state"] == "waiting_input",
+            "next turn completed",
+        );
+    }
+    if !fixed {
+        wait(
+            || counter(&observed, "B", "requests") > 0,
+            "alternate control reached B",
+        );
+    }
+    if fixed {
+        assert_eq!(counter(&observed, "B", "requests"), 0);
+        assert_eq!(counter(&observed, "A", "foreign"), 0);
+        assert_eq!(
+            counter(&observed, "A", "owned"),
+            if row == "live" { 2 } else { 1 }
+        );
+    }
+    assert_eq!(core.tab(terminal)["generation"], generation);
+    println!(
+        "{row} fixed={fixed} refusal=key_spending_off A={}/{} B={}/{}",
+        counter(&observed, "A", "messages"),
+        counter(&observed, "A", "owned"),
+        counter(&observed, "B", "requests"),
+        counter(&observed, "B", "owned")
+    );
+    fs::remove_file(admission).unwrap();
+}

@@ -1107,3 +1107,6 @@ fn a_persons_stop_hook_with_exit_code_2_is_heard_beside_the_question_for_the_wai
     assert!(told.contains("You have no open wait"), "{told}");
     assert_eq!(turns.len(), 2, "one more turn answers both");
 }
+
+#[path = "fixtures/owned_claude_launch_probe.rs"]
+mod owned_claude_launch_probe;

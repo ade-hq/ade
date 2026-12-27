@@ -1,0 +1,92 @@
+name: ADE-924 real Claude launch with a linked key
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-claude-launch]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  real-launch:
+    name: Real adehq Claude launch (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [pinned, control]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Fetch the official managed Claude build
+        run: |
+          set -euo pipefail
+          version=2.1.358
+          sha=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+          root="$RUNNER_TEMP/ade-924-claude-launch"
+          mkdir -m 700 "$root"
+          curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/$version/linux-x64/claude" \
+            --output "$root/claude"
+          printf '%s  %s\n' "$sha" "$root/claude" | sha256sum --check --strict
+          chmod 700 "$root/claude"
+      - name: Install pinned Bun, core build libraries, a user bus and a keyring
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Build the isolated fixture
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          python3 .github/probe-924-claude-launch/prepare.py "$MODE"
+          build="$RUNNER_TEMP/ade-924-claude-launch/build.json"
+          cargo test --locked -p ade-core --features test-loopback --test claude_real --no-run \
+            --message-format=json-render-diagnostics > "$build"
+          selected=$(jq -r 'select(.target.name? == "claude_real" and .executable != null) | .executable' "$build")
+          [[ -x "$selected" ]]
+          printf '%s\n' "CASES=$selected" >> "$GITHUB_ENV"
+      - name: Run the actual core and Claude with loopback and a throwaway keyring
+        timeout-minutes: 15
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ade-924-claude-launch"
+          mkdir -m 700 "$root/home" "$root/scratch" "$root/keyring"
+          cat > "$root/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          ver=$("$1" --version)
+          [[ "$ver" == "2.1.358 (Claude Code)" ]]
+          printf '%s\n' "$ver"
+          printf %s throwaway-fixture | gnome-keyring-daemon --daemonize --unlock --components=secrets \
+            --control-directory="$2/keyring" >/dev/null
+          gdbus wait --session --timeout=10 org.freedesktop.secrets
+          gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+            --method org.freedesktop.Secret.Service.SetAlias default \
+            /org/freedesktop/secrets/collection/login >/dev/null
+          exec "$3" "$4" "$5" "$1" "$6"
+          SCRIPT
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            other_up=$(ip -o link show up | cut -d: -f2 | tr -d " " | grep -vx lo || :)
+            [[ -z "$other_up" && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
+            exec sudo -u "$1" -- env -i HOME="$2/home" TMPDIR="$2/scratch" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+              XDG_RUNTIME_DIR="$3" DBUS_SESSION_BUS_ADDRESS="unix:path=$3/bus" \
+              systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+              bash "$2/run.sh" "$2/claude" "$2" "$4" "$5" "$6" "$7"
+          ' _ "$(id -un)" "$root" "$runtime" "$(command -v node)" \
+            "$GITHUB_WORKSPACE/.github/probe-924-claude-launch/stand-ins.mjs" "$CASES" "$MODE"
