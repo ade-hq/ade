@@ -213,9 +213,9 @@ fn a_key_is_checked_stored_and_refused_before_a_limit() {
     );
     assert_eq!(refused["error"]["code"], "account_unusable");
     assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
-    let state = core.client.paths.dirs().state;
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
     core.stop(&mut *stream);
-    let database = std::fs::read(state.join("ade.sqlite3")).unwrap();
+    let database = std::fs::read(database).unwrap();
     assert!(
         !database
             .windows(key.len())
