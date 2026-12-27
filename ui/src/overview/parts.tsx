@@ -61,6 +61,7 @@ export function Card(props: {
   /** A count chip after the title. */
   count?: number;
   shortPreview?: boolean;
+  spendRoom?: "narrow" | "wide";
   head?: JSX.Element;
   children: JSX.Element;
 }) {
@@ -70,6 +71,7 @@ export function Card(props: {
       class={`ov-card ov-${props.area}`}
       aria-labelledby={titleId}
       data-short-preview={props.shortPreview ? "" : undefined}
+      data-spend-room={props.spendRoom}
     >
       <div class="ov-head">
         {props.icon}
