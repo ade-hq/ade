@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
 import type { Args, Result } from "../src/ipc/wire";
 import type {
   Common_AdapterNote,
@@ -1378,3 +1379,71 @@ for (const theme of ["dark", "light"] as const)
         await expect(field).toHaveValue(words.draft);
       });
     }
+
+for (const width of [390, 1200]) {
+  test(
+    `ADE-1008 a start in the dialogue that takes long says that it goes on by itself, ${width}`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      await page.clock.install();
+      await open(page, width, "ru");
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_EXIT: () => void }
+        ).ADE_MANAGED_EXIT(),
+      );
+      const role = page.locator(".role-tab-header");
+      const start = role.getByRole("button", {
+        name: ru.terminal.role.start,
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await page.clock.pauseAt(
+        (await page.evaluate(() => Date.now())) + 60_000,
+      );
+      await start.click();
+      const line = role
+        .getByRole("status")
+        .filter({ hasText: ru.terminal.dialogue.composer.preparing });
+      await expect(line).toBeVisible();
+      await page.clock.runFor(1_900);
+      await expect(line).not.toContainText(ru.terminal.startLate);
+      await page.clock.runFor(200);
+      await expect(
+        line,
+        "the dialogue says that the start goes on",
+      ).toContainText(ru.terminal.startLate);
+      await expect(page.getByText(ru.terminal.startLate)).toHaveCount(1);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.clock.resume();
+      await shot(page, {
+        path: info.outputPath(`start-late-dialogue-${width}.png`),
+        animations: "disabled",
+      });
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            ADE_MANAGED_REFUSE: (why: "package_unavailable") => void;
+          }
+        ).ADE_MANAGED_REFUSE("package_unavailable"),
+      );
+      await expect(
+        role
+          .getByRole("alert")
+          .filter({ hasText: ru.terminal.dialogue.composer.fetchFailed }),
+      ).toBeVisible();
+      await expect(page.getByText(ru.terminal.startLate)).toHaveCount(0);
+      const sent = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+            }
+          ).ADE_MANAGED_RELAUNCHES,
+      );
+      expect(sent, "one start in all").toHaveLength(1);
+    },
+  );
+}

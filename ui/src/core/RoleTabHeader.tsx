@@ -320,6 +320,9 @@ export function ManagedLaunchNotice(props: {
             fallback={
               <p class="core-progress" role="status">
                 {composer.preparing}
+                <Show when={props.controls.startLate()}>
+                  {(late) => <span class="core-progress-late">{late()}</span>}
+                </Show>
               </p>
             }
           >
