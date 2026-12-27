@@ -1,0 +1,79 @@
+name: ADE-1023 running confirmations
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1023-plain-resume]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1023_BASE: e5d995092eb6ce98480b86d955070022b0bb8534
+  ADE_1023_PRODUCT: 3e379fc5a7e7460c10914a5e801134b9fff8e4cc
+
+jobs:
+  page:
+    name: Running Antigravity confirmations (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Check the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts docs ui/src
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - id: build
+        run: bun run build
+      - name: Plain Resume, running Resume and Codex replacement
+        run: |
+          bun run e2e:browser ui/e2e/start-account.spec.ts \
+            --project "$ENGINE" --retries 0 --reporter line \
+            --grep 'ADE-1023 (plain Antigravity resume|unplanned palette resume names|unplanned replacement with Codex)' \
+            | tee ade-1023-plain-resume.log
+          grep -F '3 passed' ade-1023-plain-resume.log
+      - name: Both palette controls lose the Google Cloud warning
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          git fetch --depth=1 origin "$ADE_1023_BASE"
+          git restore --source "$ADE_1023_BASE" --worktree -- ui/src/core/RoleTabHeader.tsx
+          bun run build
+          if bun run e2e:browser ui/e2e/start-account.spec.ts \
+            --project "$ENGINE" --retries 0 --reporter line \
+            --grep 'ADE-1023 unplanned palette (new|resume) names' > ade-1023-plain-resume-control.log 2>&1; then
+            cat ade-1023-plain-resume-control.log
+            exit 1
+          fi
+          cat ade-1023-plain-resume-control.log
+          grep -F '2 failed' ade-1023-plain-resume-control.log
+          grep -F 'unplanned palette new names' ade-1023-plain-resume-control.log
+          grep -F 'unplanned palette resume names' ade-1023-plain-resume-control.log
+          test "$(grep -Fc 'toBeVisible() failed' ade-1023-plain-resume-control.log)" = 2
+          grep -F 'question.getByText(ru.core.antigravityRoute.warning' ade-1023-plain-resume-control.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1023-plain-resume-${{ matrix.engine }}
+          path: |
+            ade-1023-plain-resume*.log
+            artifacts/browser/**/error-context.md
