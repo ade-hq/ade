@@ -197,6 +197,21 @@ async fn a_press_that_has_not_read_of_the_key_starts_nobody_codex() {
     is_told_of_a_key_named_since(AccountClient::Codex).await;
 }
 
+/// A setting gives another address for the work. The file that has it.
+fn sends_the_work_to(case: &Case, address: &str) -> PathBuf {
+    if case.own.client == AccountClient::Codex {
+        let file = case.own.home.join("config.toml");
+        let before = fs::read_to_string(&file).unwrap_or_default();
+        fs::write(&file, format!("openai_base_url = \"{address}\"\n{before}")).unwrap();
+        return file;
+    }
+    let folder = case.core.root.path().join("team/.claude");
+    fs::create_dir_all(&folder).unwrap();
+    let settings = json!({"env": {"ANTHROPIC_BASE_URL": address}});
+    fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+    folder.join("settings.json")
+}
+
 /// Event: a setting sends the work to another address, so nobody can say who pays. The row names the file
 /// and no value from it. A press that has not read so starts nobody, and the one that has, or that has
 /// read of a key, which is worse, starts the agent.
@@ -207,18 +222,7 @@ async fn is_told_that_the_payer_is_hidden(client: AccountClient, read: &str) {
     case.since_the_reading(&case.own, Now::Plan);
     // Put together here, so that no other text of the case has it.
     let value = ["https://fixture", "value.invalid"].join("-");
-    let file = if client == AccountClient::Codex {
-        let file = case.own.home.join("config.toml");
-        let before = fs::read_to_string(&file).unwrap_or_default();
-        fs::write(&file, format!("openai_base_url = \"{value}\"\n{before}")).unwrap();
-        file
-    } else {
-        let folder = case.core.root.path().join("team/.claude");
-        fs::create_dir_all(&folder).unwrap();
-        let settings = json!({"env": {"ANTHROPIC_BASE_URL": value}});
-        fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
-        folder.join("settings.json")
-    };
+    let file = sends_the_work_to(&case, &value);
     let asked = questions(&case.own);
     case.core.restart();
     let mut owner = case.core.owner().await;
@@ -321,8 +325,8 @@ async fn the_rows_begin_with_the_agent_that_needs_the_person() {
 
 /// Event: the row still says that the client is silent, and adehq has the client's word by now: the
 /// plan pays. Nothing worse than the row said stands in the way, so the session goes on once and no
-/// second press is asked for. The press itself can come after adehq's own start of the agent, and is
-/// told so.
+/// second press is asked for. adehq has begun its own start before the press here, so adehq wins, and
+/// the press is told that the agent has started. `is_left_to_an_admitted_press` has the other order.
 async fn needs_one_press_where_the_plan_pays(client: AccountClient) {
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
@@ -341,11 +345,7 @@ async fn needs_one_press_where_the_plan_pays(client: AccountClient) {
     is_let_go(&held).await;
     let answer = press.await.unwrap();
     println!("{client:?}, the press beside the plan's start: {answer}");
-    let code = &answer["error"]["code"];
-    assert!(
-        answer["ok"] == true || code == "generation_mismatch",
-        "{answer}"
-    );
+    assert_eq!(answer["error"]["code"], "generation_mismatch", "{answer}");
     case.come_back(&[&agent]).await;
     let row = agent.shown(&mut owner).await;
     assert!(!matches!(
@@ -364,6 +364,242 @@ async fn one_press_is_enough_where_the_plan_pays_claude() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_press_is_enough_where_the_plan_pays_codex() {
     needs_one_press_where_the_plan_pays(AccountClient::Codex).await;
+}
+
+/// The generation of the agent's tab, running or not.
+fn generation(case: &Case, agent: &Resting) -> i64 {
+    let stored = "SELECT generation FROM terminals WHERE id = ?1";
+    let id = agent.started["terminal"]["id"].as_str();
+    (case.core.db().query_row(stored, [id], |row| row.get(0))).unwrap()
+}
+
+/// The client's word on who pays has come to adehq.
+async fn is_answered(case: &Case) {
+    let service = case.core.service();
+    let ended = service.payer_answers(&case.own.id);
+    answers(case);
+    wait("the client's word", || {
+        (service.payer_answers(&case.own.id) > ended).then_some(())
+    })
+    .await;
+}
+
+/// Event: a press on a silent row is admitted and has not started the agent yet, and just then the client
+/// names the plan. adehq leaves the agent to the press, however often it looks, and the press starts it
+/// once.
+async fn is_left_to_an_admitted_press(client: AccountClient) {
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    signs_in_with(&case, methods(client).0);
+    hangs_at_the_opening(&mut case).await;
+    let mut owner = case.core.owner().await;
+    agent.is_silent(&case, &mut owner).await;
+    let admitted = case.core.service().hold_press();
+    let (seen, ends_by) = (Some("silent"), Duration::from_secs(30));
+    let press = agent
+        .is_pressed_within(&case, &case.own, seen, ends_by)
+        .await;
+    is_held(&admitted).await;
+    is_answered(&case).await;
+    // Several looks, one a second, with the plan's word there.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    case.nobody_launched();
+    assert_eq!(generation(&case, &agent), 1, "{client:?}");
+    assert!(!press.is_finished(), "{client:?}: the press is held");
+    admitted.released.store(true, Ordering::SeqCst);
+    case.come_back(&[&agent]).await;
+    let answer = press.await.unwrap();
+    assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
+    agent.waits_no_more(&mut owner).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adehq_starts_nobody_beside_an_admitted_press_claude() {
+    is_left_to_an_admitted_press(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adehq_starts_nobody_beside_an_admitted_press_codex() {
+    is_left_to_an_admitted_press(AccountClient::Codex).await;
+}
+
+/// Another start keeps the project's turn until the sender is dropped, by a failed case as well.
+fn keeps_the_turn(case: &Case) -> mpsc::Sender<()> {
+    let operations = (case.core.service().pty).project_role_operations(&case.project);
+    let (free, freed) = mpsc::channel::<()>();
+    let (keep, kept) = mpsc::channel();
+    thread::spawn(move || {
+        let _project = operations.lock().unwrap();
+        keep.send(()).unwrap();
+        let _ = freed.recv();
+    });
+    kept.recv_timeout(BOUND).unwrap();
+    free
+}
+
+/// Event: a press on a silent row is admitted at once and waits for its project's turn. Meanwhile the
+/// question that still runs names a key, or a setting hides who pays (`worse`: the word for it). The
+/// person has not read of that, so the press starts nobody and the row says why. The next press has read
+/// it and starts the agent.
+async fn is_told_of_what_came_in_line(client: AccountClient, worse: &str) {
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    let (by_plan, keys) = methods(client);
+    signs_in_with(&case, if worse == "key" { keys[0] } else { by_plan });
+    hangs_at_the_opening(&mut case).await;
+    let mut owner = case.core.owner().await;
+    agent.is_silent(&case, &mut owner).await;
+    let turn = keeps_the_turn(&case);
+    // It only says when the press has been admitted.
+    let admitted = case.core.service().hold_press();
+    admitted.released.store(true, Ordering::SeqCst);
+    let (seen, ends_by) = (Some("silent"), Duration::from_secs(30));
+    let press = agent
+        .is_pressed_within(&case, &case.own, seen, ends_by)
+        .await;
+    is_held(&admitted).await;
+    if worse == "key" {
+        is_answered(&case).await;
+    } else {
+        sends_the_work_to(&case, "https://fixture.invalid");
+    }
+    assert!(!press.is_finished(), "{client:?}: the press is in line");
+    case.nobody_launched();
+    drop(turn);
+    let answer = press.await.unwrap();
+    if worse == "key" {
+        is_told(&answer, "key_pays");
+        let row = agent.row(&mut owner).await.expect("its row");
+        assert_eq!(row["reason"], "key", "{row}");
+    } else {
+        is_told(&answer, "payer_unknown");
+        let row = agent.row(&mut owner).await.expect("its row");
+        assert_eq!(row["state"], "payer_hidden", "{row}");
+        answers(&case);
+    }
+    case.nobody_launched();
+    assert_eq!(generation(&case, &agent), 1, "{client:?}");
+    let press = agent.is_pressed(&case, &case.own, Some(worse)).await;
+    case.come_back(&[&agent]).await;
+    ok(&press.await.unwrap());
+    agent.waits_no_more(&mut owner).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_named_while_a_press_is_in_line_starts_nobody_claude() {
+    is_told_of_what_came_in_line(AccountClient::ClaudeCode, "key").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_named_while_a_press_is_in_line_starts_nobody_codex() {
+    is_told_of_what_came_in_line(AccountClient::Codex, "key").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_that_hides_who_pays_while_a_press_is_in_line_starts_nobody() {
+    is_told_of_what_came_in_line(AccountClient::ClaudeCode, "unknown").await;
+}
+
+/// Event: the person starts an agent of a silent row while its client still hangs, and no look at the
+/// rows comes. The start itself ends the row and tells the open window. A press that was refused before
+/// that has ended nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_from_a_silent_row_ends_the_row_at_once() {
+    let mut case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    hangs_at_the_opening(&mut case).await;
+    let mut owner = case.core.owner().await;
+    agent.is_silent(&case, &mut owner).await;
+    case.core.service().hold_rows();
+    // A form that showed another account.
+    let tried = json!({"role_id": agent.started["role"]["id"], "expect_generation": 1, "grace_ms": 0,
+        "session": "resume", "account_id": case.own.id, "expect_account_id": case.other.id,
+        "payer_seen": "silent"});
+    let refused = owner
+        .mutation("agent.relaunch", tried, Uuid::now_v7())
+        .await;
+    is_told(&refused, "account_changed");
+    assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[1]));
+    case.nobody_launched();
+
+    let mut window = case.core.owner().await;
+    let topics = json!({"topics": ["core"]});
+    ok(&window.req("events.subscribe", topics).await);
+    let press = agent.is_pressed(&case, &case.own, Some("silent")).await;
+    case.come_back(&[&agent]).await;
+    ok(&press.await.unwrap());
+    assert_eq!(agent.shown(&mut owner).await, None);
+    assert!(rows(&mut owner, "held_agents").await.is_empty());
+    while window.read().await["name"] != "core.updated" {}
+    answers(&case);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(agent.shown(&mut owner).await, None);
+    case.nobody_launched();
+}
+
+/// Event: nobody was signed in when adehq was opened again. The person signs in, and now the client says
+/// nothing. Both rows of the account say that it is silent, by the first press on one of them or by
+/// adehq's own next question. The press that has read so starts its agent, once.
+async fn is_silent_after_the_sign_in(by_press: bool) {
+    let client = AccountClient::ClaudeCode;
+    let mut case = Case::of_a_window(client).await;
+    let pressed = Resting::new(&case, "pressed", &case.own).await;
+    let other = Resting::new(&case, "other", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    let says = case.own.home.join(CLAUDE_SIGNED_IN_WITH);
+    fs::write(&says, NAMES_NOBODY).unwrap();
+    case.core.restart();
+    let service = case.core.service();
+    let mut owner = case.core.owner().await;
+    for agent in [&pressed, &other] {
+        assert_eq!(agent.line(&case.core).await, "unavailable");
+        let row = agent.row(&mut owner).await.unwrap();
+        assert_eq!(row["reason"], "signed_out", "{row}");
+    }
+    if by_press {
+        // adehq's own next question is far away.
+        service.age_reopened(-10 * MINUTE);
+    }
+    *case.answer.lock().unwrap() = Some("silent");
+    fs::write(&says, methods(client).0).unwrap();
+    if by_press {
+        let press = pressed.is_pressed(&case, &case.own, None).await;
+        is_told(&press.await.unwrap(), "payer_unanswered");
+    } else {
+        service.age_reopened(MINUTE);
+    }
+    for agent in [&pressed, &other] {
+        agent.is_shown_as(&mut owner, WAITS[1]).await;
+    }
+    case.nobody_launched();
+    let press = pressed.is_pressed(&case, &case.own, Some("silent")).await;
+    case.come_back(&[&pressed]).await;
+    ok(&press.await.unwrap());
+    pressed.waits_no_more(&mut owner).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(other.shown(&mut owner).await.as_deref(), Some(WAITS[1]));
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_is_silent_after_the_sign_in_is_named_by_a_press() {
+    is_silent_after_the_sign_in(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_is_silent_after_the_sign_in_is_named_by_adehqs_own_question() {
+    is_silent_after_the_sign_in(false).await;
 }
 
 /// Event: a press waits for the client. The same request comes once more, as after a lost connection, and

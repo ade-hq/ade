@@ -488,7 +488,7 @@ async fn unknown_limits_and_a_lost_session_have_their_own_rows_codex() {
 
 /// Event: the client says that nobody is signed in to the account when adehq is opened again. The rows
 /// say so and nobody starts. The person signs in, and the same sessions go on, once each: one by the
-/// person's press before adehq has asked again, and the other by that question.
+/// person's press before adehq has asked again, and the other by adehq once that press has heard the plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_without_a_sign_in_go_on_once_the_person_has_signed_in() {
     let client = AccountClient::ClaudeCode;
@@ -509,26 +509,27 @@ async fn agents_without_a_sign_in_go_on_once_the_person_has_signed_in() {
     }
     let shown = || service.notifications.test_shown();
     wait("the notice", || (!shown().is_empty()).then_some(())).await;
-    // It is asked again, and the rows stay.
-    let before = questions(&case.own);
-    service.age_reopened(2 * MINUTE);
-    wait("the next question", || {
-        (questions(&case.own) > before).then_some(())
-    })
-    .await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // It is asked twice more, and the rows stay: the last question begins only after the outcome of the
+    // one before is stored.
+    for _ in 0..2 {
+        let ended = service.payer_answers(&case.own.id);
+        service.age_reopened(2 * MINUTE);
+        wait("the end of the next question", || {
+            (service.payer_answers(&case.own.id) > ended).then_some(())
+        })
+        .await;
+    }
     let row = waits.row(&mut owner).await.unwrap();
     assert_eq!(row["reason"], "signed_out", "{row}");
     case.nobody_launched();
 
     fs::write(&says, methods(client).0).unwrap();
     let press = pressed.is_pressed(&case, &case.own, None).await;
-    case.come_back(&[&pressed]).await;
+    case.come_back(&[&pressed, &waits]).await;
     ok(&press.await.unwrap());
     pressed.waits_no_more(&mut owner).await;
-    service.age_reopened(10 * MINUTE);
-    case.come_back(&[&waits]).await;
-    assert_eq!(waits.line(&case.core).await, "continued");
+    // Until the outcome of adehq's own start is stored, the row says what it said before.
+    waits.is_shown_as(&mut owner, "continued").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     case.nobody_launched();
     assert_eq!(shown().len(), 1, "{:?}", shown());
@@ -1199,7 +1200,7 @@ async fn an_answer_during_the_next_close_leaves_its_list_alone() {
 enum Pressed {
     /// The answer is there already, and only its row is not.
     WithTheAnswerInHand,
-    /// The answer comes before the next look at the rows, so the agent is still on the list.
+    /// No look at the rows comes between the start and the answer.
     JustBefore,
     /// The look at the rows has taken the agent off the list.
     LongBefore,
@@ -1255,7 +1256,8 @@ async fn is_pressed_before_the_answer(method: &str, pressed: Pressed) {
                 terminal_generation(&case.core, &agent.started["terminal"], 2)
             })
             .await;
-            assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[1]));
+            // The start itself has ended the row.
+            agent.waits_no_more(&mut owner).await;
             answers();
             agent.waits_no_more(&mut owner).await;
             ok(&started.await.unwrap());

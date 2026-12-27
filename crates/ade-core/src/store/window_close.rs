@@ -300,13 +300,15 @@ impl Store {
 
     /// Says of the agents that still wait that their clients are silent. Whether a line has changed.
     /// The person reads it once, also after they have dismissed the summary that said "checking".
-    /// `only`: the tabs whose client is known to be silent. `None`: all that are still checked.
-    pub(crate) fn tell_silent_payers(&self, only: Option<&[&str]>) -> Result<bool, StoreError> {
+    /// `meant`: whether this line is out of date by that.
+    pub(crate) fn tell_silent_payers(
+        &self,
+        meant: impl Fn(&RestoreEntry) -> bool,
+    ) -> Result<bool, StoreError> {
         let mut summary = self.running_summary()?;
         let mut told = false;
         for line in &mut summary {
-            let meant = only.is_none_or(|tabs| tabs.contains(&line.entry.terminal_id.as_str()));
-            if meant && line.entry.outcome == RestoreOutcome::CheckingPayer {
+            if meant(&line.entry) {
                 line.entry.outcome = RestoreOutcome::PayerSilent;
                 line.dismissed = false;
                 told = true;

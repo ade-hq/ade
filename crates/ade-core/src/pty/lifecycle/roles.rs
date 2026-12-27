@@ -2108,11 +2108,15 @@ impl Manager {
             (role.project_id, prepare)
         };
         // Before the project's turn: the client can take half a minute, and other agents start meanwhile.
-        let _pressed = if by_person {
+        let pressed = if by_person {
             service.admit_press(store, args)?
         } else {
             None
         };
+        #[cfg(test)]
+        if pressed.is_some() {
+            service.wait_while_press_held();
+        }
         if prepare {
             managed_package::prepare(service)?;
         }
@@ -2605,6 +2609,11 @@ impl Manager {
                         json!({}),
                     ));
                 }
+            }
+            // After the last wait: the client can have named a key since the press was admitted.
+            if let Some(pressed) = &pressed {
+                let account = launch.account.as_ref();
+                pressed.look_again(store, account.map(|row| row.account_id.as_str()))?;
             }
             self.launch_role(
                 service,
