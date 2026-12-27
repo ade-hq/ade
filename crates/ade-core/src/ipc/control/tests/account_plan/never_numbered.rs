@@ -33,11 +33,14 @@ impl Case {
     /// The core asks at every look. `None` on Windows, where it never asks Claude Code without a
     /// session and so has a rule of its own (accounts.md 4.4).
     async fn new() -> Option<Self> {
+        Self::with("reading_min_interval_ms = 1\n").await
+    }
+
+    async fn with(config: &str) -> Option<Self> {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
             return None;
         }
-        let mut core =
-            Core::start_with_config(FakeContainment::Cgroup, "reading_min_interval_ms = 1\n");
+        let mut core = Core::start_with_config(FakeContainment::Cgroup, config);
         let says = Arc::new(Mutex::new(Says::NoNumbers));
         core.launches = claude_that(&core, says.clone());
         let owner = core.owner().await;
@@ -213,6 +216,32 @@ async fn unnamed(caller: &mut Client, project: &str, key: &str) -> Value {
 
 const UNKNOWN: &str = "vendor_limit_unknown";
 
+/// The client names no reset here.
+async fn comes_to_its_limit(core: &Core, role: &mut Working) {
+    let terminal = role.terminal().clone();
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":role.launch.session});
+    hook(&mut role.peer, &terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+}
+
+/// The person stops the agent.
+async fn ends(case: &mut Case, role: &Working) {
+    let stopped = (case.owner)
+        .mutation("agent.stop", stop(&role.started), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    wait("the agent to end", || {
+        terminal_generation(&case.core, role.terminal(), 1)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+}
+
 /// Event: a person connects a subscription to which the vendor's service gives no numbers yet, says
 /// that it has no extra charges, and names it for their first agent. That agent names it for another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -308,30 +337,54 @@ async fn an_account_on_which_an_agent_stands_at_its_limit_is_refused() {
         let named = Some(&only);
         Working::start(&case.core, &mut case.owner, &case.project, named, &only).await
     };
-    let terminal = role.terminal().clone();
-    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
-        "session_id":role.launch.session});
-    hook(&mut role.peer, &terminal, "StopFailure", failure).await;
-    wait("the rate-limit failure", || {
-        (adapter(&case.core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
-    })
-    .await;
+    comes_to_its_limit(&case.core, &mut role).await;
     assert!(!case.numbered(&only));
     let refused = names(&mut case.owner, &case.project, "beside", &only).await;
     case.nobody_started(&refused, UNKNOWN);
 
-    let stopped = (case.owner)
-        .mutation("agent.stop", stop(&role.started), Uuid::now_v7())
-        .await;
-    ok(&stopped);
-    wait("the agent to end", || {
-        terminal_generation(&case.core, &terminal, 1)
-            .is_none()
-            .then_some(())
-    })
-    .await;
+    ends(&mut case, &role).await;
     let refused = names(&mut case.owner, &case.project, "after", &only).await;
     case.nobody_started(&refused, UNKNOWN);
+}
+
+/// Event: the subscription has a window of a month, as OpenCode Go has one. An agent used it up and
+/// ended eight days ago. The limit stands until the reset that was told, and no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_whose_month_is_used_up_is_refused_until_the_reset_that_was_told() {
+    const DAY: i64 = 24 * HOUR;
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let only = case.account("only").await;
+    works_on_all(&case.core, &case.project);
+    let mut role = {
+        let named = Some(&only);
+        Working::start(&case.core, &mut case.owner, &case.project, named, &only).await
+    };
+    comes_to_its_limit(&case.core, &mut role).await;
+    ends(&mut case, &role).await;
+    let ended_with = |reset: i64| {
+        let store = case.core.service().store_handle().unwrap();
+        let _held = store.lock().unwrap();
+        let (db, terminal) = (case.core.db(), role.terminal()["id"].as_str());
+        let ended = "UPDATE generations SET ended_at = ?2 WHERE terminal_id = ?1 AND n = 1";
+        let ended = db.execute(ended, params![terminal, now() - 8 * DAY]);
+        assert_eq!(ended.unwrap(), 1);
+        let marked = "UPDATE recovery_marks SET resets_at = ?2
+                      WHERE terminal_id = ?1 AND generation = 1 AND at_limit = 1";
+        assert_eq!(db.execute(marked, params![terminal, reset]).unwrap(), 1);
+    };
+
+    ended_with(now() + 22 * DAY);
+    let refused = names(&mut case.owner, &case.project, "before-the-reset", &only).await;
+    println!("the reset lies ahead: {refused}");
+    case.nobody_started(&refused, UNKNOWN);
+
+    ended_with(now() - HOUR);
+    let started = names(&mut case.owner, &case.project, "after-the-reset", &only).await;
+    println!("the reset has passed: {started}");
+    case.started_on(&started, &only);
+    assert!(!case.numbered(&only));
 }
 
 /// Event: the client gives numbers and not their time. They cannot be stored, but they say that the
