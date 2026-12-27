@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { Terminal } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
 import { useWideSigns } from "../src/terminal/sign-width.ts";
 
 const [capture, result, base, fixed] = process.argv.slice(2);
@@ -153,12 +153,16 @@ async function compareCase(id, bytes, ends, cols, rows) {
   const revisions = { base, fixed };
   const frames = Object.fromEntries(Object.entries(revisions).map(([name, exe]) =>
     [name, core(exe, bytesFile, ends, cols, rows, path.join(dir, name))[Symbol.asyncIterator]()]));
-  const report = { id, cols, rows, frames: ends.length, base: {}, fixed: {} };
+  const report = { id, cols, rows, frames: ends.length, base: {}, fixed: {}, cbtFrames: [] };
   const view = createTerminal(cols, rows);
   let previous = 0;
   for (const [frame, end] of ends.entries()) {
     await put(view, bytes.subarray(previous, end));
     const expected = grid(view, cols, rows, false);
+    const tabs = [...bytes.subarray(previous, end).toString("latin1").matchAll(/\x1b\[[0-9]*Z/g)];
+    const tabFrame = tabs.length ? {
+      frame, commands: tabs.map((match) => [previous + match.index, commandName(match[0])]),
+    } : null;
     for (const variant of ["base", "fixed"]) {
       const line = await frames[variant].next();
       if (line.done) throw new Error(`Missing renderer frame ${frame} in ${variant}`);
@@ -175,7 +179,9 @@ async function compareCase(id, bytes, ends, cols, rows) {
         report[variant].xtermFirstRow = expected.cells.slice(0, cols);
       }
       report[variant].last = mismatch;
+      if (tabFrame) tabFrame[variant] = mismatch;
     }
+    if (tabFrame) report.cbtFrames.push(tabFrame);
     previous = end;
   }
   for (const framesForVariant of Object.values(frames)) {
