@@ -4,7 +4,9 @@ import { createMemo, createSignal, onCleanup } from "solid-js";
 const CLICK_WAIT_MS = 400;
 
 /** `read`, with its value held while a press lasts. */
-export type Hold = <T>(read: () => T) => () => T;
+export type Hold = (<T>(read: () => T) => () => T) & {
+  live?: <T>(read: () => T) => T;
+};
 
 /**
  * A press lands on what it began on. A browser drops the click when the form
@@ -33,13 +35,24 @@ export function createPress() {
     window.removeEventListener("click", ended, true);
     window.removeEventListener("blur", ended);
   });
+  let readingLive = false;
+  const live = <T>(read: () => T): T => {
+    const previous = readingLive;
+    readingLive = true;
+    try {
+      return read();
+    } finally {
+      readingLive = previous;
+    }
+  };
   const hold: Hold = <T>(read: () => T) => {
     const held = createMemo<{ value: T }>(
       (last) => (last && pressed() ? last : { value: read() }),
       { equals: (a, b) => a.value === b.value },
     );
-    return () => held().value;
+    return () => (readingLive ? read() : held().value);
   };
+  hold.live = live;
   return {
     /** The form's `onPointerDown`. */
     begin: (event: PointerEvent) => {
@@ -48,36 +61,81 @@ export function createPress() {
       setPressed(true);
     },
     hold,
+    live,
   };
 }
 
-/** Keep what a button showed at pointer-down, even if its layout hold ends first. */
-export function createPointerPress<T>(read: () => T) {
+/** An activation may only use the terms shown at the beginning of its press. */
+export function createPointerPress<T>(read: () => T, live = read) {
   let down:
-    { button: EventTarget | null; pointer: number; value: T } | undefined;
+    | { button: EventTarget | null; pointer?: number; value: T; terms: string }
+    | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const snapshot = (value: T) => JSON.stringify(value) ?? "";
+  function clear() {
+    down = undefined;
+    clearTimeout(timer);
+    window.removeEventListener("pointerdown", clear, true);
+    window.removeEventListener("pointerup", lifted, true);
+    window.removeEventListener("pointercancel", cancel, true);
+    window.removeEventListener("blur", clear);
+  }
+  function lifted(event: PointerEvent) {
+    if (down?.pointer !== event.pointerId) return;
+    clearTimeout(timer);
+    timer = setTimeout(clear, CLICK_WAIT_MS);
+  }
   function cancel(event: PointerEvent) {
     if (down?.pointer === event.pointerId) clear();
   }
-  function clear() {
-    down = undefined;
-    window.removeEventListener("pointercancel", cancel, true);
+  function record(button: EventTarget | null, pointer?: number) {
+    clear();
+    const value = read();
+    down = { button, pointer, value, terms: snapshot(value) };
+    window.addEventListener("pointerdown", clear, true);
+    window.addEventListener("pointerup", lifted, true);
+    window.addEventListener("pointercancel", cancel, true);
+    window.addEventListener("blur", clear);
+  }
+  function begin(event: PointerEvent) {
+    if (event.button === 0) record(event.currentTarget, event.pointerId);
+  }
+  function key(event: KeyboardEvent) {
+    if (event.key !== " " && event.key !== "Enter") return;
+    if (event.repeat) event.preventDefault();
+    else record(event.currentTarget);
+  }
+  function take(event: MouseEvent) {
+    const pressed = down?.button === event.currentTarget ? down : undefined;
+    clear();
+    if (event.detail > 1) return;
+    if (
+      event.detail
+        ? pressed?.pointer === undefined
+        : pressed?.pointer !== undefined
+    )
+      return;
+    return pressed;
+  }
+  function accept(event: MouseEvent) {
+    const pressed = take(event);
+    if (event.detail && !pressed) return false;
+    return (pressed?.terms ?? snapshot(read())) === snapshot(live());
   }
   onCleanup(clear);
   return {
-    begin(event: PointerEvent) {
-      if (event.button !== 0) return;
-      down = {
-        button: event.currentTarget,
-        pointer: event.pointerId,
-        value: read(),
-      };
-      window.addEventListener("pointercancel", cancel, true);
-    },
-    take(event: MouseEvent) {
-      if (!event.detail || !down || down.button !== event.currentTarget) return;
-      const { value } = down;
-      clear();
-      return value;
+    begin,
+    key,
+    /** Used by an existing caller that compares its own terms. */
+    take: (event: MouseEvent) => take(event)?.value,
+    accept,
+    /** On a submit button, cancel the click before it reaches the form. */
+    submit: {
+      onPointerDown: begin,
+      onKeyDown: key,
+      onClick: (event: MouseEvent) => {
+        if (!accept(event)) event.preventDefault();
+      },
     },
   };
 }

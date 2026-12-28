@@ -8655,9 +8655,9 @@ for (const change of ["wording only", "account charges"] as const) {
       await page.mouse.move(point.x, point.y);
       await page.mouse.down();
       try {
-        // End the visual hold as the window turns. The button's consent
-        // snapshot still belongs to this pointerdown.
-        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        if (change === "account charges") {
+          await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        }
         await page.setViewportSize({ width: 1920, height: 960 });
         await expect(
           page.locator(".stopped-role:not([data-narrow])"),

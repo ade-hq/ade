@@ -15,9 +15,10 @@ import type {
   Common_AccountClient,
   Terminals_PastSession,
 } from "../ipc/wire.generated";
-import { createPress, type Hold } from "../shell/press";
+import { createPointerPress, createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
+import { launchChargeTerms } from "./launch-account";
 import { plainHome } from "./moves";
 import { ErrorMessage, createAnswerView } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -442,6 +443,22 @@ export function TerminalSessionDialog(props: {
       gateError() ||
       (gate() && gate() !== checked()?.request),
     );
+  const terms = () => {
+    const resume = picker.resume();
+    const destination = picker.destination();
+    return [
+      props.controls.projectId(),
+      props.program,
+      resume,
+      destination,
+      launchChargeTerms(
+        props.controls.accounts(),
+        destination ?? resume?.account_id,
+      ),
+      blocked(),
+    ];
+  };
+  const startPress = createPointerPress(terms, () => press.live(terms));
   const showDialog = () =>
     onSettled(() => {
       if (dialog?.isConnected && !dialog.open) dialog.showModal();
@@ -508,7 +525,12 @@ export function TerminalSessionDialog(props: {
           {(error) => <ErrorMessage error={error()} />}
         </Show>
         <div class="core-form-actions">
-          <button type="submit" class="primary" disabled={blocked()}>
+          <button
+            type="submit"
+            class="primary"
+            disabled={blocked()}
+            {...startPress.submit}
+          >
             {picker.selected() || picker.lost()
               ? text.submit
               : props.freshLabel}
