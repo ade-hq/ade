@@ -174,7 +174,9 @@ pub(super) async fn press_at_the_used_up_window(
     assert!(launches.try_recv().is_err());
 
     let before = stored(core, account);
-    let (_, launch) = team.resume(worker, launches).await;
+    let (_, launch) = team
+        .resume_with_full_limit_confirmation(worker, account, launches)
+        .await;
     assert_eq!(launch.session, first.session);
     assert!(launches.try_recv().is_err(), "one press starts once");
     assert_eq!(
