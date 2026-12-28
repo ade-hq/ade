@@ -41,8 +41,9 @@ use crate::{
 /// The role's session is open in a plain terminal: it goes on when that one has ended.
 pub(crate) const SESSION_OPEN: &str = "session_open";
 
-/// An undated stop cannot use old room. A dated Claude stop follows the ordinary
-/// reset and admission checks without using the process exit as a new stop.
+/// Compare the reading's evidence time with the stopped turn's end, falling back to the
+/// generation's end. A Claude reset no later than the evidence already accounts for the stop.
+/// A full reading can also date the stop without showing room.
 fn room_predates_stop(
     store: &Store,
     episode: &Episode,
