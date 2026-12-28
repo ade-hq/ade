@@ -15,6 +15,7 @@ type LateAnswers = {
   sent: string[];
   received: string[];
   resolutions: ResolutionRequest[];
+  resumePreviews: string[];
   results: Record<string, object>;
   /** Operations that the core refuses; without it, none. */
   refused?: string[];
@@ -63,6 +64,7 @@ export async function addLateAnswers(page: Page, first?: string) {
       sent,
       received,
       resolutions: [],
+      resumePreviews: [],
       results,
       publish: () => {
         throw new Error("The core has not answered yet");
@@ -130,7 +132,17 @@ export async function addLateAnswers(page: Page, first?: string) {
               args: request,
             } = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
-            ) as { op?: string; id: number; args?: ResolutionRequest };
+            ) as {
+              op?: string;
+              id: number;
+              args?: ResolutionRequest & { session?: string };
+            };
+            if (
+              op === "account.plan.preview" &&
+              request?.session === "resume" &&
+              request.role_id
+            )
+              late.resumePreviews.push(request.role_id);
             if (op === "account.resolve" && request)
               late.resolutions.push({
                 client: request.client,
@@ -229,6 +241,15 @@ export const receivedTimes = (page: Page, op: string) =>
 export const resolutionRequests = (page: Page) =>
   page.evaluate(
     () => (window as unknown as LateWindow).ADE_LATE_ANSWERS.resolutions,
+  );
+
+export const resumePreviewTimes = (page: Page, roleId: string) =>
+  page.evaluate(
+    (id) =>
+      (window as unknown as LateWindow).ADE_LATE_ANSWERS.resumePreviews.filter(
+        (role) => role === id,
+      ).length,
+    roleId,
   );
 
 export const sentTimes = (page: Page, op: string) =>

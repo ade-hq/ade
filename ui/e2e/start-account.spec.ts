@@ -41,6 +41,7 @@ import {
   releaseAnswers,
   releaseNextAnswer,
   resolutionRequests,
+  resumePreviewTimes,
   sentTimes,
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
@@ -10866,6 +10867,9 @@ test(
     });
     const op = "account.plan.preview";
     await expect.poll(() => receivedTimes(page, op)).toBeGreaterThanOrEqual(2);
+    const roleId = terminals[0]!.agent!.role_id;
+    const resumeReads = () => resumePreviewTimes(page, roleId);
+    const initialReads = await resumeReads();
     await holdAnswers(page, op);
     await answerWith(page, op, {
       ...preview(account, "resume"),
@@ -10874,8 +10878,8 @@ test(
     await publishEvent(page, "account.updated", 801, {
       account: { ...account, updated_at: new Date().toISOString() },
     });
-    await answerIsLate(page);
-    const asked = await sentTimes(page, op);
+    await expect.poll(resumeReads).toBeGreaterThan(initialReads);
+    const asked = await resumeReads();
     await askCodexRestartFromPalette(page);
     const question = page.getByRole("group", {
       name: view.role.confirmRunning,
@@ -10888,12 +10892,17 @@ test(
     await expect(yes).toHaveText(view.words.checkingCharges);
     await yes.dispatchEvent("click");
     expect(await view.relaunches()).toEqual([]);
-    expect(await sentTimes(page, op)).toBe(asked);
+    // The palette also reads the role's plan status without a session.
+    expect(await resumeReads()).toBe(asked);
     await releaseAnswers(page);
     await expect(question.locator(".role-launch-cost")).toHaveText(
       codexPayerLine,
     );
     await expect(yes).toBeEnabled();
     expect(await view.relaunches()).toEqual([]);
+    await yes.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
   },
 );
