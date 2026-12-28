@@ -1592,6 +1592,13 @@ export function ProjectTerminals(props: {
     !managed() && (props.sandbox || wide() || selectedView() === "terminal");
   const dialogueShown = () =>
     managed() || wide() || selectedView() === "dialogue";
+  const canEnableDialogue = (tab: Common_Terminal | undefined) =>
+    !managed() &&
+    tab?.state === "exited" &&
+    tab.agent?.client === "claude_code" &&
+    tab.agent.session.resumable;
+  const dialogueOwnsStoppedNotes = () =>
+    !terminalShown() && dialogueShown() && canEnableDialogue(terminal());
   const backToTerminal = () =>
     compact() && !wide() ? dialogueShown() : undefined;
   // ADE-506: a started agent asks for the focus only while its terminal is on
@@ -1674,6 +1681,30 @@ export function ProjectTerminals(props: {
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
   const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
+  const [dialogueNotes, setDialogueNotes] = createSignal<HTMLDivElement>();
+  const stoppedNotesPortal = document.createElement("div");
+  const stoppedNotesHost = () =>
+    stoppedRole() && terminalShown()
+      ? stoppedNotes()
+      : dialogueOwnsStoppedNotes()
+        ? dialogueNotes()
+        : undefined;
+  createEffect(stoppedNotesHost, (host) => {
+    if (!host || stoppedNotesPortal.parentElement === host) return;
+    const focused = document.activeElement;
+    const keepFocus =
+      focused instanceof HTMLElement && stoppedNotesPortal.contains(focused);
+    // Move the same portal so its charge check and any open dialog survive.
+    host.append(stoppedNotesPortal);
+    if (keepFocus)
+      onSettled(() => {
+        if (
+          stoppedNotesPortal.contains(focused) &&
+          document.activeElement === document.body
+        )
+          focusQuietly(focused, { preventScroll: true });
+      });
+  });
   const [stoppedLayout, setStoppedLayout] = createSignal<{
     start: HTMLDivElement;
     narrow: boolean;
@@ -1915,9 +1946,7 @@ export function ProjectTerminals(props: {
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
-            stoppedNotesMount={
-              stoppedRole() && terminalShown() ? stoppedNotes() : undefined
-            }
+            stoppedNotesMount={stoppedNotesHost() && stoppedNotesPortal}
             stoppedCard={stoppedRole() && terminalShown()}
             stoppedLayoutPending={
               stoppedRole() &&
@@ -2195,10 +2224,7 @@ export function ProjectTerminals(props: {
               program={program}
               single={Boolean(props.single)}
               freshLabel={launchName(program)}
-              defaultAccount={(() => {
-                const start = launchAccount(program);
-                return start?.kind === "account" ? start.accountId : undefined;
-              })()}
+              defaultStart={launchAccount(program)}
               operationError={() => operationError()}
               programBlock={
                 launchBlocked(program) ? launchHint(program) : undefined
@@ -2509,14 +2535,7 @@ export function ProjectTerminals(props: {
                       />
                     )}
                   </Show>
-                  <Show
-                    when={
-                      !managed() &&
-                      current().state === "exited" &&
-                      current().agent?.client === "claude_code" &&
-                      current().agent?.session.resumable
-                    }
-                  >
+                  <Show when={canEnableDialogue(current())}>
                     <button
                       type="button"
                       class="quiet managed-enable"
@@ -2595,6 +2614,11 @@ export function ProjectTerminals(props: {
                     />
                   </Show>
                 </DialoguePane>
+                {/* The stopped notes can grow as the account is read. Keep
+                    them below the button when the Dialogue fills the view. */}
+                <Show when={canEnableDialogue(current())}>
+                  <div class="stopped-role-notes" ref={setDialogueNotes} />
+                </Show>
               </div>
             )}
           </Show>
