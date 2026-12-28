@@ -7481,6 +7481,94 @@ test(
   },
 );
 
+for (const session of ["new", "resume"] as const) {
+  for (const reply of ["answer", "error", "timeout"] as const) {
+    test(
+      `ADE-1092 running menu ${session} waits for charges (${reply})`,
+      { annotation: stoppedCardChargeCoverage },
+      async ({ page }) => {
+        const op = "account.resolve";
+        await page.clock.install();
+        await addLateAnswers(page, op);
+        if (reply === "error") await refuseFromLoad(page, [op]);
+        const account: Common_Account = {
+          ...legacyIncluded,
+          overage: "possible",
+        };
+        const saved = legacyStopped(true);
+        const running = {
+          ...saved,
+          state: "running",
+          exit: null,
+          agent: { ...saved.agent, state: "running", model: "gpt-5.6" },
+        } satisfies Common_Terminal;
+        const view = await open(page, "ru", 390, {
+          previews: byPlan,
+          unplanned: true,
+          resolves: true,
+          accounts: [account],
+          terminal: running,
+          roles: [savedLegacyRole(running)],
+        });
+        const label =
+          session === "resume"
+            ? view.role.restartSession
+            : view.role.newSession;
+        const yes = page.getByRole("button", {
+          name: view.role.confirmYes(label),
+          exact: true,
+        });
+        await view.openMenu();
+        await answerIsLate(page);
+        const item = view.menu.getByRole("button", {
+          name: label,
+          exact: true,
+        });
+        await expect(item).toBeVisible();
+
+        if (reply === "answer") {
+          await item.dispatchEvent("click");
+          await settled(page);
+          if (await yes.isVisible()) await yes.click();
+          await settled(page);
+          expect(
+            await view.relaunches(),
+            "A running menu sends nothing before the account answer",
+          ).toEqual([]);
+          await expect(item).toBeDisabled();
+          await answerWith(page, op, resolvedLaunch(account, "client_default"));
+          await releaseAnswers(page);
+        } else if (reply === "error") {
+          await releaseAnswers(page);
+        } else {
+          await page.clock.fastForward(5_000);
+          expect(await receivedTimes(page, op)).toBe(0);
+        }
+
+        const cost =
+          reply === "answer"
+            ? view.words.overagePossible(account.label)
+            : view.words.maybePaidStart;
+        await expect(
+          item.locator("..").getByText(cost, { exact: true }),
+          "The running menu shows the charge warning before a relaunch",
+        ).toBeVisible();
+        await expect(item).toBeEnabled();
+        expect(await view.relaunches()).toEqual([]);
+        await item.click();
+        await yes.click();
+        await expect
+          .poll(view.relaunches)
+          .toMatchObject([
+            reply === "answer"
+              ? { session, expect_account_id: account.id }
+              : { session },
+          ]);
+      },
+    );
+  }
+}
+
 for (const mode of ["managed", "none"] as const) {
   for (const reply of ["timeout", "error"] as const) {
     for (const session of ["new", "resume"] as const) {
