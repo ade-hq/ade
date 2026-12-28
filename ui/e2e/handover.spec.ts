@@ -498,12 +498,18 @@ function handoverBridge({
       });
     }
   }
-  function readLiveCatalog() {
+  function readLiveCatalog(accountId?: unknown) {
     const own = accounts.find(
-      (row) => row.client === "claude_code" && row.is_default,
+      (row) =>
+        row.client === "claude_code" &&
+        (managedClaude && accountId !== undefined
+          ? row.id === accountId
+          : row.is_default),
     );
     const model = managedClaude
-      ? "claude-opus-5-6"
+      ? own?.id === secondAccountId
+        ? "claude-opus-5-6"
+        : "claude-opus-5-5"
       : catalogState === "initial"
         ? "claude-opus-5-5"
         : "fixture-new-model";
@@ -512,7 +518,7 @@ function handoverBridge({
       : catalogState === "initial"
         ? ["high"]
         : ["fixture-new-effort"];
-    const valid = catalogState !== "partial";
+    const valid = catalogState !== "partial" && (!managedClaude || !!own);
     return {
       default_model: valid ? model : null,
       models: valid
@@ -910,7 +916,7 @@ function handoverBridge({
                   (liveCatalog || managedClaude) &&
                   frame.args.client === "claude_code"
                 ) {
-                  reply(frame.id, readLiveCatalog());
+                  reply(frame.id, readLiveCatalog(frame.args.account_id));
                   break;
                 }
                 const codex = frame.args.client === "codex";
@@ -1348,6 +1354,19 @@ async function openManagedReplace(page: Page, info: TestInfo) {
   }
 }
 
+async function chooseManagedDefault(form: Locator, model: Locator) {
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+    "Вторая подписка",
+  );
+  await model.click();
+  const menu = form.getByRole("listbox", { name: "Модель" });
+  await expect(
+    menu.getByRole("option", { name: /^Claude Opus 5\.6/ }),
+  ).toBeVisible();
+  await menu.getByRole("option", { name: /^По умолчанию/ }).click();
+  await expect(menu).toHaveCount(0);
+}
+
 test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({
   page,
 }, info) => {
@@ -1356,7 +1375,7 @@ test("@chromium Replace shows the plan model for a continuation without a saved 
     form.getByRole("radio", { name: "Продолжить эту сессию" }),
   ).toBeChecked();
   const model = form.getByRole("combobox", { name: "Модель", exact: true });
-  await choose(form, "Модель", /^По умолчанию/);
+  await chooseManagedDefault(form, model);
   const submit = form.getByRole("button", { name: "Заменить", exact: true });
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
@@ -1387,7 +1406,7 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
     form.getByRole("radio", { name: "Продолжить эту сессию" }),
   ).toBeChecked();
   const model = form.getByRole("combobox", { name: "Модель", exact: true });
-  await choose(form, "Модель", /^По умолчанию/);
+  await chooseManagedDefault(form, model);
   await form
     .getByRole("radio", { name: "Новая сессия с передачей контекста" })
     .check();
