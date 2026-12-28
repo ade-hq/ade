@@ -2272,6 +2272,222 @@ mod tests {
         }
     }
 
+    const CLIENTS: [AccountClient; 5] = [
+        AccountClient::ClaudeCode,
+        AccountClient::Codex,
+        AccountClient::QwenCode,
+        AccountClient::Antigravity,
+        AccountClient::OpenCode2,
+    ];
+
+    /// One agent of an account, whose generations are written as the adapters leave them.
+    struct Stops {
+        fixture: Fixture,
+        client: AccountClient,
+    }
+
+    impl Stops {
+        const AGENT: &'static str = "0197f5a0-0000-7000-8000-000000000001";
+
+        fn new(client: AccountClient) -> Self {
+            let mut fixture = fixture();
+            let home = fixture._platform.paths.home().join(client.plain_home());
+            fs::create_dir_all(&home).unwrap();
+            let paths = fixture._platform.paths.as_ref();
+            let account = crate::pty::synthetic_account(paths, "one", &home, client, 0);
+            let put = crate::store::Change::PutAccount(&account);
+            fixture.store.apply(&[put]).unwrap();
+            Self { fixture, client }
+        }
+
+        /// A generation that began at `from` and works, unless it ended at `ended`.
+        fn saves(
+            &self,
+            n: u64,
+            (from, ended): (Millis, Option<Millis>),
+            change: impl FnOnce(&mut Generation),
+        ) {
+            let mut state = generation();
+            state.generation = n;
+            state.binding.client = self.client;
+            state.binding.session.client = self.client;
+            state.binding.session.verification = AdapterVerification::Verified;
+            state.binding.session.bound_at = Some(Some(timestamp(from)));
+            change(&mut state);
+            if ended.is_some() {
+                state.ended_in = Some(state.binding.state);
+                state.ended_at_limit_since = (state.binding.state == AdapterState::AtLimit)
+                    .then(|| {
+                        crate::wire::accounts::parse_limit_timestamp(&state.binding.state_since)
+                    })
+                    .flatten();
+                state.binding.state = AdapterState::Ended;
+            }
+            let launch = serde_json::json!({
+                "account_id": "one", "client": self.client, "resolved_by": "explicit",
+                "adapter_version": self.client.definition().adapter.version(), "adapter": state,
+            });
+            let row = "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot, unit_kind,
+                   cwd_canonical, core_instance, started_at, ended_at, end_reason, launch)
+                 VALUES (?1, ?2, ?3, 'boot', 'session', '/', 'core', ?4, ?5, ?6, ?7)";
+            let (word, reason) = if ended.is_some() {
+                ("ended", Some("exited"))
+            } else {
+                ("running", None)
+            };
+            let n = sqlite_integer(n).unwrap();
+            let values = params![
+                Self::AGENT,
+                n,
+                word,
+                from,
+                ended,
+                reason,
+                launch.to_string()
+            ];
+            self.fixture.store.connection.execute(row, values).unwrap();
+        }
+
+        fn stands(&self, at: Millis) -> bool {
+            let store = &self.fixture.store;
+            store.newest_limit_stop("one", None, at).unwrap().is_some()
+        }
+    }
+
+    /// The turn of this generation ran into the limit at this time.
+    fn stops_at(state: &mut Generation, at: Millis) {
+        use crate::agents::turn_end::{Named, TurnOutcome};
+
+        state.last_prompt_submit = Some(at - 100);
+        state
+            .turn
+            .ended_by_client(at, TurnOutcome::Failed, None, Named::default(), true);
+        state.binding.state = AdapterState::AtLimit;
+        state.binding.state_since = timestamp(at);
+    }
+
+    /// Only a turn that ended well takes the stop before it away, not one that runs, waits for an
+    /// approval or was cut. An agent that never came to a limit has no stop.
+    #[test]
+    fn a_stop_stands_until_a_later_turn_of_its_agent_has_ended_well() {
+        use crate::agents::turn_end::{Named, TurnOutcome};
+
+        for client in CLIENTS {
+            let stops = Stops::new(client);
+            for state in [AdapterState::Running, AdapterState::WaitingApproval] {
+                stops.saves(1, (1_000, None), |agent| {
+                    agent.last_prompt_submit = Some(1_100);
+                    agent.binding.state = state;
+                });
+                assert!(!stops.stands(9_000), "{client:?} {state:?} without a stop");
+            }
+            stops.saves(1, (1_000, Some(2_500)), |agent| stops_at(agent, 2_000));
+            assert!(stops.stands(9_000), "{client:?} stopped");
+            for (state, end, done, stands) in [
+                (AdapterState::Running, None, None, true),
+                (AdapterState::WaitingApproval, None, None, true),
+                (
+                    AdapterState::WaitingInput,
+                    Some(TurnOutcome::Interrupted),
+                    None,
+                    true,
+                ),
+                (
+                    AdapterState::WaitingInput,
+                    Some(TurnOutcome::Failed),
+                    None,
+                    true,
+                ),
+                (
+                    AdapterState::WaitingInput,
+                    Some(TurnOutcome::Done),
+                    None,
+                    false,
+                ),
+                // The next turn after a good one brings nothing back.
+                (AdapterState::Running, None, Some(3_100), false),
+                (AdapterState::WaitingApproval, None, Some(3_100), false),
+            ] {
+                for ended in [None, Some(5_000)] {
+                    stops.saves(2, (3_000, ended), |agent| {
+                        agent.last_prompt_submit = Some(3_050);
+                        if let Some(done) = done {
+                            agent.turn.remember_done(done);
+                        }
+                        if let Some(end) = end {
+                            let named = Named::default();
+                            agent.turn.ended_by_client(3_200, end, None, named, false);
+                        }
+                        agent.binding.state = state;
+                    });
+                    assert_eq!(
+                        stops.stands(9_000),
+                        stands,
+                        "{client:?} {state:?}, the turn ended {end:?}, a good one before {done:?}, \
+                         the agent ended {ended:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A stop without a named reset counts for the longest window of its client, from the stop. An
+    /// agent that ended later, or that a person stopped and started again, makes it no younger.
+    #[test]
+    fn a_stop_without_a_reset_counts_for_the_longest_window_of_its_client() {
+        use crate::wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource};
+
+        const MINUTE: Millis = 60_000;
+        const DAY: Millis = 24 * 60 * MINUTE;
+        let at = 100 * DAY;
+        for client in CLIENTS {
+            let days = match client {
+                AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => 7,
+                AccountClient::QwenCode | AccountClient::OpenCode2 => 31,
+            };
+            for (age, stands) in [
+                (days * DAY - MINUTE, true),
+                (days * DAY, true),
+                (days * DAY + MINUTE, false),
+            ] {
+                let stopped = at - age;
+                let from = stopped - MINUTE;
+                let live = Stops::new(client);
+                live.saves(1, (from, None), |agent| stops_at(agent, stopped));
+                assert_eq!(live.stands(at), stands, "{client:?} stands there for {age}");
+                let late = Stops::new(client);
+                late.saves(1, (from, Some(at - 3 * MINUTE)), |agent| {
+                    stops_at(agent, stopped)
+                });
+                assert_eq!(late.stands(at), stands, "{client:?} ended late, {age}");
+                late.saves(2, (at - 2 * MINUTE, Some(at - MINUTE)), |agent| {
+                    agent.carried_limit = Some(CarriedLimit {
+                        generation: 2,
+                        since: at - 2 * MINUTE,
+                        resets_at: None,
+                        by_person: true,
+                    });
+                    agent.binding.state = AdapterState::AtLimit;
+                    agent.binding.state_since = timestamp(at - 2 * MINUTE);
+                });
+                assert_eq!(late.stands(at), stands, "{client:?} came back late, {age}");
+            }
+        }
+        // A named reset decides alone.
+        for (age, reset, stands) in [(8 * DAY, at + DAY, true), (DAY, at - MINUTE, false)] {
+            let dated = Stops::new(AccountClient::Codex);
+            dated.saves(1, (at - age - MINUTE, None), |agent| {
+                stops_at(agent, at - age);
+                agent.binding.limit = Some(AdapterLimit {
+                    kind: AdapterLimitKind::UsageLimit,
+                    resets_at: Some(timestamp(reset)),
+                    source: AdapterLimitSource::SessionFile,
+                });
+            });
+            assert_eq!(dated.stands(at), stands, "{age} old, the reset at {reset}");
+        }
+    }
+
     struct Fixture {
         root: TempDir,
         _platform: Platform,

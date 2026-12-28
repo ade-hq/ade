@@ -5,6 +5,8 @@ use super::{
 };
 use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 
+mod at_work;
+
 const OFFER: &str = "confirm_unknown_limit";
 
 /// The ways of a person to start work on the account.
@@ -239,6 +241,31 @@ impl Scene {
         (*op, args)
     }
 
+    /// The old yes, sent for the agent that it `started` and that runs now, is worth nothing and
+    /// leaves that agent alone. A new question about the same press gives one more start.
+    async fn starts_no_second(&mut self, started: &Value, offer: &Value) {
+        let started = ok(started).clone();
+        let mut args = stop(&started);
+        args["session"] = json!("new");
+        let press = ("agent.relaunch", args);
+        let old = self.press(&self.yes(&press, offer)).await;
+        assert!(self.launches.try_recv().is_err(), "one yes starts once");
+        let reason = &old["error"]["details"]["reason"];
+        assert_eq!(reason, "unknown_limit_offer_changed", "{old}");
+        let terminal = &started["terminal"];
+        let generation = terminal["generation"].as_u64().unwrap();
+        assert!(
+            terminal_generation(&self.core, terminal, generation).is_some(),
+            "a yes that does not hold ended the agent: {old}"
+        );
+        let asked = self.press(&press).await;
+        self.asks_about(&asked, OFFER);
+        let fresh = &asked["error"]["details"][OFFER]["offer_id"];
+        assert_ne!(fresh, offer, "{asked}");
+        let again = self.press(&self.yes(&press, fresh)).await;
+        self.started_once(&again);
+    }
+
     fn started_once(&self, answer: &Value) -> Launch {
         ok(answer);
         let launch = self.launches.recv_timeout(BOUND).unwrap();
@@ -303,6 +330,28 @@ async fn room_asked_for_after_the_stop_starts_at_once_without_another_question()
     assert!(launch.args.last().unwrap().contains("ade mail inbox"));
 }
 
+/// Codex was asked before the stop and answered after it. The question counts, not the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_question_from_before_the_stop_lets_no_press_through() {
+    let mut scene = Scene::new(Failure::NoNetwork).await;
+    {
+        let shared = scene.core.service().store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let mut row = store.account(&scene.account.id).unwrap().unwrap();
+        let asked_at = store.limits_asked_at(&row.account.id).unwrap().unwrap();
+        let mut late = row.account.limits.clone().unwrap();
+        late.read_at = timestamp(now());
+        let saved = store.save_limit_answer(&mut row, late, None, asked_at, now());
+        assert!(saved.unwrap(), "the answer after the stop is not stored");
+    }
+    scene.program.fail(&scene.account);
+    let asked = scene.program.questions();
+    let press = scene.args(Road::Resume);
+    let answer = scene.press(&press).await;
+    scene.unknown(&answer);
+    assert_eq!(scene.program.questions() - asked, 1);
+}
+
 async fn asks_the_person(failure: Failure) {
     for road in ROADS {
         let mut scene = Scene::new(failure).await;
@@ -331,9 +380,7 @@ async fn asks_the_person(failure: Failure) {
                 launch.args
             );
         }
-        let again = scene.press(&yes).await;
-        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
-        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
+        scene.starts_no_second(&answer, &offer).await;
     }
 }
 
@@ -465,9 +512,7 @@ async fn a_yes_starts_once_at_a_stop_with_a_named_reset() {
         let yes = scene.yes(&press, &offer);
         let answer = scene.press(&yes).await;
         scene.started_once(&answer);
-        let again = scene.press(&yes).await;
-        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
-        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
+        scene.starts_no_second(&answer, &offer).await;
     }
 }
 
@@ -616,9 +661,7 @@ async fn a_plan_asks_the_person(failure: Failure) {
         }
         let answer = scene.press(&yes).await;
         scene.started_once(&answer);
-        let again = scene.press(&yes).await;
-        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
-        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
+        scene.starts_no_second(&answer, &offer).await;
     }
 }
 
@@ -746,10 +789,35 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             args[field] = yes;
             args["expect_account_id"] = json!(account.id);
             let started = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
-            ok(&started);
+            let started = ok(&started).clone();
             core.launches.recv_timeout(BOUND).unwrap();
-            let again = owner.mutation(op, args, Uuid::now_v7()).await;
-            assert_eq!(again["ok"], false, "one yes starts once: {again}");
+            if used_up {
+                let again = owner.mutation(op, args, Uuid::now_v7()).await;
+                assert_eq!(again["ok"], false, "one yes starts once: {again}");
+                assert!(core.launches.try_recv().is_err(), "one yes starts once");
+                continue;
+            }
+            // The old yes for the agent that runs now, and then a new question about that press.
+            let op = "agent.relaunch";
+            let mut next = stop(&started);
+            next["session"] = json!("new");
+            let mut old = next.clone();
+            old[OFFER] = args[OFFER].clone();
+            old["expect_account_id"] = json!(account.id);
+            let old = owner.mutation(op, old, Uuid::now_v7()).await;
+            let reason = &old["error"]["details"]["reason"];
+            assert_eq!(reason, "unknown_limit_offer_changed", "{old}");
+            assert!(core.launches.try_recv().is_err(), "one yes starts once");
+            let terminal = &started["terminal"];
+            let generation = terminal["generation"].as_u64().unwrap();
+            assert!(terminal_generation(&core, terminal, generation).is_some());
+            let asked = owner.mutation(op, next.clone(), Uuid::now_v7()).await;
+            let fresh = &asked["error"]["details"][OFFER]["offer_id"];
+            assert!(fresh.is_string(), "started without a question: {asked}");
+            next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
+            next["expect_account_id"] = json!(account.id);
+            ok(&owner.mutation(op, next, Uuid::now_v7()).await);
+            core.launches.recv_timeout(BOUND).unwrap();
             assert!(core.launches.try_recv().is_err(), "one yes starts once");
         }
     }

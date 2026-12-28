@@ -159,6 +159,9 @@ test(
       name: "Лимиты аккаунта «Рабочая подписка» неизвестны.",
     });
     await expect(
+      dialog.getByRole("button", { name: "Отмена", exact: true }),
+    ).toBeFocused();
+    await expect(
       dialog.getByText("Сверх подписки возможна доплата.", { exact: true }),
     ).toBeVisible();
     await expect(

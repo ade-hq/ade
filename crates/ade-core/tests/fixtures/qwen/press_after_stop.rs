@@ -348,6 +348,12 @@ fn a_press_after_a_yes_and_no_turn_asks_again() {
         println!("ADE1105 the old yes, ended {ended}: {old}");
         assert_eq!(old["ok"], false, "one yes started two agents: {old}");
         assert_eq!(setup.launches.lock().unwrap().len(), 2, "{old}");
+        if !ended {
+            let tab = setup.tab();
+            let tab = setup.fixture.qw_tab(&tab);
+            assert_eq!(tab["state"], "running", "the refused yes ended it: {tab}");
+            assert_eq!(tab["generation"], second, "{tab}");
+        }
         args[FIELD] = json!({"offer_id":offer, "confirm_extra_charge":true});
         let started = setup.fixture.write("agent.relaunch", args);
         assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
