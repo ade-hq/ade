@@ -90,6 +90,7 @@ async function open(
   letters_held: Common_LettersHeld,
   [language, width]: readonly ["ru" | "en", number],
   lettersHeld: true | "refuses" | "late" = true,
+  account = accounts[0]!,
 ) {
   await page.setViewportSize({ width, height: 844 });
   const source = terminals.find(({ id }) => id === workerTerminal)!;
@@ -97,6 +98,13 @@ async function open(
   const agent = source.agent!;
   const tab: Common_Terminal = {
     ...source,
+    accounts: [
+      {
+        client: "claude_code",
+        account_id: account.id,
+        resolved_by: "role",
+      },
+    ],
     letters_held,
     agent: {
       ...agent,
@@ -222,7 +230,19 @@ for (const language of ["ru", "en"] as const) {
         },
       },
       async ({ page }, info) => {
-        const { line, button } = await open(page, held[kind], [language, 390]);
+        // Not the first of its program, nor the one that new agents get.
+        const account = accounts[1]!;
+        expect(
+          accounts.filter(({ client }) => client === account.client).length,
+          "the scene: other accounts of the same program",
+        ).toBeGreaterThan(1);
+        const { line, button } = await open(
+          page,
+          held[kind],
+          [language, 390],
+          true,
+          account,
+        );
         await expect(line.locator("p")).toHaveText(text[kind]);
         const buttons = [text.signIn, text.stop].map(button);
         for (const each of buttons) await expect(each).toBeVisible();
@@ -236,10 +256,9 @@ for (const language of ["ru", "en"] as const) {
           path: info.outputPath(`letters-held-${kind}-${language}-390.png`),
         });
         await button(text.signIn).click();
-        await expect(
-          page.locator(`#account-${accounts[0]!.id}`),
-          "the account in the settings",
-        ).toBeInViewport();
+        const row = page.locator(`#account-${account.id}`);
+        await expect(row, "the account in the settings").toBeFocused();
+        await expect(row, "in sight").toBeInViewport();
       },
     );
   }
