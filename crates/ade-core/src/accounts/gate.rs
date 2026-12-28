@@ -20,7 +20,7 @@ use crate::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
             AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
-            LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
+            CodexTopUp, LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
         },
         common::{Error, ErrorCode, Principal, PrincipalKind},
         projects::ProjectOrigin,
@@ -48,9 +48,13 @@ pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
 pub(crate) enum Gates {
     Skipped,
     Strict,
-    /// A person's handover without a named account, their move of a running session, or a letter to
-    /// an agent that has stopped after its hand-in: the strict gates, and full windows and stops.
+    /// The strict gates, and full windows and stops: a person's handover without a named account,
+    /// their move of a running session, and what adehq starts by itself where it tries again later
+    /// or leaves the start to the person.
     StrictHandover,
+    /// The window brings an agent back. The strict gates, and a stop where work past the plan may
+    /// cost money. The account has been asked before (`Service::ask_before_restore`).
+    StrictRestore,
     /// An agent asked for this start (`asked_checks`).
     Asked,
     /// The same without a name of an account, on the one that this agent works on itself.
@@ -174,6 +178,17 @@ impl Gates {
     /// An agent asked. Its word is no yes to work past the plan.
     fn by_an_agent(self) -> bool {
         matches!(self, Self::Asked | Self::AskedOnOwn)
+    }
+
+    /// Nobody is there who could say yes to extra charges, so an unanswered stop holds the start
+    /// only where there may be some.
+    fn goes_by_charges(self) -> bool {
+        self.by_an_agent() || self == Self::StrictRestore
+    }
+
+    /// Judged by `asked_checks`, once more right before the spawn too.
+    pub(crate) fn sees_stops(self) -> bool {
+        self.asked() || matches!(self, Self::StrictHandover | Self::StrictRestore)
     }
 
     pub(crate) fn direct_press(self) -> bool {
@@ -831,7 +846,7 @@ fn asked_checks(
             return Ok(found);
         }
     }
-    if gates == Gates::StrictHandover {
+    if matches!(gates, Gates::StrictHandover | Gates::StrictRestore) {
         let mut found = checks_by(store, row, plan, times, false)?;
         judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
         return Ok(found);
@@ -884,7 +899,7 @@ fn judge_by_stop(
         Some(full) => Some(full),
         None => unanswered_stop(service, store, row, at, gates)?.map(|stop| {
             // A person is asked whatever the stop says. A refusal says until when it holds.
-            let refuses = gates.by_an_agent() || gates.refuses_at_a_stop();
+            let refuses = gates.goes_by_charges() || gates.refuses_at_a_stop();
             let reset = stop.stop.resets_at.filter(|_| refuses);
             AccountLimitGate {
                 resets_at: reset.map(timestamp),
@@ -929,7 +944,7 @@ pub(crate) fn allows_paid_work(
     let Some(project) = project.filter(|_| gates.by_an_agent()) else {
         return Ok(false);
     };
-    Ok(full_limit_may_charge(service, row)
+    Ok(may_cost_without_a_yes(service, row)
         && crate::control::consent::in_force(store, project, &row.account.id)?
         && project_plan(store, store.project(project)?.as_ref(), None)?.is_none())
 }
@@ -945,6 +960,11 @@ impl UnansweredStop {
     /// The question that ends it has to begin after this.
     pub(crate) fn since(self) -> i64 {
         self.stop.since
+    }
+
+    /// Whether an agent of this tab stopped there.
+    pub(crate) fn is_of(self, terminal: &str) -> bool {
+        self.stop.is_of(terminal)
     }
 
     /// Whether a yes to `shown` still answers this. A later question that brought no numbers
@@ -969,19 +989,65 @@ pub(crate) fn unanswered_stop(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
-    let agent = gates.by_an_agent();
-    if !(agent || gates.offers_unknown_confirmation() || gates.refuses_at_a_stop())
-        || row.account.kind != AccountKind::Subscription
+    if !(gates.goes_by_charges()
+        || gates.offers_unknown_confirmation()
+        || gates.refuses_at_a_stop())
     {
         return Ok(None);
     }
-    let charges = full_limit_may_charge(service, row);
-    let counts = if agent {
+    let agent = gates.by_an_agent();
+    let charges = if gates.goes_by_charges() {
+        may_cost_without_a_yes(service, row)
+    } else {
+        full_limit_may_charge(service, row)
+    };
+    let counts = if gates == Gates::StrictRestore {
+        row.keeps_undated_limit() && charges
+    } else if agent {
         row.keeps_undated_limit() && (charges || !row.reads_undated_limits())
     } else {
         row.reads_undated_limits() || row.keeps_undated_limit() && charges
     };
-    if !counts || full_limit_key(service, row) || full_window_for_press(service, row, at).is_some()
+    if !counts {
+        return Ok(None);
+    }
+    Ok(standing_stop(service, store, row, at)?
+        .filter(|stop| !agent || charges || stop.stop.resets_at.is_some()))
+}
+
+/// The stop after which the account is asked once. A start without a person waits for the answer also
+/// where work past the plan costs nothing: used up refuses it, and silence lets it go.
+fn stop_to_ask_about(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+    if gates.goes_by_charges() && row.reads_undated_limits() {
+        return standing_stop(service, store, row, at);
+    }
+    unanswered_stop(service, store, row, at, gates)
+}
+
+/// Codex without credits still charges where it tops them up by itself, and only the person can say
+/// that it does not.
+fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
+    full_limit_may_charge(service, row)
+        || row.account.client == AccountClient::Codex
+            && row.charges.codex_top_up != Some(CodexTopUp::Off)
+}
+
+/// The newest stop on the account that still stands, with no window known as used up.
+fn standing_stop(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+    if row.account.kind != AccountKind::Subscription
+        || full_limit_key(service, row)
+        || full_window_for_press(service, row, at).is_some()
     {
         return Ok(None);
     }
@@ -1006,7 +1072,6 @@ pub(crate) fn unanswered_stop(
     });
     Ok(stop
         .filter(|stop| !shows_room(stop.since))
-        .filter(|stop| !agent || charges || stop.resets_at.is_some())
         .map(|stop| UnansweredStop { stop, numbers_at }))
 }
 
@@ -1626,6 +1691,24 @@ impl Service {
             && !store.limit_told_by_an_agent(&row.account.id, at)?)
     }
 
+    /// Asks an account once before the window brings its agents back, where one has stopped at the
+    /// limit there since the last answer. What comes of it is in the store.
+    pub(crate) fn ask_before_restore(&self, id: &str) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let since = {
+            let store = handle.lock().expect("store poisoned");
+            let row = get(&store, id)?;
+            stop_to_ask_about(self, &store, &row, now(), Gates::StrictRestore)
+                .map_err(store_error)?
+                .filter(|_| can_ask_limits(&row))
+                .map(UnansweredStop::since)
+        };
+        if let Some(since) = since {
+            let _ = self.read_limits_for_press_after(id, Some(since), None);
+        }
+        Ok(())
+    }
+
     /// Refuse a start on an account whose ceiling or project share is reached
     /// or unknown, after one fresh read for an unknown gate (accounts.md 4.4).
     pub(crate) fn check_start_gates(
@@ -1653,7 +1736,8 @@ impl Service {
         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
         // The yes of a person answers for what the client did not say.
-        let mut asked_after_stop = matches!(gates, Gates::PressedAtUnknown(_));
+        let mut asked_after_stop =
+            matches!(gates, Gates::PressedAtUnknown(_) | Gates::StrictRestore);
         let ask = || match gates {
             Gates::StrictHandover
             | Gates::Pressed
@@ -1689,10 +1773,19 @@ impl Service {
                     fresh_read_at = ask();
                     continue;
                 }
+                // At a stop the account was asked before, once for all its agents.
+                if gates == Gates::StrictRestore
+                    && first
+                    && stop_to_ask_about(self, &store, &row, at, gates)
+                        .map_err(store_error)?
+                        .is_some()
+                {
+                    first = false;
+                }
                 if !asked_after_stop
                     && !allowed
                     && let Some(stop) =
-                        unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
+                        stop_to_ask_about(self, &store, &row, at, gates).map_err(store_error)?
                 {
                     first = false;
                     asked_after_stop = true;
@@ -1703,7 +1796,7 @@ impl Service {
                         continue;
                     }
                 }
-                let checks = if gates.asked() || gates == Gates::StrictHandover {
+                let checks = if gates.sees_stops() {
                     // The client is asked once before its silence counts for nothing.
                     let unread = !first
                         && self

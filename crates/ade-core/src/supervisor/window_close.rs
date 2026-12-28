@@ -1,6 +1,10 @@
 //! Persist the deliberate stop before touching a live role.
 
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
@@ -26,6 +30,9 @@ use crate::{
 use super::{Service, now};
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
+
+/// The accounts that one restore has asked about their limits, or is asking.
+type AskedAccounts = Mutex<HashMap<String, Arc<OnceLock<()>>>>;
 
 /// How long a window close lets the requests under way end by themselves.
 const REQUESTS_END: Duration = Duration::from_secs(2);
@@ -336,6 +343,8 @@ impl Service {
             // A request that still waits for a client can hold its project's agents. The agents of
             // the other projects do not wait for it.
             let runtime = &tokio::runtime::Handle::current();
+            // Each account is asked once, however many agents it had.
+            let asked = &AskedAccounts::default();
             let mut restored = std::thread::scope(|scope| {
                 let projects: Vec<_> = projects
                     .iter()
@@ -344,7 +353,9 @@ impl Service {
                             let _entered = runtime.enter();
                             let mut restored = Vec::new();
                             for (place, entry) in roles {
-                                if let Some(line) = self.restore_from_close(store, entry, cancel)? {
+                                if let Some(line) =
+                                    self.restore_from_close(store, entry, cancel, asked)?
+                                {
                                     restored.push((*place, line));
                                 }
                             }
@@ -387,6 +398,7 @@ impl Service {
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
         entry: &RestoreRole,
         cancel: bool,
+        asked: &AskedAccounts,
     ) -> std::result::Result<Option<RestoreEntry>, StoreError> {
         // The task queue owns the next launch for a returned generation.
         if store
@@ -425,6 +437,19 @@ impl Service {
         let outcome = if left_running {
             RestoreOutcome::Interrupted
         } else {
+            if let Some(id) = &entry.account_id {
+                let once = asked
+                    .lock()
+                    .expect("asked accounts poisoned")
+                    .entry(id.clone())
+                    .or_default()
+                    .clone();
+                once.get_or_init(|| {
+                    if self.ask_before_restore(id).is_err() {
+                        self.trace("window_close.limit_question_failed");
+                    }
+                });
+            }
             match self.pty.restore_role_from_close(self, store, entry) {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => return Ok(None),

@@ -812,7 +812,7 @@ fn with_mail(store: &Store, role: &str, prompt: &str) -> Result<String> {
 }
 
 /// The vendor's limit refused it, and neither a gate of the person nor a payer.
-fn held_by_limit(error: &tasks::TaskFault) -> bool {
+pub(super) fn held_by_limit(error: &tasks::TaskFault) -> bool {
     error.code == ErrorCode::AccountUnusable
         && error
             .details

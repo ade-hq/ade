@@ -381,7 +381,7 @@ impl AccountCheck {
             Some(admission) => admission.start_refusal(service, store, account, project)?,
             None => {
                 let at = now();
-                if self.gates.asked() {
+                if self.gates.asked() || self.gates == Gates::StrictRestore {
                     gate::asked_refusal(service, store, account, project, at, self.gates)
                 } else {
                     let fresh_ms = service.accounts.limits.fresh_ms;
@@ -3396,7 +3396,12 @@ impl Manager {
                     .as_ref()
                     .map(|preflight| preflight.launch_read())
                     .or(Some(limit_check)),
-                gates,
+                // The agent still stands, and the next look tries again.
+                gates: if core && args.go_on.is_some() {
+                    Gates::StrictHandover
+                } else {
+                    gates
+                },
                 codex_rights: None,
             },
             None,

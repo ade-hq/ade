@@ -525,6 +525,12 @@ impl Service {
         (self.undated_verdict(row)).is_some_and(|(verdict, _)| verdict == LimitVerdict::Room)
     }
 
+    /// The same by an answer that came after `since`.
+    pub(crate) fn undated_room_since(&self, row: &AccountRecord, since: i64) -> bool {
+        (self.accounts.answers.read(row, |named| named.at)).is_some_and(|at| at > since)
+            && self.undated_room(row)
+    }
+
     /// Whether an answer of the last minute proves the sign-in.
     fn claude_proved(&self, row: &AccountRecord) -> bool {
         let stored = row.account.limits.as_ref().is_some_and(|reading| {

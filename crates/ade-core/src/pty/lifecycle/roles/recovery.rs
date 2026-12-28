@@ -45,8 +45,10 @@ pub(crate) const SESSION_OPEN: &str = "session_open";
 
 /// Compare the reading's evidence time with the stopped turn's end, falling back to the
 /// generation's end. A Claude reset no later than the evidence already accounts for the stop.
-/// A full reading can also date the stop without showing room.
+/// A full reading can also date the stop without showing room. A later stop of another agent on the
+/// account counts as well.
 fn room_predates_stop(
+    service: &Service,
     store: &Store,
     episode: &Episode,
     account: &AccountRecord,
@@ -56,6 +58,11 @@ fn room_predates_stop(
     let Some(reading) = account.account.limits.as_ref() else {
         return Ok(false);
     };
+    if gate::unanswered_stop(service, store, account, now(), Gates::StrictHandover)?.is_some_and(
+        |stop| !stop.is_of(terminal) && !service.undated_room_since(account, stop.since()),
+    ) {
+        return Ok(true);
+    }
     let mark = store.recovery_mark(terminal, generation)?;
     if !mark.at_limit
         || !store
@@ -804,7 +811,8 @@ impl Admission {
                 .map_err(store_failure)?
                 .is_some_and(|(id, _)| id == self.account_id);
             if unresolved
-                || room_predates_stop(store, &self.episode, &account).map_err(store_failure)?
+                || room_predates_stop(service, store, &self.episode, &account)
+                    .map_err(store_failure)?
             {
                 return Err(refused("reading"));
             }
@@ -1635,7 +1643,7 @@ impl Manager {
                 unresolved,
                 due,
                 handed_off,
-                room_predates_stop(&db, episode, &account).map_err(store_failure)?,
+                room_predates_stop(service, &db, episode, &account).map_err(store_failure)?,
             )
         };
         if !told
@@ -2150,6 +2158,20 @@ impl Manager {
                 return Ok(Some(Attempt::Later));
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
+            // Room from before the last stop there is no room. This look goes on without the
+            // account, and the next one asks again.
+            if !proven
+                && let Err(cause) = service.check_start_gates(
+                    &account.account.id,
+                    Some(&exact.project.id),
+                    Gates::StrictHandover,
+                )
+            {
+                if !managed_plan::held_since_choice(&cause) {
+                    excluded.insert(account.account.id);
+                }
+                continue;
+            }
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             // A reading that shows room says nothing of who pays by now.
             let on_time = proven || duty::cannot_be_asked(&account);

@@ -462,7 +462,17 @@ impl Manager {
         let turn = repository_turn(service, store, &entry.project_id)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let mut launch = plan_role(
+        // Nothing tries again after this, so the start is left to the person.
+        let waits = |cause: Failure| {
+            if !super::super::queued_dispatch::held_by_limit(&cause) {
+                return Err(cause);
+            }
+            let reset = waiting_limit(service, &store.lock().expect("store poisoned"), entry)?;
+            Ok(Some(RestoreOutcome::WaitingLimit {
+                resets_at: reset.flatten(),
+            }))
+        };
+        let planned = plan_role(
             service,
             role,
             row,
@@ -477,17 +487,24 @@ impl Manager {
                 gated: true,
                 gates_judged: false,
                 limit_check: None,
-                gates: Gates::Strict,
+                gates: Gates::StrictRestore,
                 codex_rights: None,
             },
-        )?;
+        );
+        let mut launch = match planned {
+            Ok(launch) => launch,
+            Err(cause) => return waits(cause),
+        };
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
         // The person closed the window with this agent in it and has opened it again.
         launch.by_person = true;
         // Nobody has asked this agent for anything yet.
         launch.plan.generation.brought_back = true;
-        self.launch_role(service, store, None, &session, (launch, turn), false)?;
+        if let Err(cause) = self.launch_role(service, store, None, &session, (launch, turn), false)
+        {
+            return waits(cause);
+        }
         Ok(Some(if resume.is_none() {
             RestoreOutcome::StartedNew
         } else if entry.stopped == Some(StopState::AtRest) {
