@@ -58,6 +58,7 @@ all() {
 }
 case ${1:?} in
   plain) all 25 $plain ;;
+  who) all 50 $plain ;;
   order)
     for order in write-inside write-inside-with-the-lock write-after; do
       export ADE996_ORDER=$order

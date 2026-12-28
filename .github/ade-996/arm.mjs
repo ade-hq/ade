@@ -1,5 +1,5 @@
 // Makes the tree of one arm in the checkout:
-// node arm.mjs <card|closed|closed-without-press|closed-without-plan> [print|order]
+// node arm.mjs <card|closed|closed-without-press|closed-without-plan> [print|order|who]
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,6 @@ git("checkout", "-q", "--detach", base);
 git("apply", "--index", "--whitespace=nowarn", join(own, `${head}.patch`));
 if (git("write-tree") !== tree) throw new Error(`another tree: ${git("write-tree")}`);
 if (half) git("apply", "-R", "--index", "--whitespace=nowarn", join(own, `${head}-${half}.patch`));
-const probe = { print: "print.patch", order: `order-${head}.patch` }[process.argv[3]];
+const probe = { print: "print.patch", order: `order-${head}.patch`, who: `who-${head}.patch` }[process.argv[3]];
 if (probe) git("apply", "--whitespace=nowarn", join(own, probe));
 console.log(`ARM ${arm}: base ${base}, tree ${git("write-tree")}`);

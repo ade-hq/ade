@@ -1,0 +1,202 @@
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -229,6 +229,10 @@
+     }
+ }
+ 
++/// What happened to the readings in this process, for the probe alone.
++#[cfg(test)]
++pub(crate) static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
++
+ /// Whether Claude Code is asked for the limits of an account on which a session runs.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum Beside {
+@@ -542,6 +546,19 @@
+         let mut reset_grants = None;
+         self.require_account_home(&row)?;
+         let asked_at = now();
++        #[cfg(test)]
++        {
++            let who = match beside {
++                Beside::Standing => "the core's own look at an agent at its limit",
++                Beside::Start => "a start or a press",
++                Beside::Never => "a plain request for the limits",
++            };
++            let line = format!(
++                "asked at {asked_at} by {who}, after the stop {:?}",
++                read.after_stop
++            );
++            ASKED.lock().unwrap().push(line);
++        }
+         let windows = codex::read_report(
+             &self.platform,
+             &row,
+@@ -560,6 +577,20 @@
+         });
+         let mut store = handle.lock().expect("store poisoned");
+         let mut current = get(&store, id)?;
++        #[cfg(test)]
++        {
++            let found = current.account.limits.as_ref().map(|one| &one.read_at);
++            let how = if windows.is_some() {
++                "with numbers"
++            } else {
++                "without an answer"
++            };
++            let line = format!(
++                "the question of {asked_at} ended {how} by {} and found {found:?}",
++                now()
++            );
++            ASKED.lock().unwrap().push(line);
++        }
+         self.require_account_home(&row)?;
+         self.require_account_home(&current)?;
+         let at = now();
+--- a/crates/ade-core/src/store/accounts.rs
++++ b/crates/ade-core/src/store/accounts.rs
+@@ -226,6 +226,7 @@
+         )?)
+     }
+ 
++    #[cfg_attr(test, track_caller)]
+     pub(crate) fn save_account_limits(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -274,6 +275,7 @@
+     /// The client gave no numbers. The last ones stay with their own time, also where it cannot be
+     /// asked, unless the reason is one that the page has to say instead of them. A plan that is not
+     /// answered for takes away only what the question gave: what a session told stays.
++    #[cfg_attr(test, track_caller)]
+     pub(crate) fn save_claude_limit_failure(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -283,6 +285,7 @@
+         self.save_claude_failure_and_charges(row, failure, at, None)
+     }
+ 
++    #[cfg_attr(test, track_caller)]
+     pub(crate) fn save_claude_failure_and_charges(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -307,6 +310,7 @@
+     }
+ 
+     /// `failure` beside a reading: the client gave these numbers, but nothing newer.
++    #[cfg_attr(test, track_caller)]
+     pub(crate) fn save_claude_limits(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -317,6 +321,7 @@
+         self.save_limit_state(row, reading, failure, None, at, None)
+     }
+ 
++    #[cfg_attr(test, track_caller)]
+     pub(crate) fn save_limit_answer(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -328,6 +333,7 @@
+         self.save_limit_state(row, Some(reading), failure, Some(asked_at), at, None)
+     }
+ 
++    #[cfg_attr(test, track_caller)]
+     pub(crate) fn save_limit_answer_and_charges(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -456,6 +462,7 @@
+         Ok(stands.contains(&true))
+     }
+ 
++    #[cfg_attr(test, track_caller)]
+     fn save_limit_state(
+         &mut self,
+         row: &mut AccountRecord,
+@@ -465,6 +472,25 @@
+         at: Millis,
+         program: Option<Option<Observation>>,
+     ) -> Result<bool, StoreError> {
++        #[cfg(test)]
++        {
++            let place = std::panic::Location::caller();
++            let new = reading
++                .as_ref()
++                .map(|one| (&one.read_at, one.windows.len()));
++            let old = row
++                .account
++                .limits
++                .as_ref()
++                .map(|one| (&one.read_at, one.windows.len()));
++            let line = format!(
++                "a save at {} from {}:{} of {new:?} over {old:?}, failure {failure:?}",
++                crate::supervisor::now(),
++                place.file(),
++                place.line()
++            );
++            crate::accounts::limits::ASKED.lock().unwrap().push(line);
++        }
+         if row.profile_retired || !self.account_can_observe(&row.account.id)? {
+             return Ok(false);
+         }
+@@ -569,6 +595,11 @@
+             write_charge_evidence(&tx, id, at, contradicted, &evidence)?;
+         }
+         tx.commit()?;
++        #[cfg(test)]
++        crate::accounts::limits::ASKED
++            .lock()
++            .unwrap()
++            .push(format!("saved by {}", crate::supervisor::now()));
+         if changed {
+             row.touch(at);
+         }
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
+@@ -1356,7 +1356,12 @@
+     fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+     codex_reaches_limit(&core, &account, &worker, &first).await;
+     let reset = now() + 60 * 60_000;
++    let wrote = now();
+     account.reading(&core, 100, reset);
++    println!(
++        "ADE996 the case wrote the 100 percent between {wrote} and {}",
++        now()
++    );
+     let args = team
+         .assignment(&worker, "Dispatch to Codex at its limit")
+         .await;
+@@ -1364,9 +1369,36 @@
+     assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+     assert!(launches.try_recv().is_err());
+ 
++    println!(
++        "ADE996 before the press, at {}: stopped {}, stored {:?}",
++        now(),
++        adapter(&core, &worker["terminal"]).unwrap()["binding"]["state_since"],
++        core.db()
++            .query_row(
++                "SELECT json_remove(reading, '$.history') FROM account_readings WHERE account_id = ?1",
++                [&account.id],
++                |row| row.get::<_, String>(0)
++            )
++            .ok()
++    );
+     let (held, launch) = team
+         .resume_with_full_limit_confirmation(&worker, &account, &launches)
+         .await;
++    println!(
++        "ADE996 after the press, at {}: stopped {}, stored {:?}",
++        now(),
++        adapter(&core, &worker["terminal"]).unwrap()["binding"]["state_since"],
++        core.db()
++            .query_row(
++                "SELECT json_remove(reading, '$.history') FROM account_readings WHERE account_id = ?1",
++                [&account.id],
++                |row| row.get::<_, String>(0)
++            )
++            .ok()
++    );
++    for line in crate::accounts::limits::ASKED.lock().unwrap().iter() {
++        println!("ADE996 {line}");
++    }
+     assert_eq!(launch.session, first.session);
+     assert_eq!(
+         launch.args.last(),
