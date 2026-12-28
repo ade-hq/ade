@@ -280,6 +280,71 @@ async fn a_process_that_exits_after_continue_does_not_get_the_queued_dispatch() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_card() {
+    use crate::control::approvals::{Request, Terms};
+    use crate::wire::control::{ControlApprovalReason, ControlApprovalSubject};
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = team_seeing_balance(&core).await;
+    let held = HeldDispatch::at_balance(&core, &mut team, &launches).await;
+    let card = {
+        let service = core.service();
+        let handle = service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let entry = store
+            .queued_dispatch(held.queued.as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let receipt = crate::ipc::receipts::request(
+            &entry.principal,
+            service.status_data().core.instance_id,
+            "task.dispatch",
+            &Uuid::now_v7().to_string(),
+            &crate::ipc::object(
+                json!({"queue":entry.view.op_id,"revision":entry.approval_revision}),
+            ),
+        )
+        .unwrap();
+        let mut subject = ControlApprovalSubject::default();
+        subject.terms.client = Some(AccountClient::Codex);
+        let Err(error) = service.approvals.check(
+            &service,
+            &store,
+            &Request::for_receipt(&receipt.request, None),
+            Terms {
+                project: team.project.clone(),
+                subject,
+                reasons: vec![ControlApprovalReason::ApiAccount],
+            },
+        ) else {
+            panic!("the launch needs a decision")
+        };
+        assert_eq!(store.connection.execute(
+            "UPDATE roles SET session = json_set(session, '$.verification', 'unverified') WHERE id = ?1",
+            [&entry.view.target_role_id],
+        ).unwrap(), 1);
+        error.details["approval_id"].clone()
+    };
+    held.continue_with(&mut team.owner).await;
+    let detail = held.settled(&mut team.owner).await;
+    let queue = &detail["queued_dispatches"][0];
+    assert_eq!(queue["state"], "admitted", "mail needs no resume: {queue}");
+    let list = team
+        .owner
+        .req("control.approval.list", json!({"project_id":team.project}))
+        .await;
+    let previous = ok(&list)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == card)
+        .unwrap();
+    assert_eq!(previous["state"], "expired");
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_review_mail_reuses_the_same_maker_approval_but_asks_again_for_launch_terms() {
     use crate::control::approvals::{Request, Terms};
     use crate::wire::{
