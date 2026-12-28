@@ -846,7 +846,7 @@ jobs:
           echo "${PIPESTATUS[0]}" > out/1-ui.exit
       - name: Rust workspace
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
-        timeout-minutes: 52
+        timeout-minutes: 60
         continue-on-error: true
         run: |
           node scripts/ci/windows-disk-clock.mjs run out/2-rust bash -c '

@@ -659,8 +659,14 @@ export const en = {
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
-      strength: "Model strength for retries",
-      strengthHelp: "Higher values mean a stronger model.",
+      strengthComparison: (model: string) =>
+        `Stronger or weaker than ${model}?`,
+      chooseStrength: "Choose a comparison",
+      strengthWeaker: "Weaker",
+      strengthSame: "About the same",
+      strengthStronger: "Stronger",
+      invalidStrength: (model: string) =>
+        `Invalid model strength. Choose a comparison with ${model}.`,
       addRule: "Add rule",
       ownList: "Your list. adehq will not add new models to it.",
       releaseList: "Use adehq's list",
@@ -6044,6 +6050,21 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      renewalFailed: (time: string) =>
+        `Could not read the limit since ${moment(time)}`,
+      renewalWorking:
+        "Waiting for the agent to finish working before checking limits",
+      renewalWhy: {
+        claude_client_missing: "Install Claude Code.",
+        claude_auth_unverified: "Sign in again to this account in Claude Code.",
+        claude_output_unrecognised:
+          "Claude Code returned limits in an unrecognized format. Update adehq or Claude Code.",
+        claude_probe_failed: "Claude Code did not answer the limits request.",
+        codex_no_windows:
+          "Codex returned no usable limits. Check your Codex sign-in.",
+        agy_no_windows: "Check that agy is installed and signed in.",
+        no_reading: "The program returned no limits.",
+      } as Partial<Record<Common_UsageNoneWhy, string>>,
       agyOpenForRefresh:
         "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       readFailed: "Could not read this account's limits.",
@@ -8598,6 +8619,8 @@ export const en = {
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq will start the agent again, next attempt on “${account}”: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq will start the agent again",
         /** The same beside the agent's mark in the list of projects. */

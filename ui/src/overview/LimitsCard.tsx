@@ -269,6 +269,11 @@ export function LimitsCard(props: {
   const visibleCount = () =>
     activeCount() || Math.min(idlePreview, accounts().length);
   const expanded = () => all() && accounts().length > visibleCount();
+  watch.showAccounts?.(() =>
+    (expanded() ? accounts() : accounts().slice(0, visibleCount())).map(
+      ({ account_id }) => account_id,
+    ),
+  );
   const quotaWindows = createMemo(() =>
     accounts().map((account) => projectLimitWindows(account).length),
   );
@@ -461,6 +466,7 @@ export function LimitsCard(props: {
                       groupHistory={index() >= activeCount() && groupHistory()}
                       reading={watch.reading(account().account_id)}
                       readFailed={watch.readFailed(account().account_id)}
+                      visibleRefresh={watch.result()?.visible_refresh}
                     />
                   </>
                 )}

@@ -390,6 +390,13 @@ pub fn window_action(window: tauri::Window, action: WindowAction) -> Result<(), 
     .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub fn window_limits_visible(window: tauri::Window) -> Result<bool, String> {
+    let visible = window.is_visible().map_err(|error| error.to_string())?;
+    let minimized = window.is_minimized().map_err(|error| error.to_string())?;
+    Ok(visible && !minimized)
+}
+
 /// Whether the window is maximized: the middle button shows restore then.
 #[tauri::command]
 pub fn window_maximized(window: tauri::Window) -> Result<bool, String> {

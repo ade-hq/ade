@@ -1145,6 +1145,14 @@
   white-space: nowrap;
 }
 
+.role-tab-state[data-recovery-reset],
+.terminal-head[data-compact]
+  .role-summary
+  > .role-tab-state[data-recovery-reset] {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
 .role-tab-state::before {
   content: "";
   flex: none;

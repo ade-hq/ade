@@ -220,6 +220,23 @@ test("@webkit the local server inputs and button have touch targets on a phone",
   }
 });
 
+test("@webkit Add Role shows the whole model name at 900px", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  const { modelField } = await openForm(page, "ru");
+  await modelField.scrollIntoViewIfNeeded();
+  const size = await modelField.evaluate((button) => ({
+    height: button.scrollHeight,
+    width: button.scrollWidth,
+    visibleHeight: button.clientHeight,
+    visibleWidth: button.clientWidth,
+  }));
+  expect(size.height).toBeLessThanOrEqual(size.visibleHeight);
+  expect(size.width).toBeLessThanOrEqual(size.visibleWidth);
+  await shot(page, { path: info.outputPath("ru-900-add-role-model.png") });
+});
+
 test("@webkit the role form aligns its controls and keeps a changing hint under its field", async ({
   page,
 }) => {

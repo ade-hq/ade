@@ -14,6 +14,7 @@ describe("model names", () => {
   test.each([
     ["claude-opus-4-8", "Claude Opus 4.8"],
     ["claude-opus-5-5-20261101", "Claude Opus 5.5"],
+    ["claude-opus-5-10-20261101", "Claude Opus 5.10"],
     ["claude-haiku-5-20261101", "Claude Haiku 5"],
     ["claude-sonnet-5-5[1m]", "Claude Sonnet 5.5 (1M)"],
     ["opus", "Claude Opus"],

@@ -26,9 +26,9 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountGateStop, AccountKind, AccountLimitReading,
-            AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, AccountOverage,
-            AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal,
-            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountModelOption, AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip,
+            AccountOverage, AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict,
+            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -725,6 +725,7 @@ struct Criteria {
     request: pick::Request,
     inputs: Inputs,
     models: Vec<AccountModels>,
+    claude_catalogues: BTreeMap<String, Vec<AccountModelOption>>,
     excluded: BTreeSet<String>,
     proven: Option<Proven>,
     /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
@@ -815,6 +816,16 @@ pub(super) struct Pick {
 }
 
 impl Criteria {
+    fn decide(&self, policy: &pick::ActivePolicy, snapshot: &Snapshot) -> Decision {
+        pick::evaluate_with_account_check(
+            policy,
+            &self.request,
+            snapshot,
+            &self.claude_catalogues,
+            &|candidate| self.account_blocker(candidate),
+        )
+    }
+
     fn account_blocker(&self, candidate: &Candidate) -> Option<&'static str> {
         let id = candidate.account_id.as_deref()?;
         if self.excluded.contains(id) {
@@ -1112,12 +1123,7 @@ impl Criteria {
     ) -> Result<Decision> {
         let mut snapshot = Snapshot::for_draft(store, inputs, &self.plan).map_err(store_failure)?;
         self.waive(store, &mut snapshot, true)?;
-        Ok(pick::evaluate_with_account_check(
-            policy,
-            &self.request,
-            &snapshot,
-            &|row| self.account_blocker(row),
-        ))
+        Ok(self.decide(policy, &snapshot))
     }
 
     fn evaluate(
@@ -1183,12 +1189,7 @@ impl Criteria {
             // The evaluator already counted room for this start at admission.
             account.starts.remove(index);
         }
-        Ok(pick::evaluate_with_account_check(
-            policy,
-            &self.request,
-            &snapshot,
-            &|candidate| self.account_blocker(candidate),
-        ))
+        Ok(self.decide(policy, &snapshot))
     }
 }
 
@@ -2282,7 +2283,7 @@ pub(super) fn choose(
     cwd: &Path,
     (excluded, asked, billing): (BTreeSet<String>, Option<Asked>, &mut MoveBilling),
 ) -> Result<Pick> {
-    let choice = (excluded, asked, None, billing);
+    let choice = (excluded, asked, None, billing, None);
     choose_after_reset(service, db, plan, request, review, cwd, choice)
 }
 
@@ -2331,11 +2332,79 @@ pub(super) fn choose_asked(
             Beside {
                 pressed: Some(pressed),
                 token: Some(token),
-                billing: None,
+                ..Beside::default()
             },
         ),
     )
 }
+
+/// The next look at a candidate that is eligible apart from limits or a hold.
+pub(super) struct RecoveryLimitWait {
+    pub account: String,
+    pub until: Option<i64>,
+}
+
+/// A reset is a reason to look again. The refused choice supplies the same billing, plan and
+/// account gates as a launch, and none of them are waived at the next look.
+fn recovery_limit_wait(store: &Store, decision: &Decision) -> Result<Option<RecoveryLimitWait>> {
+    let can_lift = |blocker: &pick::Blocker| {
+        blocker.lifts != pick::Lifts::Never
+            && (passes(blocker.reason)
+                || unread_gate(blocker.reason)
+                || matches!(
+                    blocker.reason,
+                    HELD | "vendor_limit_reached"
+                        | "share_reached"
+                        | "ceiling_reached"
+                        | "overflow_maximum_exceeded"
+                ))
+    };
+    let mut waits = Vec::new();
+    for candidate in &decision.candidates {
+        let Some(id) = &candidate.account_id else {
+            continue;
+        };
+        let blockers = &candidate.blockers;
+        if !blockers.iter().all(can_lift)
+            || !blockers.iter().any(|blocker| blocker.reason != OVERLOADED)
+        {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        let account = &row.account;
+        if account.kind != AccountKind::Subscription
+            || account.sign_in.state != SignInState::SignedIn
+            || account.payer() != Payer::Plan
+        {
+            continue;
+        }
+        let until = blockers
+            .iter()
+            .map(|blocker| match blocker.lifts {
+                pick::Lifts::At(until) => Some(until),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|times| times.into_iter().max());
+        waits.push(RecoveryLimitWait {
+            account: id.clone(),
+            until,
+        });
+    }
+    Ok(waits
+        .into_iter()
+        .min_by_key(|wait| wait.until.unwrap_or(i64::MAX)))
+}
+
+type MoveChoice<'a> = (
+    BTreeSet<String>,
+    Option<Asked>,
+    Option<&'a str>,
+    &'a mut MoveBilling,
+    Option<&'a mut Option<RecoveryLimitWait>>,
+);
 
 /// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
 /// after that reset (`duty::as_after_reset`).
@@ -2346,12 +2415,7 @@ pub(super) fn choose_after_reset(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (excluded, asked, proven, billing): (
-        BTreeSet<String>,
-        Option<Asked>,
-        Option<&str>,
-        &mut MoveBilling,
-    ),
+    (excluded, asked, proven, billing, recovery_wait): MoveChoice<'_>,
 ) -> Result<Pick> {
     let scan = Scan::for_core(excluded, proven);
     choose_with(
@@ -2366,6 +2430,7 @@ pub(super) fn choose_after_reset(
             asked,
             Beside {
                 billing: Some(billing),
+                recovery_wait,
                 ..Beside::default()
             },
         ),
@@ -2382,6 +2447,8 @@ struct Beside<'a> {
     token: Option<&'a mut TokenQuestion>,
     /// Why each account pays otherwise, for the letter about a move of the core.
     billing: Option<&'a mut MoveBilling>,
+    /// The next look for a stopped role whose original account can no longer pay.
+    recovery_wait: Option<&'a mut Option<RecoveryLimitWait>>,
 }
 
 fn choose_with(
@@ -2397,6 +2464,7 @@ fn choose_with(
         mut pressed,
         token,
         billing,
+        recovery_wait,
     } = beside;
     let own = scan.own.take();
     let proven = scan.proven.take();
@@ -2587,6 +2655,17 @@ fn choose_with(
                 if !open {
                     if let Some(billing) = billing {
                         record_move_billing(&store, decision, billing);
+                    }
+                    if let Some(wait) = recovery_wait
+                        && matches!(
+                            decision.outcome,
+                            pick::Outcome::Refused {
+                                code: pick::NO_ELIGIBLE_OPTION,
+                                ..
+                            }
+                        )
+                    {
+                        *wait = recovery_limit_wait(&store, decision)?;
                     }
                     history::refused(service, &mut store, &criteria, &made);
                 }
@@ -2906,6 +2985,7 @@ fn prepare(
     };
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
+    let mut claude_catalogues = BTreeMap::new();
     let mut billing_verified = BTreeSet::new();
     let works_on = match &scan.asker {
         Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
@@ -2978,6 +3058,27 @@ fn prepare(
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
+        if client == AccountClient::ClaudeCode
+            && let Some(list) = service.managed_claude_catalogue(&row)
+        {
+            for entry in &list {
+                let efforts = entry.efforts.as_ref().map_or_else(
+                    || levels(client),
+                    |names| names.iter().filter_map(|name| effort(name)).collect(),
+                );
+                for id in std::iter::once(&entry.id).chain(entry.resolved_id.iter()) {
+                    if let Some(model) = account_models.iter_mut().find(|model| &model.id == id) {
+                        model.efforts.clone_from(&efforts);
+                    } else {
+                        account_models.push(ModelSupport {
+                            id: id.clone(),
+                            efforts: efforts.clone(),
+                        });
+                    }
+                }
+            }
+            claude_catalogues.insert(row.account.id.clone(), list);
+        }
         let installed = service
             .resolve_account_gated(&args, gate::Gates::Skipped, false)
             .is_ok();
@@ -3099,6 +3200,7 @@ fn prepare(
         },
         request,
         models,
+        claude_catalogues,
         excluded: scan.excluded,
         proven: None,
         unasked: Vec::new(),

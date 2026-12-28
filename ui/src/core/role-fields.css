@@ -61,7 +61,12 @@
   display: flex;
 }
 
-.role-field-row .dropdown[data-has-footer] .dropdown-value {
+/* Two lines fit the same touch target as Effort. Longer names can still grow. */
+.core-role-form .model-choice .dropdown-button {
+  padding-block: 0;
+}
+
+.role-field-row .dropdown[data-has-footer]:not(.model-choice) .dropdown-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
