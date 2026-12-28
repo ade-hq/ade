@@ -94,6 +94,8 @@ impl Outcome {
                 Some(outcome)
             }
             LetterWay::Kept(_) if answers => Some(outcome),
+            // The reply is older than the word that lets this answer through.
+            LetterWay::Open if answers && answer.get("message").is_some_and(says) => Some(outcome),
             LetterWay::Open | LetterWay::Kept(_) => None,
         }
     }
