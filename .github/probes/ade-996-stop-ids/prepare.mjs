@@ -16,7 +16,9 @@ if (arm === "windows-crash") {
   if ([dated, crash, setupStart, setupEnd, crashStart, crashEnd].some(offset => offset === -1)) {
     throw new Error("missing dated or crash setup");
   }
-  const setup = source.slice(setupStart, setupEnd).replaceAll("Told::Undated", "Told::Ago(0)");
+  const setup = source.slice(setupStart, setupEnd)
+    .replace("let (mut core, client,", "let (core, client,")
+    .replaceAll("Told::Undated", "Told::Ago(0)");
   if (setup === source.slice(setupStart, setupEnd) || !setup.includes("Pair::claude")) {
     throw new Error("the dated setup must install the Windows stand-in before registration");
   }
