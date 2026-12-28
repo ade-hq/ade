@@ -1819,6 +1819,111 @@ mod tests {
     }
 
     #[test]
+    fn a_real_restore_from_44_marks_paid_accounts_when_the_store_opens_at_45() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let legacy = populated_profile_store(paths, 44);
+        legacy
+            .execute(
+                "UPDATE accounts SET kind = 'prepaid' WHERE id = 'original'",
+                [],
+            )
+            .unwrap();
+        drop(legacy);
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            drop(Store::open(paths, &guard).unwrap());
+        }
+
+        restore_first_backup(&platform, 44);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(paths, &guard).unwrap();
+        assert_migration_schema(&store.connection, 45);
+        let restored: (bool, bool, Option<i64>) = store
+            .connection
+            .query_row(
+                "SELECT enabled, restored, limit_minor FROM account_spending
+                 WHERE account_id = 'original'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(restored, (false, true, None));
+    }
+
+    #[test]
+    fn a_restore_counts_old_live_holds_from_install_and_an_interrupted_open_does_not_mark_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        drop(populated_profile_store(paths, 44));
+        let backup = root
+            .path()
+            .join("ade-v45-20261228T000000.000000000Z.sqlite3");
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let store = Store::open(paths, &guard).unwrap();
+            store
+                .connection
+                .execute_batch(
+                    "UPDATE accounts SET kind = 'api_key' WHERE id = 'original';
+                     INSERT INTO account_spending
+                         (account_id, revision, enabled, limit_minor, period,
+                          consent_actor, consent_at, consent_revision)
+                         VALUES ('original', 3, 1, 2000, 'month', 'owner', 1, 3);
+                     INSERT INTO spending_holds
+                         (terminal_id, generation, line_id, account_id, model, amount_minor, created_at)
+                         VALUES ('t', 1, 'main', 'original', 'model', 164, 1);",
+                )
+                .unwrap();
+            store
+                .connection
+                .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+                .unwrap();
+        }
+        let before = crate::supervisor::now();
+        restoration::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            &backup,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let after = crate::supervisor::now();
+        let marker = paths.dirs().state.join(restoration::SPENDING_RESTORED);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        {
+            let mut connection = open_free(&paths.dirs().state.join(DATABASE)).unwrap();
+            // Commit the startup write, then drop the writer before consuming the marker.
+            crate::store::spending::disable_after_restore(&mut connection).unwrap();
+        }
+        assert!(file_exists(&marker).unwrap());
+        let store = Store::open(paths, &guard).unwrap();
+        assert!(!file_exists(&marker).unwrap());
+        let restored: (i64, bool, bool, i64) = store
+            .connection
+            .query_row(
+                "SELECT revision, enabled, restored, limit_minor FROM account_spending
+                 WHERE account_id = 'original'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(restored, (4, false, true, 2000));
+        let unresolved: Option<i64> = store
+            .connection
+            .query_row("SELECT unresolved_at FROM spending_holds", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(
+            unresolved.is_some_and(|at| (before..=after).contains(&at)),
+            "the restored hold is unresolved from the offline install: {unresolved:?}"
+        );
+    }
+
+    #[test]
     fn the_copy_an_update_began_with_outlives_later_starts_and_restores() {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
