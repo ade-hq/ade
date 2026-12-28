@@ -731,3 +731,55 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
         }
     }
 }
+
+/// adehq asks Claude Code only on a claude.ai sign-in that it has seen. Without one the old numbers
+/// stay, and after a stop they prove nothing: the press puts the question where it may cost money.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop()
+{
+    for (state, method) in [("signed_in", Some("oauth_token")), ("unknown", None)] {
+        for (overage, resume) in [("unknown", true), ("unknown", false), ("none", true)] {
+            let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+            let mut team = Team::start(&core).await;
+            let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+            fs::remove_file(account.home.join("remote-settings.json")).unwrap();
+            let terms = json!({"account_id":account.id, "overage":overage});
+            ok(&team.owner.req("account.update", terms).await);
+            account.reading_at(&core, 20, now() + HOUR, now() - 60_000);
+            {
+                let shared = core.service().store_handle().unwrap();
+                let mut store = shared.lock().unwrap();
+                let mut row = store.account(&account.id).unwrap().unwrap();
+                row.account.sign_in.state = serde_json::from_value(json!(state)).unwrap();
+                row.account.sign_in.method = method.map(str::to_owned);
+                let change = crate::store::Change::PutAccount(&row);
+                store.apply(&[change]).unwrap();
+                assert!(!row.reads_undated_limits(), "nobody reads its limits");
+            }
+            let (op, args) = if resume {
+                let mut args = stop(&worker);
+                args["session"] = json!("resume");
+                ("agent.relaunch", args)
+            } else {
+                let args = json!({"project_id":team.project,
+                    "role":{"key":"other","title":"other"}, "client":"claude_code",
+                    "account_id":account.id, "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+                ("agent.start", args)
+            };
+            let answer = team.owner.mutation(op, args, Uuid::now_v7()).await;
+            println!("ADE1105 sign-in {state}, {overage}, resume {resume}: {answer}");
+            if overage == "none" {
+                ok(&answer);
+                core.launches.recv_timeout(BOUND).unwrap();
+                continue;
+            }
+            assert_eq!(answer["ok"], false, "started without a question: {answer}");
+            assert!(
+                core.launches.try_recv().is_err(),
+                "started without a question"
+            );
+            let details = &answer["error"]["details"];
+            assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
+        }
+    }
+}
