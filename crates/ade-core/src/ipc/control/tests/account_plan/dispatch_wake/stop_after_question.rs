@@ -6,6 +6,7 @@ use super::{
 use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 
 mod at_work;
+mod late_yes;
 
 const OFFER: &str = "confirm_unknown_limit";
 
@@ -241,6 +242,18 @@ impl Scene {
         (*op, args)
     }
 
+    /// The same with exactly the fields that the page sends. A resume names its account by
+    /// `expect_account_id` alone.
+    fn pages_yes(&self, press: &(&'static str, Value), offer: &Value) -> (&'static str, Value) {
+        let (op, mut args) = self.yes(press, offer);
+        args["by_plan"] = json!(false);
+        if args["session"] != "resume" {
+            args["account_id"] = json!(self.account.id);
+            args["client"] = json!("codex");
+        }
+        (op, args)
+    }
+
     /// The old yes, sent for the agent that it `started` and that runs now, is worth nothing and
     /// leaves that agent alone: the stop still stands, so it gets a question of its own. A yes to a
     /// new question about the same press gives one more start.
@@ -249,7 +262,7 @@ impl Scene {
         let mut args = stop(&started);
         args["session"] = json!("new");
         let press = ("agent.relaunch", args);
-        let old = self.press(&self.yes(&press, offer)).await;
+        let old = self.press(&self.pages_yes(&press, offer)).await;
         assert!(self.launches.try_recv().is_err(), "one yes starts once");
         assert_ne!(self.unknown(&old), *offer, "the old yes came back: {old}");
         let terminal = &started["terminal"];
@@ -262,7 +275,7 @@ impl Scene {
         self.asks_about(&asked, OFFER);
         let fresh = &asked["error"]["details"][OFFER]["offer_id"];
         assert_ne!(fresh, offer, "{asked}");
-        let again = self.press(&self.yes(&press, fresh)).await;
+        let again = self.press(&self.pages_yes(&press, fresh)).await;
         self.started_once(&again);
     }
 

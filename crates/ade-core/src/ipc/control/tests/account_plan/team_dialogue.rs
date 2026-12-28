@@ -72,7 +72,7 @@ pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static s
     Some((program, package.version))
 }
 
-async fn with_dialogue(core: Core) -> Option<Core> {
+pub(super) async fn with_dialogue(core: Core) -> Option<Core> {
     let (program, version) = dialogue_package(&core).await?;
     core.machine.register_program(
         program,

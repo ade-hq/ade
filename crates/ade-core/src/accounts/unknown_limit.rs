@@ -205,6 +205,15 @@ impl Offers {
         cause
     }
 
+    /// Every question that stands was put too long ago.
+    #[cfg(test)]
+    pub(crate) fn test_expire(&self) {
+        let at = Instant::now();
+        for offer in self.0.lock().expect("limit offers poisoned").values_mut() {
+            offer.expires = at;
+        }
+    }
+
     /// Claim for one operation ID. Retries with that same ID still go through the normal
     /// operation receipt, so a repeated response cannot spawn a second process.
     pub(crate) fn claim(
