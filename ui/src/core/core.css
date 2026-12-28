@@ -1544,9 +1544,24 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   --role-lead-width: minmax(max-content, 8rem);
 }
 
-@container role-head (max-width: 36rem) {
+@container role-head (width < 36rem) {
   .terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
-    --role-lead-width: minmax(0, 8rem);
+    --role-dialog-width: var(--touch-target);
+    grid-template-columns:
+      minmax(0, 1fr) var(--role-dialog-width)
+      var(--touch-target);
+    inline-size: max-content;
+    min-inline-size: min(
+      100%,
+      calc(
+        8rem + var(--role-dialog-width) + var(--touch-target) + 2 *
+          var(--space-1)
+      )
+    );
+
+    &:not(:has(> .role-tab-dialog)) {
+      --role-dialog-width: 0px;
+    }
   }
 
   .terminal-head .role-tab-lead button.primary .role-action-label {
