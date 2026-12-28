@@ -143,6 +143,11 @@ impl Gates {
         )
     }
 
+    /// A person pressed, whichever question the press can lead to.
+    pub(crate) fn pressed(self) -> bool {
+        self.asked() && !matches!(self, Self::Asked | Self::AskedOnOwn)
+    }
+
     pub(crate) fn direct_press(self) -> bool {
         matches!(self, Self::Pressed | Self::PressedWithUnknown)
     }
@@ -790,6 +795,15 @@ fn asked_checks(
     }
     if !duty::cannot_be_asked(row) {
         let mut found = checks_by(store, row, plan, times, unread)?;
+        if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, plan.0)?
+        {
+            found.retain(|check| check.kind != GateKind::VendorLimit);
+            found.push(Check {
+                kind: GateKind::VendorLimit,
+                limit: 100,
+                gate: gate(LimitGateState::Unknown),
+            });
+        }
         if let Gates::PressedAtUnknown(press) = gates
             && press.agrees(service, row)
             && !full_limit_key(service, row)
@@ -816,6 +830,43 @@ fn asked_checks(
         true
     });
     Ok(found)
+}
+
+/// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
+/// asked for before it say nothing of the room now, so a person's press asks once more and then,
+/// without an answer, the person decides. A window known as used up has its own question.
+pub(crate) fn unanswered_stop(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> std::result::Result<Option<i64>, StoreError> {
+    if !gates.offers_unknown_confirmation()
+        || row.account.kind != AccountKind::Subscription
+        || !row.reads_undated_limits()
+        || full_limit_key(service, row)
+        || full_window_for_press(service, row, at).is_some()
+    {
+        return Ok(None);
+    }
+    let id = &row.account.id;
+    let reading = row.account.limits.as_ref();
+    let answered_at = reading
+        .map(|reading| store.limit_evidence_at(id, reading))
+        .transpose()?
+        .flatten();
+    let stop = store.newest_limit_stop(id, answered_at, at)?;
+    Ok(stop.filter(|stop| {
+        !reading.is_some_and(|reading| {
+            crate::agents::standing::room_after_stop(reading, answered_at, *stop)
+        })
+    }))
+}
+
+fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {
+    let project = project.map(|id| store.project(id)).transpose()?.flatten();
+    Ok(project.is_some_and(|row| row.origin == ProjectOrigin::Sandbox))
 }
 
 fn only_unknown_limit(checks: &[Check]) -> bool {
@@ -858,11 +909,12 @@ fn check_stale_unknown_press(
         .map_err(store_error)?
         .flatten();
     let plan = project_plan(store, saved.as_ref(), None).map_err(store_error)?;
-    if !press.agrees(service, row)
-        || plan
-            .as_ref()
-            .is_none_or(|plan| managed::entry(plan, &row.account.id).is_none())
-    {
+    let listed = plan
+        .as_ref()
+        .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
+    let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
+    // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
+    if !press.agrees(service, row) || press.stop != stop || !listed && stop.is_none() {
         return Err(super::unknown_limit::retry());
     }
     Ok(())
@@ -888,7 +940,7 @@ pub(crate) fn confirmed_unknown(
         (project, None),
         at,
         false,
-        Gates::Pressed,
+        Gates::PressedWithUnknown,
     )?;
     Ok(only_unknown_limit(&checks))
 }
@@ -1433,6 +1485,8 @@ impl Service {
         }
         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
+        // The yes of a person answers for what the client did not say.
+        let mut asked_after_stop = matches!(gates, Gates::PressedAtUnknown(_));
         let ask = || match gates {
             Gates::StrictHandover
             | Gates::Pressed
@@ -1461,6 +1515,16 @@ impl Service {
                     drop(store);
                     first = false;
                     fresh_read_at = ask();
+                    continue;
+                }
+                if !asked_after_stop
+                    && let Some(stop) =
+                        unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
+                {
+                    drop(store);
+                    first = false;
+                    asked_after_stop = true;
+                    fresh_read_at = self.read_limits_for_press_after(id, Some(stop), prior.wait);
                     continue;
                 }
                 let checks = if gates.asked() || gates == Gates::StrictHandover {

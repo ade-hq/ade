@@ -415,8 +415,12 @@ impl Service {
     pub(super) fn read_pressed_limits(
         &self,
         id: &str,
+        after_stop: Option<i64>,
     ) -> Result<super::extra_usage::PressedLimitAnswer> {
-        let mut read = LimitRead::default();
+        let mut read = LimitRead {
+            after_stop,
+            ..LimitRead::default()
+        };
         let mut proof = None;
         self.read_limits_with(id, Beside::Start, &mut read, Some(&mut proof))?;
         Ok(super::extra_usage::PressedLimitAnswer {

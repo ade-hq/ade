@@ -53,7 +53,20 @@ impl PressedWait {
 
     /// The time of the reading that this question brought, if one came in what is left.
     pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
-        let answer = self.ask_with_proof(service, account.clone());
+        self.ask_after(service, account, None)
+    }
+
+    /// The same, where an answer to a question from before `stop` cannot stand in for this one.
+    pub(crate) fn ask_after(
+        &self,
+        service: &Service,
+        account: String,
+        stop: Option<i64>,
+    ) -> Option<String> {
+        let id = account.clone();
+        let answer = self
+            .with_time(|until| service.wait_for_pressed_charge_reading(id, stop, until))
+            .unwrap_or_default();
         let fresh = answer.fresh.clone();
         self.gate_read.set(Some((account, answer)));
         fresh
@@ -66,7 +79,7 @@ impl PressedWait {
     }
 
     pub(crate) fn ask_with_proof(&self, service: &Service, account: String) -> PressedLimitAnswer {
-        self.with_time(|until| service.wait_for_pressed_charge_reading(account, until))
+        self.with_time(|until| service.wait_for_pressed_charge_reading(account, None, until))
             .unwrap_or_default()
     }
 
@@ -379,9 +392,18 @@ impl Service {
         id: &str,
         wait: Option<&PressedWait>,
     ) -> Option<String> {
+        self.read_limits_for_press_after(id, None, wait)
+    }
+
+    pub(super) fn read_limits_for_press_after(
+        &self,
+        id: &str,
+        stop: Option<i64>,
+        wait: Option<&PressedWait>,
+    ) -> Option<String> {
         match wait {
-            Some(wait) => wait.ask(self, id.into()),
-            None => PressedWait::default().ask(self, id.into()),
+            Some(wait) => wait.ask_after(self, id.into(), stop),
+            None => PressedWait::default().ask_after(self, id.into(), stop),
         }
     }
 
@@ -390,6 +412,7 @@ impl Service {
     fn wait_for_pressed_charge_reading(
         &self,
         id: String,
+        after_stop: Option<i64>,
         until: Instant,
     ) -> Option<PressedLimitAnswer> {
         let service = self.self_weak.get().and_then(Weak::upgrade)?;
@@ -397,7 +420,7 @@ impl Service {
         let (done, replied) = mpsc::sync_channel(1);
         runtime.spawn_blocking(move || {
             let answer = if Instant::now() < until {
-                service.read_pressed_limits(&id).ok()
+                service.read_pressed_limits(&id, after_stop).ok()
             } else {
                 None
             };

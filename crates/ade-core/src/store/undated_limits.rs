@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::params;
 
 use super::{
@@ -73,6 +75,59 @@ impl Store {
         Ok(limit
             .filter(|limit| limit.resets_at.is_none())
             .map(|limit| (account.account_id, limit)))
+    }
+
+    /// The newest stop at a limit on the account that still stands, by whichever agent and with or
+    /// without a named reset. An answer from after a stop is not measured here. Of a stop that no
+    /// answer has followed for a week nothing is said.
+    pub(crate) fn newest_limit_stop(
+        &self,
+        account: &str,
+        answered_at: Option<Millis>,
+        at: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
+        let from = answered_at.map_or(at - WEEK_MS, |answered| answered.max(at - WEEK_MS));
+        let generations = read_many(
+            &self.connection,
+            "SELECT terminal_id, n FROM generations
+             WHERE json_extract(launch, '$.account_id') = ?1
+               AND json_type(launch, '$.adapter') = 'object'
+               AND (ended_at IS NULL OR ended_at > ?2)
+             ORDER BY terminal_id, n DESC",
+            params![account, from],
+            |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),
+        )?;
+        let mut newest = None;
+        let mut sessions = HashSet::new();
+        for (terminal, generation) in generations {
+            let Some(state) = self.claude_generation(&terminal, generation)? else {
+                continue;
+            };
+            let Some(session) = state.binding.session.id.clone() else {
+                continue;
+            };
+            // A later generation of the same session says whether its stop still stands.
+            if !sessions.insert(session)
+                || matches!(
+                    state.binding.state,
+                    AdapterState::Running | AdapterState::WaitingApproval
+                )
+            {
+                continue;
+            }
+            let stop = self
+                .limit_left_by_session(
+                    &terminal,
+                    generation + 1,
+                    &state.binding.session,
+                    Some(account),
+                )?
+                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at))
+                .map(|limit| limit.since);
+            newest = newest.max(stop);
+        }
+        Ok(newest)
     }
 
     pub(crate) fn undated_limit_candidates(

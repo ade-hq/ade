@@ -5095,7 +5095,7 @@ fn plan_launch(
         };
         let (mut limit, room) = previous_limit(&store)?;
         released_undated_resume = room;
-        if options.gates == Gates::Pressed
+        if options.gates.pressed()
             && let Some(stopped) = limit.as_ref().filter(|limit| limit.resets_at.is_none())
             && let Some(record) = store.account(&account.account_id).map_err(store_failure)?
         {
@@ -5103,7 +5103,10 @@ fn plan_launch(
                 let since = stopped.since;
                 drop(store);
                 // The reader coalesces recent questions since the stop. Judge what it saved.
-                let _ = service.read_limits_after_stop(&account.account_id, since);
+                // A person who has confirmed the start waits for no other answer.
+                if options.gates.confirmation_pointer().is_none() {
+                    let _ = service.read_limits_after_stop(&account.account_id, since);
+                }
                 store = handle.lock().expect("store poisoned");
                 (limit, released_undated_resume) = previous_limit(&store)?;
             } else {
@@ -5204,8 +5207,7 @@ fn plan_launch(
     }
     .map_err(|cause| not_launched(role.client, &cause))?;
     plan.generation.released_undated_resume = released_undated_resume;
-    plan.generation.pressed_with_held_dispatch =
-        options.gates == Gates::Pressed && held_dispatch_for_reset;
+    plan.generation.pressed_with_held_dispatch = options.gates.pressed() && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),

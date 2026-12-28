@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::{
     ipc::{Receipt, error, internal},
     store::{AccountRecord, Store, hash_arguments},
+    supervisor::now,
     wire::{
         JsonObject,
         accounts::{AccountClient, Payer},
@@ -37,6 +38,7 @@ struct Offer {
     client: AccountClient,
     terms: [u8; 32],
     may_charge: bool,
+    stop: Option<i64>,
     expires: Instant,
     operation: Option<Uuid>,
 }
@@ -53,6 +55,8 @@ struct Scope {
 pub(crate) struct Press {
     account: Uuid,
     terms: Option<[u8; 32]>,
+    /// The stop at a limit after which no answer had come when the question was put.
+    pub(crate) stop: Option<i64>,
 }
 
 impl Press {
@@ -157,11 +161,15 @@ impl Offers {
         let Some((terms, may_charge)) = terms(service, &row) else {
             return cause;
         };
+        let gates = gate::Gates::PressedWithUnknown;
+        let Ok(stop) = gate::unanswered_stop(service, &store, &row, now(), gates) else {
+            return cause;
+        };
         let issued = Uuid::now_v7();
         {
-            let now = Instant::now();
+            let at = Instant::now();
             let mut offers = self.0.lock().expect("limit offers poisoned");
-            offers.retain(|_, offer| offer.expires > now);
+            offers.retain(|_, offer| offer.expires > at);
             if offers.len() >= MAX_OFFERS
                 && let Some(oldest) = offers
                     .iter()
@@ -177,7 +185,8 @@ impl Offers {
                     client: row.account.client,
                     terms,
                     may_charge,
-                    expires: now + OFFER_LIFETIME,
+                    stop,
+                    expires: at + OFFER_LIFETIME,
                     operation: None,
                 },
             );
@@ -228,7 +237,7 @@ impl Offers {
         let scope = Scope::of(receipt, args, account).ok_or_else(internal)?;
         let operation = receipt.request.op_id;
         let mut offers = self.0.lock().expect("limit offers poisoned");
-        let terms = offers
+        let (terms, stop) = offers
             .get_mut(&confirmation.offer_id)
             .filter(|offer| {
                 offer.expires > Instant::now()
@@ -239,9 +248,14 @@ impl Offers {
             })
             .map(|offer| {
                 offer.operation = Some(operation);
-                offer.terms
-            });
-        Ok(Press { account, terms })
+                (offer.terms, offer.stop)
+            })
+            .unzip();
+        Ok(Press {
+            account,
+            terms,
+            stop: stop.flatten(),
+        })
     }
 }
 
