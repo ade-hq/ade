@@ -69,8 +69,81 @@ jobs:
           features=sandbox
           if [[ "$PROBE_MODE" == loopback ]]; then features=test-loopback,sandbox; fi
           cargo clippy --locked -p ade-core --lib --tests --features "$features" -- -D warnings
-  cases:
+  first-look:
     needs: compile
+    name: ${{ matrix.platform }} Codex recovery first look (loopback)
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 40
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the Codex recovery case ten times
+        run: |
+          set -euo pipefail
+          case_name=ipc::control::tests::account_plan::failed_answers::launch_roads::a_codex_limit_prompt_hands_a_silent_successor_to_recovery
+          failed=0
+          for round in {1..10}; do
+            echo "Codex recovery round $round of 10"
+            log="ade-1069-first-look-$round.log"
+            if ! cargo test --locked -p ade-core --lib --features test-loopback,sandbox "$case_name" -- --exact 2>&1 | tee "$log"; then
+              failed=1
+            fi
+            if ! grep -qF 'test result: ok. 1 passed; 0 failed;' "$log" ||
+               ! grep -qF 'Codex silent successor: stopped generation observed at ' "$log" ||
+               ! grep -qF 'Codex silent successor: recovery episode observed at ' "$log"; then
+              echo "Round $round did not record one passing case with both observations."
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Upload first-look logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-a2-first-look-${{ matrix.platform }}
+          path: ade-1069-first-look-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+  cases:
+    needs: [compile, first-look]
     name: ${{ matrix.platform }} core (${{ matrix.mode }})
     if: github.repository == 'ade-hq/ade'
     timeout-minutes: 76
