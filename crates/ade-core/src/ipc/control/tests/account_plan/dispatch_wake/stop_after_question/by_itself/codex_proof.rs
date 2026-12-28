@@ -1,5 +1,6 @@
 use super::super::by_agents::the_lead_sends_on;
 use super::*;
+use crate::{accounts::extra_usage::PRESSED_CHARGE_WAIT, wire::accounts::AccountLimitReading};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AfterStop {
@@ -10,9 +11,11 @@ enum AfterStop {
     Possible,
     NewCredits,
     Full,
+    Hangs,
+    UnverifiableStorage,
 }
 
-pub(super) fn assert_no_room_after_the_question(core: &Core, account: &Account) {
+fn stored_reading(core: &Core, account: &Account) -> AccountLimitReading {
     let handle = core.service().store_handle().unwrap();
     let row = handle
         .lock()
@@ -20,9 +23,25 @@ pub(super) fn assert_no_room_after_the_question(core: &Core, account: &Account) 
         .account(&account.id)
         .unwrap()
         .unwrap();
-    let reading = row.account.limits.expect("the later question was recorded");
+    row.account
+        .limits
+        .expect("the account has a stored reading")
+}
+
+pub(super) fn assert_no_room_after_the_question(core: &Core, account: &Account) {
+    let reading = stored_reading(core, account);
     assert!(reading.windows.is_empty());
     assert!(reading.codex_credits.is_none());
+}
+
+fn use_keyring(account: &Account) {
+    let path = account.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        format!("cli_auth_credentials_store = 'keyring'\n{config}"),
+    )
+    .unwrap();
 }
 
 async fn starts_after(what: AfterStop) {
@@ -67,6 +86,9 @@ async fn starts_after(what: AfterStop) {
     } else {
         Money::Off
     };
+    if what == AfterStop::UnverifiableStorage {
+        use_keyring(&account);
+    }
     credits(&core, &mut team.owner, &account, money).await;
     if what == AfterStop::Expired {
         let expired = now() - core.service().accounts.limits.fresh_ms - 1;
@@ -85,6 +107,8 @@ async fn starts_after(what: AfterStop) {
     fs::write(&silence, "").unwrap();
     let before = starts(&core, 0).len();
     let mut owner = core.owner().await;
+    let hanging_reading = (what == AfterStop::Hangs).then(|| stored_reading(&core, &account));
+    let pressed_at = Instant::now();
     hold.store(true, Ordering::Release);
     let (answer, ()) = tokio::join!(the_lead_sends_on(&core, &team, &source), async {
         wait("the Codex question after the stop", || {
@@ -118,10 +142,20 @@ async fn starts_after(what: AfterStop) {
                 fs::write(account.home.join(CODEX_LIMIT_ANSWER), reply.to_string()).unwrap();
                 fs::remove_file(&silence).unwrap();
             }
-            AfterStop::Silent | AfterStop::UnknownTopUp | AfterStop::Expired => {}
+            AfterStop::Hangs => return,
+            AfterStop::Silent
+            | AfterStop::UnknownTopUp
+            | AfterStop::Expired
+            | AfterStop::UnverifiableStorage => {}
         }
         hold.store(false, Ordering::Release);
     });
+    if let Some(reading) = hanging_reading {
+        let still_saved = stored_reading(&core, &account);
+        hold.store(false, Ordering::Release);
+        assert!(pressed_at.elapsed() >= PRESSED_CHARGE_WAIT);
+        assert_eq!(still_saved, reading, "the answer must still be pending");
+    }
     if what == AfterStop::Silent {
         began_once(&core, before, &answer);
         let launched = launches.recv_timeout(BOUND).unwrap();
@@ -144,6 +178,9 @@ async fn starts_after(what: AfterStop) {
         );
         began_nothing(&core, before, &answer);
         super::super::by_agents::still_runs(&core, &source, &answer);
+        if what == AfterStop::UnverifiableStorage {
+            assert_no_room_after_the_question(&core, &account);
+        }
     }
 }
 
@@ -164,4 +201,53 @@ async fn an_agent_cannot_continue_on_codex_by_an_unusable_charge_answer() {
     ] {
         starts_after(what).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_cannot_continue_on_codex_while_the_post_stop_question_hangs() {
+    starts_after(AfterStop::Hangs).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_cannot_continue_on_codex_on_silence_with_keyring_storage() {
+    starts_after(AfterStop::UnverifiableStorage).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_leaves_a_codex_agent_down_while_the_post_stop_question_hangs() {
+    let mut window =
+        Window::closed_with_failure(&["one"], Some(None), Money::Off, Failure::Silent).await;
+    let reading = stored_reading(&window.core, &window.account);
+    let before = starts(&window.core, 0).len();
+    window.program.fail(&window.account);
+    let (_owner, asked, summary) = window.opens().await;
+    assert_eq!(asked, 1);
+    assert_eq!(
+        stored_reading(&window.core, &window.account),
+        reading,
+        "the decision must precede the probe's own timeout"
+    );
+    window.none_back(&summary, "limit_unknown");
+    assert_eq!(
+        summary[0]["terminal_id"],
+        window.agents[0]["terminal"]["id"]
+    );
+    assert!(starts(&window.core, before).is_empty(), "{summary:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_leaves_a_codex_agent_down_on_silence_with_keyring_storage() {
+    let mut window = Window::closed(&["one"], true, Money::Off).await;
+    use_keyring(&window.account);
+    let before = starts(&window.core, 0).len();
+    window.program.fail(&window.account);
+    let (_owner, asked, summary) = window.opens().await;
+    assert_eq!(asked, 1);
+    assert_no_room_after_the_question(&window.core, &window.account);
+    window.none_back(&summary, "limit_unknown");
+    assert_eq!(
+        summary[0]["terminal_id"],
+        window.agents[0]["terminal"]["id"]
+    );
+    assert!(starts(&window.core, before).is_empty(), "{summary:?}");
 }

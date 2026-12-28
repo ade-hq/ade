@@ -223,6 +223,15 @@ impl Window {
 
     /// `stop_at`: the other agent has stopped, with this reset if its stop named one.
     async fn closed_at(agents: &[&str], stop_at: Option<Option<i64>>, money: Money) -> Self {
+        Self::closed_with_failure(agents, stop_at, money, Failure::NoNetwork).await
+    }
+
+    async fn closed_with_failure(
+        agents: &[&str],
+        stop_at: Option<Option<i64>>,
+        money: Money,
+        failure: Failure,
+    ) -> Self {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
             "recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n\
@@ -230,7 +239,7 @@ impl Window {
             Some(SAFE_CLAUDE_MANAGED_SETTINGS),
         );
         core.service().pty.test_queue_turn_gates();
-        let (program, launches) = Program::start(&core, Failure::NoNetwork);
+        let (program, launches) = Program::start(&core, failure);
         let mut owner = core.owner().await;
         let account = Account::create_codex(&mut owner, "codex-one").await;
         account.catalogue(&["gpt-6.2-sol"]);

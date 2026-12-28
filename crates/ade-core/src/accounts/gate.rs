@@ -187,8 +187,7 @@ impl Gates {
         matches!(self, Self::Asked | Self::AskedOnOwn)
     }
 
-    /// Nobody is there who could say yes to extra charges, so an unanswered stop holds the start
-    /// only where there may be some.
+    /// Nobody is there who could say yes to extra charges.
     fn goes_by_charges(self) -> bool {
         self.by_an_agent() || self == Self::StrictRestore
     }
@@ -1027,7 +1026,10 @@ fn unanswered_stop_with_proof(
         return Ok(None);
     }
     let agent = gates.by_an_agent();
-    let charges = if gates == Gates::StrictRestore {
+    let charges = if gates.goes_by_charges() && row.account.client == AccountClient::Codex {
+        // The question can outlast the start's wait and leave pre-stop credits in the store.
+        true
+    } else if gates == Gates::StrictRestore {
         may_cost_at_restore(service, row, at)
     } else if gates.goes_by_charges() {
         may_cost_without_a_yes(service, row)
@@ -1057,7 +1059,7 @@ fn unanswered_stop_with_proof(
 }
 
 /// The stop after which the account is asked once. A start without a person waits for the answer also
-/// where work past the plan costs nothing: used up refuses it, and silence lets it go.
+/// where work past the plan costs nothing: a full limit holds it, and Codex needs proof on silence.
 fn stop_to_ask_about(
     service: &Service,
     store: &Store,
