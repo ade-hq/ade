@@ -347,7 +347,7 @@ fn three_parts_keep_unchanged_approvals_through_two_repairs() {
         }
 
         let pending = dispatch(&repo, &id, "b", Some(json!([b]))).unwrap();
-        assert_eq!(repo.check(&[&id])["ready"], true);
+        failure(&repo.check(&[&id]), "review_approved", "parts_pending");
         repo.call(
             &repo.pm,
             "task.recall",
@@ -369,7 +369,7 @@ fn three_parts_keep_unchanged_approvals_through_two_repairs() {
 }
 
 #[test]
-fn a_whole_approval_stands_until_a_new_verdict() {
+fn a_whole_approval_waits_for_a_newer_review_and_returns_after_no_answer() {
     run(async {
         use crate::wire::tasks::TaskAssignmentEndReason;
 
@@ -397,16 +397,8 @@ fn a_whole_approval_stands_until_a_new_verdict() {
         };
 
         let recalled = ask();
-        let check = repo.check(&[&id]);
-        assert!(
-            check["members"][0]["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["name"] == "review_approved" && item["state"] == "pass"),
-            "{check}",
-        );
-        assert_eq!(check["ready"], true, "{check}");
+        failure(&repo.check(&[&id]), "review_approved", "review_in_progress");
+        assert_eq!(repo.detail(&id)["step"], "review");
         repo.call(
             &repo.pm,
             "task.recall",
@@ -437,9 +429,22 @@ fn a_whole_approval_stands_until_a_new_verdict() {
         assert_eq!(repo.detail(&id)["review"]["rounds_used"], 1);
 
         ask();
-        assert_eq!(repo.check(&[&id])["ready"], true);
+        failure(&repo.check(&[&id]), "review_approved", "review_in_progress");
         submit(&repo, &id, &head, "a.txt", true);
-        failure(&repo.check(&[&id]), "review_approved", "changes");
+        let check = repo.check(&[&id]);
+        assert_eq!(check["ready"], false, "{check}");
+        for (name, reason) in [("review_approved", "changes"), ("findings_settled", "open")] {
+            assert!(
+                check["members"][0]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| {
+                        item["name"] == name && item["reason"] == reason && item["state"] == "fail"
+                    }),
+                "{check}"
+            );
+        }
     });
 }
 
@@ -495,5 +500,107 @@ fn a_recalled_reviewer_cannot_submit_after_the_part_is_assigned_again() {
         assert_eq!(task["reviews"][1]["budget_round"], 1);
         assert_eq!(task["review"]["rounds_used"], 1);
         assert_eq!(repo.check(&[&id])["ready"], true);
+    });
+}
+
+#[test]
+fn a_new_split_blocks_an_older_whole_approval_until_called_off() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.commit("a.txt", "a", "Part A");
+        let head = repo.commit("b.txt", "b", "Part B");
+        let (id, _) = repo.task(None);
+        repo.no_ci();
+        let previous = repo.review(&id, &head, "approve", "Read a.txt and b.txt");
+        let plan = json!([part("a", "Part A", "a.txt"), part("b", "Part B", "b.txt")]);
+        let approval = || {
+            json!({"project_id":repo.project, "integration_head":head,
+            "members":[{"task_id":id,"head":head}]})
+        };
+        let active = dispatch(&repo, &id, "a", Some(plan.clone())).unwrap();
+        failure(&repo.check(&[&id]), "review_approved", "parts_pending");
+        assert_eq!(
+            repo.call(&Caller::Owner, "merge.approve", approval())
+                .unwrap_err()
+                .code,
+            ErrorCode::MergeRefused
+        );
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({
+                "assignment_id":active["assignment_id"], "why":"Close unanswered review"
+            }),
+        )
+        .unwrap();
+        assert_eq!(repo.check(&[&id])["ready"], true);
+
+        let current = dispatch(&repo, &id, "a", Some(plan)).unwrap();
+        submit(&repo, &id, &head, "a.txt", false);
+        let raw = repo
+            .call(
+                &Caller::Owner,
+                "task.update",
+                json!({"task_id":id,"title":"Still reviewing"}),
+            )
+            .unwrap();
+        assert_eq!(raw["task"]["step"], "review");
+        assert_eq!(repo.detail(&id)["step"], "review");
+        for caller in [&repo.pm, &Caller::Owner] {
+            assert_eq!(
+                repo.call(caller, "merge.approve", approval())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::MergeRefused
+            );
+        }
+        let recall = |assignment: &Value| {
+            repo.call(&Caller::Owner, "task.recall",
+            json!({"assignment_id":assignment, "why":"Use the existing whole approval", "split_round":true}))
+        };
+        assert!(recall(&active["assignment_id"]).is_err());
+        recall(&current["assignment_id"]).unwrap();
+        let detail = repo.detail(&id);
+        assert_eq!(detail["reviews"].as_array().unwrap().len(), 2);
+        assert_eq!(detail["review"]["rounds_used"], 2);
+        let check = repo.check(&[&id]);
+        assert_eq!(check["ready"], true, "{check}");
+        assert_eq!(check["members"][0]["covered_by"][0]["receipt_id"], previous);
+        repo.call(&Caller::Owner, "merge.approve", approval())
+            .unwrap();
+    });
+}
+
+#[test]
+fn calling_off_a_split_does_not_erase_changes_or_open_findings() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.commit("a.txt", "a", "Part A");
+        let head = repo.commit("b.txt", "b", "Part B");
+        let (id, _) = repo.task(None);
+        repo.no_ci();
+        repo.review(&id, &head, "approve", "Read a.txt and b.txt");
+        let plan = json!([part("a", "Part A", "a.txt"), part("b", "Part B", "b.txt")]);
+        let active = dispatch(&repo, &id, "a", Some(plan)).unwrap();
+        submit(&repo, &id, &head, "a.txt", true);
+        repo.call(
+            &Caller::Owner,
+            "task.recall",
+            json!({
+                "assignment_id":active["assignment_id"], "why":"Close split", "split_round":true
+            }),
+        )
+        .unwrap();
+        let check = repo.check(&[&id]);
+        assert_eq!(check["ready"], false, "{check}");
+        let items = check["members"][0]["items"].as_array().unwrap();
+        for (name, reason) in [("review_approved", "changes"), ("findings_settled", "open")] {
+            assert!(
+                items.iter().any(|item| item["name"] == name
+                    && item["reason"] == reason
+                    && item["state"] == "fail"),
+                "{check}"
+            );
+        }
     });
 }
