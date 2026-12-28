@@ -709,6 +709,92 @@ mod tests {
     }
 
     #[test]
+    fn the_trial_deadline_letters_pass() {
+        let counted = "Counted from your card at 13:24 that is 15:24.";
+        let permission = "May part A go on past 15:24 to the recorded merge?";
+        let bound = "The bound is now three hours from the card at 13:24, so 16:24, for all of it.";
+        for (text, received) in [
+            (counted, stamp(15, 4)),
+            (permission, stamp(15, 4)),
+            (bound, stamp(15, 7)),
+        ] {
+            assert!(future_claim(text, received).is_none(), "{text}");
+        }
+        let letter = format!("{counted}\n{permission}");
+        assert!(future_claim(&letter, stamp(15, 4)).is_none());
+    }
+
+    #[test]
+    fn a_derived_deadline_uses_the_passed_clock_and_its_sentence() {
+        let received = stamp(15, 7);
+        for text in [
+            "Limit from 13:24, so 16:24.",
+            "Считая от 13:24, то есть 16:24.",
+            "Предел от 13:24, значит 16:24.",
+            "Граница от 13:24, итого 16:24.",
+            "It passed. Limit from 13:24, so 16:24.",
+            "Дедлайн 16:24.",
+        ] {
+            assert!(future_claim(text, received).is_none(), "{text}");
+        }
+        for text in [
+            "16:24",
+            "Finished at 16:24",
+            "Merged at 13:24, so 16:24",
+            "13:24, so 16:24",
+            "13:24, итого 16:24",
+            "Влил в 13:24, значит 16:24",
+            "Bound from 13:24, so 16:24, it passed.",
+            "Bound from 13:24. So 16:24.",
+            "Bound from 13:24, therefore 16:24.",
+            "Bound from 13:24, and so 16:24.",
+            "Bound from 13:24 \"log\", so 16:24.",
+            "Дедлайн 16:24 прошёл",
+            "Влил в 16:24 дедлайн",
+            "Влил в 16:24, дедлайн 16:24.",
+        ] {
+            assert!(future_claim(text, received).is_some(), "{text}");
+        }
+        assert_eq!(
+            future_claim("Bound from 13:24, so 16:24, 16:29.", received),
+            Some(stamp(16, 29) - Duration::seconds(30))
+        );
+        assert_eq!(
+            future_claim("Bound from 15:20, so 16:24.", received),
+            Some(stamp(15, 20) - Duration::seconds(30))
+        );
+        assert_eq!(
+            future_claim("The deadline bound is 15:20, so 16:24.", received),
+            Some(stamp(16, 24) - Duration::seconds(30))
+        );
+        assert_eq!(
+            future_claim("Limit from 13:24, so 16:24. Finished at 16:29.", received),
+            Some(stamp(16, 29) - Duration::seconds(30))
+        );
+    }
+
+    #[test]
+    fn permission_to_continue_past_a_time_is_a_question() {
+        let received = stamp(15, 4);
+        for text in [
+            "May we continue past 15:24?",
+            "Можно ли продолжить позже 15:24?",
+            "Можно продолжать после 15:24?",
+        ] {
+            assert!(future_claim(text, received).is_none(), "{text}");
+        }
+        for text in [
+            "May part A have finished past 15:24?",
+            "May we continue past 15:24, it finished?",
+            "May we continue past 15:24.",
+            "Можно ли продолжить позже 15:24, он закончил?",
+            "Продолжать позже 15:24.",
+        ] {
+            assert!(future_claim(text, received).is_some(), "{text}");
+        }
+    }
+
+    #[test]
     fn the_refused_time_is_the_claimed_moment() {
         assert_eq!(
             future_claim("merged at 10:40", stamp(10, 20))
