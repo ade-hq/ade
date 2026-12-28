@@ -168,7 +168,7 @@ jobs:
   app-macos:
     name: Compile the desktop app / macOS
     if: github.repository == 'ade-hq/ade'
-    needs: [browser, regression, app]
+    needs: app
     runs-on: macos-15
     timeout-minutes: 25
     defaults:
