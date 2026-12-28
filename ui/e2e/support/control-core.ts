@@ -18,6 +18,7 @@ import type {
   Common_ControlApprovalLetter,
   Common_ControlConsent,
   Common_ControlSession,
+  Common_PaidElsewhere,
   Common_Project,
   Common_RoleProfileInput,
   Common_RoleRecovery,
@@ -713,6 +714,7 @@ export type ControlSetup = {
     readAt: string;
     resetsAt?: string;
     mayChargeExtra?: boolean;
+    paidElsewhere?: Common_PaidElsewhere;
     staleUndated?: true;
     fresh?: true;
     chargeAfterFirstYes?: true;
@@ -726,6 +728,7 @@ export type ControlSetup = {
     name: string;
     offerId: string;
     mayChargeExtra: boolean;
+    paidElsewhere?: Common_PaidElsewhere;
   };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
@@ -1947,6 +1950,10 @@ function controlBridge(setup: BridgeSetup) {
               resets_at: resetsAt,
               confirm_full_limit: {
                 read_at: readAt,
+                ...(args.session === "resume" &&
+                  setup.fullLimit.paidElsewhere && {
+                    paid_elsewhere: setup.fullLimit.paidElsewhere,
+                  }),
                 ...(setup.fullLimit.fresh ? { fresh: true } : {}),
                 ...(setup.fullLimit.staleUndated
                   ? { stale_undated: true }
@@ -1970,6 +1977,10 @@ function controlBridge(setup: BridgeSetup) {
               reason: "vendor_limit_unknown",
               confirm_unknown_limit: {
                 offer_id: offerId,
+                ...(args.session === "resume" &&
+                  setup.unknownLimit.paidElsewhere && {
+                    paid_elsewhere: setup.unknownLimit.paidElsewhere,
+                  }),
                 account_name: name,
                 may_charge_extra: mayChargeExtra,
               },
