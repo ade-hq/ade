@@ -15,7 +15,7 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use carried_limit::CarriedLimit;
+pub(crate) use carried_limit::{CarriedLimit, LeftLimit};
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
@@ -366,6 +366,10 @@ pub struct Generation {
     /// The limit that this launch still stands at, from the generation before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) carried_limit: Option<CarriedLimit>,
+    /// The last stop of this generation that it has left (`left_limit`). Absent in a state that an
+    /// older core stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_limit: Option<LeftLimit>,
     /// A room answer or a person's start without a reader released the prior undated stop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) released_undated_resume: bool,
@@ -470,6 +474,7 @@ impl Generation {
             over_before: None,
             cut: Cut::default(),
             carried_limit: None,
+            left_limit: None,
             released_undated_resume: false,
             pressed_with_held_dispatch: false,
             ended_in: None,
@@ -727,7 +732,7 @@ impl Generation {
                             self.bind(id, AdapterBoundBy::Transition, at);
                             self.clear_transcript_path = transcript_path(report);
                             self.last_status = None;
-                            self.binding.limit = None;
+                            self.clears_limit();
                             self.binding.last_error = None;
                             self.turn.began();
                             self.state(AdapterState::WaitingInput, at);
@@ -827,7 +832,7 @@ impl Generation {
             Some("Notification") => match kind {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
                 Some("quota_auto_resume_fired") => {
-                    self.binding.limit = None;
+                    self.clears_limit();
                     self.notice_limit = None;
                     Running
                 }
@@ -1047,7 +1052,7 @@ impl Generation {
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;
-        self.binding.limit = None;
+        self.clears_limit();
         self.turn = Turn::default();
         self.binding.notes.retain(|note| {
             !matches!(
@@ -1089,6 +1094,12 @@ impl Generation {
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
         if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
             self.turn.began();
+        }
+        match state {
+            AdapterState::AtLimit => self.left_limit = None,
+            // `ended_in` keeps a stop at which the generation ends.
+            AdapterState::Ended => {}
+            _ => self.leaves_limit(),
         }
         if self.binding.state != state {
             self.binding.state = state;

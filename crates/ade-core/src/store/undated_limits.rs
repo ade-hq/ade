@@ -194,7 +194,14 @@ impl Store {
             .claude_generation(terminal, generation)?
             .ok_or(StoreError::InvalidData("limit of an unknown generation"))?;
         let stands = state.binding.state == AdapterState::AtLimit;
-        let (seen_at, resets_at) = if stands {
+        let left = state.left_limit().filter(|left| left.since == limit.since);
+        let (seen_at, resets_at) = if let Some(left) = left {
+            let reset = match left.resets_at {
+                None => self.reset_of_stop(terminal, &state, left.since)?,
+                reset => reset,
+            };
+            (Some(left.since), reset)
+        } else if stands {
             (
                 parse_limit_timestamp(&state.binding.state_since),
                 self.limit_at_end(terminal, &state)?.flatten(),
@@ -211,7 +218,8 @@ impl Store {
                 .map_err(|_| StoreError::InvalidData("terminal id"))?,
             generation,
             seen_at: seen_at.unwrap_or(limit.since),
-            turn: (state.binding.client == AccountClient::Codex)
+            // The end of the turn after a stop that the agent has left says nothing of it.
+            turn: (state.binding.client == AccountClient::Codex && left.is_none())
                 .then(|| own_turn_ended_at(&state))
                 .flatten(),
             resets_at,

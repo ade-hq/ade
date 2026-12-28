@@ -672,7 +672,7 @@ impl Generation {
         let state = match event {
             Some("UserPromptSubmit") => {
                 self.binding.last_error = None;
-                self.binding.limit = None;
+                self.clears_limit();
                 self.quota_prompt = None;
                 self.success_prompt = None;
                 Running

@@ -444,6 +444,10 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
         if clears || stood_at_carry || rollout.shown != state.binding.state {
             state.state(rollout.shown, at);
         }
+        if stood_at_carry {
+            // The generation before it keeps that stop.
+            state.forgets_left_limit();
+        }
     }
     began
 }

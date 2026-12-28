@@ -571,6 +571,18 @@ impl Store {
                 }));
             }
             if same {
+                if !released && let Some(left) = past.left_limit() {
+                    let reset = match left.resets_at.or(mark.resets_at) {
+                        None => self.reset_of_stop(terminal, &past, left.since)?,
+                        reset => reset,
+                    };
+                    return Ok(still_waits(CarriedLimit {
+                        generation: n,
+                        since: left.since,
+                        resets_at: reset.or_else(|| read_reset(left.since)),
+                        by_person,
+                    }));
+                }
                 if let Some(carried) = past.unfinished_undated_carry().filter(|carried| {
                     past.ended_in != Some(AdapterState::AtLimit)
                         || past.turn.end.as_ref().is_none_or(|end| {
@@ -638,6 +650,19 @@ impl Store {
         else {
             return Ok(held);
         };
+        Ok(Some(self.reset_of_stop(terminal, state, since)?))
+    }
+
+    /// The reset of a stop of Claude Code that named none itself.
+    pub(super) fn reset_of_stop(
+        &self,
+        terminal: &str,
+        state: &Generation,
+        since: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        if state.binding.client != AccountClient::ClaudeCode {
+            return Ok(None);
+        }
         let reading = self
             .claude_account(terminal, state.generation)?
             .map(|account| self.account(&account.account_id))
@@ -647,10 +672,10 @@ impl Store {
         let reset = reading
             .as_ref()
             .and_then(|reading| standing::claude_read_reset(reading, since));
-        Ok(Some(match reset {
-            Some(reset) => Some(reset),
-            None => self.live_limit_reset(terminal, state.generation, since)?,
-        }))
+        match reset {
+            Some(reset) => Ok(Some(reset)),
+            None => self.live_limit_reset(terminal, state.generation, since),
+        }
     }
 
     /// Whether a move to another account ended this generation, on either side of it. A move ends
@@ -2428,6 +2453,66 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The same in one generation: the agent goes on from its stop without a new start. A good turn
+    /// from before the stop does not end it.
+    #[test]
+    fn a_stop_that_its_agent_has_left_stands_until_a_good_turn_after_it() {
+        use crate::{
+            agents::turn_end::{Named, TurnOutcome},
+            wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource},
+        };
+
+        for client in CLIENTS {
+            let stops = Stops::new(client);
+            for (state, end, stands) in [
+                (AdapterState::Running, None, true),
+                (AdapterState::WaitingApproval, None, true),
+                (
+                    AdapterState::WaitingInput,
+                    Some(TurnOutcome::Interrupted),
+                    true,
+                ),
+                (AdapterState::WaitingInput, Some(TurnOutcome::Done), false),
+            ] {
+                for ended in [None, Some(5_000)] {
+                    stops.saves(1, (1_000, ended), |agent| {
+                        agent.turn.remember_done(1_500);
+                        stops_at(agent, 2_000);
+                        agent.leaves_limit();
+                        agent.turn.began();
+                        agent.last_prompt_submit = Some(3_000);
+                        if let Some(end) = end {
+                            let named = Named::default();
+                            agent.turn.ended_by_client(3_200, end, None, named, false);
+                        }
+                        agent.binding.state = state;
+                    });
+                    assert_eq!(
+                        stops.stands(9_000),
+                        stands,
+                        "{client:?} left its stop, {state:?}, the turn ended {end:?}, the agent \
+                         ended {ended:?}"
+                    );
+                }
+            }
+
+            // The reset that the stop named holds for it as before.
+            stops.saves(1, (1_000, None), |agent| {
+                stops_at(agent, 2_000);
+                agent.binding.limit = Some(AdapterLimit {
+                    kind: AdapterLimitKind::UsageLimit,
+                    resets_at: Some(timestamp(8_000)),
+                    source: AdapterLimitSource::Forwarder,
+                });
+                agent.leaves_limit();
+                agent.binding.limit = None;
+                agent.binding.state = AdapterState::Running;
+            });
+            assert!(stops.stands(7_000), "{client:?} before its reset");
+            assert!(!stops.stands(9_000), "{client:?} stands past its reset");
         }
     }
 
