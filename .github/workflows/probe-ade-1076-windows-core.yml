@@ -1,0 +1,50 @@
+name: ADE-1076 Windows core library
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1076-windows-core"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  core-library:
+    if: github.repository == 'ade-hq/ade'
+    name: Core library (Windows, ${{ matrix.share }})
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [library, library-control, library-standing, loopback-library, loopback-tasks, loopback-standing]
+    env:
+      SHARE: ${{ matrix.share }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run the quick share
+        timeout-minutes: 20
+        run: |
+          mkdir -p proof-logs
+          node scripts/ci/rust-tests.mjs "$SHARE" 2>&1 | tee "proof-logs/$SHARE.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-windows-${{ matrix.share }}
+          path: proof-logs/
