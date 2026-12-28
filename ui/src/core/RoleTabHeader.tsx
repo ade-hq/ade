@@ -1,4 +1,5 @@
 import {
+  For,
   Match,
   Show,
   Switch,
@@ -442,6 +443,7 @@ export function RoleTabHeader(props: {
   onDialog?: () => void;
   stoppedStartMount?: HTMLDivElement;
   stoppedNotesMount?: HTMLDivElement;
+  stoppedLayoutPending?: boolean;
   narrowStoppedNotes?: boolean;
   stoppedReasons?: readonly (string | undefined)[];
   holdStoppedNotes?: Hold;
@@ -2183,8 +2185,10 @@ export function RoleTabHeader(props: {
       cost: live ? startCostLine(true) : heldStartCostLine(),
     };
   };
-  const startActionReason = () =>
-    managedFallback() ? undefined : (startReason() ?? startWaiting());
+  const startActionReason = () => {
+    if (props.stoppedLayoutPending) return text.busy;
+    return managedFallback() ? undefined : (startReason() ?? startWaiting());
+  };
   const startPress = createPointerPress(() => ({
     blocked: Boolean(startActionReason()),
     terms: startTerms(false),
@@ -2455,6 +2459,9 @@ export function RoleTabHeader(props: {
       run={(event) => {
         const pressed = startPress.take(event);
         closeMenu();
+        // A pointer released over a newly laid out or remounted button did
+        // not press this Start. Keyboard activation still has detail zero.
+        if (props.stoppedStartMount && event.detail && !pressed) return;
         if (pressed) {
           const live = startTerms(true);
           if (
