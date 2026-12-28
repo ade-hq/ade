@@ -41,7 +41,7 @@ jobs:
         run: bun run build
       - name: Install the browser
         run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_ENGINE"
-      - name: Run the selected file or the five layout controls
+      - name: Run the selected file or the six layout controls
         run: |
           set -e -o pipefail
           cli=node_modules/@playwright/test/cli.js
@@ -53,14 +53,14 @@ jobs:
             node "$cli" test "$spec" --config ui/playwright.config.ts --project="$ADE_ENGINE" --trace=retain-on-failure 2>&1 | tee header.log
             exit
           fi
-          tests='keeps the .* start and menu clear|keeps the long managed start'
+          tests='keeps the .* start and menu clear|keeps the long managed start|keeps the ordinary managed Start'
           node "$cli" test "$spec" --config ui/playwright.config.ts --project="$ADE_ENGINE" --grep "$tests" --list
           result=0
           node "$cli" test "$spec" --config ui/playwright.config.ts --project="$ADE_ENGINE" --grep "$tests" --trace=retain-on-failure 2>&1 | tee header.log || result=$?
           test "$result" -ne 0
           grep -aFq '4 failed' header.log
-          grep -aFq '1 passed' header.log
-          test "$(grep -aFc 'Error: the role menu clears the terminals bar' header.log)" -eq 4
+          grep -aFq '2 passed' header.log
+          test "$(grep -aFc 'Error: the start is inside the viewport' header.log)" -eq 4
           exit "$result"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -92,64 +92,3 @@ jobs:
             artifacts/browser/**/*.png
             artifacts/browser/**/error-context.md
           if-no-files-found: error
-
-  charge-height:
-    if: github.repository == 'ade-hq/ade'
-    name: 89b charge-check height at 390
-    runs-on: ubuntu-24.04
-    timeout-minutes: 16
-    steps:
-      - *checkout
-      - *node
-      - name: Use the published 89b tree and the narrow CSS under review
-        run: |
-          git diff 61d2dd0b70066a871f5159614eb7e18ddd5bc6c6 HEAD -- ui/src/core/core.css > "$RUNNER_TEMP/header.diff"
-          test -s "$RUNNER_TEMP/header.diff"
-          git fetch --depth=1 origin 40e56617bc44743f6daf8ea523a79ab8ee9e7860
-          git checkout --detach FETCH_HEAD
-          git apply --check "$RUNNER_TEMP/header.diff"
-          git apply "$RUNNER_TEMP/header.diff"
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const path = "ui/e2e/roster-start.spec.ts";
-          const source = readFileSync(path, "utf8");
-          const start = source.indexOf('for (const stale of [true, false]) {\n  test(');
-          const end = source.indexOf('\n}\n\ntest(', start) + 3;
-          if (start < 0 || end < start) throw new Error("89b charge wait fixture missing");
-          let scene = source.slice(start, end);
-          function change(before, after) {
-            if (scene.split(before).length !== 2) throw new Error("89b fixture changed: " + before);
-            scene = scene.replace(before, after);
-          }
-          change('of [true, false]', 'of [true]');
-          change('test(\x60@chromium @nightly-webkit the restart menu ', 'test(\x60@chromium ADE-1090 89b charge height ');
-          change('width: 1200', 'width: 390');
-          change('    const button = page.locator(".stopped-role .role-tab-action > button");', [
-            '    await section.locator(".role-tab-dialog").click();',
-            '    await expect(page.locator(".role-view-dialogue")).toBeVisible();',
-            '    const button = section.locator(".role-tab-lead .role-tab-action > button");',
-          ].join('\n'));
-          change('    await button.click();', [
-            '    await page.evaluate(() => document.fonts.ready);',
-            '    const before = await section.evaluate((element) => element.getBoundingClientRect().height);',
-            '    await button.click();',
-          ].join('\n'));
-          change('    await button.dispatchEvent("click");', [
-            '    const checking = await section.evaluate((element) => element.getBoundingClientRect().height);',
-            '    console.log("89b header height (px), before=" + before + ", while checking=" + checking);',
-            '    expect(checking, "the header height holds while charges are checked").toBe(before);',
-            '    await button.dispatchEvent("click");',
-          ].join('\n'));
-          writeFileSync(path, source + '\n' + scene);
-          JS
-      - *bun
-      - *install
-      - *build
-      - run: node node_modules/@playwright/test/cli.js install --with-deps chromium
-      - run: node node_modules/@playwright/test/cli.js test roster-start.spec.ts --config ui/playwright.config.ts --project=chromium --grep 'ADE-1090 89b charge height' --list
-      - run: node node_modules/@playwright/test/cli.js test roster-start.spec.ts --config ui/playwright.config.ts --project=chromium --grep 'ADE-1090 89b charge height' --trace=retain-on-failure
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: failure()
-        with:
-          name: ade-1090-89b-charge-height-trace
-          path: artifacts/browser/
