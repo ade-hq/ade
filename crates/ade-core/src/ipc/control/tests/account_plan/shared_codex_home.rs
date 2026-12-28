@@ -857,7 +857,10 @@ async fn waiting_codex_replacement(changes: bool) {
     let reply = replacement.await.unwrap();
     if !changes {
         assert_eq!(ok(&reply)["terminal"]["generation"], 2, "{reply}");
-        assert_eq!(launches.recv_timeout(BOUND).unwrap().session, launch.session);
+        assert_eq!(
+            launches.recv_timeout(BOUND).unwrap().session,
+            launch.session
+        );
         assert!(core.machine.identity_of(launch.pid).is_none());
         assert!(launches.try_recv().is_err());
         return;
