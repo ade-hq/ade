@@ -12187,3 +12187,354 @@ test(
     }
   },
 );
+
+const replacePayerCoverage = {
+  type: "why-engines",
+  description:
+    "Form submission, focus and pointer release must agree in both engines.",
+};
+
+const replacementPayerAccount: Common_Account = {
+  ...legacyIncluded,
+  overage: "possible",
+};
+
+const replacePayerPreview = (paid = false): Preview => ({
+  ...preview(replacementPayerAccount, "resume"),
+  ...(paid ? { paid_elsewhere: savedCodexPayer } : {}),
+});
+
+const replacePayerResolution = (paid = false): Result<"account.resolve"> => ({
+  ...resolvedLaunch(replacementPayerAccount, "client_default"),
+  ...(paid ? { paid_elsewhere: savedCodexPayer } : {}),
+});
+
+async function openPayerReplacement(
+  page: Page,
+  mode: "planned" | "unplanned",
+  width = 390,
+  resume = replacePayerPreview(),
+) {
+  const account = replacementPayerAccount;
+  const view = await open(page, "ru", width, {
+    accounts: [account],
+    planOf: [account],
+    previews: { new: preview(account, "start"), resume },
+    resolves: true,
+    unplanned: mode === "unplanned" ? true : undefined,
+  });
+  await view.openMenu();
+  await view.menu
+    .getByRole("button", {
+      name:
+        mode === "unplanned"
+          ? view.handover.menuWithoutAccount
+          : view.handover.menu,
+      exact: true,
+    })
+    .click();
+  const form = page.locator(".handover-panel");
+  const resumeSession = form.getByRole("radio", { name: view.handover.resume });
+  await expect(resumeSession).toBeChecked();
+  return {
+    ...view,
+    form,
+    resumeSession,
+    submit: form.getByRole("button", {
+      name: view.handover.submit,
+      exact: true,
+    }),
+    cancel: form.getByRole("button", { name: view.role.cancel, exact: true }),
+    warning: form.getByText(ru.waiting.payer.unknown(savedCodexPayer), {
+      exact: true,
+    }),
+    cost: form.getByText(view.words.overagePossible(account.label), {
+      exact: true,
+    }),
+  };
+}
+
+for (const [mode, width] of [
+  ["planned", 390],
+  ["unplanned", 1200],
+] as const) {
+  test(
+    `ADE-1094 Replace names the saved payer above account cost (${mode}, ${width}px)`,
+    { annotation: replacePayerCoverage },
+    async ({ page }) => {
+      await addLateAnswers(page, "account.resolve");
+      const view = await openPayerReplacement(
+        page,
+        mode,
+        width,
+        replacePayerPreview(true),
+      );
+      await answerWith(page, "account.resolve", replacePayerResolution(true));
+      await releaseAnswers(page);
+      await expect(
+        view.warning,
+        "Replace names the saved conversation's payer",
+      ).toBeVisible();
+      await expect(view.cost).toBeVisible();
+      const warningBox = (await view.warning.boundingBox())!;
+      const costBox = (await view.cost.boundingBox())!;
+      expect(warningBox.y + warningBox.height).toBeLessThanOrEqual(costBox.y);
+      await expect(view.submit).toHaveAccessibleDescription(/OPENAI_API_KEY/);
+      await view.form.getByRole("radio", { name: view.handover.fresh }).check();
+      await expect(view.warning).toHaveCount(0);
+      await expect(view.cost).toBeVisible();
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
+for (const mode of ["planned", "unplanned"] as const) {
+  test(
+    `ADE-1094 Replace submission waits for the saved payer (${mode})`,
+    { annotation: replacePayerCoverage },
+    async ({ page }) => {
+      const op =
+        mode === "planned" ? "account.plan.preview" : "account.resolve";
+      await addLateAnswers(page, op);
+      const view = await openPayerReplacement(page, mode);
+      await answerIsLate(page);
+      await view.resumeSession.focus();
+      await page.keyboard.press("Enter");
+      await view.form.evaluate((form) =>
+        (form as HTMLFormElement).requestSubmit(),
+      );
+      await settled(page);
+      expect(
+        await view.relaunches(),
+        "Enter cannot replace before the conversation payer is known",
+      ).toEqual([]);
+      await expect(view.submit).toBeDisabled();
+      await expect(
+        view.form.getByText(view.words.checkingCharges, { exact: true }),
+      ).toBeVisible();
+      await answerWith(
+        page,
+        op,
+        mode === "planned"
+          ? replacePayerPreview(true)
+          : replacePayerResolution(true),
+      );
+      await releaseAnswers(page);
+      await expect(view.warning).toBeVisible();
+      await expect(view.resumeSession).toBeFocused();
+      await view.submit.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([
+          { session: "resume", expect_account_id: replacementPayerAccount.id },
+        ]);
+    },
+  );
+}
+
+for (const failure of ["error", "timeout"] as const) {
+  test(
+    `ADE-1094 Replace draws the payer fallback after ${failure}`,
+    { annotation: replacePayerCoverage },
+    async ({ page }) => {
+      await page.clock.install();
+      const op = "account.resolve";
+      await addLateAnswers(page, op);
+      if (failure === "error") await refuseFromLoad(page, [op]);
+      const view = await openPayerReplacement(page, "unplanned");
+      await answerIsLate(page);
+      if (failure === "error") await releaseAnswers(page);
+      else await page.clock.runFor(5000);
+      await expect(
+        view.form.getByText(view.words.maybePaidStart, { exact: true }),
+        "An unanswered conversation payer always leaves a warning",
+      ).toBeVisible();
+      await expect(view.submit).toBeEnabled();
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
+test(
+  "ADE-1094 Replace shares five seconds between the plan and the saved payer",
+  { annotation: replacePayerCoverage },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page, "account.plan.get");
+    const view = await openPayerReplacement(page, "planned");
+    await answerIsLate(page);
+    await expect(view.submit).toBeDisabled();
+    await page.clock.runFor(3000);
+    await releaseAnswers(page);
+    await holdAnswers(page, "account.plan.preview");
+    // Changing the draft starts a preview after the plan arrives.
+    const newSession = view.form.getByRole("radio", {
+      name: view.handover.fresh,
+    });
+    await newSession.check();
+    await view.resumeSession.check();
+    await answerIsLate(page);
+    await expect(view.submit).toBeDisabled();
+    await page.clock.runFor(2000);
+    await expect(
+      view.form.getByText(view.words.maybePaidStart, { exact: true }),
+      "The second reader does not buy five more seconds",
+    ).toBeVisible();
+    await expect(view.submit).toBeEnabled();
+  },
+);
+
+async function beginReplacementPress(page: Page, button: Locator) {
+  await button.scrollIntoViewIfNeeded();
+  const box = (await button.boundingBox())!;
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  expect(
+    await button.evaluate(
+      (element, { x, y }) => element.contains(document.elementFromPoint(x, y)),
+      point,
+    ),
+  ).toBe(true);
+  await page.mouse.down();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+}
+
+test(
+  "ADE-1094 a changed saved payer during Replace voids the blurred press",
+  { annotation: replacePayerCoverage },
+  async ({ page }) => {
+    const op = "account.resolve";
+    await addLateAnswers(page);
+    const view = await openPayerReplacement(page, "unplanned");
+    await expect(view.cost).toBeVisible();
+    await expect(view.submit).toBeEnabled();
+    await beginReplacementPress(page, view.submit);
+    // The account and its advertised overage are unchanged. The refreshed
+    // resolution names a different payer for the saved conversation.
+    const received = await receivedTimes(page, op);
+    await answerWith(page, op, replacePayerResolution(true));
+    await publishEvent(page, "account.updated", 800, {
+      account: { ...replacementPayerAccount, is_default: true },
+    });
+    await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(received);
+    await settled(page);
+    await page.mouse.up();
+    expect(
+      await view.relaunches(),
+      "The payer read after pointer-down cannot authorize Replace",
+    ).toEqual([]);
+    await expect(view.warning).toBeVisible();
+    await expect(view.cancel).toBeFocused();
+    await view.submit.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([
+        { session: "resume", expect_account_id: replacementPayerAccount.id },
+      ]);
+  },
+);
+
+for (const draft of ["replacement", "model change"] as const) {
+  test(
+    `ADE-1094 a generic ${draft} confirmation rejects changed terms after blur`,
+    { annotation: replacePayerCoverage },
+    async ({ page }) => {
+      await addLateAnswers(page);
+      const account = {
+        ...googleCloudRestart,
+        antigravity_google_cloud: false,
+      };
+      const view = await runningAntigravity(page, account);
+      await view.openMenu();
+      await view.menu
+        .getByRole("button", {
+          name: view.handover.menuWithoutAccount,
+          exact: true,
+        })
+        .click();
+      const form = page.locator(".handover-panel");
+      if (draft === "model change") {
+        await form
+          .getByRole("combobox", { name: ru.modelPicker.model, exact: true })
+          .click();
+        await page.getByRole("option", { name: ru.modelPicker.other }).click();
+        await form
+          .getByRole("textbox", { name: ru.modelPicker.custom, exact: true })
+          .fill("gemini-3-pro-high");
+      }
+      await form
+        .getByRole("radio", { name: view.handover.stopNow, exact: true })
+        .check();
+      await form
+        .getByRole("button", { name: view.handover.submit, exact: true })
+        .click();
+      const question = page.locator(".core-confirm");
+      const yes = question.getByRole("button", {
+        name: view.role.confirmYes(view.handover.submit),
+        exact: true,
+      });
+      const warning = question.getByText(ru.core.antigravityRoute.warning, {
+        exact: true,
+      });
+      await expect(warning).toHaveCount(0);
+      await expect(yes).toBeEnabled();
+      await beginReplacementPress(page, yes);
+      await publishEvent(page, "account.updated", 800, {
+        account: googleCloudRestart,
+      });
+      await expect(warning).toBeVisible();
+      // Dispatch to the same button even if drawing the line changed its box.
+      await yes.dispatchEvent("click", { detail: 1 });
+      await page.mouse.up();
+      expect(
+        await view.relaunches(),
+        "Changed generic confirmation terms cannot authorize the old press",
+      ).toEqual([]);
+      await expect(warning).toBeVisible();
+    },
+  );
+}
+
+test(
+  "ADE-1094 a generic Replace double click does not confirm renewed warning",
+  { annotation: replacePayerCoverage },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page);
+    const account = { ...googleCloudRestart, antigravity_google_cloud: false };
+    const view = await runningAntigravity(page, account);
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", {
+        name: view.handover.menuWithoutAccount,
+        exact: true,
+      })
+      .click();
+    const form = page.locator(".handover-panel");
+    await form
+      .getByRole("radio", { name: view.handover.stopNow, exact: true })
+      .check();
+    await form
+      .getByRole("button", { name: view.handover.submit, exact: true })
+      .click();
+    const question = page.locator(".core-confirm");
+    const yes = question.getByRole("button", {
+      name: view.role.confirmYes(view.handover.submit),
+      exact: true,
+    });
+    const warning = question.getByText(ru.core.antigravityRoute.warning, {
+      exact: true,
+    });
+    await expect(warning).toHaveCount(0);
+    await publishEvent(page, "account.updated", 800, {
+      account: googleCloudRestart,
+    });
+    await settled(page);
+    await yes.dblclick();
+    expect(
+      await view.relaunches(),
+      "A double click cannot confirm renewed replacement terms",
+    ).toEqual([]);
+    await expect(warning).toBeVisible();
+  },
+);

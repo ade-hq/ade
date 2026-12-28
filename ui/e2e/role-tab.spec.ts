@@ -13,6 +13,7 @@ import {
   sentTimes,
 } from "./support/late-answer";
 import { pressInPlace } from "./support/press";
+import { ru } from "../src/i18n/ru";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
@@ -3729,6 +3730,7 @@ test.describe("account move", () => {
     width: number,
     verified: boolean,
     from = restored,
+    unchecked = false,
   ) => {
     const words = billingWords[language];
     await page.addInitScript((locale) => {
@@ -3736,6 +3738,7 @@ test.describe("account move", () => {
     }, language);
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await addLateAnswers(page);
+    if (unchecked) await refuseFromLoad(page, [movePreview]);
     await addCoreBridge(page, coreBridge, {
       project,
       terminal: from,
@@ -3765,7 +3768,11 @@ test.describe("account move", () => {
     const warning = form.getByText(words.warning);
     const picker = form.getByRole("combobox", { name: words.picker });
     await expect(picker).toHaveText(second.label);
-    await expect(warning).toHaveCount(verified ? 0 : 1);
+    if (unchecked)
+      await expect(
+        form.getByText(ru.terminal.role.moveBillingUnread),
+      ).toBeVisible();
+    else await expect(warning).toHaveCount(verified ? 0 : 1);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     return {
       words,
@@ -3782,6 +3789,79 @@ test.describe("account move", () => {
         ),
     };
   };
+
+  for (const step of ["Apply", "Yes"] as const) {
+    test(
+      `ADE-1094 account move ${step} requires a new press after billing words change`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "A pointer release after blur must not accept changed billing in either engine.",
+        },
+      },
+      async ({ page }) => {
+        const { words, warning, move, asked } = await openBillingMove(
+          page,
+          "ru",
+          390,
+          false,
+          stopped,
+          true,
+        );
+        const form = page.getByRole("form", { name: words.form });
+        const unread = form.getByText(ru.terminal.role.moveBillingUnread, {
+          exact: true,
+        });
+        const yes = page.getByRole("button", {
+          name: words.confirm,
+          exact: true,
+        });
+        const again = unread.locator("..").getByRole("button");
+        // The old warning had already stood. A retry changes its words but
+        // never removes the fact that billing cannot be verified.
+        await expect(move).toBeEnabled();
+        if (step === "Yes") {
+          await move.click();
+          await expect(yes).toBeVisible();
+        }
+        await refuseNoMore(page, movePreview);
+        await holdAnswers(page, movePreview);
+        await again.evaluate((button) => (button as HTMLButtonElement).click());
+        await answerIsLate(page);
+        const button = step === "Yes" ? yes : move;
+        await button.scrollIntoViewIfNeeded();
+        const box = (await button.boundingBox())!;
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.mouse.move(point.x, point.y);
+        expect(
+          await button.evaluate(
+            (element, { x, y }) =>
+              element.contains(document.elementFromPoint(x, y)),
+            point,
+          ),
+        ).toBe(true);
+        await page.mouse.down();
+        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        await releaseAnswers(page);
+        await expect(warning).toBeVisible();
+        await expect(unread).toHaveCount(0);
+        // A synthetic release keeps the target the same if the failure row
+        // changed height, so layout cannot be the only protection.
+        await button.dispatchEvent("click", { detail: 1 });
+        await page.mouse.up();
+        expect(
+          await asked(),
+          "An account move cannot use the earlier billing words",
+        ).toEqual([]);
+        if (step === "Apply")
+          await expect(
+            yes,
+            "Apply cannot open a question on the earlier billing words",
+          ).toHaveCount(0);
+      },
+    );
+  }
 
   for (const [language, width] of [
     ["ru", 390],
