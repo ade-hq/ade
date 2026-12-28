@@ -457,6 +457,13 @@ test("the loopback library shares run each test of the whole list once", () => {
       "no test in loopback-standing\nin neither part: ipc::control::tests::account_plan::standing::a_turn",
   });
 
+  assert.throws(() => check(whole, [...library, "a_surplus_test"], tasks), {
+    message: "outside the whole list: a_surplus_test",
+  });
+  assert.throws(() => check([...whole, whole[0]], library, tasks), {
+    message: "the whole list repeats a test",
+  });
+
   // Each defect alone is refused by its name.
   for (const [list, first, second, message] of [
     [whole, library.slice(1), tasks, "in neither part: git::tests::a_worktree"],
