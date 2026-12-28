@@ -1,4 +1,4 @@
-name: ADE-1105 the head without the recovery mend, who asks after a stop, and one control per line
+name: ADE-1105 two used-up windows, each launch and each question counted
 on:
   push:
     branches: ["DXVSI/probe-ade-1105-b1"]
@@ -87,7 +87,6 @@ jobs:
       - name: The tree of the controls
         run: |
           git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/switch.patch"
-          git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/recovery-asks.patch"
           cargo check --locked -p ade-core --tests --features test-loopback,sandbox
   linux:
     needs: compile-linux
@@ -101,14 +100,12 @@ jobs:
         list:
           [
             recovery,
-            controls,
             late-yes,
             old-yes,
-            stop,
-            adapter,
-            beside,
-            plans,
-            plans-standing,
+            units,
+            arms,
+            store,
+            accounts,
           ]
     defaults:
       run:
@@ -127,8 +124,7 @@ jobs:
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
-            controls) set -- closed switch ;;
-            recovery) set -- closed recovery-asks ;;
+            arms) set -- closed switch ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"
@@ -196,7 +192,6 @@ jobs:
       - name: The tree of the controls
         run: |
           git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/switch.patch"
-          git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/recovery-asks.patch"
           cargo check --locked -p ade-core --tests --features test-loopback,sandbox
   windows:
     needs: compile-windows
@@ -210,14 +205,12 @@ jobs:
         list:
           [
             recovery,
-            controls,
             late-yes,
             old-yes,
-            stop,
-            adapter,
-            beside,
-            plans,
-            plans-standing,
+            units,
+            arms,
+            store,
+            accounts,
           ]
     defaults:
       run:
@@ -236,8 +229,7 @@ jobs:
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
-            controls) set -- closed switch ;;
-            recovery) set -- closed recovery-asks ;;
+            arms) set -- closed switch ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"

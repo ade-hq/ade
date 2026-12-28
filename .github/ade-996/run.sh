@@ -356,6 +356,10 @@ recovery() {
 once=a_role_brought_back_after_a_limit_is_told_once_to_go_on
 at_once=a_stop_without_a_reset_is_asked_about_at_once
 no_room=an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again_at_once
+late_yes=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::late_yes
+of_claude=a_late_yes_to_a_resume_of_claude_gets_a_new_question
+of_dialogue=a_late_yes_to_enable_the_dialogue_gets_a_new_question
+two=of_two_used_up_windows_the_later_question_stays_in_either_order
 # One line of the head is off.
 off() {
   export ADE1105_OFF=$1
@@ -372,43 +376,75 @@ way() {
 }
 case ${1:?} in
   recovery)
-    # a: the old case as it stands in the head.
-    recovery 10 $once $at_once $no_room
-    if [ "${RUNNER_OS:-}" != Windows ]; then
-      # b: a session's room, and the client answers. c: the same, and its answer has no numbers.
-      ADE1105_SCENE=b recovery 10 $once
-      ADE1105_SCENE=c recovery 3 $once
-      for log in logs/$once-scene-[bc]-*.log; do
-        grep -aq '^ADE1105 ASK by ' "$log" || { echo "::error::$log: nobody asked"; wrong=1; }
-      done
-    fi
+    recovery 5 $once $at_once $no_room
     ;;
   old-yes)
-    stored 10 $left
     module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
-    # An old yes at the stop that still stands gets a new question.
-    all 10 "$unasked" \
+    all 5 "$unasked" \
       a_press_after_the_stop_asks_the_person_when_the_question_fails \
       a_press_after_the_stop_asks_the_person_when_codex_is_silent \
       a_yes_starts_once_at_a_stop_with_a_named_reset \
       a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails \
-      a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent
-    # Another stop, reset or numbers end it as before.
-    all 10 a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer \
+      a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent \
+      a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer \
       a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop
     ;;
   late-yes)
     # The question has expired. The page's own fields, a resume first.
-    module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::late_yes
-    all 10 a_late_yes_to_a_resume_gets_a_new_question \
+    module=$late_yes
+    all 5 a_late_yes_to_a_resume_gets_a_new_question \
       a_late_yes_to_a_resume_in_a_plan_gets_a_new_question \
       a_late_yes_to_a_resume_on_the_chosen_account_gets_a_new_question \
       a_late_yes_to_a_resume_beside_a_choice_of_another_client_gets_a_new_question \
-      a_late_yes_to_a_resume_of_claude_gets_a_new_question \
-      a_late_yes_to_enable_the_dialogue_gets_a_new_question \
+      $of_claude $of_dialogue \
       a_late_yes_to_a_new_session_gets_a_new_question \
       a_late_yes_to_a_start_gets_a_new_question \
       a_yes_to_a_resume_ends_when_the_person_chooses_another_account
+    ;;
+  units)
+    # Two used-up windows, the rows beside them, and what `/clear` leaves.
+    ahead 5
+    order 5
+    all 5 $two an_answer_whose_question_overlaps_leaves_a_used_up_window_that_still_holds
+    client 5 $ways
+    ;;
+  arms)
+    # The tree with its switches and nothing off: each case passes.
+    off ''
+    module=accounts::limits::qwen_tests
+    all 1 $two
+    module=$late_yes
+    all 1 $of_claude $of_dialogue
+    module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
+    all 1 "$unasked"
+    recovery 1 $at_once $no_room
+    must=fall
+    off two
+    module=accounts::limits::qwen_tests
+    by='the earlier question replaced the later one'
+    all 3 $two
+    module=$late_yes
+    off none
+    by='the yes launched nothing'
+    all 3 $of_claude $of_dialogue
+    off twice
+    by='one yes starts once'
+    all 3 $of_claude $of_dialogue
+    module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
+    off name
+    by='left: String\("another"\)'
+    all 3 "$unasked"
+    off account
+    all 3 "$unasked"
+    off next
+    by='left: String\("the next one"\)'
+    all 3 "$unasked"
+    off ask
+    by='asked after the stop, power loss'
+    recovery 3 $at_once
+    off again
+    by='asked again after the edit'
+    recovery 3 $no_room
     ;;
   controls)
     asks='started without a question'
