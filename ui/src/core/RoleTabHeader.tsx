@@ -227,6 +227,7 @@ type RestartTerms = {
 type RestartDisclosure = {
   session: LaunchSession;
   terms?: RestartTerms;
+  renewed?: boolean;
 };
 
 /**
@@ -695,7 +696,8 @@ export function RoleTabHeader(props: {
     let named = confirmationAccount();
     if (action.resolve && !named) return;
     if (action.restart) {
-      if (checkingRestart() || !action.restart.terms) return;
+      if (checkingRestart() || !action.restart.terms || restartWarningIsNew())
+        return;
       const { session, terms } = action.restart;
       if (!usesRestartDisclosure(session)) {
         setPending(undefined);
@@ -709,7 +711,10 @@ export function RoleTabHeader(props: {
         terms.cost !== live.cost
       ) {
         // The first answer belongs to the words already shown.
-        setPending({ ...action, restart: { session, terms: live } });
+        setPending({
+          ...action,
+          restart: { session, terms: live, renewed: true },
+        });
         focusQuietly(confirmCancel);
         return;
       }
@@ -855,18 +860,28 @@ export function RoleTabHeader(props: {
   const billingUnverified = press.hold(moveUnverified);
   const billingUnread = press.hold(() => Boolean(movePreview()?.failed));
   const canAskBilling = press.hold(() => Boolean(props.controls.client()));
-  // The second of two quick presses can come together with the warning: one counts only when
-  // the warning has stood for a moment. A memo, so that another target's answer under the same
-  // warning does not start it again.
-  const warningDrawn = createMemo(() => moving() && billingUnverified());
-  const [warningStood, setWarningStood] = createSignal(false);
+  const restartWarning = () => {
+    const restart = pending()?.restart;
+    return restart?.renewed ? restart.terms : undefined;
+  };
+  // A second quick press may land on newly drawn terms. The timer belongs to
+  // those terms, or to the move warning while it stays on screen.
+  const warningDrawn = createMemo(
+    () =>
+      restartWarning() ?? (moving() && billingUnverified() ? true : undefined),
+  );
+  const [warningStood, setWarningStood] = createSignal<true | RestartTerms>();
   createEffect(warningDrawn, (drawn) => {
-    setWarningStood(false);
+    setWarningStood(undefined);
     if (!drawn) return;
-    const timer = setTimeout(() => setWarningStood(true), WARNING_STANDS_MS);
+    const timer = setTimeout(() => setWarningStood(drawn), WARNING_STANDS_MS);
     return () => clearTimeout(timer);
   });
-  const warningIsNew = () => billingUnverified() && !warningStood();
+  const warningIsNew = () => billingUnverified() && warningStood() !== true;
+  const restartWarningIsNew = () => {
+    const warning = restartWarning();
+    return warning !== undefined && warning !== warningStood();
+  };
   const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
@@ -2265,7 +2280,11 @@ export function RoleTabHeader(props: {
       const { session } = action.restart;
       setPending({
         ...action,
-        restart: { session, terms: readRestartTerms(session, true) },
+        restart: {
+          session,
+          terms: readRestartTerms(session, true),
+          renewed: true,
+        },
       });
     },
   );
@@ -3060,7 +3079,9 @@ export function RoleTabHeader(props: {
               busyReason() ||
               (action().resolve && !confirmationAccount()) ||
               (action().restart &&
-                (!action().restart?.terms || checkingRestart())),
+                (!action().restart?.terms ||
+                  checkingRestart() ||
+                  restartWarningIsNew())),
             )}
             onClick={() => confirm(action())}
           >
