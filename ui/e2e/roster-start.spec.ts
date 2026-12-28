@@ -812,6 +812,7 @@ for (const [width, height] of [
     },
     async ({ context, page }, info) => {
       await page.setViewportSize({ width, height });
+      await addLateAnswers(page);
       const tab = stopped(1, longName);
       await open(page, [tab], {
         accounts: [includedAccount, ...accounts.slice(1), paidAccount],
@@ -891,7 +892,7 @@ for (const [width, height] of [
         });
         await expect(
           page.locator(".role-tab-header .role-tab-state"),
-        ).toHaveText("Работает");
+        ).toHaveAttribute("data-state", "waiting_input");
         await printStoppedGeometry(page, "long paid name running");
         await publishEvent(page, "terminal.updated", 101, { terminal: tab });
         await expect(tabStart).toBeVisible();
