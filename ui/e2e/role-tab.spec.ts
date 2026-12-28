@@ -987,6 +987,80 @@ for (const scene of ["unproven", "openai", "new"] as const) {
 }
 
 test(
+  "ADE-1078 shows the known cost of resuming Codex on a key",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "Check the visible payer text on both engines for ADE-1078.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const account: Common_Account = {
+      ...subscription,
+      client: "codex",
+      kind: "api_key",
+      label: "Ключ Codex",
+      home: { ...subscription.home, origin: "adopted" },
+      sign_in: { ...subscription.sign_in, method: "apiKey" },
+    };
+    const binding = {
+      client: "codex",
+      account_id: accountId,
+      resolved_by: "role",
+    } as const;
+    const stopped: Common_Terminal = {
+      ...terminal,
+      survivors: "none",
+      accounts: [binding],
+      agent: {
+        ...terminal.agent!,
+        client: "codex",
+        model: "gpt-6.2-sol",
+        notes: [],
+        session: {
+          ...terminal.agent!.session,
+          client: "codex",
+          resumable: true,
+        },
+      },
+    };
+    await addLateAnswers(page, "account.resolve");
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: stopped,
+      epoch,
+      at,
+      accounts: [account],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    await answerIsLate(page);
+    await answerWith(page, "account.resolve", {
+      account,
+      binding,
+      paid_elsewhere: { kind: "key" },
+    });
+    await releaseAnswers(page);
+
+    const tab = page.getByRole("region", { name: "Агент", exact: true });
+    const start = page
+      .locator(".stopped-role")
+      .getByRole("button", { name: "Запустить", exact: true });
+    await expect(tab.locator("[data-launch-account]")).toContainText(
+      `Продолжится на «${account.label}»`,
+    );
+    await expect(start).toBeEnabled();
+    await expect(tab).toContainText("Аккаунт платный: работа тратит деньги.");
+    await expect(tab).not.toContainText(
+      "adehq не знает, кто оплачивает работу.",
+    );
+    expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+  },
+);
+
+test(
   "the role header shows the reported context usage",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
