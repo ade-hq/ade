@@ -196,6 +196,23 @@ export function reasonText(
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
+  switch (details.reason) {
+    case "codex_hooks_pending":
+      return strings.waiting.codexStarts.waiting(
+        strings.waiting.codexStarts.task,
+      );
+    case "codex_hook_proof_pending":
+      return strings.waiting.codexStarts.checking;
+    case "codex_hook_proof_unavailable":
+      return strings.waiting.codexStarts.silent;
+    case "codex_hook_payment_changed":
+      return strings.waiting.codexStarts.paymentChanged;
+    case "codex_hook_start_reorder":
+    case "codex_hook_prompt_lost":
+      return strings.waiting.codexStarts.reorder;
+    case "codex_hook_start_cancelled":
+      return strings.waiting.codexStarts.cancelled;
+  }
   if (code === "invalid_argument" && details.reason === "account_plan_empty")
     return strings.accounts.plan.emptySave;
   if (lacksMaker(code, details)) return text.oneMaker.refused;

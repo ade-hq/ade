@@ -34,6 +34,7 @@ import type {
 import { pendingApprovals } from "../core/approvals";
 import { createProjectNames } from "../core/CliSessions";
 import { shownRoleTitle } from "../team/role-titles";
+import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import type { Draft, VerdictOperation } from "../team/ProposalCard";
 import { offersTasks } from "../team/core-team-source";
@@ -49,6 +50,7 @@ import {
 import { isBranchGone } from "../overview/strictness";
 import { agentWait, undatedLimitWait } from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
+import { readCodexStarts } from "./codex-starts";
 import {
   noAnswer,
   raisedToOwner,
@@ -64,6 +66,7 @@ export const waitingKinds = [
   "unread",
   "permissions",
   "approvals",
+  "codexStarts",
   "moves",
   "strictness",
   "notDone",
@@ -158,6 +161,9 @@ export const waitsSince = {
 
 export function createWaiting(source: ProjectsSource) {
   const { core } = source;
+  const codexStarts = readCodexStarts(() => core?.terminalClient());
+  const codexPress = createPress();
+  const codexRead = codexPress.hold(codexStarts.read);
   const [feeds, setFeeds] = createSignal<ReadonlyMap<string, ProjectReads>>(
     new Map(),
   );
@@ -401,6 +407,14 @@ export function createWaiting(source: ProjectsSource) {
         );
       }, waitsSince.ci),
     ),
+    codexStarts: createMemo(() => {
+      const read = codexRead();
+      return {
+        rows: read?.rows ?? [],
+        loading: read?.state === "loading",
+        failed: read?.state === "failed" ? [null] : [],
+      };
+    }),
   } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;
 
   /** The name of a role or a session that sent a message or is to read it. */
@@ -567,6 +581,20 @@ export function createWaiting(source: ProjectsSource) {
 
   return {
     ...kinds,
+    beginCodexStartPress: codexPress.begin,
+    refreshCodexStarts: codexStarts.refresh,
+    codexRoleName: (projectId: string, roleId: string) =>
+      partyName(projectId, { kind: "role", role_id: roleId }),
+    codexAccountName: (accountId: string) =>
+      core
+        ?.accounts()
+        ?.list()
+        .find(({ id }) => id === accountId)?.label,
+    codexTaskName: (projectId: string, taskId: string) =>
+      feeds()
+        .get(projectId)
+        ?.tasks?.read()
+        .rows.find(({ id }) => id === taskId)?.title,
     /** The rows of every kind together: what the left panel says. */
     total: createMemo(() =>
       waitingKinds.reduce((sum, kind) => sum + kinds[kind]().rows.length, 0),
@@ -660,6 +688,7 @@ export function createWaiting(source: ProjectsSource) {
       untilInput(id);
       untilElsewhere(id);
       setMarked(notice);
+      void codexStarts.refresh();
     },
     drafts,
     answers,

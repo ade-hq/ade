@@ -13,6 +13,7 @@ import {
 import type { AccountActions } from "../data/projects-source";
 import { requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
+import { useWaiting } from "../waiting/waiting";
 import type { ErrorTexts } from "./errors";
 import {
   byHandText,
@@ -228,6 +229,17 @@ export function StartError(props: {
   /** Whether the refusal has a button that starts by the plan, for the form around it. */
   onPlanOffered?: (offered: boolean) => void;
 }) {
+  const waiting = useWaiting();
+  createEffect(
+    () => details(props.error).reason,
+    (reason) => {
+      if (
+        reason === "codex_hooks_pending" ||
+        reason === "codex_hook_proof_pending"
+      )
+        void waiting?.refreshCodexStarts();
+    },
+  );
   const attempted = () =>
     props.byPlan ? props.attempted : props.controls.attemptedLaunch();
   const listed = () => props.controls.accounts()?.list() ?? [];

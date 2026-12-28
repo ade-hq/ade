@@ -2965,6 +2965,7 @@ export const en = {
       unread: "Not reading messages",
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
+      codexStarts: "Codex hooks",
       moves: "Blocked account moves",
       strictness: "Strictness",
       notDone: "Not done",
@@ -2981,6 +2982,7 @@ export const en = {
         `Could not check who is not reading messages in “${project}”.`,
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
+      codexStarts: () => "Could not read the waiting Codex starts.",
       moves: () => "Could not read the blocked account moves.",
       strictness: (project: string) =>
         `Could not read the strictness of “${project}”.`,
@@ -2988,6 +2990,26 @@ export const en = {
         `Could not check what is not done in “${project}”.`,
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
+    },
+    codexStarts: {
+      title: (role: string) => `${role}: Trust the Codex hooks`,
+      waiting: (task: string) =>
+        `Trust the adehq hooks in Codex. Then ${task} starts automatically if the billing and limit checks pass.`,
+      taskTitle: (title: string) => `“${title}”`,
+      task: "the task",
+      checking: "Checking whether the adehq hooks are trusted…",
+      setup: "Type /hooks in the Codex terminal and trust the adehq hooks.",
+      declined:
+        "You declined to trust the hooks. You can still start, but adehq won't see this session: it can't resume it after a restart or stop it by itself.",
+      silent:
+        "Codex didn't say whether the adehq hooks are trusted. adehq will check again; the start is waiting.",
+      proceedNote:
+        "You can start without waiting, but adehq may not see this session: then it can't resume it after a restart or stop it by itself.",
+      paymentChanged: "The account’s payment terms changed.",
+      reorder: "This start didn't happen. Start Codex again.",
+      decline: "I won't trust them",
+      proceed: "Start without trusting hooks",
+      cancelled: "Start cancelled. The task was not sent to the agent.",
     },
     /** Behind the first thing that a return left out. */
     andMore: (count: number) => `and ${numbers.format(count)} more`,

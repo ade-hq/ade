@@ -12,6 +12,7 @@ use super::{
 };
 
 pub const FEATURE: &str = "agents";
+pub const CODEX_TASK_STARTS_FEATURE: &str = "codex_task_starts";
 pub const REPORT_OP: &str = "adapter.report";
 pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
 pub const STOP_CONTEXT_OP: &str = "adapter.stop_context";

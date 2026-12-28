@@ -8,6 +8,7 @@ import {
   Show,
   Switch,
   createEffect,
+  createSignal,
   createUniqueId,
   onCleanup,
 } from "solid-js";
@@ -15,6 +16,7 @@ import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptNotes } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import { agentWait } from "./agent-wait";
+import { CodexStartRow } from "./CodexStartRow";
 import {
   AgentRow,
   CiRow,
@@ -42,6 +44,7 @@ export function WaitingOverview(props: {
   empty: JSX.Element;
 }) {
   let page: HTMLDivElement | undefined;
+  const [cancelled, setCancelled] = createSignal(false);
   const waiting = () => props.waiting;
   const nameOf = (projectId: string | null) =>
     (projectId && waiting().projectName(projectId)) ||
@@ -87,6 +90,9 @@ export function WaitingOverview(props: {
         projectName={nameOf}
         onTerminal={(projectId, id) => props.open.terminal(projectId, id)}
       />
+      <Show when={cancelled()}>
+        <p role="status">{text.codexStarts.cancelled}</p>
+      </Show>
       <For each={shown()}>
         {(kind) => (
           <Kind
@@ -187,6 +193,22 @@ export function WaitingOverview(props: {
                       projectId={row().project_id ?? ""}
                       project={nameOf(row().project_id)}
                       open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "codexStarts"}>
+                <Rows
+                  rows={waiting().codexStarts().rows}
+                  label={text.kinds.codexStarts}
+                >
+                  {(row) => (
+                    <CodexStartRow
+                      start={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                      onCancel={() => setCancelled(true)}
                     />
                   )}
                 </Rows>
@@ -295,7 +317,11 @@ function Kind(props: {
           props.kind === "ci" ? null : (
             <ReadFailed
               said={text.failed[props.kind](props.nameOf(projectId))}
-              onRetry={() => props.waiting.retry(projectId)}
+              onRetry={() => {
+                if (props.kind === "codexStarts")
+                  void props.waiting.refreshCodexStarts();
+                else props.waiting.retry(projectId);
+              }}
             />
           )
         }
