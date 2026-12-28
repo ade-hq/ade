@@ -78,6 +78,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     "Unit tests (core library control)",
     "Unit tests (core library standing)",
     "Unit tests (core library standing, loopback)",
+    "Unit tests (core library control, account plan)",
+    "Unit tests (core library account plan, loopback)",
   ];
   const gateCheck = { id: 1, name: "gate" };
   const unitChecks = [
@@ -89,6 +91,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 7, name: libraryJobs[3] },
     { id: 8, name: libraryJobs[4] },
     { id: 9, name: libraryJobs[5] },
+    { id: 10, name: libraryJobs[6] },
+    { id: 11, name: libraryJobs[7] },
   ];
   const shardChecks = (engine, total, id) =>
     Array.from({ length: total }, (_, index) => ({
@@ -104,6 +108,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 52, name: "macOS Clippy and loopback tests" },
     { id: 53, name: "Windows loopback and desktop unit tests" },
     { id: 54, name: "Windows loopback standing unit tests" },
+    { id: 55, name: "Windows core library unit tests" },
   ];
   const hosted = {
     labels: ["ubuntu-24.04"],
