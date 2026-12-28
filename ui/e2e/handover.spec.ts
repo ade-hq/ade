@@ -1449,6 +1449,26 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
   });
 });
 
+test("@chromium Replace offers the listed family’s efforts for a saved model outside the catalogue", async ({
+  page,
+}) => {
+  const form = await openManagedReplace(page);
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+    "Вторая подписка",
+  );
+  await expect(form.getByRole("combobox", { name: "Модель", exact: true }))
+    .toHaveText("Claude Opus 5.5");
+  await form.getByRole("combobox", { name: "Усилие", exact: true }).click();
+  const menu = form.getByRole("listbox", { name: "Усилие", exact: true });
+  await expect(menu.getByRole("option", { name: "Среднее", exact: true }))
+    .toBeEnabled();
+  await expect(menu.getByRole("option", { name: "Максимальное", exact: true }))
+    .toHaveCount(0);
+  await menu.getByRole("option", { name: "Среднее", exact: true }).click();
+  await expect(form.getByRole("combobox", { name: "Усилие", exact: true }))
+    .toHaveText("Среднее");
+});
+
 async function fitsWidth(page: Page, width: number) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),

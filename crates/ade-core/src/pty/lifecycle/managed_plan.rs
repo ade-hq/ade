@@ -2979,6 +2979,7 @@ fn prepare(
         ) else {
             continue;
         };
+        keep_own_models(&request, client, &mut account_models);
         if client == AccountClient::ClaudeCode
             && let Some(list) = service.managed_claude_catalogue(&row)
         {
@@ -3000,7 +3001,6 @@ fn prepare(
             }
             claude_catalogues.insert(row.account.id.clone(), list);
         }
-        keep_own_models(&request, client, &mut account_models);
         let installed = service
             .resolve_account_gated(&args, gate::Gates::Skipped, false)
             .is_ok();

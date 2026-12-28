@@ -9,7 +9,13 @@ import type { ClientId } from "../team/team-source";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { defaultName, entryName, modelEntry } from "./model-entry";
+import {
+  clientEfforts,
+  defaultName,
+  entryName,
+  modelEfforts,
+  modelEntry,
+} from "./model-entry";
 import { modelName } from "./model-name";
 import type { Hold } from "../shell/press";
 import { createModelOptions, heldModelOptions } from "./model-options";
@@ -43,12 +49,12 @@ export function demoModelOptions(
   client: ClientId,
   models: readonly string[],
 ): Common_account_model_options_result {
-  const efforts = {
-    claude: ["low", "medium", "high", "xhigh", "max", "ultracode"],
-    codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
-    qwen: ["low", "medium", "high", "xhigh", "max"],
-    antigravity: ["none", "low", "medium", "high", "xhigh", "max"],
-  };
+  const accountClient = {
+    claude: "claude_code",
+    codex: "codex",
+    qwen: "qwen_code",
+    antigravity: "antigravity",
+  } as const;
   return {
     default_model: models[0] ?? null,
     models: models.map((id) => ({
@@ -56,7 +62,7 @@ export function demoModelOptions(
       output_micros_per_mtok: null,
       efforts: null,
     })),
-    efforts: efforts[client],
+    efforts: [...clientEfforts[accountClient[client]]],
   };
 }
 
@@ -239,14 +245,13 @@ export function ModelPicker(props: {
   const current = () => models().find((item) => item.id === chosen());
   const selection = () =>
     editing() ? other : chosen() ? listed(chosen()) : "";
-  const efforts = () => {
-    if (props.live && (chosen() || editing()) && !entryOf(chosen())) return [];
-    return (
-      entryOf(chosen() || defaultModel())?.efforts ??
-      sourcedOptions()?.efforts ??
-      []
+  const efforts = () =>
+    modelEfforts(
+      models(),
+      chosen() || (editing() || props.plan ? undefined : defaultModel()),
+      sourcedOptions()?.efforts,
+      props.live?.client(),
     );
-  };
   const savedEffort = () => {
     const value = chosenEffort();
     return value && !efforts().includes(value) ? value : undefined;
