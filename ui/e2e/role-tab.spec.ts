@@ -4328,6 +4328,96 @@ test.describe("account move", () => {
     );
   }
 
+  for (const phase of ["waiting", "stopped"] as const) {
+    test(
+      `Replace refuses a changed payer when ${phase}`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "Both engines must submit the payer shown in the replacement form.",
+        },
+      },
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const source: Common_Terminal = {
+          ...stopped,
+          state: phase === "stopped" ? "exited" : "running",
+          agent: {
+            ...stopped.agent!,
+            state: phase === "stopped" ? "ended" : "waiting_input",
+            model: "claude-sonnet-5-5",
+            limit: null,
+          },
+        };
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: source,
+          epoch,
+          at,
+          accounts: [{ ...subscription, overage: "possible" }, second],
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const model = form.getByRole("combobox", { name: "Модель" });
+        await model.click();
+        await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+        const effort = form.getByRole("combobox", { name: "Усилие" });
+        await effort.click();
+        await form.getByRole("option", { name: "Низкое", exact: true }).click();
+        const pause = form.getByRole("radio", { name: "Дождаться паузы" });
+        if (phase === "waiting") await pause.check();
+        await expect(form.locator(".role-launch-cost")).toContainText(
+          subscription.label,
+        );
+
+        await page.evaluate((next) => {
+          const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+            id: string,
+          ) => void;
+          change(next);
+        }, second.id);
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(
+          page.getByText(
+            `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+          ),
+          "Replace refuses the account changed before the press",
+        ).toBeVisible();
+        await expect(form).toBeVisible();
+        await expect(model).toContainText("Claude Opus 5.5");
+        await expect(effort).toHaveText("Низкое");
+        if (phase === "waiting") await expect(pause).toBeChecked();
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          source.agent!.state,
+        );
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            expect_generation: 1,
+            expect_account_id: subscription.id,
+            session: "resume",
+            ...(phase === "waiting" ? { wait_ms: 600_000 } : {}),
+          }),
+        ]);
+      },
+    );
+  }
+
   for (const width of [390, 1440]) {
     // What no width changes runs at one width.
     if (width === 390)
