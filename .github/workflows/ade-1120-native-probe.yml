@@ -1,0 +1,51 @@
+name: ADE-1120 native terminal resize probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1120-native]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Built Tauri shell and real core under Weston
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install the existing desktop e2e prerequisites
+        run: |
+          bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+          sudo apt-get install -y python3-pil
+      - name: Compile the instrumented frontend
+        run: |
+          bun install --frozen-lockfile
+          node ui/e2e/desktop/ade-1120/instrument.mjs
+          bun run types
+          bun run build
+      - name: Compile the instrumented native shell and core once for all three scenes
+        run: |
+          cargo build --locked -p ade-desktop -p ade-core --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox
+      - name: Run the three real-core scenes and read all checkpoints
+        timeout-minutes: 7
+        run: bash ui/e2e/desktop/ade-1120/run.sh
+      - name: Retain the counters and unedited synthetic screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1120-native-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/*.log
+            artifacts/*.png
+          if-no-files-found: ignore
+          retention-days: 7
