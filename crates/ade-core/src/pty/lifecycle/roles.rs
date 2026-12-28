@@ -161,12 +161,13 @@ impl CodexHistory {
         account: String,
         session: String,
         cwd: PathBuf,
+        check_rollout: bool,
     ) -> Self {
         Self {
             home: CodexHistoryHome::Account(account),
             session,
             cwd,
-            check_rollout: false,
+            check_rollout,
         }
     }
 
@@ -198,7 +199,7 @@ impl CodexHistory {
         }))
     }
 
-    fn read_payer(
+    pub(in crate::pty::lifecycle) fn read_payer(
         service: &Service,
         history: Result<Option<(AccountRecord, Self)>>,
     ) -> Option<PaidElsewhere> {
@@ -2551,6 +2552,7 @@ impl Manager {
                     account.to_owned(),
                     binding.id.clone()?,
                     location.cwd.as_path().to_owned(),
+                    false,
                 ))
             });
         let mut launch = plan_start(

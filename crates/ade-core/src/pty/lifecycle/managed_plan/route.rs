@@ -94,6 +94,7 @@ struct Source {
     account_id: String,
     client: AccountClient,
     id: String,
+    resumable: bool,
     adapter: Option<crate::claude::Generation>,
     row: TerminalRecord,
 }
@@ -590,6 +591,7 @@ impl Press {
             account_id,
             client: binding.client,
             id,
+            resumable: binding.resumable,
             adapter: store
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?,
@@ -598,7 +600,7 @@ impl Press {
         Ok(true)
     }
 
-    /// The conversation already selected by this press, for any offer made by the route itself.
+    /// The conversation selected by the route, for its preview or a limit offer.
     pub fn codex_history(&self) -> Option<roles::CodexHistory> {
         let source = self.source.as_ref()?;
         (source.client == AccountClient::Codex).then(|| {
@@ -606,6 +608,7 @@ impl Press {
                 source.account_id.clone(),
                 source.id.clone(),
                 self.cwd.clone(),
+                !source.resumable,
             )
         })
     }
@@ -1528,20 +1531,19 @@ pub(super) fn preview_launch(
         press.effort.clone_from(&args.effort);
         press
     };
-    let paid_elsewhere = if let Some(source) = press
-        .source
-        .as_ref()
-        .filter(|source| source.client == AccountClient::Codex)
-    {
+    let history = (|| {
+        let Some((source, history)) = press.source.as_ref().zip(press.codex_history()) else {
+            return Ok(None);
+        };
         let account = db
             .lock()
-            .expect("store poisoned")
+            .map_err(|_| super::super::internal())?
             .account(&source.account_id)
-            .map_err(store_failure)?;
-        account.and_then(|row| moves::paid_elsewhere(service, &row, Some(&source.id), &press.cwd))
-    } else {
-        None
-    };
+            .map_err(store_failure)?
+            .ok_or_else(|| super::super::not_found("account", &source.account_id))?;
+        Ok(Some((account, history)))
+    })();
+    let paid_elsewhere = roles::CodexHistory::read_payer(service, history);
     let mut unasked = PressedCharges::default();
     let choice = press.chosen(service, db, true, &mut unasked)?;
     let choice = choice.map(|chosen| {
