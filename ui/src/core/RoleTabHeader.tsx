@@ -2292,7 +2292,10 @@ export function RoleTabHeader(props: {
     error: holdStoppedNotes(accountPlan.preview.error),
     loading: holdStoppedNotes(accountPlan.preview.loading),
   };
-  const planStatus = (part?: "reason" | "details", hideChecking = false) => (
+  const planStatus = (
+    part?: "reason" | "details",
+    startHintShown?: () => string | undefined,
+  ) => (
     <Show when={accountPlan.enabled()}>
       <AccountPlanStatus
         preview={part ? stoppedPlanPreview : accountPlan.preview}
@@ -2312,7 +2315,7 @@ export function RoleTabHeader(props: {
             ))
         }
         part={part}
-        hideChecking={hideChecking}
+        hideChecking={startHintShown?.() === strings.accounts.plan.checking}
         showUsage
       />
     </Show>
@@ -2449,11 +2452,7 @@ export function RoleTabHeader(props: {
       </For>
     );
     const planReason = () => planStatus("reason");
-    const planDetails = () =>
-      planStatus(
-        "details",
-        heldAccountLine() === strings.accounts.plan.checking,
-      );
+    const planDetails = () => planStatus("details", heldAccountLine);
     const lines = () => {
       if (props.narrowStoppedNotes)
         return [planReason, cost, reason, account, planDetails];
@@ -3954,7 +3953,9 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
-      <Show when={!props.stoppedCard}>{planStatus()}</Show>
+      <Show when={!props.stoppedCard}>
+        {planStatus(undefined, shownStartHint)}
+      </Show>
       <Show when={switchLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">
