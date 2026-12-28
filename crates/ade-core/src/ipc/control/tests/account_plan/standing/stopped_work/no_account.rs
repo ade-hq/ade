@@ -595,8 +595,47 @@ async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
     ok(&owner.req("account.update", overage).await);
     let mut window = limit_tab_events(&core).await;
     window.keep_events();
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    if !tab["limit_goes_on"].is_null() {
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let second = store.account(&pair.second.id).map(|row| {
+            row.map(|row| {
+                let account = row.account;
+                json!({
+                    "overage": account.overage,
+                    "sign_in": {"state": account.sign_in.state},
+                    "kind": account.kind,
+                    "payer": account.payer(),
+                })
+            })
+        });
+        let moves = store.moves_by_itself(&pair.project);
+        let role = worker.started["role"]["id"].as_str().unwrap();
+        let recovery = store
+            .open_episode(role)
+            .and_then(|open| match open {
+                Some(open) => Ok(Some(open)),
+                None => store.last_episode(role),
+            })
+            .map(|episode| {
+                episode.map(|episode| {
+                    json!({
+                        "state": episode.state,
+                        "wait_reason": episode.wait_reason,
+                        "reason": episode.reason,
+                        "closed_at": episode.closed_at,
+                    })
+                })
+            });
+        eprintln!(
+            "limit_goes_on={}; second_account={second:?}; moves_by_itself={moves:?}; recovery_episode={recovery:?}",
+            tab["limit_goes_on"],
+        );
+    }
     assert!(
-        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null(),
+        tab["limit_goes_on"].is_null(),
         "the source cannot pay unattended, but the successor can still take the worker"
     );
 
