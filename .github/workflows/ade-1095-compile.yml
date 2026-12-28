@@ -1,0 +1,52 @@
+name: ADE-1095 compile
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1095-native-compile]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  PRODUCT: a1ae9e73e314859c1052cf5eed89861ff725dded
+
+jobs:
+  compile:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$PRODUCT"
+          git diff --exit-code "$PRODUCT" -- . ':(exclude).github/workflows'
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - run: cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
+      - run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
