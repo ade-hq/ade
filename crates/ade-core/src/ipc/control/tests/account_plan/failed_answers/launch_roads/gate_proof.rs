@@ -141,3 +141,5 @@ async fn an_antigravity_resume_without_a_gate_proof_stays_refused() {
     );
     assert!(case.vendor.launches.try_recv().is_err());
 }
+
+mod consent;

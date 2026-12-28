@@ -632,13 +632,11 @@ impl Press {
                 own_antigravity: None,
             });
         }
-        // A full-limit confirmation on the saved choice uses that choice's start checks.
+        // A confirmation on the saved choice uses that choice's start checks.
         if let Some(source) = confirmed.filter(|source| {
-            !matches!(self.gates, Gates::PressedAtFull(_))
-                || self
-                    .choice
-                    .as_ref()
-                    .is_none_or(|(_, id)| id != &source.account_id)
+            self.choice
+                .as_ref()
+                .is_none_or(|(_, id)| id != &source.account_id)
         }) {
             self.own_account_by_plan(service, db, source, false, pressed)?;
             return Ok(Route {
