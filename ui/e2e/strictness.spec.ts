@@ -381,9 +381,12 @@ test(
   { tag: "@webkit" },
   async ({ page }, info) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    const setup = nothingWaits();
     const { waiting } = everythingWaits();
     const task = waiting.tasks[0]!;
     const check = waiting.checks[task.id]!;
+    setup.waiting.tasks = [task];
+    setup.waiting.checks[task.id] = check;
     check.ready = false;
     check.members[0]!.items.push({
       name: "review_independent",
@@ -392,7 +395,7 @@ test(
       evidence: {},
     });
     await addControlCore(page, {
-      waiting,
+      ...setup,
       available: true,
       roles,
       sessions: [],
