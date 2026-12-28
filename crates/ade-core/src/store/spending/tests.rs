@@ -13,7 +13,8 @@ fn open(path: &std::path::Path) -> Connection {
 fn install(connection: &Connection) {
     connection
         .execute_batch(
-            "CREATE TABLE accounts (id TEXT PRIMARY KEY);
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, client TEXT NOT NULL,
+               kind TEXT NOT NULL, key_binding TEXT, removed_at INTEGER);
              CREATE TABLE projects (id TEXT PRIMARY KEY);
              CREATE TABLE tasks (id TEXT PRIMARY KEY);
              CREATE TABLE usage_records (
@@ -23,7 +24,7 @@ fn install(connection: &Connection) {
                counted_at INTEGER NOT NULL,
                PRIMARY KEY (client, session_id, record_id)
              );
-             INSERT INTO accounts VALUES ('account');
+             INSERT INTO accounts (id, client, kind) VALUES ('account', 'claude_code', 'api_key');
              INSERT INTO projects VALUES ('project');
              INSERT INTO tasks VALUES ('task');",
         )
@@ -70,6 +71,61 @@ fn reserve_one(tx: &Transaction<'_>, hold: &Hold<'_>) {
         )
         .unwrap(),
         None
+    );
+}
+
+#[test]
+fn a_restore_disables_saved_limits_without_inventing_one_or_repeating_the_reset() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    install(&connection);
+    connection
+        .execute_batch(
+            "INSERT INTO accounts (id, client, kind)
+               VALUES ('prepaid', 'codex', 'prepaid'), ('subscription', 'codex', 'subscription');
+             INSERT INTO account_spending
+               (account_id, revision, enabled, key_slot, limit_minor, period,
+                consent_actor, consent_at, consent_revision)
+               VALUES ('account', 3, 1, 'current-slot', 2000, 'month', 'owner', 1, 3);",
+        )
+        .unwrap();
+    disable_after_restore(&mut connection).unwrap();
+    disable_after_restore(&mut connection).unwrap();
+
+    let mut query = connection
+        .prepare(
+            "SELECT account_id, revision, enabled, restored, limit_minor, period, key_slot
+             FROM account_spending ORDER BY account_id",
+        )
+        .unwrap();
+    let rows = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, bool>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "account".to_owned(),
+                4,
+                false,
+                true,
+                Some(2000),
+                Some("month".to_owned()),
+                Some("current-slot".to_owned())
+            ),
+            ("prepaid".to_owned(), 1, false, true, None, None, None),
+        ]
     );
 }
 

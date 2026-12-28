@@ -1,6 +1,6 @@
 //! Spending policies, reservations and upper-priced charges (accounts.md 4.6).
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::{
     DAY, Millis, StoreError,
@@ -14,6 +14,28 @@ use crate::wire::{
 
 pub(super) fn install_v45(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v45.sql"))?;
+    Ok(())
+}
+
+/// A restored store cannot prove spending since its backup. Keep any saved
+/// limit as a proposal and require fresh consent. Retrying the offline marker
+/// after a committed reset does not advance the same row's revision again.
+pub(super) fn disable_after_restore(connection: &mut Connection) -> Result<(), StoreError> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE account_spending SET enabled = 0, restored = 1, revision = revision + 1
+         WHERE restored = 0",
+        [],
+    )?;
+    tx.execute(
+        "INSERT INTO account_spending (account_id, revision, enabled, restored, key_slot)
+         SELECT id, 1, 0, 1, json_extract(key_binding, '$.slot') FROM accounts
+         WHERE removed_at IS NULL AND client IN ('claude_code', 'codex')
+           AND kind IN ('api_key', 'prepaid')
+         ON CONFLICT (account_id) DO NOTHING",
+        [],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

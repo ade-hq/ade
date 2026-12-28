@@ -215,7 +215,7 @@ fn open(
         }
     }
     let mut kept = Vec::new();
-    let connection = match version {
+    let mut connection = match version {
         None => initialize(paths, path)?,
         Some(SCHEMA_VERSION) => {
             let (connection, recorded) = open_free(path)
@@ -252,8 +252,16 @@ fn open(
         }
     };
     status.state = StoreState::Unavailable;
+    let restored = state_dir.join(restoration::SPENDING_RESTORED);
+    if file_exists(&restored)? {
+        ade_platform::open_regular_nofollow(&restored)?;
+        super::spending::disable_after_restore(&mut connection)
+            .map_err(|error| held(status, error))?;
+        fs::remove_file(restored)?;
+        paths.sync_dir(state_dir)?;
+    }
     let last_backup = latest_backup(&connection, &backups).map_err(|error| match version {
-        // This open has changed nothing yet.
+        // A retry can safely finish opening a store already marked restored.
         Some(SCHEMA_VERSION) => held(status, error),
         _ => error,
     })?;
