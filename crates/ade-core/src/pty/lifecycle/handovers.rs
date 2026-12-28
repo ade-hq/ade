@@ -1031,7 +1031,7 @@ impl Manager {
             let current_sandbox = relaunch_sandbox(
                 service,
                 &db,
-                receipt,
+                &receipt,
                 &current_role,
                 args,
                 current_location.worktree.as_deref(),
