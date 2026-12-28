@@ -192,13 +192,13 @@ fn turn_end(payload: &Value) -> Option<(TurnOutcome, Option<String>)> {
 }
 
 /// The display state and whether its record ended a turn at a subscription limit.
-fn rollout_state(path: &Path) -> Option<RolloutState> {
+fn rollout_state(path: &Path, tail: u64) -> Option<RolloutState> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(TAIL);
+    let start = len.saturating_sub(tail);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.take(tail).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines();
     if start > 0 {
@@ -339,8 +339,20 @@ fn bound_path(state: &Generation) -> Option<PathBuf> {
 }
 
 fn bound_rollout(state: &Generation) -> Option<RolloutState> {
-    let rollout = rollout_state(&bound_path(state)?)?;
+    let rollout = rollout_state(&bound_path(state)?, TAIL)?;
     state.profile.current().then_some(rollout)
+}
+
+fn long_answer_started(state: &Generation, rollout: &RolloutState) -> Option<i64> {
+    let wider = rollout_state(&bound_path(state)?, TURN_TAIL)?;
+    if wider.recorded == rollout.recorded
+        && wider.completed_turn == rollout.completed_turn
+        && wider.key_turn_answered == Some(true)
+        && state.profile.current()
+    {
+        return wider.turn_started;
+    }
+    None
 }
 
 pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64> {
@@ -462,9 +474,10 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> RolloutObservat
         return RolloutObservation::default();
     };
     // A start timestamp equal to the binding cannot establish which happened first.
+    let bound = bound_at(state);
     let began = rollout
         .began
-        .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
+        .filter(|began| bound.is_some_and(|bound| *began > bound) && *began <= at);
     let mut observation = RolloutObservation {
         began,
         ..RolloutObservation::default()
@@ -482,6 +495,7 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> RolloutObservat
             state.carried_limit = None;
             state.binding.state_since = crate::supervisor::timestamp(at);
         }
+        let previous_end = state.turn.end.as_ref().map(|end| end.at);
         follow_turn(state, &rollout);
         if state.uses_owned_key
             && let Some(answered) = rollout.key_turn_answered
@@ -489,9 +503,18 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> RolloutObservat
                 .completed_turn
                 .as_ref()
                 .and_then(|id| Uuid::parse_str(id).ok())
-            && let Some(started) = rollout.turn_started.filter(|start| Some(*start) == began)
-            && let Some(ended) =
-                parse_limit_timestamp(&rollout.recorded).filter(|end| *end >= started && *end <= at)
+            && let Some(bound) = bound
+            && let Some(ended) = parse_limit_timestamp(&rollout.recorded).filter(|end| *end <= at)
+            && let Some(started) = rollout
+                .turn_started
+                .or_else(|| {
+                    // Read the longer tail once for a new successful completion whose
+                    // start was pushed out of the display tail by ordinary tool output.
+                    (answered && rollout.began.is_none() && previous_end != Some(ended))
+                        .then(|| long_answer_started(state, &rollout))
+                        .flatten()
+                })
+                .filter(|start| *start > bound && *start <= ended)
         {
             observation.key_turn = Some(KeyTurn {
                 id,
@@ -943,7 +966,7 @@ mod tests {
         let began = |lines: &[&String]| {
             let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
             std::fs::write(&path, text).unwrap();
-            let state = rollout_state(&path).unwrap();
+            let state = rollout_state(&path, TAIL).unwrap();
             assert_eq!(state.shown, AdapterState::AtLimit);
             state.began
         };
@@ -962,7 +985,7 @@ mod tests {
             "payload":{"type":"task_complete","turn_id":"refused-turn",
                 "last_agent_message":null,"error":{"codex_error_info":"usage_limit_exceeded"}}});
         std::fs::write(&path, format!("{started}\n{completed}\n")).unwrap();
-        let state = rollout_state(&path).unwrap();
+        let state = rollout_state(&path, TAIL).unwrap();
         assert!(state.usage_limit_completion);
         assert!(
             state.key_balance.is_none(),

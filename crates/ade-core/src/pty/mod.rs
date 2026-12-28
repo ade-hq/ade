@@ -824,7 +824,11 @@ impl Manager {
                     }
                     Some("Stop")
                         if state.binding.client == AccountClient::ClaudeCode
-                            && report.payload.get("agent_id").is_none() =>
+                            && report
+                                .payload
+                                .get("agent_id")
+                                .and_then(serde_json::Value::as_str)
+                                .is_none() =>
                     {
                         if let Some(started) = state.last_prompt_submit {
                             key_balance::succeeded(
