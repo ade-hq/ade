@@ -494,8 +494,10 @@ fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &[&str])
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "<plist/>").unwrap();
     let root = files.root.path();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
     assert_eq!(
-        owned_key_settings(&files.fs, client, root, root, &Environment::new(), &layers),
+        owned_key_settings(&files.fs, client, root, root, &env, &layers),
         Err(in_file(Kind::Unreadable, &path)),
     );
 }
