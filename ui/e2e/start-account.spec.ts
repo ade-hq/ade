@@ -150,6 +150,8 @@ type Setup = FixtureBuild & {
   past?: Partial<Record<Common_AccountClient, Terminals_PastSession[]>>;
   /** Answer the first starts and relaunches, one each; the later ones wait for good. */
   refusals?: Refusal[];
+  /** Acknowledge a relaunch while the last published tab is still shown. */
+  relaunchResult?: Result<"agent.relaunch">;
   /** The previews after the first refusal, when it changes them. */
   after?: Previews;
   /** `hold`: the previews wait for `ADE_NAME_ACCOUNTS`; `refuse`: there are none. */
@@ -545,6 +547,8 @@ function bridge(setup: Setup) {
       }
       case "agent.start":
       case "agent.relaunch": {
+        if (op === "agent.relaunch" && setup.relaunchResult)
+          return result(setup.relaunchResult);
         const refusal = refusals.shift();
         if (!refusal) return;
         send({
@@ -640,7 +644,10 @@ async function open(
   page: Page,
   language: Language,
   width: number,
-  scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
+  scene: Pick<
+    Setup,
+    "previews" | "refusals" | "relaunchResult" | "after" | "naming"
+  > &
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
     Pick<Setup, "resolveAntigravity"> &
@@ -8616,6 +8623,7 @@ for (const change of ["wording only", "account charges"] as const) {
         overage: "possible",
       };
       const terminal = legacyStopped(false);
+      const role = savedLegacyRole(terminal);
       const view = await open(
         page,
         "ru",
@@ -8628,7 +8636,13 @@ for (const change of ["wording only", "account charges"] as const) {
           accounts: [account],
           planOf: [account],
           terminal,
-          roles: [savedLegacyRole(terminal)],
+          roles: [role],
+          ...(change === "wording only" && {
+            relaunchResult: {
+              role,
+              terminal: { ...terminal, generation: terminal.generation + 1 },
+            },
+          }),
         },
         "terminals",
         false,
