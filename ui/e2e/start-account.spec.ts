@@ -6710,6 +6710,157 @@ async function stoppedCardWithAccount(
   return view;
 }
 
+for (const width of [390, 1200]) {
+  for (const answer of ["ready", "next account", "blocked", "error"] as const) {
+    test(
+      `ADE-1092 late plan status (${answer}) leaves the stopped controls in place at ${width}px`,
+      {
+        annotation: [
+          stoppedCardChargeCoverage,
+          {
+            type: "why-widths",
+            description:
+              "The phone has a Terminal/Dialogue switch; at 1200px both panes are visible.",
+          },
+        ],
+      },
+      async ({ page }) => {
+        await addLateAnswers(page, "account.plan.preview");
+        if (answer === "error")
+          await refuseFromLoad(page, ["account.plan.preview"]);
+        const terminal = legacyStopped(false);
+        const next = { ...planned, overage: "none" } satisfies Common_Account;
+        const chosenAccount = {
+          ...chosen,
+          overage: "possible",
+        } satisfies Common_Account;
+        const blocked = answer === "blocked";
+        const plan = preview(blocked ? null : next, "start", {
+          applies: true,
+          reason:
+            blocked || answer === "next account" ? "account_held" : undefined,
+        });
+        if (blocked) plan.reason = "account_held";
+        const view = await open(
+          page,
+          "ru",
+          width,
+          {
+            previews: { new: plan, resume: plan },
+            planOf: [chosenAccount, next],
+            accounts: [legacyIncluded, chosenAccount, next],
+            terminal: {
+              ...terminal,
+              agent: { ...terminal.agent, state: "ended" },
+            },
+            roles: [savedLegacyRole(terminal)],
+          },
+          "terminals",
+          false,
+        );
+        await answerIsLate(page);
+        const { start, output } = stoppedCardActions(page);
+        const card = page.locator(".role-view-terminal .stopped-role");
+        const header = page.locator(".role-tab-header");
+        const panel = page.locator(".project-terminals .account-plan-status");
+        const switcher = page.locator(".role-views");
+        const neighbour =
+          width === 390 ? switcher : page.locator(".role-view-dialogue");
+        if (width !== 390) await expect(switcher).toBeHidden();
+        await expect(card).toHaveAttribute("data-narrow", "");
+        await expect(neighbour).toBeVisible();
+        const text = ru.accounts.plan;
+        const checking = page
+          .locator(".project-terminals")
+          .getByText(text.checking, { exact: true });
+        await expect(checking.first()).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        const startBefore = await stoppedButtonBox(start);
+        const outputBefore = await stoppedButtonBox(output);
+        const neighbourBefore = await neighbour.boundingBox();
+        expect(neighbourBefore).not.toBeNull();
+        const checkingBefore = await checking.count();
+        const terminalSwitch = switcher.getByRole("button", {
+          name: "Терминал",
+          exact: true,
+        });
+        if (width === 390) {
+          const box = await stoppedButtonBox(terminalSwitch);
+          expect(
+            await terminalSwitch.evaluate(
+              (element, { x, y }) =>
+                element.contains(document.elementFromPoint(x, y)),
+              box,
+            ),
+            "The pointer is aimed at Terminal, not Start",
+          ).toBe(true);
+          await page.mouse.move(box.x, box.y);
+          await page.mouse.down();
+        }
+        let startAfter: Awaited<ReturnType<typeof stoppedButtonBox>>;
+        let outputAfter: typeof startAfter;
+        let neighbourAfter: typeof neighbourBefore;
+        try {
+          await releaseAnswers(page);
+          if (answer === "ready") {
+            await expect(
+              page.locator(".project-terminals [data-launch-account]"),
+            ).toContainText(chosenAccount.label);
+            await expect(start).toBeEnabled();
+            await expect(
+              panel.getByText(text.next, { exact: true }),
+            ).toHaveCount(0);
+          } else if (answer === "next account") {
+            await expect(
+              panel.getByText(text.next, { exact: true }),
+            ).toBeVisible();
+            await expect(panel).toContainText(next.label);
+          } else if (blocked) {
+            await expect(
+              panel.getByText(text.blocked(terminal.title, text.held), {
+                exact: false,
+              }),
+            ).toBeVisible();
+            await expect(
+              panel.getByRole("link", { name: ru.core.pickPolicy.lift }),
+            ).toBeVisible();
+          } else {
+            await expect(
+              panel.getByText(text.readRefused, { exact: true }),
+            ).toBeVisible();
+          }
+          await expect(checking).toHaveCount(0);
+          startAfter = await stoppedButtonBox(start);
+          outputAfter = await stoppedButtonBox(output);
+          neighbourAfter = await neighbour.boundingBox();
+        } finally {
+          if (width === 390) await page.mouse.up();
+        }
+        expect(
+          await view.relaunches(),
+          "A press aimed at Terminal sends no relaunch",
+        ).toEqual([]);
+        expect(startAfter, "Plan status must not move Start").toEqual(
+          startBefore,
+        );
+        expect(outputAfter, "Plan status must not move Show output").toEqual(
+          outputBefore,
+        );
+        expect(
+          neighbourAfter,
+          "Plan status must not move the switch or split dialogue",
+        ).toMatchObject({ x: neighbourBefore!.x, y: neighbourBefore!.y });
+        expect(
+          checkingBefore,
+          "The plan is checked in only one visible place",
+        ).toBe(1);
+        await expect(header.locator(".account-plan-status")).toHaveCount(0);
+        await expect(card.locator(".account-plan-status")).toHaveCount(1);
+      },
+    );
+  }
+}
+
 for (const [width, overage] of [
   [390, "possible"],
   [1440, "possible"],
