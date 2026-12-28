@@ -487,20 +487,21 @@ export function SavedRoleStart(props: {
         .find((account) => account.id === id),
     );
   });
-  const startTerms = () => [
-    launch.terms(
+  const startTerms = () => ({
+    launch: launch.terms(
       charged()?.start?.id ?? accountChoice(),
       needsModel() ? model().trim() : undefined,
       legacy(),
     ),
-    checksCharges(),
-    legacyWords()?.line,
-    legacyWords()?.cost,
-    cloudWarning(),
-  ];
+    checking: checksCharges(),
+    accountLine: legacyWords()?.line,
+    cost: legacyWords()?.cost,
+    warning: cloudWarning(),
+  });
   const startPress = createPointerPress(
     startTerms,
     () => props.hold.live?.(startTerms) ?? startTerms(),
+    ({ launch }) => launch.expected,
   );
   const cloudWarningId = createUniqueId();
   const accountHintId = createUniqueId();

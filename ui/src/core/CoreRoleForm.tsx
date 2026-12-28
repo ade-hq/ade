@@ -435,29 +435,39 @@ export function CoreRoleForm(props: {
   const terms = () => {
     const source = resume();
     const plan = preview();
+    const picked = selectedAccount(shownAccounts());
+    const expected =
+      source || local() || picked ? undefined : shownPlanAccount();
     const account = source
       ? props.defaults?.account_id
-      : selectedAccount(shownAccounts()) ||
+      : picked ||
         shownPlanAccount() ||
         chargesToCheck()?.id ||
         launchOrder.shown()?.resolution.binding.account_id;
-    return [
-      props.controls.projectId(),
-      source,
-      source && confirmed(),
-      account,
-      plan?.paid_elsewhere ?? launchOrder.shown()?.resolution.paid_elsewhere,
-      launchChargeTerms(props.controls.accounts(), account),
-      startClient(),
-      local() ? destination() : undefined,
-      byPlan() ? plan?.next?.model : named.model(),
-      byPlan() ? undefined : named.effort(),
-      shownPaused(),
-      folder(),
-      mode(),
-    ];
+    return {
+      expected,
+      terms: [
+        props.controls.projectId(),
+        source,
+        source && confirmed(),
+        account,
+        plan?.paid_elsewhere ?? launchOrder.shown()?.resolution.paid_elsewhere,
+        launchChargeTerms(props.controls.accounts(), account),
+        startClient(),
+        local() ? destination() : undefined,
+        byPlan() ? plan?.next?.model : named.model(),
+        byPlan() ? undefined : named.effort(),
+        shownPaused(),
+        folder(),
+        mode(),
+      ],
+    };
   };
-  const startPress = createPointerPress(terms, () => press.live(terms));
+  const startPress = createPointerPress(
+    terms,
+    () => press.live(terms),
+    ({ expected }) => expected,
+  );
   const googleCloudWarning = press.hold(() => {
     if (local()) return;
     const id = resume()

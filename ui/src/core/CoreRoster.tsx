@@ -558,6 +558,7 @@ function WaitingRow(props: {
   const startPress = createPointerPress(
     terms,
     () => props.hold.live?.(terms) ?? terms(),
+    ({ expected }) => expected,
   );
   const [asking, setAsking] = createSignal(false);
   /** The card below says whose account it is, so the head does not say that the launch chooses. */
