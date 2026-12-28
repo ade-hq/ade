@@ -3,6 +3,36 @@ import { createMemo, createSignal, onCleanup } from "solid-js";
 /** A finger's click can come this long after the finger is lifted. */
 const CLICK_WAIT_MS = 400;
 
+/** A held Enter must not confirm a start the next time it reaches the form. */
+export function dropRepeatedEnter(event: KeyboardEvent) {
+  if (
+    event.key !== "Enter" ||
+    !event.repeat ||
+    event.isComposing ||
+    event.defaultPrevented
+  )
+    return;
+  const target = event.target;
+  if (
+    !(target instanceof HTMLElement) ||
+    target.isContentEditable ||
+    target.closest(
+      'textarea, select, [role="listbox"], [aria-haspopup="listbox"][aria-expanded="true"]',
+    )
+  )
+    return;
+  if (
+    event.currentTarget instanceof HTMLFormElement &&
+    !(
+      target instanceof HTMLInputElement ||
+      target.closest('button[type="submit"]')
+    )
+  )
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 /** `read`, with its value held while a press lasts. */
 export type Hold = (<T>(read: () => T) => () => T) & {
   live?: <T>(read: () => T) => T;

@@ -79,7 +79,11 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
-import { createPointerPress, createPress } from "../shell/press";
+import {
+  createPointerPress,
+  createPress,
+  dropRepeatedEnter,
+} from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { createMinuteClock } from "../team/stop";
@@ -772,6 +776,7 @@ function HandAgent(props: {
               <form
                 class="core-form"
                 onPointerDown={press.begin}
+                onKeyDown={dropRepeatedEnter}
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!new FormData(event.currentTarget).has("confirm_stop"))
@@ -1576,6 +1581,7 @@ export function StartForm(props: {
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
         onPointerDown={press.begin}
+        onKeyDown={dropRepeatedEnter}
         onSubmit={(event) => {
           event.preventDefault();
           if (

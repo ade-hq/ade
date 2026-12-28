@@ -42,7 +42,11 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
-import { createPointerPress, createPress } from "../shell/press";
+import {
+  createPointerPress,
+  createPress,
+  dropRepeatedEnter,
+} from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
@@ -1037,6 +1041,7 @@ export function HandoverPanel(props: {
       ref={(element) => props.ref?.(element)}
       onPointerDown={press.begin}
       onKeyDown={(event) => {
+        dropRepeatedEnter(event);
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
         if (showing()) hidePack();
