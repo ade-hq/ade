@@ -6672,10 +6672,11 @@ async function stoppedCardWithAccount(
   initiallyStopped: boolean,
   answer: "held" | "error" = "held",
   language: Language = "ru",
+  resume = false,
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
-  const saved = legacyStopped(false);
+  const saved = legacyStopped(resume);
   const ended = {
     ...saved,
     agent: { ...saved.agent, state: "ended" },
@@ -6710,6 +6711,35 @@ async function stoppedCardWithAccount(
   if (answer === "held") await answerIsLate(page);
   return view;
 }
+
+test("ADE-1092 frame ru 390 saved Codex without another payer", async ({
+  page,
+}) => {
+  const account = { ...legacyIncluded, label: "Рабочая подписка Codex" };
+  const view = await stoppedCardWithAccount(
+    page,
+    390,
+    account,
+    true,
+    "held",
+    "ru",
+    true,
+  );
+  await answerWith(
+    page,
+    "account.resolve",
+    resolvedLaunch(account, "client_default"),
+  );
+  await releaseAnswers(page);
+  const { start, cost, accountLine } = stoppedCardActions(page);
+  await expect(accountLine).toContainText(account.label);
+  await expect(cost).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  await shot(page, {
+    path: "artifacts/ade-1092/ru-390-saved-codex-no-other-payer.png",
+    animations: "disabled",
+  });
+});
 
 for (const [language, width] of [
   ["ru", 390],
