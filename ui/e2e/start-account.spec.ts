@@ -10840,3 +10840,51 @@ test(
       .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
   },
 );
+
+test(
+  "89b payer freshness: a newer pending plan request takes precedence over a recent answer",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page);
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      previews: {
+        new: preview(account, "start"),
+        resume: preview(account, "resume"),
+      },
+    });
+    const op = "account.plan.preview";
+    await expect.poll(() => receivedTimes(page, op)).toBeGreaterThanOrEqual(2);
+    await holdAnswers(page, op);
+    await answerWith(page, op, {
+      ...preview(account, "resume"),
+      paid_elsewhere: codexPayer,
+    });
+    await publishEvent(page, "account.updated", 801, {
+      account: { ...account, updated_at: new Date().toISOString() },
+    });
+    await answerIsLate(page);
+    const asked = await sentTimes(page, op);
+    await askCodexRestartFromPalette(page);
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const yes = question.locator("button.danger");
+    await expect(
+      yes,
+      "A newer plan request keeps Restart disabled",
+    ).toBeDisabled();
+    await expect(yes).toHaveText(view.words.checkingCharges);
+    await yes.dispatchEvent("click");
+    expect(await view.relaunches()).toEqual([]);
+    expect(await sentTimes(page, op)).toBe(asked);
+    await releaseAnswers(page);
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      codexPayerLine,
+    );
+    await expect(yes).toBeEnabled();
+    expect(await view.relaunches()).toEqual([]);
+  },
+);

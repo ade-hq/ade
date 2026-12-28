@@ -119,12 +119,7 @@ export function createLaunchPreview(input: {
     { equals: sameStamp },
   );
   let asked:
-    | {
-        stamp: ReturnType<typeof request>;
-        at: number;
-        pending: boolean;
-      }
-    | undefined;
+    { stamp: ReturnType<typeof request>; pending: boolean } | undefined;
   createEffect(request, (stamp) => {
     const [actions, key] = stamp;
     if (!actions || !key) return;
@@ -132,7 +127,7 @@ export function createLaunchPreview(input: {
     setAnswer((held) =>
       held?.key === key && !held.preview ? undefined : held,
     );
-    const current = { stamp, at: performance.now(), pending: true };
+    const current = { stamp, pending: true };
     asked = current;
     const finish = (preview?: LaunchPreview) => {
       if (!current.pending) return;
@@ -169,13 +164,11 @@ export function createLaunchPreview(input: {
       const [actions, key] = stamp;
       if (!actions || !key) return;
       const previous = own();
-      const now = performance.now();
-      if (previous && now - previous.receivedAt < maxAge) return;
-      if (
-        asked?.stamp === stamp &&
-        (!asked.pending || now - asked.at >= maxAge)
-      )
+      if (asked?.stamp === stamp && !asked.pending) {
+        if (previous && performance.now() - previous.receivedAt < maxAge)
+          return;
         setRefresh((revision) => revision + 1);
+      }
       return () => {
         const next = own();
         return !next || next === previous || next.key !== key;
