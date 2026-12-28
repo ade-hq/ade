@@ -1,7 +1,6 @@
 // The error of a start. When the account the person chose cannot start, or it changed since the form
 // showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
 import type { JSX } from "@solidjs/web";
-import { createPointerPress } from "../shell/press";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { accountErrorText } from "../accounts/errors";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
@@ -12,6 +11,7 @@ import {
   unmeasured,
 } from "../accounts/unmeasured";
 import type { AccountActions } from "../data/projects-source";
+import { createPointerPress, createPress } from "../shell/press";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 import {
@@ -104,14 +104,25 @@ function LaunchRefusal(props: {
     },
     version: () => [props.controls.accounts()?.list(), props.error],
   });
-  const next = () => moved() ?? planned.preview()?.next?.account_id;
-  const retryPress = createPointerPress(() => [
-    props.attempted?.op,
-    props.attempted?.args,
-    next(),
-    launchChargeTerms(props.controls.accounts(), next()),
-    planned.preview()?.next,
-  ]);
+  const press = createPress();
+  const choice = press.hold(() => planned.preview()?.next);
+  const next = press.hold(() => moved() ?? choice()?.account_id);
+  const terms = () => {
+    const attempted = props.attempted;
+    return {
+      account: next(),
+      expected: attempted && !attempted.args.account_id ? next() : undefined,
+      op: attempted?.op,
+      args: attempted?.args,
+      cost: launchChargeTerms(props.controls.accounts(), next()),
+      choice: choice(),
+    };
+  };
+  const retryPress = createPointerPress(
+    terms,
+    () => press.live(terms),
+    ({ expected }) => expected,
+  );
   createEffect(
     () => Boolean(next()),
     (offered) => {
@@ -161,7 +172,10 @@ function LaunchRefusal(props: {
               type="button"
               class="primary"
               disabled={props.controls.busy()}
-              onPointerDown={retryPress.begin}
+              onPointerDown={(event) => {
+                retryPress.begin(event);
+                press.begin(event);
+              }}
               onKeyDown={retryPress.key}
               onClick={(event) => {
                 if (!retryPress.accept(event)) return;

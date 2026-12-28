@@ -939,23 +939,33 @@ export function HandoverPanel(props: {
     };
   };
   const terms = () => {
-    const { args, resolution } = request();
+    const { args, resolution, interrupts, refusal } = request();
     const id =
       args.account_id ?? args.expect_account_id ?? props.currentAccount();
-    return [
-      agent().role_id,
-      props.terminal.generation,
-      args,
-      resolution?.resolution.binding.resolved_by,
-      resolution?.resolution.paid_elsewhere ?? shownLaunch()?.paid_elsewhere,
-      launchChargeTerms(props.controls.accounts(), id),
-      shownLaunch()?.next,
-      legacyWords()?.cost,
-      cloudWarning(),
-      submitWhy(),
-    ];
+    return {
+      expected:
+        interrupts || refusal || args.account_id || args.local
+          ? undefined
+          : args.expect_account_id,
+      terms: [
+        agent().role_id,
+        props.terminal.generation,
+        args,
+        resolution?.resolution.binding.resolved_by,
+        resolution?.resolution.paid_elsewhere ?? shownLaunch()?.paid_elsewhere,
+        launchChargeTerms(props.controls.accounts(), id),
+        shownLaunch()?.next,
+        legacyWords()?.cost,
+        cloudWarning(),
+        submitWhy(),
+      ],
+    };
   };
-  const startPress = createPointerPress(terms, () => press.live(terms));
+  const startPress = createPointerPress(
+    terms,
+    () => press.live(terms),
+    ({ expected }) => expected,
+  );
 
   createEarlyChargeCheck(props.controls.accounts, () => {
     if (local() || props.sandbox) return;
