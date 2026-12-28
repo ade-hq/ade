@@ -1,0 +1,298 @@
+diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
+index 7bb1416a961647111962b4f44d1d7f6432f13d4b..c8c7413b0c7844775f1b1862706ee3cb6878a51c 100644
+--- a/crates/ade-core/src/agents/claude.rs
++++ b/crates/ade-core/src/agents/claude.rs
+@@ -1099,6 +1099,7 @@ impl Generation {
+             AdapterState::AtLimit => self.left_limit = None,
+             // `ended_in` keeps a stop at which the generation ends.
+             AdapterState::Ended => {}
++            _ if crate::probe_off("state") => {}
+             _ => self.leaves_limit(),
+         }
+         if self.binding.state != state {
+diff --git a/crates/ade-core/src/agents/claude/carried_limit.rs b/crates/ade-core/src/agents/claude/carried_limit.rs
+index 85d6802dca3ee33c56e8ed1b57dfacc53a7c8c9e..22cf94f43e5bd808cfd8a357f063ff766bc50f42 100644
+--- a/crates/ade-core/src/agents/claude/carried_limit.rs
++++ b/crates/ade-core/src/agents/claude/carried_limit.rs
+@@ -62,7 +62,9 @@ impl Generation {
+ 
+     /// The client has gone on from its limit, or adehq no longer knows where it is.
+     pub(in crate::agents) fn clears_limit(&mut self) {
+-        self.leaves_limit();
++        if !crate::probe_off("clear") {
++            self.leaves_limit();
++        }
+         self.binding.limit = None;
+     }
+ 
+diff --git a/crates/ade-core/src/agents/codex_binding.rs b/crates/ade-core/src/agents/codex_binding.rs
+index e544f9e50358a06f91c99adba2b5516728d105c2..4d4e851bafdaff9a249bc306b7382a66fbb6ab1e 100644
+--- a/crates/ade-core/src/agents/codex_binding.rs
++++ b/crates/ade-core/src/agents/codex_binding.rs
+@@ -444,7 +444,7 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
+         if clears || stood_at_carry || rollout.shown != state.binding.state {
+             state.state(rollout.shown, at);
+         }
+-        if stood_at_carry {
++        if stood_at_carry && !crate::probe_off("forget") {
+             // The generation before it keeps that stop.
+             state.forgets_left_limit();
+         }
+diff --git a/crates/ade-core/src/agents/opencode/monitor.rs b/crates/ade-core/src/agents/opencode/monitor.rs
+index b07383971d46978f8a484cd1199bd3251374456a..ceaa2363bd2c6b00db68ab6ca1d2664d03942fa9 100644
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -669,7 +669,9 @@ impl Snapshot {
+             .state
+             .filter(|state| *state != generation.binding.state)
+         {
+-            generation.leaves_limit();
++            if !crate::probe_off("opencode") {
++                generation.leaves_limit();
++            }
+             generation.binding.state = state;
+             generation.binding.state_since = timestamp(now());
+             if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+diff --git a/crates/ade-core/src/agents/turn_end_tests.rs b/crates/ade-core/src/agents/turn_end_tests.rs
+index 4ca7d3c4fc30fa0f3d862e8acce219d661dc05a6..be5ece6d272edac5b4e6297114e4844d6025f7e7 100644
+--- a/crates/ade-core/src/agents/turn_end_tests.rs
++++ b/crates/ade-core/src/agents/turn_end_tests.rs
+@@ -1189,10 +1189,18 @@ fn every_way_on_from_a_limit_keeps_the_stop_and_its_reset() {
+         (AccountClient::Antigravity, "PreInvocation", json!({})),
+         (AccountClient::Antigravity, "statusline", working),
+     ] {
++        let row = format!("{client:?}:{event}");
++        if !crate::probe_row(&row) {
++            continue;
++        }
+         let mut agent = Agent::start(client, root.path());
+         agent.state.turn.remember_done(AT + 1);
+         stands(&mut agent.state, AT + 5);
+         agent.report(event, payload.clone(), AT + 9);
++        println!(
++            "ADE1105 ROW {row}: wanted {stop:?}, kept {:?}",
++            kept(&agent.state)
++        );
+         assert_eq!(
+             kept(&agent.state),
+             stop,
+@@ -1209,28 +1217,42 @@ fn every_way_on_from_a_limit_keeps_the_stop_and_its_reset() {
+     }
+ 
+     // `/clear` begins another session in the same tab.
+-    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+-    stands(&mut agent.state, AT + 5);
+-    agent.report("SessionEnd", json!({"reason": "clear"}), AT + 6);
+-    let payload = json!({"source": "clear", "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b"});
+-    let cleared = ReportArgs {
+-        terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
+-        generation: 1,
+-        source: AdapterReportSource::ClaudeHook,
+-        event: Some("SessionStart".into()),
+-        payload_bytes: payload.to_string().len() as u64,
+-        payload: object(payload),
+-        truncated: false,
+-        host: None,
+-    };
+-    assert!(agent.state.report(&cleared, AT + 7));
+-    assert_eq!(kept(&agent.state), stop, "/clear lost the stop");
++    if crate::probe_row("ClaudeCode:clear") {
++        let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
++        stands(&mut agent.state, AT + 5);
++        agent.report("SessionEnd", json!({"reason": "clear"}), AT + 6);
++        let payload =
++            json!({"source": "clear", "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b"});
++        let cleared = ReportArgs {
++            terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
++            generation: 1,
++            source: AdapterReportSource::ClaudeHook,
++            event: Some("SessionStart".into()),
++            payload_bytes: payload.to_string().len() as u64,
++            payload: object(payload),
++            truncated: false,
++            host: None,
++        };
++        assert!(agent.state.report(&cleared, AT + 7));
++        println!(
++            "ADE1105 ROW ClaudeCode:clear: wanted {stop:?}, kept {:?}",
++            kept(&agent.state)
++        );
++        assert_eq!(kept(&agent.state), stop, "/clear lost the stop");
++    }
+ 
++    if !crate::probe_row("Codex:task_started") {
++        return;
++    }
+     let (mut state, path) = codex(root.path());
+     stands(&mut state, AT + 5);
+     write_rollout(&path, &[(AT + 8, json!({"type": "task_started"}))]);
+     codex_binding::follow_rollout(&mut state, AT + 9);
+     assert_eq!(state.binding.state, AdapterState::Running);
++    println!(
++        "ADE1105 ROW Codex:task_started: wanted {stop:?}, kept {:?}",
++        kept(&state)
++    );
+     assert_eq!(kept(&state), stop, "Codex lost the stop");
+ }
+ 
+diff --git a/crates/ade-core/src/lib.rs b/crates/ade-core/src/lib.rs
+index 461cf9a96c56ee6353bd13d46b864e501ed61497..f06c4b8ce87ac7a736d1c36fe7881f1854f09d97 100644
+--- a/crates/ade-core/src/lib.rs
++++ b/crates/ade-core/src/lib.rs
+@@ -1,3 +1,14 @@
++/// One line of the head is off by its name.
++pub(crate) fn probe_off(name: &str) -> bool {
++    std::env::var("ADE1105_OFF").is_ok_and(|off| off.split(',').any(|one| one == name))
++}
++
++/// The one row of a table that this run is about.
++#[cfg(test)]
++pub(crate) fn probe_row(name: &str) -> bool {
++    std::env::var("ADE1105_ROW").map_or(true, |row| row.is_empty() || row == name)
++}
++
+ mod accounts;
+ pub mod ade_mcp;
+ mod agents;
+diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+index c400de1b271b660897f47e2ccd9b23f718a6467d..cd01cb82eaac766a35d6f578fae0aab6fa7c5778 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+@@ -1567,7 +1567,10 @@ impl Manager {
+                 && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
+             {
+                 let stop = undated_stop(&db, episode, source).map_err(store_failure)?;
+-                heard.open = Some(Question::Limits(source.clone(), stop));
++                heard.open = Some(Question::Limits(
++                    source.clone(),
++                    stop.filter(|_| !crate::probe_off("charges-after")),
++                ));
+                 return Ok(Attempt::busy(source));
+             }
+         }
+@@ -1658,11 +1661,14 @@ impl Manager {
+             && !heard.limits
+             && (unknown
+                 || older
+-                || unresolved && account.reads_undated_limits()
++                || unresolved && account.reads_undated_limits() && !crate::probe_off("ask")
+                 || gate::needs_full_answer(&account, now())
+                 || unknown_gate(&account)?)
+         {
+-            heard.open = Some(Question::Limits(account.account.id.clone(), stop));
++            heard.open = Some(Question::Limits(
++                account.account.id.clone(),
++                stop.filter(|_| !crate::probe_off("ask-after")),
++            ));
+             return Ok(Attempt::busy(source));
+         }
+         // Nobody can ask this account: once the reset that was announced for it has passed, that
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index 28136b31ec49a9e36cf8c4e79dbf8d8291d9da02..70e4720f24237d218d4fcc4dafd205dc7ee4d147 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -530,7 +530,7 @@ impl Store {
+                     && !self.ended_by_move(&row)?);
+             let bound = self.claude_account(terminal, n)?;
+             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+-            if !released && !same {
++            if !released && !same && !crate::probe_off("other") {
+                 // What the session did on another account says nothing of a stop on this one.
+                 continue;
+             }
+@@ -576,7 +576,11 @@ impl Store {
+             }
+             if same {
+                 if !released && let Some(left) = past.left_limit() {
+-                    let reset = match left.resets_at.or(mark.resets_at) {
++                    let reset = match left
++                        .resets_at
++                        .filter(|_| !crate::probe_off("reset"))
++                        .or(mark.resets_at)
++                    {
+                         None => self.reset_of_stop(terminal, &past, left.since)?,
+                         reset => reset,
+                     };
+@@ -588,11 +592,12 @@ impl Store {
+                     }));
+                 }
+                 if let Some(carried) = past.unfinished_undated_carry().filter(|carried| {
+-                    past.ended_in != Some(AdapterState::AtLimit)
+-                        || past.turn.end.as_ref().is_none_or(|end| {
+-                            end.at <= carried.since
+-                                || end.outcome != crate::agents::turn_end::TurnOutcome::Failed
+-                        })
++                    (released || !crate::probe_off("carry"))
++                        && (past.ended_in != Some(AdapterState::AtLimit)
++                            || past.turn.end.as_ref().is_none_or(|end| {
++                                end.at <= carried.since
++                                    || end.outcome != crate::agents::turn_end::TurnOutcome::Failed
++                            }))
+                 }) {
+                     let mut carried = carried.clone();
+                     carried.by_person |= by_person;
+@@ -607,7 +612,10 @@ impl Store {
+                     return Ok((None, false));
+                 }
+                 resets_at = resets_at.or(mark.resets_at);
+-                if !released && past.ended_in != Some(AdapterState::AtLimit) {
++                if !released
++                    && past.ended_in != Some(AdapterState::AtLimit)
++                    && !crate::probe_off("cut")
++                {
+                     if past.ended_well_at().is_some() {
+                         return Ok((None, false));
+                     }
+@@ -2411,6 +2419,9 @@ mod tests {
+         use crate::agents::turn_end::{Named, TurnOutcome};
+ 
+         for client in CLIENTS {
++            if !crate::probe_row(&format!("{client:?}")) {
++                continue;
++            }
+             let stops = Stops::new(client);
+             for state in [AdapterState::Running, AdapterState::WaitingApproval] {
+                 stops.saves(1, (1_000, None), |agent| {
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index a592d898c816a0d62264380ebcc7f2174f8b031c..5eecaaea59abb67ddac071b03689b73b9f993a0c 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -162,7 +162,14 @@ impl Store {
+             }
+             // A later generation of the same session in this tab says whether its stop still
+             // stands. Another tab has only its own generations to say so.
+-            if !sessions.insert((terminal.clone(), session.clone())) {
++            if !sessions.insert((
++                if crate::probe_off("tabs") {
++                    String::new()
++                } else {
++                    terminal.clone()
++                },
++                session.clone(),
++            )) {
+                 continue;
+             }
+             let limit = self
+@@ -213,7 +220,7 @@ impl Store {
+         let stands = state.binding.state == AdapterState::AtLimit;
+         let left = state.left_limit().filter(|left| left.since == limit.since);
+         let (seen_at, resets_at) = if let Some(left) = left {
+-            let reset = match left.resets_at {
++            let reset = match left.resets_at.filter(|_| !crate::probe_off("newest")) {
+                 None => self.reset_of_stop(terminal, &state, left.since)?,
+                 reset => reset,
+             };
+@@ -236,9 +243,10 @@ impl Store {
+             generation,
+             seen_at: seen_at.unwrap_or(limit.since),
+             // The end of the turn after a stop that the agent has left says nothing of it.
+-            turn: (state.binding.client == AccountClient::Codex && left.is_none())
+-                .then(|| own_turn_ended_at(&state))
+-                .flatten(),
++            turn: (state.binding.client == AccountClient::Codex
++                && (left.is_none() || crate::probe_off("turn")))
++            .then(|| own_turn_ended_at(&state))
++            .flatten(),
+             resets_at,
+         })
+     }

@@ -1,5 +1,5 @@
 // Makes the tree of one arm in the checkout:
-// node arm.mjs <card|before|closed|closed-without-(ahead|order|skip|cut|age|window|left|state|parts|ended|turn|second|reader|question|yes|press|plan)> [print|order|who|stops|times|helper|question|starts|resets|asked|yes|form]...
+// node arm.mjs <card|before|closed|closed-without-(ahead|order|skip|cut|age|window|left|state|parts|ask|ended|turn|second|reader|question|yes|press|plan)> [print|order|who|stops|times|helper|question|starts|resets|asked|yes|form|switch]...
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,7 @@ const { base, tree } = {
   },
   closed: {
     base: "413c91e0e809aa47c2870e97a92f4c39514da925",
-    tree: "3fe9020b0ef1ac94bec3730ec14434e2de460454",
+    tree: "0d39307095a13c9d6fbfdbaf4a7d0675fd2fb075",
   },
 }[head];
 // The mends lie one upon another: a half takes the later ones away first.
@@ -32,6 +32,7 @@ const halves = {
   left: ["left"],
   state: ["state"],
   parts: ["parts"],
+  ask: ["ask"],
   turn: ["turn"],
   ended: ["ended"],
   second: ["second"],
@@ -69,6 +70,7 @@ const probes = {
   asked: "asked.patch",
   yes: "yes-print.patch",
   form: "first-form.patch",
+  switch: "switch.patch",
 };
 for (const one of process.argv.slice(3))
   git("apply", "--whitespace=nowarn", join(own, probes[one]));

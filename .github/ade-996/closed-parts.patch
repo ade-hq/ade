@@ -38,7 +38,7 @@ index ff28a94070a16dbe8dde08e99e3a2155f0c32bd1..b07383971d46978f8a484cd1199bd325
              generation.binding.state_since = timestamp(now());
              if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
-index 88dc5da4409cbef89a2f4d3407845c5e31aec35f..8de4dbe898c3db05a48c123f51ca08eaab9da38b 100644
+index 015a54503cacc70fdfb4dd4aafc9ed46c32881ee..28136b31ec49a9e36cf8c4e79dbf8d8291d9da02 100644
 --- a/crates/ade-core/src/store/claude.rs
 +++ b/crates/ade-core/src/store/claude.rs
 @@ -530,6 +530,10 @@ impl Store {

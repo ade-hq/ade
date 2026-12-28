@@ -1,5 +1,5 @@
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
-index 5072129eae19758afad56ac7a3594c45fc8107ee..8de4dbe898c3db05a48c123f51ca08eaab9da38b 100644
+index 1279b52a0b0a633b18ed436f436e898154eb3498..28136b31ec49a9e36cf8c4e79dbf8d8291d9da02 100644
 --- a/crates/ade-core/src/store/claude.rs
 +++ b/crates/ade-core/src/store/claude.rs
 @@ -575,6 +575,18 @@ impl Store {

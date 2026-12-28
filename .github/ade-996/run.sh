@@ -15,13 +15,15 @@ by=
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
 }
-if [[ ${1:-} =~ ^(suites|store|accounts|agents|plans|plans-standing|programs)$ ]]; then
+if [[ ${1:-} =~ ^(suites|store|accounts|agents|plans|plans-standing|programs|adapter|beside)$ ]]; then
   every=ipc::control::tests::account_plan::
   what=(--lib) filters=("$1::")
   case $1 in
     suites) filters=(accounts:: store:: usage:: agents:: account_plan::) ;;
     plans) filters=("$every" --skip "${every}standing::") ;;
     plans-standing) filters=("${every}standing::") ;;
+    adapter) what=(--test claude_adapter) filters=() ;;
+    beside) filters=(supervisor:: pty:: ipc::control::tests::waits::) ;;
     programs)
       what=(--test qwen_adapter --test store_control --test store_creations
         --test store_database --test store_handovers --test store_records --test store_tasks)
@@ -36,6 +38,8 @@ if [[ ${1:-} =~ ^(suites|store|accounts|agents|plans|plans-standing|programs)$ ]
       --test claude_adapter -- role_tabs::qwen:: >> logs/suites.log 2>&1 || code=1
     cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox \
       --test conformance -- accounts_registry:: >> logs/suites.log 2>&1 || code=1
+  fi
+  if [[ $1 =~ ^(programs|adapter)$ ]]; then
     if [ "${RUNNER_OS:-}" = Windows ]; then
       # Main keeps a list of what falls there. Only another fall, or a program without an end, is red.
       tr -d '\r' < logs/suites.log | sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' | sort -u > logs/fell.txt
@@ -235,6 +239,7 @@ if [[ ${1:-} == core-* ]]; then
   fi
   exit "$code"
 fi
+target=(--lib)
 rounds() {
   local name=$1 times=$2 short=${1##*::} fell=0 named=0 round log
   if [ "${RUNNER_OS:-}" = Windows ] && tr -d '\r' < "$own/windows-returns.txt" | grep -qx "$short"; then
@@ -243,7 +248,7 @@ rounds() {
   fi
   for round in $(seq "$times"); do
     log="logs/$short-$round.log"
-    cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
+    cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox "${target[@]}" \
       -- "$module::$name" --exact --show-output > "$log" 2>&1 || {
         fell=$((fell + 1))
         grep -aA2 'panicked at' "$log" | grep -aqE -- "$by" && named=$((named + 1))
@@ -340,7 +345,141 @@ opencode() {
   module=agents::opencode::monitor::tests
   all "$1" opencode_that_goes_on_from_its_limit_keeps_the_stop
 }
+# A recovery that finds a stop without a reset.
+recovery() {
+  target=(--test claude_adapter) module=role_tabs::role_recovery
+  all "$1" "${@:2}"
+  target=(--lib)
+}
+once=a_role_brought_back_after_a_limit_is_told_once_to_go_on
+at_once=a_stop_without_a_reset_is_asked_about_at_once
+charges=a_stop_without_a_reset_is_asked_about_with_the_extra_charges
+no_room=an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again_at_once
+# One line of the head is off.
+off() {
+  export ADE1105_OFF=$1
+  echo "##### OFF ${1:-nothing}"
+}
+# <row> <the words of its fall, or nothing where it must pass>
+way() {
+  export ADE1105_ROW=$1
+  must=pass by=
+  [ -z "${2:-}" ] || must=fall by=$2
+  echo "ROW $1 with ${ADE1105_OFF:-nothing} off"
+  client 1 $ways
+  export ADE1105_ROW=
+}
 case ${1:?} in
+  recovery) recovery 10 $once $at_once $charges $no_room ;;
+  without-ask)
+    recovery 3 $once
+    must=fall by='timed out waiting for generation 2'
+    recovery 3 $at_once $charges
+    by='timed out waiting for the question'
+    recovery 3 $no_room
+    ;;
+  old-yes)
+    stored 10 $left
+    module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
+    # An old yes at the stop that still stands gets a new question.
+    all 10 "$unasked" \
+      a_press_after_the_stop_asks_the_person_when_the_question_fails \
+      a_press_after_the_stop_asks_the_person_when_codex_is_silent \
+      a_yes_starts_once_at_a_stop_with_a_named_reset \
+      a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails \
+      a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent
+    # Another stop, reset or numbers end it as before.
+    all 10 a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer \
+      a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop
+    ;;
+  controls)
+    asks='started without a question'
+    codex=a_press_on_codex_asks_while_the_agent_of_the_yes_is_at_work
+    at_work=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::at_work
+    # Nothing is off: every way on keeps the stop and its exact reset.
+    off ''
+    client 1 $ways
+    # Two places keep the stop. Without both, each way on falls by itself.
+    off clear,state
+    for row in ClaudeCode:UserPromptSubmit ClaudeCode:PermissionRequest ClaudeCode:Notification \
+      ClaudeCode:SessionStart QwenCode:UserPromptSubmit QwenCode:PermissionRequest \
+      Antigravity:PreInvocation Antigravity:statusline ClaudeCode:clear Codex:task_started; do
+      way $row 'lost the stop'
+    done
+    # The first place takes the reset along before the client's limit is cleared.
+    off clear
+    for row in ClaudeCode:Notification ClaudeCode:SessionStart QwenCode:UserPromptSubmit \
+      Antigravity:PreInvocation Antigravity:statusline ClaudeCode:clear; do
+      way $row 'lost the stop'
+    done
+    # These two keep the stop itself, and it comes back after a good turn once the session is lost.
+    way ClaudeCode:UserPromptSubmit 'ClaudeCode: UserPromptSubmit$'
+    way ClaudeCode:PermissionRequest 'ClaudeCode: PermissionRequest$'
+    way QwenCode:PermissionRequest
+    way Codex:task_started
+    # The second place serves the ways that clear nothing.
+    off state
+    for row in ClaudeCode:UserPromptSubmit ClaudeCode:PermissionRequest QwenCode:PermissionRequest \
+      Codex:task_started; do
+      way $row 'lost the stop'
+    done
+    for row in ClaudeCode:Notification ClaudeCode:SessionStart QwenCode:UserPromptSubmit \
+      Antigravity:PreInvocation Antigravity:statusline ClaudeCode:clear; do
+      way $row
+    done
+    # The other lines, each with the case that falls by it alone.
+    must=fall
+    off forget
+    by='it took an earlier stop for its own'
+    client 3 $carried
+    off opencode
+    by='OpenCode lost the stop'
+    opencode 3
+    off reset
+    by='stands past its reset'
+    stored 3 $left
+    off newest
+    by='lost its named reset'
+    stored 3 $left
+    off turn
+    by='a fair yes was refused.*unknown_limit_offer_changed'
+    tab 3 $in_codex
+    off other
+    by='came back, Running'
+    stored 3 $back
+    off tabs
+    by='stopped in the second tab'
+    stored 3 $second
+    # A Codex that was started by a yes carries the stop itself, so either line holds it.
+    module=$at_work must=pass by=
+    off cut
+    all 3 $codex
+    off carry
+    all 3 $codex
+    must=fall by=$asks
+    off cut,carry
+    all 3 $codex
+    # Without a carried stop the first line alone holds it for Codex too.
+    off cut
+    export ADE1105_ROW=Codex by='the turn ended'
+    kept 3
+    export ADE1105_ROW=
+    # The lines of the recovery's question.
+    off ask
+    by='timed out waiting for generation 2'
+    recovery 3 $at_once
+    by='timed out waiting for the question'
+    recovery 3 $no_room
+    off ask-after
+    by='timed out waiting for generation 2'
+    recovery 3 $at_once
+    off charges-after
+    recovery 3 $charges
+    must=pass by=
+    recovery 3 $at_once
+    off ask
+    recovery 3 $charges
+    ;;
   answers) ahead 10; order 10 ;;
   points)
     work 10
