@@ -7572,10 +7572,12 @@ for (const session of ["new", "resume"] as const) {
 for (const client of ["codex", "claude_code"] as const) {
   for (const session of ["new", "resume"] as const) {
     const doubleClick = client === "codex" && session === "new";
+    const englishFrame = client === "claude_code" && session === "new";
+    const russianFrame = client === "codex" && session === "resume";
     test(
       `ADE-1092 running confirmation names the account and cost (${client}, ${session})`,
       { annotation: stoppedCardChargeCoverage },
-      async ({ page }) => {
+      async ({ page }, info) => {
         const op = "account.resolve";
         if (doubleClick) await page.clock.install();
         await addLateAnswers(page, op);
@@ -7602,14 +7604,19 @@ for (const client of ["codex", "claude_code"] as const) {
             session: { ...saved.agent.session, client },
           },
         } satisfies Common_Terminal;
-        const view = await open(page, "ru", doubleClick ? 1440 : 390, {
-          previews: byPlan,
-          unplanned: true,
-          resolves: true,
-          accounts: [account],
-          terminal: running,
-          roles: [{ ...savedLegacyRole(running), client, model }],
-        });
+        const view = await open(
+          page,
+          englishFrame ? "en" : "ru",
+          doubleClick ? 1440 : 390,
+          {
+            previews: byPlan,
+            unplanned: true,
+            resolves: true,
+            accounts: [account],
+            terminal: running,
+            roles: [{ ...savedLegacyRole(running), client, model }],
+          },
+        );
         const label =
           session === "resume"
             ? view.role.restartSession
@@ -7652,6 +7659,14 @@ for (const client of ["codex", "claude_code"] as const) {
         ).toBeVisible();
         await expect(cancel).toBeFocused();
         expect(await view.relaunches()).toEqual([]);
+        if (englishFrame || russianFrame)
+          await shot(page, {
+            path: info.outputPath(
+              englishFrame
+                ? "ade-1092-en-390-confirm.png"
+                : "ade-1092-ru-390-confirm.png",
+            ),
+          });
 
         const changed: Common_Account = { ...account, overage: "unknown" };
         await publishEvent(page, "account.updated", 800, { account: changed });
@@ -7698,6 +7713,9 @@ for (const client of ["codex", "claude_code"] as const) {
           await expect(yes).toBeDisabled();
           await page.clock.runFor(500);
           await page.clock.resume();
+          await shot(page, {
+            path: info.outputPath("ade-1092-ru-1440-confirm-changed-terms.png"),
+          });
         } else {
           await expect(cancel).toBeFocused();
         }
