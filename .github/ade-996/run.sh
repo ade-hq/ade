@@ -15,6 +15,16 @@ by=
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
 }
+# The unit cases of the store and of the accounts, the limits among them, five rounds.
+if [[ ${1:-} =~ ^(store|accounts)$ && -z ${ADE1105_SUITE:-} ]]; then
+  code=0
+  for round in 1 2 3 4 5; do
+    echo "##### $1, round $round of 5"
+    ADE1105_SUITE=$round bash "$0" "$1" || { echo "::error::$1 fell in round $round"; code=1; }
+    mv logs/suites.log "logs/suites-$round.log"
+  done
+  exit "$code"
+fi
 if [[ ${1:-} =~ ^(suites|store|accounts|agents|plans|plans-standing|programs|adapter|beside)$ ]]; then
   every=ipc::control::tests::account_plan::
   what=(--lib) filters=("$1::")
