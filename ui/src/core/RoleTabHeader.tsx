@@ -86,7 +86,7 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { LettersHeldLine } from "./LettersHeldLine";
-import { waitsForDecision } from "./waits-for-decision";
+import { hasOpenDecision, waitsForDecision } from "./waits-for-decision";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -191,7 +191,9 @@ const WARNING_STANDS_MS = 500;
 type RoleTarget = { role_id: string; expect_generation: number };
 
 const waitsForKey = (terminal: Common_Terminal) =>
-  terminal.state === "running" && !!terminal.key_route_refusal;
+  terminal.state === "running" &&
+  !hasOpenDecision(terminal) &&
+  !!terminal.key_route_refusal;
 
 /**
  * What every place that names a role's state shows (adapters.md 6.1): what
@@ -207,10 +209,12 @@ export function roleStateLabel(
   recovery?: Common_RoleRecovery,
   now?: number,
 ): string {
-  if (terminal.key_sign_in_refusal)
-    return waitsForDecision(terminal)
-      ? text.waitsForDecision
-      : text.state.ended;
+  if (terminal.key_sign_in_refusal) {
+    if (terminal.state === "lost") return text.lost;
+    if (terminal.state === "exited") return text.state.ended;
+    if (hasOpenDecision(terminal)) return text.state.waiting_approval;
+    if (waitsForDecision(terminal)) return text.waitsForDecision;
+  }
   if (waitsForKey(terminal)) return text.keyRouteWaiting;
   const agent = terminal.agent;
   const back = comesBack(terminal, recovery);
@@ -2450,9 +2454,12 @@ export function RoleTabHeader(props: {
       data-state={
         waitsForKey(props.terminal)
           ? "waiting_key"
-          : waitsForDecision(props.terminal)
-            ? "waiting_decision"
-            : agent().state
+          : hasOpenDecision(props.terminal) &&
+              props.terminal.key_sign_in_refusal
+            ? "waiting_approval"
+            : waitsForDecision(props.terminal)
+              ? "waiting_decision"
+              : agent().state
       }
       data-comes-back={back()?.kind}
       data-blocked={blocked() ? "" : undefined}
