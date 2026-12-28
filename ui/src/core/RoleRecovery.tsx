@@ -46,7 +46,11 @@ export function recoveryStatus(
       recovery.state === "waiting"
         ? recoveryWaitsFor(recovery, client)
         : undefined;
-    if (waiting && recovery.waiting === "extra_charges_unanswered")
+    if (
+      waiting &&
+      (recovery.waiting === "extra_charges_unanswered" ||
+        recovery.waiting === "claude_copy_approval")
+    )
       return waiting;
     const parts = [
       waiting ?? t.states[recovery.state],

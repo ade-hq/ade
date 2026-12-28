@@ -42,13 +42,14 @@ const personActs = new Set([
   "invalid_pick_policy",
   "session_open",
   "sign_in",
+  "claude_copy_approval",
   // The one try by time failed, so only the person starts the agent.
   "try_failed",
 ]);
 
 let accountLabel: (id: string) => string | undefined = () => undefined;
 
-/** Where the name of an account comes from, for a wait for sign-in or a reset. */
+/** Where the name of an account comes from, for a sign-in, a copy or a reset. */
 export function nameAccounts(lookup: (id: string) => string | undefined) {
   accountLabel = lookup;
 }
@@ -165,6 +166,8 @@ function waitsFor(
 ): string | undefined {
   const words = strings.control.recovery;
   // Nothing is waited for: the words say what the person does.
+  if (reason === "claude_copy_approval")
+    return words.waitingCopyApproval(account);
   if (reason === "try_failed") return words.tryFailed;
   if (reason === "extra_charges_unanswered" && client)
     return words.comesBack.waitingForCharges(clientNames[client]);
@@ -281,6 +284,8 @@ export function comesBackNote(
     case "waiting":
       return back.reason ? waitsFor(back.reason, undefined, client) : undefined;
     case "held":
+      if (back.reason === "claude_copy_approval")
+        return strings.overview.limits.projectAccounts;
       return back.account
         ? words.comesBack.signInTo(back.account)
         : act[back.reason];

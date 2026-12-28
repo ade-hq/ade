@@ -567,7 +567,7 @@ fn claude_copy_organizations(launch: &Launch, target: &Account, source: Uuid, de
     .unwrap();
 }
 
-fn add_claude_organization(status: &mut Value, home: Option<&Path>) {
+pub(super) fn add_claude_organization(status: &mut Value, home: Option<&Path>) {
     if let Some(organization) =
         home.and_then(|path| fs::read_to_string(path.join(CLAUDE_ORGANIZATION_FIXTURE)).ok())
     {

@@ -101,6 +101,7 @@ import {
   hookReportDue,
   problemText,
 } from "./HookStatusLine";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -2746,7 +2747,17 @@ export function RoleTabHeader(props: {
       <Show when={backNote()}>
         {(note) => (
           <p class="role-tab-notice" data-comes-back-note role="status">
-            {note()}
+            <Show
+              when={recovery()?.waiting === "claude_copy_approval"}
+              fallback={note()}
+            >
+              <a
+                href={planHref()}
+                onClick={(event) => followInApp(event, planHref())}
+              >
+                {note()}
+              </a>
+            </Show>
           </p>
         )}
       </Show>

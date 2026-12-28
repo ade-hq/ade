@@ -8649,6 +8649,10 @@ export const ru: typeof en = {
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
+      waitingCopyApproval: (account?: string) =>
+        account
+          ? `Ждёт вашего разрешения перенести разговор на «${account}»`
+          : "Ждёт вашего разрешения перенести разговор на другой аккаунт",
       waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
       /** The one try by time failed: nothing is waited for. */
       tryFailed: "попытка не удалась, запустите агента",

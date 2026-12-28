@@ -287,6 +287,8 @@ If a failed move's attempted account has room but a different account last ran t
 
 Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do. For `sign_in` both name the account («Ждёт входа в аккаунт «{имя}»», «Войдите в аккаунт «{имя}»: «Настройки», «Аккаунты».» / "Waiting for a sign-in to the account “{name}”", "Sign in to the account “{name}”: Settings, Accounts."); where the account is not in the list of accounts, both sentences stand without a name, never with an id.
 
+For `claude_copy_approval`, `waiting_account_id` names the destination that needs permission to receive the conversation, the tab links to Project accounts, and no view promises a restart or shows a next check time.
+
 | Recovery | State | Tone |
 | --- | --- | --- |
 | `starting`, `verifying` | adehq is starting the agent again | as a start |

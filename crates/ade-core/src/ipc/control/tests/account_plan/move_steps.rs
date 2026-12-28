@@ -47,6 +47,13 @@ async fn a_move_writes_each_state_once_and_stops_only_an_agent_that_runs() {
             .await;
         let terminal = &started["terminal"];
         let mut peer = verified_claude(&core, terminal, &source, false).await;
+        if runs {
+            // The person asks for the plan, not a specific account. Auto-moves are off.
+            let organization = Uuid::now_v7();
+            claude_copy_organizations(&source, &pair.second, organization, organization);
+        } else {
+            approve_claude_copy(&core, &pair.project, &[&pair.second]);
+        }
         idle(&core, &mut peer, terminal, &source).await;
         let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
         ok(&events

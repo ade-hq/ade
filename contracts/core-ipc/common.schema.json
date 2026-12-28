@@ -2804,7 +2804,7 @@
           "$ref": "#/$defs/Timestamp"
         },
         "waiting_account_id": {
-          "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
+          "description": "The account that needs a sign-in or permission to receive the conversation, present only for sign_in or claude_copy_approval.",
           "$ref": "#/$defs/Uuid7"
         },
         "waiting_reset_account_id": {

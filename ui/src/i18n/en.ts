@@ -8625,6 +8625,10 @@ export const en = {
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
+      waitingCopyApproval: (account?: string) =>
+        account
+          ? `Waiting for your permission to copy the conversation to ${account}`
+          : "Waiting for your permission to copy the conversation to another account",
       waitingSignIn: (account: string) =>
         `for a sign-in to the account “${account}”`,
       /** The one try by time failed: nothing is waited for. */

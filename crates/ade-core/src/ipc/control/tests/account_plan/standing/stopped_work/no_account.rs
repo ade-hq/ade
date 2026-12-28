@@ -771,6 +771,7 @@ async fn a_paid_source_waits_for_a_planned_successor_at_its_limit() {
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers(&core, &mut owner, &worker, true).await;
     let successor_reset = now() + 2 * HOUR;
@@ -928,6 +929,39 @@ fn lose_the_successor_reading(core: &Core, pair: &Pair, worker: &Worker) {
     assert_eq!(after.account_id.as_deref(), Some(pair.second.id.as_str()));
     assert_eq!(after.wait_reason.as_deref(), Some("reading"), "{after:?}");
     assert!(after.wait_due_at.is_none(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_copy_approval_and_sign_in_name_the_waiting_account() {
+    let (core, mut owner, pair, worker, _) = before_successor_choice().await;
+    let episode = episode_for(&core, &worker);
+    let handle = store(&core);
+    for reason in [
+        "claude_copy_approval",
+        "sign_in",
+        "reading",
+        "limit",
+        "busy",
+    ] {
+        {
+            let _held = handle.lock().unwrap();
+            core.db()
+                .execute(
+                    "UPDATE recovery_episodes SET wait_reason = ?1, account_id = ?2 WHERE id = ?3",
+                    params![reason, pair.second.id, episode.id],
+                )
+                .unwrap();
+        }
+        let view = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+        assert_eq!(view["waiting"], reason, "{view}");
+        if matches!(reason, "claude_copy_approval" | "sign_in") {
+            assert_eq!(view["waiting_account_id"], pair.second.id, "{view}");
+            assert!(view["next_check_at"].is_null(), "{view}");
+        } else {
+            assert!(view.get("waiting_account_id").is_none(), "{view}");
+        }
+    }
+    assert_no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

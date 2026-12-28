@@ -231,7 +231,11 @@ impl Episode {
             || self.state == EpisodeState::Waiting
                 && matches!(
                     self.wait_reason.as_deref(),
-                    Some("account_held" | crate::pty::EXTRA_CHARGES_UNANSWERED)
+                    Some(
+                        "account_held"
+                            | "claude_copy_approval"
+                            | crate::pty::EXTRA_CHARGES_UNANSWERED
+                    )
                 )
     }
 }
@@ -813,8 +817,9 @@ impl Store {
         {
             other_reset = Some((account, reset));
         }
-        // The look that follows a failed try brings no start by itself, so no time is shown for it.
-        let timeless = waiting.as_deref() == Some("try_failed");
+        // A check cannot start the role until the person acts.
+        let needs_account = matches!(waiting.as_deref(), Some("sign_in" | "claude_copy_approval"));
+        let timeless = needs_account || waiting.as_deref() == Some("try_failed");
         Ok(Some(RoleRecovery {
             on_reboot: policy.on_reboot,
             on_reset: policy.on_reset,
@@ -833,10 +838,9 @@ impl Store {
             cause: open.as_ref().map(|episode| episode.cause),
             attempts: open.as_ref().map_or(0, |episode| episode.attempts),
             waiting,
-            // A wait for a sign-in has no time: only the person ends it.
             next_check_at: open
                 .as_ref()
-                .filter(|episode| !for_sign_in(episode) && !timeless)
+                .filter(|_| !timeless)
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
             deadline_at: open
@@ -849,16 +853,12 @@ impl Store {
             restarted_at: self.last_restart(role)?.map(timestamp),
             waiting_account_id: open
                 .as_ref()
-                .filter(|episode| for_sign_in(episode))
+                .filter(|_| needs_account)
                 .and_then(|episode| episode.account_id.clone()),
             waiting_reset_account_id: other_reset.map(|(account, _)| account.clone()),
             waiting_reset_at: other_reset.map(|(_, reset)| timestamp(reset)),
         }))
     }
-}
-
-fn for_sign_in(episode: &Episode) -> bool {
-    episode.state == EpisodeState::Waiting && episode.wait_reason.as_deref() == Some("sign_in")
 }
 
 /// The verified vendor limit a generation held when it ended, with its reset
