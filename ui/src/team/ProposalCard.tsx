@@ -377,13 +377,14 @@ export function ProposalCard(props: {
                 <p role="status">{text.stale}</p>
               </Show>
               <button
-                ref={(element) => (saves = element)}
+                ref={(element) => {
+                  saves = element;
+                  held.pressedBy(element);
+                }}
                 type="button"
                 class="owner-page-button owner-page-primary"
                 disabled={busy() || (!pending() && !selected())}
                 aria-describedby={held.line() ? lineId : undefined}
-                onPointerDown={held.begins}
-                onKeyDown={held.begins}
                 onClick={() => void save()}
               >
                 {busy()

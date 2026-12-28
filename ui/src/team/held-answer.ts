@@ -11,6 +11,9 @@ import type {
 import { strings } from "../strings";
 import type { LineView } from "./line-view";
 
+/** A finger's click can come this long after the finger is lifted (shell/press.ts). */
+const CLICK_WAIT_MS = 400;
+
 /** An answer that is stored and has not gone to the agent. */
 export interface AnswerWaits {
   kept: Common_TaskMailKept;
@@ -38,7 +41,32 @@ export function createHeldAnswer(tab: () => Common_Terminal | undefined) {
       ? drawn.line
       : undefined;
   };
-  let before: { read?: string } | undefined;
+  /** The press that goes on, with what had been read as it began. */
+  let press: { read?: string } | undefined;
+  let over: ReturnType<typeof setTimeout> | undefined;
+  const drops = () => {
+    clearTimeout(over);
+    over = undefined;
+    // It is gone, and a click that still comes of that press names nothing.
+    if (press) press = {};
+  };
+  const begins = (event: Event) => {
+    if (!beginsPress(event)) return;
+    drops();
+    press = { read: read() };
+  };
+  const lifts = (event: Event) => {
+    if (!beginsPress(event)) return;
+    clearTimeout(over);
+    // A key presses the button as it comes up.
+    over = setTimeout(drops, event.type === "keyup" ? 0 : CLICK_WAIT_MS);
+  };
+  const leaves = () => {
+    // A finger that is lifted leaves too, and its click is still to come.
+    if (over === undefined) drops();
+  };
+  const ifStill = (seen: string | undefined) =>
+    seen === line() ? seen : undefined;
   return {
     line,
     /** It has been there, and what stands under it keeps its place when it goes. */
@@ -48,15 +76,26 @@ export function createHeldAnswer(tab: () => Common_Terminal | undefined) {
       view = by;
     },
     /** Each event of the button with which a press can begin. */
-    begins(event: Event) {
-      if (beginsPress(event)) before = { read: read() };
+    begins,
+    /** The button that sends the answer. What was read belongs to one press of it. */
+    pressedBy(button: Pick<EventTarget, "addEventListener">) {
+      const on = (types: string[], hears: (event: Event) => void) => {
+        for (const type of types) button.addEventListener(type, hears);
+      };
+      on(["pointerdown", "keydown"], begins);
+      on(["pointerup", "keyup"], lifts);
+      on(["pointerleave"], leaves);
+      on(["pointercancel", "blur"], drops);
     },
-    /** The line that the person has read, for the answer that goes now. */
+    /** The line that the person has read, for the answer that this press of the button sends. */
     shown(): string | undefined {
-      const seen = before ? before.read : read();
-      before = undefined;
-      return seen === line() ? seen : undefined;
+      const seen = press ? press.read : read();
+      drops();
+      press = undefined;
+      return ifStill(seen);
     },
+    /** The same for a shortcut of the field, which is no press of the button. */
+    seen: () => ifStill(read()),
   };
 }
 

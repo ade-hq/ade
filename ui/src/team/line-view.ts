@@ -7,20 +7,32 @@ const EDGE_PX = 1;
 
 /** All of it is on the screen, and nothing stands before it. */
 export function isWhole(line: HTMLElement): boolean {
+  if (document.visibilityState === "hidden") return false;
   const box = line.getBoundingClientRect();
-  // A phone's keyboard takes the lower part of the screen and leaves the page as it was.
+  // A phone's keyboard takes the lower part of the screen and leaves the page as it was, and a
+  // page that is zoomed in reaches past the screen on each side.
   const screen = window.visualViewport;
   const top = screen?.offsetTop ?? 0;
   const bottom = top + (screen?.height ?? window.innerHeight);
-  if (!box.height || box.top < top - EDGE_PX || box.bottom > bottom + EDGE_PX)
+  const left = screen?.offsetLeft ?? 0;
+  const right = left + (screen?.width ?? window.innerWidth);
+  if (
+    !box.height ||
+    !box.width ||
+    box.top < top - EDGE_PX ||
+    box.bottom > bottom + EDGE_PX ||
+    box.left < left - EDGE_PX ||
+    box.right > right + EDGE_PX
+  )
     return false;
   // The message of the window lets a finger through, so no point below finds it.
   const notice = document.querySelector(".notice")?.getBoundingClientRect();
   if (notice && notice.top < box.bottom && notice.bottom > box.top)
     return false;
   // The head of the page stays at the top while the line goes under it.
+  const across = [box.left + 2, (box.left + box.right) / 2, box.right - 2];
   return [box.top + 2, box.bottom - 2].every((y) =>
-    line.contains(document.elementFromPoint(box.left + 2, y)),
+    across.every((x) => line.contains(document.elementFromPoint(x, y))),
   );
 }
 
@@ -56,5 +68,13 @@ export function watchLine(line: HTMLElement): LineView & { stop(): void } {
     (from = isWhole(line) ? (from ?? performance.now()) : undefined);
   since();
   const timer = setInterval(since, LOOK_MS);
-  return { since, stop: () => clearInterval(timer) };
+  // The page can be hidden and back between two looks.
+  document.addEventListener("visibilitychange", since);
+  return {
+    since,
+    stop() {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", since);
+    },
+  };
 }

@@ -116,6 +116,72 @@ test("Enter and Space begin a press as a finger does, and no other key", () => {
   }
 });
 
+test("what was read belongs to one press of the button", () => {
+  vi.useFakeTimers();
+  let since: number | undefined = 0;
+  const { held, dispose } = createRoot((dispose) => {
+    const tab = { payer_unanswered: silent } as Common_Terminal;
+    const held = createHeldAnswer(() => tab);
+    held.watched({ since: () => since });
+    return { held, dispose };
+  });
+  const button = new EventTarget();
+  held.pressedBy(button);
+  const does = (type: string, key?: string) =>
+    button.dispatchEvent(Object.assign(new Event(type), key ? { key } : {}));
+  /** The line stands there as the press begins, and is gone after that. */
+  const begins = (type: string, key?: string) => {
+    since = 0;
+    does(type, key);
+    since = undefined;
+  };
+  try {
+    flush();
+    vi.advanceTimersByTime(1000);
+    begins("pointerdown");
+    does("pointerup");
+    expect(held.shown(), "a mouse").toBe(silent);
+    begins("pointerdown");
+    does("pointerup");
+    does("pointerleave");
+    vi.advanceTimersByTime(300);
+    expect(held.shown(), "a finger's click comes later").toBe(silent);
+    begins("keydown", " ");
+    does("keyup", "Shift");
+    vi.advanceTimersByTime(10);
+    does("keyup", " ");
+    expect(held.shown(), "Space, as it comes up").toBe(silent);
+    begins("keydown", "Enter");
+    expect(held.shown(), "Enter").toBe(silent);
+
+    for (const [what, drops] of [
+      ["dragged off", "pointerleave"],
+      ["taken by a scroll", "pointercancel"],
+      ["the focus is lost", "blur"],
+    ] as const) {
+      begins("pointerdown");
+      does(drops);
+      expect(held.shown(), what).toBeUndefined();
+    }
+    begins("pointerdown");
+    does("pointerup");
+    vi.advanceTimersByTime(400);
+    expect(held.shown(), "lifted beside the button").toBeUndefined();
+    begins("keydown", " ");
+    does("keyup", " ");
+    vi.advanceTimersByTime(0);
+    expect(held.shown(), "a key that pressed nothing").toBeUndefined();
+
+    begins("pointerdown");
+    expect(held.seen(), "the field, the line is gone").toBeUndefined();
+    since = 0;
+    expect(held.seen(), "the field, the line is there").toBe(silent);
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
 test("an answer that waits says why", () => {
   const previous = language();
   const since = "2026-12-28T00:00:00.000Z";

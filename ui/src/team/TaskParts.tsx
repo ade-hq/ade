@@ -272,11 +272,11 @@ export function AnswerForm(props: {
     const text = answers.text(props.questionId);
     if (field.value !== text) field.value = text;
   });
-  const send = async () => {
+  /** `shown`: the line that the person had read. */
+  const send = async (shown: string | undefined) => {
     // Another page may be open by the time the core has answered.
     const { questionId, session, asker } = props;
     const asked = question();
-    const shown = held.shown();
     const way = followAnswer({
       client: () => waiting?.client(),
       tab: () =>
@@ -312,7 +312,7 @@ export function AnswerForm(props: {
       data-closed={closed() ? "" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        void send();
+        void send(held.shown());
       }}
     >
       <label for={fieldId} class="composer-label">
@@ -338,17 +338,18 @@ export function AnswerForm(props: {
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
-              void send();
+              void send(held.seen());
             }
           }}
         />
         <button
-          ref={(element) => (sends = element)}
+          ref={(element) => {
+            sends = element;
+            held.pressedBy(element);
+          }}
           type="submit"
           disabled={sending()}
           aria-describedby={held.line() ? lineId : undefined}
-          onPointerDown={held.begins}
-          onKeyDown={held.begins}
         >
           {closed() ? detail.answer.keep : detail.answer.send}
         </button>
