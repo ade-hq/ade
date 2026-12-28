@@ -419,6 +419,7 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {
 #[derive(Default)]
 pub(super) struct PressedCharges {
     wait: PressedWait,
+    codex_stop: crate::accounts::restore_proof::CodexStopRead,
     seen: BTreeSet<String>,
     read: BTreeMap<String, Option<String>>,
     agy: BTreeMap<String, std::result::Result<AntigravityReading, AntigravityRefusal>>,
@@ -439,6 +440,7 @@ impl PressedCharges {
             account,
             fresh: None,
             wait: Some(&self.wait),
+            codex_stop: Some(&self.codex_stop),
             ..gate::StartLimitCheck::default()
         }
     }

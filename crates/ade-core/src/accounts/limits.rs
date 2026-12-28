@@ -38,6 +38,7 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
 #[derive(Default)]
 pub(super) struct LimitRead {
     pub(super) fresh: Option<String>,
+    pub(super) codex_unanswered_at: Option<i64>,
     pub(super) after_stop: Option<i64>,
     pub(super) floor_until: Option<i64>,
     pub(super) waiting: Option<super::recovery_payer::Waiting>,
@@ -448,6 +449,7 @@ impl Service {
         self.read_limits_with(id, Beside::Start, &mut read, Some(&mut proof))?;
         Ok(super::extra_usage::PressedLimitAnswer {
             fresh: read.fresh,
+            codex_unanswered_at: read.codex_unanswered_at,
             proof,
         })
     }
@@ -565,13 +567,13 @@ impl Service {
         let mut reset_grants = None;
         self.require_account_home(&row)?;
         let asked_at = now();
-        let windows = codex::read_report(
+        let (report, unanswered) = codex::read_report(
             &self.platform,
             &row,
             self.accounts.vendor_timeout,
             read.charge_question.as_deref(),
-        )
-        .and_then(|reading| {
+        );
+        let windows = report.and_then(|reading| {
             let windows = reading.windows;
             credits = reading.credits;
             reset_grants = reading.reset_grants;
@@ -632,6 +634,8 @@ impl Service {
                 reading.clone_from(last);
                 failure = Some(UsageNoneWhy::NoReading);
             }
+            let unanswered =
+                unanswered && reading.windows.is_empty() && reading.codex_credits.is_none();
             let read_at = complete.then(|| reading.read_at.clone());
             let previous = current.account.overage;
             if store
@@ -645,6 +649,7 @@ impl Service {
                 .map_err(store_error)?
             {
                 read.fresh = read_at;
+                read.codex_unanswered_at = unanswered.then_some(asked_at);
                 self.notify_extra_charges(previous, &current.account);
                 self.publish_account_after_limit_answer(&store, current.clone());
             }

@@ -7,7 +7,11 @@ use serde_json::{Number, Value, json};
 
 pub(crate) mod managed;
 
-use super::{Result, get, store_error};
+use super::{
+    Result, get,
+    restore_proof::{CodexStopProof, CodexStopRead},
+    store_error,
+};
 use crate::{
     ipc::error,
     pick::Hold,
@@ -90,6 +94,7 @@ pub(crate) struct StartLimitCheck<'a> {
     pub(crate) antigravity_version: Option<Option<&'a super::agy_usage::LaunchVersion>>,
     /// The account that held a queued letter which is now due to retry.
     pub(crate) refresh_for: Option<&'a str>,
+    pub(crate) codex_stop: Option<&'a CodexStopRead>,
 }
 
 impl Gates {
@@ -816,7 +821,7 @@ fn asked_checks(
     plan: (Option<&str>, Option<&AccountPlan>),
     at: i64,
     unread: bool,
-    gates: Gates,
+    (gates, codex): (Gates, Option<&CodexStopProof>),
 ) -> std::result::Result<Vec<Check>, StoreError> {
     let limits = &service.accounts.limits;
     let times = (at, limits.fresh_ms);
@@ -850,13 +855,24 @@ fn asked_checks(
         }
     }
     if matches!(gates, Gates::StrictHandover | Gates::StrictRestore) {
+        let codex = (gates == Gates::StrictRestore && row.account.client == AccountClient::Codex)
+            .then(|| service.codex_restore_proof(&row.account.id))
+            .flatten();
         let mut found = checks_by(store, row, plan, times, false)?;
-        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+        judge_by_stop(
+            service,
+            store,
+            row,
+            plan.0,
+            at,
+            (gates, codex.as_deref()),
+            &mut found,
+        )?;
         return Ok(found);
     }
     if !duty::cannot_be_asked(row) {
         let mut found = checks_by(store, row, plan, times, unread)?;
-        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+        judge_by_stop(service, store, row, plan.0, at, (gates, codex), &mut found)?;
         return Ok(found);
     }
     let judged = judged(limits, row, at);
@@ -875,7 +891,7 @@ fn asked_checks(
         check.gate = held.clone();
         true
     });
-    judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+    judge_by_stop(service, store, row, plan.0, at, (gates, codex), &mut found)?;
     Ok(found)
 }
 
@@ -889,18 +905,19 @@ fn judge_by_stop(
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
-    gates: Gates,
+    (gates, codex): (Gates, Option<&CodexStopProof>),
     found: &mut Vec<Check>,
 ) -> std::result::Result<(), StoreError> {
     if allows_paid_work(service, store, row, project, gates)? {
         return Ok(());
     }
-    let full = (gates.by_an_agent() && row.account.kind == AccountKind::Subscription)
+    let full = ((gates.by_an_agent() || gates == Gates::StrictRestore && codex.is_some())
+        && row.account.kind == AccountKind::Subscription)
         .then(|| full_window_for_press(service, row, at))
         .flatten();
     let held = match full {
         Some(full) => Some(full),
-        None => unanswered_stop(service, store, row, at, gates)?.map(|stop| {
+        None => unanswered_stop_with_proof(service, store, row, at, gates, codex)?.map(|stop| {
             // A person is asked whatever the stop says. A refusal says until when it holds.
             let refuses = gates.goes_by_charges() || gates.refuses_at_a_stop();
             let reset = stop.stop.resets_at.filter(|_| refuses);
@@ -992,6 +1009,17 @@ pub(crate) fn unanswered_stop(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+    unanswered_stop_with_proof(service, store, row, at, gates, None)
+}
+
+fn unanswered_stop_with_proof(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+    codex: Option<&CodexStopProof>,
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
     if !(gates.goes_by_charges()
         || gates.offers_unknown_confirmation()
         || gates.refuses_at_a_stop())
@@ -1016,8 +1044,16 @@ pub(crate) fn unanswered_stop(
     if !counts {
         return Ok(None);
     }
-    Ok(standing_stop(service, store, row, at)?
-        .filter(|stop| !agent || charges || stop.stop.resets_at.is_some()))
+    let stop = standing_stop(service, store, row, at)?
+        .filter(|stop| !agent || charges || stop.stop.resets_at.is_some());
+    if let Some(stop) = stop
+        && gates.goes_by_charges()
+        && let Some(proof) = codex
+        && proof.still_holds(store, row, stop.stop, at, service.accounts.limits.fresh_ms)?
+    {
+        return Ok(None);
+    }
+    Ok(stop)
 }
 
 /// The stop after which the account is asked once. A start without a person waits for the answer also
@@ -1184,7 +1220,7 @@ pub(crate) fn confirmed_unknown(
         (project, None),
         at,
         false,
-        Gates::PressedWithUnknown,
+        (Gates::PressedWithUnknown, None),
     )?;
     Ok(only_unknown_limit(&checks))
 }
@@ -1205,7 +1241,15 @@ pub(crate) fn can_offer_unknown(
     if !gates.offers_unknown_confirmation() {
         return Ok(false);
     }
-    let checks = asked_checks(service, store, row, (project, None), at, false, gates)?;
+    let checks = asked_checks(
+        service,
+        store,
+        row,
+        (project, None),
+        at,
+        false,
+        (gates, None),
+    )?;
     Ok(can_offer_unknown_limit(service, row, &checks, gates)
         && refuse_held(store, &row.account.id).is_ok())
 }
@@ -1346,7 +1390,7 @@ pub(crate) fn can_offer_full_confirmation(
         (project, None),
         at,
         false,
-        Gates::Pressed,
+        (Gates::Pressed, None),
     )?
     .iter()
     .find_map(Check::reason)
@@ -1362,11 +1406,31 @@ pub(crate) fn asked_refusal(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    asked_refusal_with_proof(service, store, row, project, at, gates, None)
+}
+
+pub(crate) fn asked_refusal_with_proof(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    gates: Gates,
+    codex: Option<&CodexStopProof>,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
     if let Some(refusal) = full_press_refusal(service, row, at, gates) {
         return Ok(Some(refusal));
     }
     let unread = service.never_numbered(store, row, at, gates)?;
-    let checks = asked_checks(service, store, row, (project, None), at, unread, gates)?;
+    let checks = asked_checks(
+        service,
+        store,
+        row,
+        (project, None),
+        at,
+        unread,
+        (gates, codex),
+    )?;
     let offer = can_offer_unknown_limit(service, row, &checks, gates)
         && refuse_held(store, &row.account.id).is_ok();
     Ok(checks
@@ -1722,14 +1786,35 @@ impl Service {
     /// Asks that question once, for at most the five seconds of a press. What comes of it is in the
     /// store.
     pub(crate) fn ask_before_restore(&self, id: &str, since: i64) {
-        let row = self.store_handle().and_then(|handle| {
+        let before = self.store_handle().and_then(|handle| {
             let store = handle.lock().expect("store poisoned");
-            get(&store, id).ok()
+            let row = get(&store, id).ok()?;
+            let stop = if row.account.client == AccountClient::Codex {
+                standing_stop(self, &store, &row, now())
+                    .ok()
+                    .flatten()
+                    .filter(|stop| stop.since() == since)
+                    .map(|stop| stop.stop)
+            } else {
+                None
+            };
+            Some((row, stop))
         });
-        if let Some(row) = row {
-            self.keep_word_on_charges(row, now());
+        let mut codex = None;
+        if let Some((row, stop)) = before {
+            let at = now();
+            if row.account.client == AccountClient::Codex {
+                codex = stop.and_then(|stop| {
+                    CodexStopProof::capture(&row, stop, at, self.accounts.limits.fresh_ms)
+                });
+            } else {
+                self.keep_word_on_charges(row, at);
+            }
         }
-        let _ = self.read_limits_for_press_after(id, Some(since), None);
+        let (_, unanswered) = self.read_limits_for_press_after(id, Some(since), None);
+        if let Some(proof) = codex.and_then(|proof| proof.after_question(unanswered)) {
+            self.keep_codex_restore_proof(id, proof);
+        }
     }
 
     /// Refuse a start on an account whose ceiling or project share is reached
@@ -1756,6 +1841,8 @@ impl Service {
         if gates == Gates::Skipped {
             return Ok(asked);
         }
+        let local_proof = CodexStopRead::default();
+        let codex_stop = prior.codex_stop.unwrap_or(&local_proof);
         let mut refresh = prior.refresh_for == Some(id) && !asked;
         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
@@ -1792,7 +1879,7 @@ impl Service {
                     drop(store);
                     first = false;
                     asked_after_stop = true;
-                    fresh_read_at = self.read_limits_for_press_after(id, Some(at), prior.wait);
+                    fresh_read_at = self.read_limits_for_press_after(id, Some(at), prior.wait).0;
                     continue;
                 }
                 if first
@@ -1813,6 +1900,7 @@ impl Service {
                 {
                     first = false;
                 }
+                let proof = gates.by_an_agent().then(|| codex_stop.proof(id)).flatten();
                 if !asked_after_stop
                     && !allowed
                     && let Some(stop) =
@@ -1820,10 +1908,23 @@ impl Service {
                 {
                     first = false;
                     asked_after_stop = true;
-                    if can_ask_limits(&row) {
+                    if can_ask_limits(&row)
+                        && !proof.as_ref().is_some_and(|proof| proof.is_for(stop.stop))
+                    {
                         drop(store);
-                        fresh_read_at =
+                        let before =
+                            if gates.by_an_agent() && row.account.client == AccountClient::Codex {
+                                CodexStopProof::capture(&row, stop.stop, at, limits.fresh_ms)
+                            } else {
+                                None
+                            };
+                        let (fresh, unanswered) =
                             self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
+                        fresh_read_at = fresh;
+                        if gates.by_an_agent() && row.account.client == AccountClient::Codex {
+                            codex_stop
+                                .keep(before.and_then(|proof| proof.after_question(unanswered)));
+                        }
                         continue;
                     }
                 }
@@ -1833,7 +1934,15 @@ impl Service {
                         && self
                             .never_numbered(&store, &row, at, gates)
                             .map_err(store_error)?;
-                    asked_checks(self, &store, &row, (project, None), at, unread, gates)
+                    asked_checks(
+                        self,
+                        &store,
+                        &row,
+                        (project, None),
+                        at,
+                        unread,
+                        (gates, proof.as_deref()),
+                    )
                 } else {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
@@ -1896,11 +2005,19 @@ impl Service {
         let row = get(&store, id)?;
         let unaskable = duty::cannot_be_asked(&row);
         let plan = (Some(project), Some(draft));
-        let refusal = asked_checks(self, &store, &row, plan, now(), false, Gates::Pressed)
-            .map_err(store_error)?
-            .into_iter()
-            .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
-            .find_map(|check| check.refusal(id));
+        let refusal = asked_checks(
+            self,
+            &store,
+            &row,
+            plan,
+            now(),
+            false,
+            (Gates::Pressed, None),
+        )
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
+        .find_map(|check| check.refusal(id));
         refusal.map_or(Ok(()), |refusal| {
             Err(says_unaskable(self, &row, refusal, Gates::Pressed, None))
         })

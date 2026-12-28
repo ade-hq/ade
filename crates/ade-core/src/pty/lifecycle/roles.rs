@@ -107,6 +107,8 @@ pub(super) struct RoleLaunch {
     pub(super) gated: bool,
     /// Who asked for it (`LaunchOptions::gates`).
     gates: Gates,
+    /// The evidence of zero credits before this agent's own question.
+    codex_stop: Option<Arc<crate::accounts::restore_proof::CodexStopProof>>,
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
@@ -317,10 +319,10 @@ impl AntigravityPreflight {
 }
 
 /// How the account of a start is judged for the last time.
-#[derive(Clone, Copy)]
 struct AccountCheck {
     gated: bool,
     gates: Gates,
+    codex_stop: Option<Arc<crate::accounts::restore_proof::CodexStopProof>>,
     by_person: bool,
     /// The dispatch that the start answers was queued before its billing terms were known.
     queued: bool,
@@ -382,7 +384,15 @@ impl AccountCheck {
             None => {
                 let at = now();
                 if self.gates.asked() || self.gates == Gates::StrictRestore {
-                    gate::asked_refusal(service, store, account, project, at, self.gates)
+                    gate::asked_refusal_with_proof(
+                        service,
+                        store,
+                        account,
+                        project,
+                        at,
+                        self.gates,
+                        self.codex_stop.as_deref(),
+                    )
                 } else {
                     let fresh_ms = service.accounts.limits.fresh_ms;
                     gate::start_refusal(store, account, project, at, fresh_ms)
@@ -399,6 +409,7 @@ impl RoleLaunch {
         AccountCheck {
             gated: self.gated,
             gates: self.gates,
+            codex_stop: self.codex_stop.clone(),
             by_person: self.by_person || asks.is_some_and(is_person),
             queued: (self.task_start.as_ref()).is_some_and(TaskStart::by_the_queue),
             rollback: self.rollback,
@@ -587,13 +598,14 @@ impl RoleLaunch {
             {
                 return Err(refusal);
             }
-            if let Some(refusal) = gate::asked_refusal(
+            if let Some(refusal) = gate::asked_refusal_with_proof(
                 service,
                 store,
                 &account,
                 self.row.project_id.as_deref(),
                 now(),
                 Gates::of(principal).without_full_confirmation(),
+                self.codex_stop.as_deref(),
             )
             .map_err(store_failure)?
             {
@@ -4162,6 +4174,7 @@ impl Manager {
             rollback,
             // `account_check` has them.
             gates: _,
+            codex_stop: _,
             non_metered: _,
             named_antigravity_pin: _,
             // Only the question before the start needs it.
@@ -5029,6 +5042,10 @@ fn plan_launch(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
     mail_prompt: Option<&mut Option<String>>,
 ) -> Result<RoleLaunch> {
+    let local_proof = crate::accounts::restore_proof::CodexStopRead::default();
+    let mut limit_check = options.limit_check.unwrap_or_default();
+    let codex_stop = limit_check.codex_stop.unwrap_or(&local_proof);
+    limit_check.codex_stop = Some(codex_stop);
     let unregistered = past.is_some() && options.account_id.is_none();
     if role.local.is_some() {
         local::available()?;
@@ -5140,7 +5157,7 @@ fn plan_launch(
             &env,
             gates,
             managed,
-            options.limit_check,
+            Some(limit_check),
         )?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
@@ -5453,6 +5470,7 @@ fn plan_launch(
         record.remove("account_id");
         record.remove("resolved_by");
     }
+    let codex_stop = codex_stop.proof(&account.account_id);
     let account =
         (scenario.is_none() && !unregistered && role.local.is_none()).then_some(AccountBinding {
             account_id: account.account_id,
@@ -5481,6 +5499,7 @@ fn plan_launch(
         replaces_running: false,
         gated: options.gated,
         gates: options.gates,
+        codex_stop,
         rollback: false,
         non_metered: false,
         named_antigravity_pin: false,

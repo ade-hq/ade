@@ -155,23 +155,30 @@ pub fn read_limits(
     row: &AccountRecord,
     timeout: Duration,
 ) -> Option<Vec<AccountLimitWindow>> {
-    read_report(platform, row, timeout, None).map(|report| report.windows)
+    read_report(platform, row, timeout, None)
+        .0
+        .map(|report| report.windows)
 }
 
+/// Whether the question was sent and brought no result. A result can arrive but fail to parse.
 pub(super) fn read_report(
     platform: &Platform,
     row: &AccountRecord,
     timeout: Duration,
     sent: Option<&AtomicBool>,
-) -> Option<Reading> {
-    parse_limits(probe(
+) -> (Option<Reading>, bool) {
+    let local = AtomicBool::new(false);
+    let sent = sent.unwrap_or(&local);
+    let answer = probe(
         platform,
         row,
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
-        sent,
-    )?)
+        Some(sent),
+    );
+    let unanswered = answer.is_none() && sent.load(Ordering::Relaxed);
+    (answer.and_then(parse_limits), unanswered)
 }
 
 fn parse_limits(value: Value) -> Option<Reading> {

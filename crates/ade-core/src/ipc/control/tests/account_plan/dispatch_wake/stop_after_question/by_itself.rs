@@ -2,6 +2,7 @@
 //! question to the account, and without an answer only where work past the plan costs nothing.
 use super::*;
 
+mod codex_proof;
 mod said_off;
 mod silent_accounts;
 
@@ -17,6 +18,11 @@ enum Money {
 const MONEY: [Money; 2] = [Money::Off, Money::TopUpUnknown];
 
 async fn credits(core: &Core, owner: &mut Client, account: &Account, money: Money) {
+    // Only metadata matters for the fake file-backed sign-in.
+    fs::write(account.home.join("auth.json"), "{}").unwrap();
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id":account.id}))
+        .await);
     if money == Money::Off {
         ok(&owner
             .req(
@@ -349,6 +355,7 @@ async fn a_window_brings_an_agent_back_without_an_answer_where_it_costs_nothing(
     let (_owner, asked, summary) = window.opens().await;
     assert_eq!(asked, 1, "started on old room");
     window.all_back(&summary);
+    codex_proof::assert_no_room_after_the_question(&window.core, &window.account);
 }
 
 /// The agent stays in the list, and the person's own press puts the question.

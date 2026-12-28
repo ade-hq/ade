@@ -3,7 +3,7 @@
 use super::*;
 
 /// The lead of the project asks for it.
-async fn the_lead_sends_on(core: &Core, team: &Team, worker: &Value) -> Value {
+pub(super) async fn the_lead_sends_on(core: &Core, team: &Team, worker: &Value) -> Value {
     under_lock(core, || {
         let started_by = json!({"kind":"role", "role_id":team.lead["role"]["id"]});
         core.db()

@@ -36,7 +36,7 @@ pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
 pub(crate) mod recovery_payer;
-mod restore_proof;
+pub(crate) mod restore_proof;
 pub mod scan;
 use home_binding::HomeBindingError;
 use probe::vendor_output;

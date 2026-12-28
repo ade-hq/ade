@@ -31,6 +31,7 @@ pub(crate) struct PressedWait {
 #[derive(Default)]
 pub(crate) struct PressedLimitAnswer {
     pub(crate) fresh: Option<String>,
+    pub(crate) codex_unanswered_at: Option<i64>,
     pub(crate) proof: Option<super::agy_usage::Proof>,
 }
 
@@ -59,11 +60,11 @@ impl PressedWait {
         service: &Service,
         account: String,
         stop: Option<i64>,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<i64>) {
         let answer = self.ask_with_proof(service, account.clone(), stop);
-        let fresh = answer.fresh.clone();
+        let times = (answer.fresh.clone(), answer.codex_unanswered_at);
         self.gate_read.set(Some((account, answer)));
-        fresh
+        times
     }
 
     /// The start gate returns only whether it asked. Keep its answer with the press for the launch.
@@ -426,7 +427,7 @@ impl Service {
         id: &str,
         wait: Option<&PressedWait>,
     ) -> Option<String> {
-        self.read_limits_for_press_after(id, None, wait)
+        self.read_limits_for_press_after(id, None, wait).0
     }
 
     pub(super) fn read_limits_for_press_after(
@@ -434,7 +435,7 @@ impl Service {
         id: &str,
         stop: Option<i64>,
         wait: Option<&PressedWait>,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<i64>) {
         match wait {
             Some(wait) => wait.ask_after(self, id.into(), stop),
             None => PressedWait::default().ask_after(self, id.into(), stop),

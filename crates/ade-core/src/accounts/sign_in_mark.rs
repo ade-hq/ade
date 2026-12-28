@@ -49,6 +49,28 @@ impl Mark {
         look(home, state, profiles).unwrap_or(Self::Unreadable)
     }
 
+    /// Track the file-backed Codex sign-in by metadata alone.
+    pub(super) fn codex_file(home: &Path) -> Self {
+        let path = home.join("auth.json");
+        let Ok(file) = fs::symlink_metadata(&path) else {
+            return Self::Unreadable;
+        };
+        if !file.is_file() {
+            return Self::Unreadable;
+        }
+        Self::Files {
+            files: BTreeMap::from([(
+                path.clone(),
+                Stamp {
+                    file: file_identity(&path),
+                    size: file.len(),
+                    changed: file.modified().ok(),
+                },
+            )]),
+            key: false,
+        }
+    }
+
     /// Whether `now` shows the same sign-in.
     pub(crate) fn is_still(&self, now: &Self) -> bool {
         *self != Self::Unreadable && self == now
