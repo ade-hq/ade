@@ -1089,6 +1089,39 @@ async fn the_adopted_codex_preview_and_offer_report_an_unreadable_payer() {
     codex_resume_offer(true, true, None, true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_codex_preview_names_an_unknown_payer_when_the_agents_directory_is_gone() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let (_pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    put_thread(&account.home.join("state_5.sqlite"), &session, "openai");
+    let mut picker = directory_test_picker(&core).await;
+    let request = json!({"project_id":project,"role_id":args["role_id"],
+        "client":"codex","account_id":account.id});
+    let before = picker.req("account.resolve", request.clone()).await;
+    assert_eq!(ok(&before)["binding"]["account_id"], account.id);
+    assert!(ok(&before).get("paid_elsewhere").is_none(), "{before}");
+
+    fs::rename(
+        core.root.path().join("team"),
+        core.root.path().join("team-moved"),
+    )
+    .unwrap();
+
+    let after = picker.req("account.resolve", request).await;
+    assert_eq!(ok(&after)["binding"]["account_id"], account.id);
+    assert_eq!(
+        ok(&after)["paid_elsewhere"],
+        json!({"kind":"way"}),
+        "a missing working directory must leave the payer unknown: {after}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
 async fn codex_history_at_a_limit(full: bool, single: bool) {
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex(&core);
