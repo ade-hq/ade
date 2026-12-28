@@ -502,21 +502,20 @@ async fn room_from_before_a_stop_with_a_named_reset_lets_no_press_through() {
     assert_eq!(scene.program.questions() - asked, 1);
 }
 
-/// Only room ends a stop: an answer from after it that proves none leaves the question to a person,
-/// also when the agent was stopped before that answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent() {
+/// The person stopped the agent that had come to its limit, and Codex answered after that stop: used
+/// up, with this reset. Both stand more than a minute back, so Codex may be asked again, and it
+/// would answer the same.
+async fn used_up_after_the_stop(stopped: i64, reset: i64, asked: i64) -> Scene {
     let mut scene = Scene::new(Failure::NoNetwork).await;
-    let past = now() - 60_000;
     let answer = json!({"rateLimits":{"limitId":"codex","rateLimitReachedType":"primary",
-        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":past/1000}}});
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset/1000}}});
     fs::write(
         scene.account.home.join(CODEX_LIMIT_ANSWER),
         answer.to_string(),
     )
     .unwrap();
-    let stopped = scene.press(&("agent.stop", stop(&scene.worker))).await;
-    ok(&stopped);
+    let ended = scene.press(&("agent.stop", stop(&scene.worker))).await;
+    ok(&ended);
     let terminal = scene.worker["terminal"].clone();
     wait("the agent is stopped", || {
         terminal_generation(&scene.core, &terminal, 1)
@@ -524,14 +523,38 @@ async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agen
             .then_some(())
     })
     .await;
-    // The stop and the answer stand more than a minute back, so Codex may be asked again.
-    scene.stopped_at(past - 60_000);
-    answered(&scene.core, &scene.account, 100, Some(past), past - 10_000);
+    scene.stopped_at(stopped);
+    answered(&scene.core, &scene.account, 100, Some(reset), asked);
+    scene
+}
+
+/// Only room ends a stop: an answer from after it that proves none leaves the question to a person,
+/// also when the agent was stopped before that answer. Its reset had passed before it, so the answer
+/// names no reset to come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent() {
+    let at = now();
+    let mut scene = used_up_after_the_stop(at - 130_000, at - 80_000, at - 70_000).await;
     let asked = scene.program.questions();
     let press = scene.args(Road::Resume);
     let answer = scene.press(&press).await;
     scene.unknown(&answer);
     assert_eq!(scene.program.questions() - asked, 1);
+}
+
+/// An answer after the stop named the reset, and that reset has come: the stop is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_with_the_reset_that_a_later_answer_named() {
+    let at = now();
+    let mut scene = used_up_after_the_stop(at - 130_000, at - 60_000, at - 70_000).await;
+    let asked = scene.program.questions();
+    let press = scene.args(Road::Resume);
+    let answer = scene.press(&press).await;
+    println!(
+        "ADE1105 the named reset has come, Codex was asked {} times: {answer}",
+        scene.program.questions() - asked
+    );
+    scene.started_once(&answer);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -782,4 +805,45 @@ async fn a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_fro
             assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
         }
     }
+}
+
+/// The stop ends with a good turn of the agent that came to it: one yes, that turn, and the next
+/// press asks nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+    let terms = json!({"account_id":account.id, "overage":"unknown"});
+    ok(&team.owner.req("account.update", terms).await);
+    let mut args = stop(&worker);
+    args["session"] = json!("resume");
+    let owner = &mut team.owner;
+    let asked = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &asked["error"]["details"][OFFER]["offer_id"];
+    assert!(offer.is_string(), "started without a question: {asked}");
+    args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
+    args["expect_account_id"] = json!(account.id);
+    let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let resumed = ok(&started).clone();
+    let launch = core.launches.recv_timeout(BOUND).unwrap();
+    let terminal = &resumed["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, true).await;
+    let prompt = json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session,
+        "prompt":"Go on"});
+    hook(&mut peer, terminal, "UserPromptSubmit", prompt).await;
+    let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
+    hook(&mut peer, terminal, "Stop", end).await;
+    wait("the good turn", || {
+        (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
+    })
+    .await;
+    let mut args = stop(&resumed);
+    args["session"] = json!("resume");
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    println!("ADE1105 after a good turn of Claude Code: {answer}");
+    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
+    core.launches.recv_timeout(BOUND).unwrap();
 }
