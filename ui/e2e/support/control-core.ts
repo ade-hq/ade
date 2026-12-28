@@ -1948,12 +1948,12 @@ function controlBridge(setup: BridgeSetup) {
               account_id: account,
               reason: setup.fullLimit.reason ?? "vendor_limit_reached",
               resets_at: resetsAt,
-              ...(args.session === "resume" &&
-                setup.fullLimit.paidElsewhere && {
-                  paid_elsewhere: setup.fullLimit.paidElsewhere,
-                }),
               confirm_full_limit: {
                 read_at: readAt,
+                ...(args.session === "resume" &&
+                  setup.fullLimit.paidElsewhere && {
+                    paid_elsewhere: setup.fullLimit.paidElsewhere,
+                  }),
                 ...(setup.fullLimit.fresh ? { fresh: true } : {}),
                 ...(setup.fullLimit.staleUndated
                   ? { stale_undated: true }
@@ -1975,12 +1975,12 @@ function controlBridge(setup: BridgeSetup) {
               account_id: account,
               client: setup.accounts?.find(({ id }) => id === account)?.client,
               reason: "vendor_limit_unknown",
-              ...(args.session === "resume" &&
-                setup.unknownLimit.paidElsewhere && {
-                  paid_elsewhere: setup.unknownLimit.paidElsewhere,
-                }),
               confirm_unknown_limit: {
                 offer_id: offerId,
+                ...(args.session === "resume" &&
+                  setup.unknownLimit.paidElsewhere && {
+                    paid_elsewhere: setup.unknownLimit.paidElsewhere,
+                  }),
                 account_name: name,
                 may_charge_extra: mayChargeExtra,
               },
