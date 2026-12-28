@@ -382,13 +382,18 @@ for (const [language, label, menuLabel] of [
           centerY(barBox),
           "the terminals bar is centred on Start",
         ).toBeCloseTo(centerY(startBox), 0);
-        if (view === "dialogue") {
-          const dialogueBox = await dialogue.boundingBox();
-          if (!dialogueBox) throw new Error("Dialogue must have a box");
-          expect(
-            centerY(dialogueBox),
-            "Dialogue is centred on Start",
-          ).toBeCloseTo(centerY(startBox), 0);
+        const controls = [
+          ["New terminal", bar.locator(".terminal-new")],
+          ["Client menu", bar.locator(".more-menu > button")],
+          ...(view === "dialogue" ? [["Dialogue", dialogue] as const] : []),
+        ] as const;
+        for (const [name, control] of controls) {
+          const box = await control.boundingBox();
+          if (!box) throw new Error(`${name} must have a box`);
+          expect(centerY(box), `${name} is centred on Start`).toBeCloseTo(
+            centerY(startBox),
+            0,
+          );
         }
         await menu.click();
         await expect(menu).toHaveAttribute("aria-expanded", "true");

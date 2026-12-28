@@ -687,13 +687,6 @@
     > .terminals-bar {
       grid-area: 2 / 2;
     }
-
-    &:has(.role-tab-lead button.primary) {
-      .role-tab-actions > :is(.role-tab-dialog, .role-tab-more),
-      > .terminals-bar {
-        align-self: center;
-      }
-    }
   }
 
   .terminal-tabs {
@@ -1549,6 +1542,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
   --role-lead-width: minmax(max-content, 8rem);
+  align-items: center;
 }
 
 @container role-head (width < 36rem) {
@@ -1573,6 +1567,30 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
   .terminal-head .role-tab-lead button.primary .role-action-label {
     white-space: normal;
+  }
+}
+
+@container role-head (width < 30rem) {
+  .terminal-head .role-tab-header:has(.role-tab-lead button.primary) {
+    > .role-tab-row {
+      display: contents;
+    }
+
+    &:not(:has(.role-tab-local))
+      .role-tab-row
+      > :is(.role-tab-who, .role-summary) {
+      grid-area: 1 / 1;
+    }
+
+    .role-tab-actions {
+      grid-area: 2 / 1;
+      justify-self: end;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 2;
+      align-self: center;
+    }
   }
 }
 
