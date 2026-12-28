@@ -6799,6 +6799,50 @@ for (const overage of ["none", "possible"] as const) {
 }
 
 test(
+  "ADE-1092 already open output stays under a finger while charges arrive",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const account: Common_Account = {
+      ...legacyIncluded,
+      label: "Подписка для длительной работы над проектом",
+      overage: "possible",
+    };
+    const view = await stoppedCardWithAccount(page, 390, account, false);
+    const { output, start, cost } = stoppedCardActions(page);
+    await output.click();
+    const drawer = page.locator(".project-terminals .transcript-drawer");
+    await expect(drawer).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const box = await drawer.boundingBox();
+    const startBox = await start.boundingBox();
+    if (!box || !startBox)
+      throw new Error("The open transcript has no pointer target");
+    await page.mouse.move(
+      box.x + box.width / 2,
+      box.y + Math.min(12, box.height / 2),
+    );
+    await page.mouse.down();
+    try {
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+      await releaseAnswers(page);
+      await expect(cost).toHaveText(view.words.overagePossible(account.label));
+      expect(
+        (await drawer.boundingBox())?.y,
+        "The open output stays under the finger",
+      ).toBe(box.y);
+      expect(await start.boundingBox()).toEqual(startBox);
+    } finally {
+      await page.mouse.up();
+    }
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
   "ADE-1092 stopped Start waits for its account and keeps focus",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
@@ -6907,6 +6951,8 @@ for (const tab of ["agents", "common list", "overview"] as const) {
       );
       const start = scope.locator(".role-tab-action > button.primary");
       await expect(start).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const box = await start.boundingBox();
       await start.dispatchEvent("click");
       expect(
         await view.relaunches(),
@@ -6922,6 +6968,10 @@ for (const tab of ["agents", "common list", "overview"] as const) {
         view.words.overagePossible(account.label),
       );
       await expect(start).toBeEnabled();
+      expect(
+        await start.boundingBox(),
+        `Start in ${tab} keeps its box`,
+      ).toEqual(box);
       await start.click();
       await expect
         .poll(view.relaunches)
