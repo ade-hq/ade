@@ -1,4 +1,4 @@
-name: ADE-982 models on disk
+name: ADE-982 model files on Windows
 on:
   push:
     branches: [DXVSI/probe-ade-982-not-on-disk]
@@ -12,119 +12,11 @@ defaults:
   run:
     shell: bash
 jobs:
-  compile:
-    if: github.repository == 'ade-hq/ade'
-    name: Clippy (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install Linux requirements
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - name: Install Bun on Windows
-        if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build web assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Compile core tests
-        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
   core:
-    needs: compile
-    name: Core cases and conformance (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install Linux requirements
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - name: Install Bun on Windows
-        if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build web assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Put Windows fixtures on drive D
-        if: runner.os == 'Windows'
-        run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run contract conformance
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance
-      - name: Run the ported model files case
-        run: |
-          name=local_models::engines::tests::a_row_names_only_the_models_on_the_disk_that_a_start_would_take
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact 2>&1 | tee "$RUNNER_TEMP/model-files.log"
-          grep -F "test $name ... ok" "$RUNNER_TEMP/model-files.log"
-      - name: Run every ade-core integration test program
-        if: runner.os == 'Linux' && !cancelled()
-        run: |
-          mkdir -p artifacts
-          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/cargo-metadata.json"
-          jq -er '.packages[] | select(.name == "ade-core") | .targets[] | select(.kind == ["test"]) | "--test=" + .name' "$RUNNER_TEMP/cargo-metadata.json" > artifacts/targets.txt
-          mapfile -t targets < artifacts/targets.txt
-          printf 'ADE-982 integration programs (%s)\n' "${#targets[@]}"
-          cat artifacts/targets.txt
-          cargo test --locked --no-fail-fast -p ade-core --features test-loopback,sandbox "${targets[@]}" 2>&1 | tee artifacts/core.log
-      - name: Upload integration log
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-982-core-programs
-          path: artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
-  browser:
     if: github.repository == 'ade-hq/ade'
-    name: Engines page (${{ matrix.arm }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [ported, without-model-filter]
-    env:
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    name: Ported model files case (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,37 +25,26 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Restore only the previous Engines view
-        if: matrix.arm == 'without-model-filter'
-        run: |
-          base=999f2661ae0b42a3b52ebe58ac41100247113bf7
-          git fetch --depth=1 origin "$base"
-          git restore --source "$base" -- ui/src/usage/Engines.tsx
       - name: Install Bun
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build web assets
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Install Playwright browsers
-        run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
-      - name: Run the Engines cases and capture frames from the build
-        if: matrix.arm == 'ported'
-        run: |
-          node node_modules/@playwright/test/cli.js test -c ui/playwright.config.ts engines.spec.ts --project=chromium
-          mv artifacts/browser artifacts/frames
-          node node_modules/@playwright/test/cli.js test -c ui/playwright.config.ts engines.spec.ts --project=webkit --grep 'a row offers to run only a model'
-      - name: Run the ported regression without the model filter
-        if: matrix.arm == 'without-model-filter'
-        run: |
-          node node_modules/@playwright/test/cli.js test -c ui/playwright.config.ts engines.spec.ts --project=chromium --grep 'a row offers to run only a model'
-      - name: Upload frames
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: ade-982-engines-${{ matrix.arm }}
           path: |
-            artifacts/browser/
-            artifacts/frames/
-          if-no-files-found: ignore
-          retention-days: 7
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Put the fixtures on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the ported model files case
+        run: |
+          name=local_models::engines::tests::a_row_names_only_the_models_on_the_disk_that_a_start_would_take
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact 2>&1 | tee "$RUNNER_TEMP/model-files.log"
+          grep -F "test $name ... ok" "$RUNNER_TEMP/model-files.log"
