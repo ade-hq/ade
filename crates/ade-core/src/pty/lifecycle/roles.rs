@@ -134,6 +134,7 @@ pub(super) struct RoleLaunch {
 #[derive(Default)]
 struct StartAttempt {
     pressed: super::managed_plan::PressedCharges,
+    antigravity: std::collections::BTreeMap<String, Arc<AntigravityPreflight>>,
     excluded: std::collections::BTreeSet<String>,
     first_refusal: Option<super::Failure>,
 }
@@ -212,7 +213,7 @@ impl AntigravityPreflight {
     }
 
     pub(super) fn payer(
-        self,
+        &self,
         service: &Service,
         launch: &mut RoleLaunch,
         approval: PayerApproval,
@@ -221,14 +222,19 @@ impl AntigravityPreflight {
         if launch.account.as_ref().map(|binding| &binding.account_id) != Some(id) {
             return Err(super::managed_plan::changed());
         }
-        let proof = self.answer.reading.and_then(|reading| {
-            billing_route::pin_antigravity_subscription(
-                service,
-                &self.account,
-                &mut launch.plan,
-                Some(&reading),
-            )
-        });
+        let proof = self
+            .answer
+            .reading
+            .as_ref()
+            .map_err(|cause| *cause)
+            .and_then(|reading| {
+                billing_route::pin_antigravity_subscription(
+                    service,
+                    &self.account,
+                    &mut launch.plan,
+                    Some(reading),
+                )
+            });
         match proof {
             Ok(()) => {
                 launch.named_antigravity_pin = matches!(approval, PayerApproval::NamedStart);
@@ -2751,13 +2757,23 @@ impl Manager {
         let operations = self.project_role_operations(&project);
         let own_turn = self.role_turn(&project, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
-        let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
-        if let Some(preflight) = &antigravity {
-            pressed.note_preflight(
-                &preflight.account.account.id,
-                preflight.answer.fresh.clone(),
-            );
-        }
+        let antigravity = match antigravity_account {
+            Some(account) => {
+                let id = account.account.id.clone();
+                if let Some(preflight) = attempt.antigravity.get(&id) {
+                    Some(Arc::clone(preflight))
+                } else {
+                    let preflight =
+                        AntigravityPreflight::read(service, Some(account))?.map(Arc::new);
+                    if let Some(preflight) = &preflight {
+                        pressed.note_preflight(&id, &preflight.answer);
+                        attempt.antigravity.insert(id, Arc::clone(preflight));
+                    }
+                    preflight
+                }
+            }
+            None => None,
+        };
         let mut order = operations.lock().expect("role operations poisoned");
         let mut basis = |store: &Store, role: &AdapterRole, row: &TerminalRecord| {
             let location = role_location(service, store, &project, &role_cwd(row))?;
@@ -3082,7 +3098,7 @@ impl Manager {
                 gates_judged: false,
                 limit_check: antigravity
                     .as_ref()
-                    .map(AntigravityPreflight::launch_read)
+                    .map(|preflight| preflight.launch_read())
                     .or(Some(limit_check)),
                 gates,
                 codex_rights: None,
