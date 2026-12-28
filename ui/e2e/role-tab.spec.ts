@@ -3924,7 +3924,8 @@ test.describe("account move", () => {
         });
         await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
-          project,
+          // With one agent the palette leads to «Обзор», which has a header of its own.
+          project: { ...project, agent_mode: "team" },
           terminal: stopped,
           epoch,
           at,
