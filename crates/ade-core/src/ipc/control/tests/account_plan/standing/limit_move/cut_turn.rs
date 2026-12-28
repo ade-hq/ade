@@ -7,6 +7,8 @@ use super::super::super::{
 use super::*;
 use std::io::Write as _;
 
+mod undated;
+
 const MODEL: &str = "gpt-6.2-sol";
 
 async fn setup(core: &Core, owner: &mut Client) -> (Pair, Role, Account, Arc<AtomicUsize>) {
