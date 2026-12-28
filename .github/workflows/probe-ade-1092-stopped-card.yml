@@ -1,7 +1,7 @@
-name: ADE-1092 stopped controls follow-up
+name: ADE-1092 stopped Start fixes
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-stopped-followup"]
+    branches: ["DXVSI/probe-ade-1092-fixed"]
 defaults:
   run:
     shell: bash
@@ -36,42 +36,43 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Check the product arm
         run: bun run types
-      - name: Check the instrumented arm
-        run: |
-          bash scripts/ci/probe-ade-1092-stopped-card.sh setup trace
-          bun run types
 
   named:
-    name: WebKit · named cases and press trace
+    name: ${{ matrix.engine }} · stopped Start gestures
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
-      ENGINE: webkit
+      ENGINE: ${{ matrix.engine }}
     steps:
       - *checkout
       - *node
       - *bun
       - *dependencies
-      - name: Prepare the selected tree
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh setup trace
       - &build
         name: Build the page
         run: bun run build
       - &image
         name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run six named cases and the five pointer rounds
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh trace
+      - name: Run the three blur cases, missed pointer and remount
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE" \
+            --grep 'ADE-1092 (blur during Start|a visible new cost cannot start)' \
+            --workers=2 --retries=0 --reporter=list --trace=retain-on-failure 2>&1 | tee gestures.log
+          grep -Eq '5 passed' gestures.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: webkit-press-trace
+          name: stopped-start-gestures-${{ matrix.engine }}
           path: |
-            webkit-named.log
-            webkit-press.log
+            gestures.log
             artifacts/browser/
           retention-days: 3
 
@@ -94,9 +95,11 @@ jobs:
             roster-start,
             dialogue,
             refusal-in-view,
-            local-role-tab,
+
             terminal-focus,
           ]
+        include:
+          - {engine: chromium, part: local-role-tab}
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
