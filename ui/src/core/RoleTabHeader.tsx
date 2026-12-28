@@ -442,6 +442,8 @@ export function RoleTabHeader(props: {
   onDialog?: () => void;
   stoppedStartMount?: HTMLDivElement;
   stoppedNotesMount?: HTMLDivElement;
+  narrowStoppedNotes?: boolean;
+  stoppedReasons?: readonly (string | undefined)[];
   holdStoppedNotes?: Hold;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
@@ -2297,11 +2299,13 @@ export function RoleTabHeader(props: {
         );
       });
     const accountRoom = room(
-      () => shownStartHint() ?? startCost(),
+      () =>
+        shownStartHint() ??
+        (props.narrowStoppedNotes ? undefined : startCost()),
       () => {
         const account = possibleAccount();
         if (!account)
-          return readingPayer(startSession())
+          return !props.narrowStoppedNotes && readingPayer(startSession())
             ? words.maybePaidStart
             : undefined;
         return startSession() === "resume"
@@ -2310,7 +2314,8 @@ export function RoleTabHeader(props: {
       },
     );
     const costRoom = room(
-      () => (shownStartHint() ? startCost() : undefined),
+      () =>
+        props.narrowStoppedNotes || shownStartHint() ? startCost() : undefined,
       () => {
         const session = startSession();
         const payer =
@@ -2323,7 +2328,13 @@ export function RoleTabHeader(props: {
               })
             : undefined;
         return (
-          [payer, accountCostHint(possibleAccount())]
+          [
+            payer,
+            accountCostHint(possibleAccount()) ??
+              (props.narrowStoppedNotes && readingPayer(session)
+                ? words.maybePaidStart
+                : undefined),
+          ]
             .filter(Boolean)
             .join(" ") || undefined
         );
@@ -2342,28 +2353,55 @@ export function RoleTabHeader(props: {
     const heldAccountRoom = hold(accountRoom);
     const heldCostRoom = hold(costRoom);
     const heldCheckRoom = hold(checkRoom);
-    const heldAccountLine = hold(() => shownStartHint() ?? startCost());
-    const heldCostLine = hold(() =>
-      shownStartHint() ? startCost() : undefined,
+    const heldAccountLine = hold(
+      () =>
+        shownStartHint() ??
+        (props.narrowStoppedNotes ? undefined : startCost()),
     );
+    const heldCostLine = hold(() =>
+      props.narrowStoppedNotes || shownStartHint() ? startCost() : undefined,
+    );
+    const account = () => (
+      <div
+        class="stopped-role-note"
+        data-kept={heldAccountRoom() || undefined}
+        data-line={heldAccountLine()}
+      >
+        <Show
+          when={!props.narrowStoppedNotes && !shownStartHint()}
+          fallback={launchAccountNote()}
+        >
+          {launchCostNote()}
+        </Show>
+      </div>
+    );
+    const cost = () => (
+      <div
+        class="stopped-role-note"
+        data-kept={heldCostRoom() || undefined}
+        data-line={heldCostLine()}
+      >
+        <Show when={props.narrowStoppedNotes || shownStartHint()}>
+          {launchCostNote()}
+        </Show>
+      </div>
+    );
+    const reason = () => (
+      <For each={props.stoppedReasons}>
+        {(line) =>
+          line && (
+            <p class="stopped-role-cause" role="status">
+              {line}
+            </p>
+          )
+        }
+      </For>
+    );
+    const lines = () =>
+      props.narrowStoppedNotes ? [cost, reason, account] : [account, cost];
     return (
       <>
-        <div
-          class="stopped-role-note"
-          data-kept={heldAccountRoom() || undefined}
-          data-line={heldAccountLine()}
-        >
-          <Show when={shownStartHint()} fallback={launchCostNote()}>
-            {launchAccountNote()}
-          </Show>
-        </div>
-        <div
-          class="stopped-role-note"
-          data-kept={heldCostRoom() || undefined}
-          data-line={heldCostLine()}
-        >
-          <Show when={shownStartHint()}>{launchCostNote()}</Show>
-        </div>
+        <For each={lines()}>{(line) => line()}</For>
         <div
           class="stopped-role-check"
           data-kept={heldCheckRoom() || undefined}

@@ -6,6 +6,8 @@ import {
   createSignal,
   createUniqueId,
   lazy,
+  onCleanup,
+  onMount,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -95,9 +97,9 @@ const TerminalTranscript = lazy(async () => ({
 }));
 const text = strings.terminal;
 
-function stoppedRoleLabel(terminal: Common_Terminal) {
+function stoppedRoleReason(terminal: Common_Terminal) {
   const exit = terminal.exit;
-  if (!exit) return text.stoppedRole.stopped;
+  if (!exit) return undefined;
   if (exit.reason === "exited") {
     const status = exit.status;
     if (status.kind === "unix_signal")
@@ -107,7 +109,6 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
   }
   if (exit.reason === "spawn_failed" || exit.reason === "core_crash")
     return text.stoppedRole.failed;
-  return text.stoppedRole.at(exit.at);
 }
 
 function StoppedCard(props: {
@@ -119,49 +120,78 @@ function StoppedCard(props: {
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
   notesRef: (element: HTMLDivElement) => void;
+  narrow: boolean;
+  setNarrow: (narrow: boolean) => void;
 }) {
-  return (
-    <div class="stopped-role">
-      <p role="status">{stoppedRoleLabel(props.terminal)}</p>
-      <Show when={props.terminal.exit?.at}>
-        {(at) => (
-          <Show
-            when={
-              stoppedRoleLabel(props.terminal) !== text.stoppedRole.at(at())
-            }
-          >
-            <time datetime={at()}>{text.stoppedRole.at(at())}</time>
-          </Show>
-        )}
+  let card!: HTMLDivElement;
+  let actions!: HTMLDivElement;
+  onMount(() => {
+    const measure = () =>
+      props.setNarrow(
+        getComputedStyle(actions)
+          .getPropertyValue("--stopped-card-narrow")
+          .trim() === "1",
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(card);
+    onCleanup(() => observer.disconnect());
+  });
+  const at = () => props.terminal.exit?.at;
+  const reason = () => stoppedRoleReason(props.terminal);
+  const ordinary = () => {
+    const time = at();
+    return time ? text.stoppedRole.at(time) : text.stoppedRole.stopped;
+  };
+  const state = () => (
+    <>
+      <p class="stopped-role-state" role="status">
+        {props.narrow ? ordinary() : (reason() ?? ordinary())}
+      </p>
+      <Show when={!props.narrow && reason() ? at() : undefined}>
+        {(time) => <time datetime={time()}>{text.stoppedRole.at(time())}</time>}
       </Show>
-      <Show when={endedUnreported(props.terminal.agent)}>
+      <Show when={!props.narrow && endedUnreported(props.terminal.agent)}>
         {(line) => (
           <p class="ended-unreported" role="status">
             {line()}
           </p>
         )}
       </Show>
-      <div class="stopped-role-actions">
-        <div ref={(element) => props.startRef(element)} />
-        <button
-          type="button"
-          class="quiet"
-          ref={(element) => props.buttonRef(element)}
-          aria-expanded={props.expanded ? "true" : "false"}
-          aria-controls={props.transcript}
-          disabled={props.disabled}
-          onClick={() => props.onToggle()}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || !props.expanded) return;
-            event.preventDefault();
-            event.stopPropagation();
-            props.onToggle();
-          }}
-        >
-          {props.expanded ? text.transcript.hide : text.transcript.show}
-        </button>
-      </div>
-      <div class="stopped-role-notes" ref={props.notesRef} />
+    </>
+  );
+  const controls = () => (
+    <div class="stopped-role-actions" ref={actions}>
+      <div ref={(element) => props.startRef(element)} />
+      <button
+        type="button"
+        class="quiet"
+        ref={(element) => props.buttonRef(element)}
+        aria-expanded={props.expanded ? "true" : "false"}
+        aria-controls={props.transcript}
+        disabled={props.disabled}
+        onClick={() => props.onToggle()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !props.expanded) return;
+          event.preventDefault();
+          event.stopPropagation();
+          props.onToggle();
+        }}
+      >
+        {props.expanded ? text.transcript.hide : text.transcript.show}
+      </button>
+    </div>
+  );
+  const notes = () => <div class="stopped-role-notes" ref={props.notesRef} />;
+  const parts = () =>
+    props.narrow ? [controls, notes, state] : [state, controls, notes];
+  return (
+    <div
+      class="stopped-role"
+      data-narrow={props.narrow || undefined}
+      ref={card}
+    >
+      <For each={parts()}>{(part) => part()}</For>
     </div>
   );
 }
@@ -1536,6 +1566,9 @@ export function ProjectTerminals(props: {
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
   const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
+  const [narrowStopped, setNarrowStopped] = createSignal(
+    window.matchMedia("(width < 30rem)").matches,
+  );
   const stoppedPress = createPress();
   /**
    * The refused start of the stopped role on the screen. It stands under the role's card: above
@@ -1590,6 +1623,8 @@ export function ProjectTerminals(props: {
           buttonRef={(element) => (transcriptButton = element)}
           startRef={setStoppedStart}
           notesRef={setStoppedNotes}
+          narrow={narrowStopped()}
+          setNarrow={setNarrowStopped}
         />
       )}
     </Show>
@@ -1769,6 +1804,15 @@ export function ProjectTerminals(props: {
             }
             stoppedNotesMount={
               stoppedRole() && terminalShown() ? stoppedNotes() : undefined
+            }
+            narrowStoppedNotes={narrowStopped()}
+            stoppedReasons={
+              stoppedRole()
+                ? [
+                    stoppedRoleReason(terminal()!),
+                    endedUnreported(terminal()?.agent),
+                  ]
+                : undefined
             }
             holdStoppedNotes={stoppedPress.hold}
             startRefused={Boolean(startRefusal())}
