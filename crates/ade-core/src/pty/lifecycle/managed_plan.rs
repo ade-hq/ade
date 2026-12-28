@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -419,7 +420,7 @@ pub(super) struct PressedCharges {
     wait: PressedWait,
     seen: BTreeSet<String>,
     read: BTreeMap<String, Option<String>>,
-    agy: BTreeMap<String, AntigravityReading>,
+    agy: BTreeMap<String, std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
 
 impl PressedCharges {
@@ -495,13 +496,17 @@ impl PressedCharges {
         Ok(())
     }
 
-    fn antigravity_reading(&mut self, account: &str) -> AntigravityReading {
+    fn antigravity_reading(
+        &self,
+        account: &str,
+    ) -> std::result::Result<AntigravityReading, AntigravityRefusal> {
         if self.seen.contains(account) {
             self.agy
-                .remove(account)
-                .unwrap_or(AntigravityReading::UnansweredPress)
+                .get(account)
+                .cloned()
+                .unwrap_or(Ok(AntigravityReading::UnansweredPress))
         } else {
-            AntigravityReading::FreshUntil(self.wait.deadline())
+            Ok(AntigravityReading::FreshUntil(self.wait.deadline()))
         }
     }
 
@@ -511,19 +516,21 @@ impl PressedCharges {
         if let Some(proof) = answer.proof {
             self.agy.insert(
                 account.clone(),
-                AntigravityReading::Proof {
-                    proof: Box::new(proof),
+                Ok(AntigravityReading::Proof {
+                    proof: Arc::new(proof),
                     until: Instant::now()
                         + Duration::from_millis(crate::accounts::claude_usage::PROOF_MS as u64),
-                },
+                    preflight_sign_in: None,
+                }),
             );
         }
         self.read.insert(account, answer.fresh);
     }
 
-    pub(super) fn note_preflight(&mut self, account: &str, fresh: Option<String>) {
+    pub(super) fn note_preflight(&mut self, account: &str, answer: &billing_route::LaunchAnswer) {
         self.seen.insert(account.into());
-        self.read.insert(account.into(), fresh);
+        self.read.insert(account.into(), answer.fresh.clone());
+        self.agy.insert(account.into(), answer.reading.clone());
     }
 
     /// The all-accounts fallback already picked its account. Do not try the others in parallel.
@@ -543,6 +550,34 @@ impl PressedCharges {
         Ok(charge_read_gates(service, store, &row, project)?
             .filter(|unknown| *unknown || stale_for_press(service, &row))
             .map(|_| row))
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+
+    #[test]
+    fn a_preflight_result_belongs_only_to_the_account_that_was_asked() {
+        let mut pressed = PressedCharges::default();
+        let refused = billing_route::LaunchAnswer {
+            version: None,
+            fresh: None,
+            reading: Err(AntigravityRefusal::ExtraCharges),
+            unanswered: false,
+        };
+        pressed.note_preflight("asked", &refused);
+
+        assert!(!pressed.may_ask("asked"));
+        assert!(matches!(
+            pressed.antigravity_reading("asked"),
+            Err(AntigravityRefusal::ExtraCharges)
+        ));
+        assert!(pressed.may_ask("other"));
+        assert!(matches!(
+            pressed.antigravity_reading("other"),
+            Ok(AntigravityReading::FreshUntil(_))
+        ));
     }
 }
 
@@ -2422,8 +2457,8 @@ fn choose_with(
                 let mut recovery_account = None;
                 if selected.tuple.client == AccountClient::Antigravity {
                     agy = pressed
-                        .as_deref_mut()
-                        .map(|pressed| Ok(pressed.antigravity_reading(&selected.account_id)));
+                        .as_ref()
+                        .map(|pressed| pressed.antigravity_reading(&selected.account_id));
                     if scan.refresh && criteria.request.purpose == pick::Purpose::Move {
                         recovery_account = Some(
                             store

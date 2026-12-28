@@ -4,6 +4,7 @@ use std::{
     ffi::OsStr,
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -102,6 +103,7 @@ pub(crate) enum AntigravityRefusal {
     Limit,
     Ceiling,
     SubscriptionUnverified,
+    SignInChanged,
 }
 
 impl AntigravityRefusal {
@@ -115,13 +117,26 @@ impl AntigravityRefusal {
             Self::Limit => "vendor_limit_reached",
             Self::Ceiling => "ceiling_reached",
             Self::SubscriptionUnverified => "antigravity_subscription_unverified",
+            Self::SignInChanged => "pick_state_changed",
         }
     }
 
     pub(crate) fn error(self, account: &str) -> super::Error<super::ErrorCode> {
+        use crate::wire::common::ErrorCode;
+        let (code, message) = if self == Self::SignInChanged {
+            (
+                ErrorCode::Conflict,
+                "The account's sign-in was checked again during this start. Nothing was started; try again now.",
+            )
+        } else {
+            (
+                ErrorCode::AccountUnusable,
+                "Antigravity subscription billing could not be verified",
+            )
+        };
         super::error(
-            crate::wire::common::ErrorCode::AccountUnusable,
-            "Antigravity subscription billing could not be verified",
+            code,
+            message,
             true,
             serde_json::json!({"reason": self.reason(), "account_id": account}),
         )
@@ -219,11 +234,13 @@ pub(super) fn antigravity_version(
         .ok_or(Version)
 }
 
+#[derive(Clone)]
 pub(crate) enum AntigravityReading {
     FreshUntil(Instant),
     Proof {
-        proof: Box<agy_usage::Proof>,
+        proof: Arc<agy_usage::Proof>,
         until: Instant,
+        preflight_sign_in: Option<AccountSignIn>,
     },
     UnansweredPress,
 }
@@ -243,8 +260,9 @@ pub(crate) fn read_antigravity_for_recovery(
     );
     let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
     Ok(AntigravityReading::Proof {
-        proof: Box::new(proof),
+        proof: Arc::new(proof),
         until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+        preflight_sign_in: None,
     })
 }
 
@@ -277,8 +295,9 @@ pub(crate) fn read_launch_antigravity(
             .proof
             .ok_or(AntigravityRefusal::SubscriptionUnverified)?;
         Ok(AntigravityReading::Proof {
-            proof: Box::new(proof),
+            proof: Arc::new(proof),
             until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+            preflight_sign_in: Some(row.account.sign_in.clone()),
         })
     });
     Ok(LaunchAnswer {
@@ -296,6 +315,7 @@ pub(crate) struct AntigravityPin {
     home: CanonicalPath,
     home_file: FileId,
     sign_in: AccountSignIn,
+    preflight: bool,
     program_file: FileId,
     program_revision: std::fs::Metadata,
     env: Environment,
@@ -338,8 +358,13 @@ impl AntigravityPin {
         if row.account.id != self.account
             || row.canonical != self.home
             || row.file_id != self.home_file
-            || !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in)
         {
+            return Err(SubscriptionUnverified);
+        }
+        if self.preflight && row.account.sign_in != self.sign_in {
+            return Err(SignInChanged);
+        }
+        if !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in) {
             return Err(SubscriptionUnverified);
         }
         antigravity_settings(service, row)?;
@@ -382,8 +407,20 @@ pub(crate) fn pin_antigravity_subscription(
     let mut env = plan.spec.env.clone();
     agy_usage::command_overrides(&mut env);
     let fresh;
+    let mut preflight = false;
     let windows = match reading {
-        Some(AntigravityReading::Proof { proof, until }) => {
+        Some(AntigravityReading::Proof {
+            proof,
+            until,
+            preflight_sign_in,
+        }) => {
+            preflight = preflight_sign_in.is_some();
+            if preflight_sign_in
+                .as_ref()
+                .is_some_and(|given| given != &row.account.sign_in)
+            {
+                return Err(SignInChanged);
+            }
             if Instant::now() >= *until {
                 return Err(SubscriptionUnverified);
             }
@@ -424,9 +461,14 @@ pub(crate) fn pin_antigravity_subscription(
             current.account.client == row.account.client
                 && current.canonical == row.canonical
                 && current.file_id == row.file_id
-                && same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in)
         })
         .ok_or(SubscriptionUnverified)?;
+    if preflight && current.account.sign_in != row.account.sign_in {
+        return Err(SignInChanged);
+    }
+    if !same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in) {
+        return Err(SubscriptionUnverified);
+    }
     antigravity_settings(service, &current)?;
     if let Some(ceiling) = current.account.limit_ceiling_percent
         && windows.iter().any(|window| {
@@ -459,6 +501,7 @@ pub(crate) fn pin_antigravity_subscription(
         home: current.canonical,
         home_file: current.file_id,
         sign_in: current.account.sign_in,
+        preflight,
         program_file: file,
         program_revision: revision,
         env,

@@ -4,6 +4,7 @@ const MODEL: &str = "gemini-4-neon-high";
 
 struct Vendor {
     models: Arc<AtomicUsize>,
+    questions: Arc<AtomicUsize>,
     silent: Arc<AtomicBool>,
     version_silent: Arc<AtomicBool>,
     launches: mpsc::Receiver<(Value, Launch)>,
@@ -12,10 +13,12 @@ struct Vendor {
 impl Vendor {
     fn install(core: &Core) -> Self {
         let models = Arc::new(AtomicUsize::new(0));
+        let questions = Arc::new(AtomicUsize::new(0));
         let silent = Arc::new(AtomicBool::new(false));
         let version_silent = Arc::new(AtomicBool::new(false));
         let no_version = version_silent.clone();
         let reads = models.clone();
+        let usage_calls = questions.clone();
         let unanswered = silent.clone();
         let (sent, launches) = mpsc::channel();
         core.machine.register_program(
@@ -28,6 +31,7 @@ impl Vendor {
                         ctx.write_out(b"1.5.32\n").unwrap();
                     }
                 } else if args == ["usage", "--json"] {
+                    usage_calls.fetch_add(1, Ordering::AcqRel);
                     if unanswered.load(Ordering::Acquire) {
                         ctx.exit(1);
                     } else {
@@ -63,6 +67,7 @@ impl Vendor {
         );
         Self {
             models,
+            questions,
             silent,
             version_silent,
             launches,
@@ -314,6 +319,107 @@ async fn an_agents_new_session_reads_cold_antigravity_models_on_an_all_accounts_
     assert_account(ok(&reply), &team.antigravity);
     assert!(team.vendor.models.load(Ordering::Acquire) > 0);
     team.vendor.pinned();
+}
+
+enum PreflightRefusal {
+    Silence,
+    Credits,
+    ChangedSignIn,
+}
+
+async fn refuses_antigravity_preflight(refusal: PreflightRefusal) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start_before_idle(&core, &mut owner).await;
+    let (_, process) = core
+        .launch(&mut owner, &team.project, &team.claude.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    all_accounts::works_on_all(&core, &team.project);
+    let questions = team.vendor.questions.load(Ordering::Acquire);
+    match refusal {
+        PreflightRefusal::Silence => team.vendor.silent.store(true, Ordering::Release),
+        PreflightRefusal::Credits => credits_on(&team.antigravity),
+        PreflightRefusal::ChangedSignIn => {
+            let path = core.db().path().unwrap().to_owned();
+            let id = team.antigravity.id.clone();
+            crate::pick::after_choice::set(&team.project, move |account| {
+                assert_eq!(account, id);
+                let db = rusqlite::Connection::open(path).unwrap();
+                db.busy_timeout(BOUND).unwrap();
+                let changed = db
+                    .execute(
+                        "UPDATE accounts SET sign_in = json_set(sign_in, '$.checked_at', ?1)
+                         WHERE id = ?2",
+                        params![timestamp(now() + 1_000), id],
+                    )
+                    .unwrap();
+                assert_eq!(changed, 1);
+            });
+        }
+    }
+    let original = core.machine.identity_of(team.launch.pid).unwrap();
+    let reply = pm
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"new","client":"antigravity","model":MODEL
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+
+    let details = &reply["error"]["details"];
+    if matches!(refusal, PreflightRefusal::Credits) {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            details["reason"] == "metered"
+                || details["candidates"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["account_id"] == team.antigravity.id
+                            && row["reasons"].as_array().is_some_and(|reasons| {
+                                reasons.iter().any(|reason| reason == "metered")
+                            })
+                    })
+                }),
+            "{reply}"
+        );
+    } else if matches!(refusal, PreflightRefusal::ChangedSignIn) {
+        assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+        assert_eq!(details["reason"], "pick_state_changed", "{reply}");
+        assert_eq!(reply["error"]["retryable"], true, "{reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            "The account's sign-in was checked again during this start. Nothing was started; try again now.",
+            "{reply}"
+        );
+    } else {
+        assert_eq!(reply["error"]["code"], "account_unusable", "{reply}");
+        assert_eq!(
+            details["reason"], "antigravity_subscription_unverified",
+            "{reply}"
+        );
+    }
+    assert_eq!(team.vendor.questions.load(Ordering::Acquire), questions + 1);
+    assert_eq!(core.machine.identity_of(team.launch.pid), Some(original));
+    assert!(terminal_generation(&core, &team.started["terminal"], 1).is_some());
+    assert!(team.vendor.launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_planned_antigravity_relaunch_asks_a_silent_payer_once() {
+    refuses_antigravity_preflight(PreflightRefusal::Silence).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_planned_antigravity_relaunch_refuses_credits_on() {
+    refuses_antigravity_preflight(PreflightRefusal::Credits).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_planned_antigravity_relaunch_refuses_a_new_sign_in_after_the_proof() {
+    refuses_antigravity_preflight(PreflightRefusal::ChangedSignIn).await;
 }
 
 async fn an_agents_relaunch_to_saved_antigravity(silent: bool) {

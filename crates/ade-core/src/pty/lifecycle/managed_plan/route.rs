@@ -850,7 +850,7 @@ impl Press {
             } else if read_due {
                 pressed.ask(service, row, &self.cwd)?;
             }
-        } else if read_due && asks {
+        } else if read_due && asks && !pressed.read(id) {
             let _ = service.read_limits_for_start(id);
             asked_by_agent = true;
         }
@@ -1177,7 +1177,9 @@ impl Press {
                         own_antigravity: (source.client == AccountClient::Antigravity
                             && self.asker == Asker::Person
                             && !preview)
-                            .then(|| pressed.antigravity_reading(&source.account_id)),
+                            .then(|| pressed.antigravity_reading(&source.account_id))
+                            .transpose()
+                            .map_err(|cause| cause.error(&source.account_id))?,
                     });
                 }
                 Err(cause) if stands_in_the_way(&cause) => {
