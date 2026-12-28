@@ -41,11 +41,10 @@ pub(super) fn look(
             accounts.insert(account.clone());
             let reader = record.reads_undated_limits();
             let next = reader.then(|| at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
-            let Some(notify) = store.claim_undated_limit_read(&account, at, next)? else {
-                continue;
-            };
-            let notice = if notify {
-                let untold = store.undated_handoff_recipients(&account, &waits)?;
+            let claim = store.claim_undated_limit_read(&account, at, next)?;
+            let first_handoff = claim == Some(true);
+            let untold = store.undated_handoff_recipients(&account, &waits, at, first_handoff)?;
+            let notice = if first_handoff || !untold.is_empty() {
                 for wait in &waits {
                     if let Some(row) = store.terminal(&wait.terminal)? {
                         let _ = service.pty.publish_updated(service, &store, row);
@@ -73,7 +72,9 @@ pub(super) fn look(
             } else {
                 None
             };
-            due.push((account, notice, reader));
+            if claim.is_some() || notice.is_some() {
+                due.push((account, notice, reader && claim.is_some()));
+            }
         }
         (accounts, due)
     };

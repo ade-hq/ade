@@ -341,6 +341,23 @@ impl Store {
         state.profile.require_current()?;
         let account = plan.recorded["account_id"].as_str();
         state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
+        if let Some(limit) = state
+            .carried_limit
+            .as_mut()
+            .filter(|limit| limit.resets_at.is_none())
+            && state.generation > 1
+            && self
+                .recovery_mark(terminal, state.generation - 1)?
+                .stop
+                .as_deref()
+                == Some("stopped")
+        {
+            // A person's Stop ends the old wait. If the same undated limit still holds when
+            // they resume, its new waiting time belongs to this start.
+            limit.generation = state.generation;
+            limit.since = now();
+            limit.by_person = true;
+        }
         if state.unfinished_undated_carry().is_some()
             || matches!(
                 state.binding.client,

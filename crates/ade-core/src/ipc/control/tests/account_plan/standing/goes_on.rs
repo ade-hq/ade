@@ -676,6 +676,129 @@ async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_sto
     client.leaves(&core);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_passed_reset_needs_a_new_limits_answer_when_room_predates_the_stop() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    for used in [100, 30] {
+        dated_recovery_after_reset(false, used).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_read_after_a_dated_reset_does_not_need_another_limits_answer() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    dated_recovery_after_reset(true, 30).await;
+}
+
+async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
+    let (mut core, _vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1\n")).await;
+    let next_reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (100, next_reset), Told::Ago(0));
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let terminal = role.terminal["id"].as_str().unwrap();
+    five_hour(&core, &pair.first, (100, next_reset), now());
+    two_looks(&core).await;
+    core.service().pty.test_type(terminal, b"exit\r");
+    waits_with(&core, &role, "limit").await;
+    assert_eq!(recovery(&core, &role, "wait_due_at"), Some(next_reset));
+    client.leaves(&core);
+
+    let client = Stays::install(&mut core, (vendor_used, next_reset), Told::Ago(0));
+    core.service().accounts.proofs.age(2 * MINUTE);
+    under_lock(&core, || {
+        let db = core.db();
+        // Move the recorded cut and its reset into the past so a minute need not elapse.
+        // The second scene keeps the later turn end: room after the reset then still predates it.
+        let reset = now() - 1_000;
+        let stop = reset - MINUTE;
+        assert_eq!(
+            db.execute(
+                "UPDATE recovery_marks SET resets_at = ?2
+                 WHERE terminal_id = ?1 AND generation = 1 AND at_limit = 1",
+                params![terminal, reset],
+            )
+            .unwrap(),
+            1
+        );
+        if !room_after_reset {
+            assert_eq!(
+                db.execute(
+                    "UPDATE generations SET launch = json_set(launch, '$.adapter.turn.end.at', ?2)
+                     WHERE terminal_id = ?1 AND n = 1 AND ended_at IS NOT NULL",
+                    params![terminal, stop],
+                )
+                .unwrap(),
+                1
+            );
+        }
+        let asked = if room_after_reset {
+            reset + 1
+        } else {
+            stop - 1
+        };
+        // Both replies are fresh and name room in windows that still have time left.
+        // The insert time is outside the fixture's one millisecond reader interval.
+        pair.first.reading_at(&core, 30, next_reset, now());
+        assert_eq!(
+            db.execute(
+                "UPDATE account_readings
+                 SET reading = json_set(reading, '$.asked_at', ?2), read_at = read_at - 10
+                 WHERE account_id = ?1",
+                params![pair.first.id, asked],
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.execute(
+                "UPDATE recovery_episodes SET due_at = 0, wait_due_at = ?2
+                 WHERE role_id = ?1 AND state = 'waiting'",
+                params![role.id.as_str().unwrap(), reset],
+            )
+            .unwrap(),
+            1
+        );
+    });
+
+    if !room_after_reset && vendor_used == 100 {
+        wait(
+            "the new full answer to put recovery back at the limit",
+            || {
+                assert!(
+                    core.launches.try_recv().is_err(),
+                    "room asked before the stop must not start an agent at its limit"
+                );
+                (recovery::<String>(&core, &role, "wait_reason").as_deref() == Some("limit")
+                    && recovery(&core, &role, "wait_due_at") == Some(next_reset))
+                .then_some(())
+            },
+        )
+        .await;
+        assert_no_launch(&core);
+    } else {
+        let (_, resumed) = comes_back(&core, &[role]).await;
+        assert_eq!(resumed.terminal["generation"], 2);
+        assert_home(&resumed.launch, &pair.first);
+        two_looks(&core).await;
+        assert_no_launch(&core);
+    }
+    assert_eq!(
+        client.asked.load(Ordering::SeqCst),
+        usize::from(!room_after_reset),
+        "one new limits question for pre-stop room, none for room read after reset"
+    );
+    client.leaves(&core);
+}
+
 /// An agent in adehq's dialogue gets the line only once its session is proved, and the account is
 /// looked at again for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

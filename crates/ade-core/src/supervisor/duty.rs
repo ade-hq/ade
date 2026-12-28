@@ -3058,6 +3058,11 @@ pub(crate) fn cancel_on_stop(
         && store.generation(terminal, row.generation)?.is_some()
     {
         store.mark_stop(terminal, row.generation, reason.code(), at)?;
+        if matches!(reason, RecoveryEndReason::Stopped)
+            && let Some(account) = store.claude_account(terminal, row.generation)?
+        {
+            store.clear_undated_handoff_if_idle(&account.account_id)?;
+        }
     }
     let mut episode = store.open_episode(role)?;
     if let Some(episode) = episode.as_mut() {

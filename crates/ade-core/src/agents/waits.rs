@@ -196,7 +196,7 @@ pub(crate) fn read_with_mail(
             } else {
                 false
             };
-        if immediate || store.undated_limit_handed_off(&account)? {
+        if immediate || store.undated_stop_handed_off(&account, tab.id, &limit)? {
             let has_reader = store
                 .account(&account)?
                 .is_some_and(|record| record.reads_undated_limits());

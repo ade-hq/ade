@@ -19,6 +19,7 @@ pub(crate) struct UndatedLimitWait {
     pub(crate) role: String,
     pub(crate) since: Millis,
     pub(crate) generation: u64,
+    pub(crate) restarted: bool,
 }
 
 impl AccountRecord {
@@ -57,6 +58,9 @@ impl Store {
         else {
             return Ok(None);
         };
+        if self.recovery_mark(terminal, generation)?.stop.as_deref() == Some("stopped") {
+            return Ok(None);
+        }
         let Some(account) = self.claude_account(terminal, generation)? else {
             return Ok(None);
         };
@@ -113,6 +117,7 @@ impl Store {
                     role,
                     since: limit.since,
                     generation: limit.generation,
+                    restarted: limit.by_person,
                 });
             }
         }
@@ -179,19 +184,57 @@ impl Store {
         &self,
         account: &str,
         waiting: &'wait [UndatedLimitWait],
+        at: Millis,
+        first_handoff: bool,
     ) -> Result<Vec<&'wait UndatedLimitWait>, StoreError> {
         let Some(mut wait) = self.undated_limit_account_wait(account)? else {
             return Ok(Vec::new());
         };
         let mut untold = Vec::new();
         for stop in waiting {
+            if stop.restarted {
+                if at.saturating_sub(stop.since) < UNDATED_LIMIT_HANDOFF_MS {
+                    continue;
+                }
+            } else if !first_handoff {
+                continue;
+            }
             let key = (stop.generation, stop.since);
             if wait.told.insert(stop.terminal.clone(), key) != Some(key) {
                 untold.push(stop);
             }
         }
-        self.write_undated_limit_wait(account, &wait)?;
+        if !untold.is_empty() {
+            self.write_undated_limit_wait(account, &wait)?;
+        }
         Ok(untold)
+    }
+
+    pub(crate) fn undated_stop_handed_off(
+        &self,
+        account: &str,
+        terminal: &str,
+        limit: &CarriedLimit,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .undated_limit_account_wait(account)?
+            .is_some_and(|wait| {
+                wait.handed_off
+                    && (!limit.by_person
+                        || wait.told.get(terminal) == Some(&(limit.generation, limit.since)))
+            }))
+    }
+
+    pub(crate) fn clear_undated_handoff_if_idle(&self, account: &str) -> Result<(), StoreError> {
+        if self.undated_limit_account_wait(account)?.is_none() {
+            return Ok(());
+        }
+        for (terminal, generation, _, _) in self.undated_limit_candidates(Some(account))? {
+            if self.undated_limit(&terminal, generation)?.is_some() {
+                return Ok(());
+            }
+        }
+        self.clear_undated_limit_account(account)
     }
 
     fn write_undated_limit_wait(

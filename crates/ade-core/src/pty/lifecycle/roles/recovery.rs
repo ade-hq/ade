@@ -76,18 +76,18 @@ fn room_predates_stop(
             .generation(terminal, generation)?
             .and_then(|row| row.ended_at),
     };
+    let Some(evidence) = store.limit_evidence_at(&account.account.id, reading)? else {
+        return Ok(false);
+    };
     if account.account.client == AccountClient::ClaudeCode
-        && (mark.resets_at.is_some_and(|reset| reset <= now())
+        && (mark.resets_at.is_some_and(|reset| reset <= evidence)
             || since.is_some_and(|since| {
                 crate::agents::standing::claude_read_reset(reading, since).is_some()
             }))
     {
         return Ok(false);
     }
-    Ok(store
-        .limit_evidence_at(&account.account.id, reading)?
-        .zip(since)
-        .is_some_and(|(evidence, since)| evidence < since))
+    Ok(since.is_some_and(|since| evidence < since))
 }
 
 /// Crash episodes with admitted launches per role in a rolling day.

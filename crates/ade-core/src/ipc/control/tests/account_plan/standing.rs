@@ -17,6 +17,7 @@ mod model_list;
 mod restart;
 mod resumed;
 mod stopped_work;
+mod undated_stop;
 mod went_on;
 
 const PROVED: &str = "recovery.limit_reset_proved";
