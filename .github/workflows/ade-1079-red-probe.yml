@@ -33,7 +33,7 @@ jobs:
       - name: Check public content and the exact cases-only cut
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^2)" = "$ADE_CASE_HEAD"
+          git merge-base --is-ancestor "$ADE_CASE_HEAD" HEAD
           git diff --exit-code "$ADE_CASE_HEAD" HEAD -- . ':!.github/workflows/ade-1079-red-probe.yml' ':!.github/workflows/quick.yml'
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
@@ -50,14 +50,15 @@ jobs:
           status=0
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib recheck_reason:: \
             -- --test-threads=1 --nocapture > "$out" 2>&1 || status=$?
-          rg -n 'panicked at|assertion .* failed|left:|right:|test .*recheck_reason|test result:|^error' "$out" || true
+          grep -n -E -A 6 'panicked at|assertion .* failed|NO START|LATE|NEVER|^error' "$out" || true
+          grep -n -E '^test .*recheck_reason|^test result:' "$out" || true
           test "$status" = 101
-          test "$(rg -c 'only a retired answer must say why the charge question returned' "$out")" = 3
+          test "$(grep -c 'only a retired answer must say why the charge question returned' "$out")" = 3
           for test_name in another_sign_in_explains_why_codex_asks_again_after_restart another_plan_explains_why_codex_asks_again another_sign_in_takes_precedence_when_the_plan_changes_too; do
-            rg -q "test .*::${test_name} .*FAILED|::${test_name}$" "$out"
+            grep -Eq "test .*::${test_name} .*FAILED|::${test_name}$" "$out"
           done
-          rg -q 'a_first_charge_question_has_no_recheck_reason_when_codex_changes_sign_in .*ok' "$out"
-          rg -q '1 passed; 3 failed;' "$out"
+          grep -Eq 'a_first_charge_question_has_no_recheck_reason_when_codex_changes_sign_in .*ok' "$out"
+          grep -Eq '1 passed; 3 failed;' "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
