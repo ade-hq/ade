@@ -1,0 +1,168 @@
+name: ADE-744 and ADE-1080 joined proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-744-1080-joined"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: 633804742e68a807aa8b502d8b6eaabde4faa282
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: Clippy and UI checks (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-744-1080-joined.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: TypeScript
+        run: bun run types
+      - name: UI units
+        if: runner.os == 'Linux'
+        run: bun run test:ui
+  core:
+    name: Cut-turn, moves and silence (${{ matrix.os }})
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-744-1080-joined.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Compile core fixtures
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Run recorded fixture cases
+        run: |
+          mkdir -p artifacts/ade-744-1080
+          status=0
+          run_cases() {
+            local name=$1
+            shift
+            local log="artifacts/ade-744-1080/$name.log"
+            echo "::group::$name"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$@" 2>&1 | tee "$log" || status=1
+            grep -Eq 'running [1-9][0-9]* tests?' "$log" || status=1
+            echo "::endgroup::"
+          }
+          run_cases cut-turn account_plan::standing::limit_move::cut_turn
+          run_cases limit-move account_plan::standing::limit_move -- --skip account_plan::standing::limit_move::cut_turn
+          run_cases move-units pty::lifecycle::moves::tests
+          run_cases silent-sign-in account_plan::standing::stopped_work::orderly_stop::silent_sign_in
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-744-1080-core-${{ matrix.os }}
+          path: artifacts/ade-744-1080/
+          if-no-files-found: warn
+  overview:
+    name: Overview (${{ matrix.engine }})
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-744-1080-joined.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Overview layouts and new Antigravity explanations
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 account-plan.spec.ts \
+            --grep "Overview shows a refused Claude handover, (ru|en) (390|800|1200)$|Overview explains Antigravity's refusal"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-744-1080-overview-${{ matrix.engine }}
+          path: artifacts/
+          if-no-files-found: warn
