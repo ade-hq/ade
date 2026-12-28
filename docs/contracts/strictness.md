@@ -193,9 +193,9 @@ taken away   The person took the step <step> for <place> away. The project's own
 - `<ci>` goes by the policy in force. The sentence on a repository without CI stands only where the step itself asks for all checks, since only a commit shows whether it has any (tasks 5.3). The third variant is for an origin whose checks adehq cannot read; while Git does not say, the second stands.
 - `<review>` names the reviewer for critical tasks only to a PM and a lead, who mark them, and only where the project has models of two makers. In the brief of a critical task the review is already that of another maker.
 - A project's one agent gets neither `<review>` nor `<ci>` nor the sentence on the mark critical: nobody reviews its work or merges it through adehq.
-- At `maximum` "One of the two reviewers" is "The reviewer" where the person's own step asks for one. Where nobody reviews, and for a project's one agent, the last sentence is "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.", and the report is for no reviewer.
+- At `maximum`, `<review>` calls for one reviewer from a different maker. Where a full comparison (`care: full`) applies and nobody reviews, including for a project's one agent, the last sentence is "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.", and the report is for no reviewer.
 
-**Comparisons.** At `draft` a look at the copy is no comparison. At `careful` the repeat on the final version is the run of the whole set before the merge, not a second one. At `maximum` the two reviewers are those of `<review>`, and no third agent looks.
+**Comparisons.** At `draft` a look at the copy is no comparison. At `careful` the repeat on the final version is the run of the whole set before the merge, not a second one. At `maximum`, the same review covers the comparisons.
 
 **One question is left at `draft` and `fast`**: before a step that the agent chose itself, that cannot be undone, and that reaches outside this place, which is the branch and what is put up from it. Event: the test server turns out to use the production database, and the agent wants to empty a table. Moving real money is such a step too.
 
@@ -279,4 +279,4 @@ The person may call all four. Every `strictness.set` of a PM asks the person fir
 
 ## 9. Order of building
 
-Side by side: "Not done" with the lines for every step and the person's words in the brief; and the store of the steps with the locks, a task's own target and the PM's proposal for a branch. Then the texts of the steps, and the picker on the project's page and on the phone. Later: a task's own step, "Customize", two approvals for `several`, which open `maximum`, the conflict report, the default risk, and the present step after a compaction.
+Side by side: "Not done" with the lines for every step and the person's words in the brief; and the store of the steps with the locks, a task's own target and the PM's proposal for a branch. Then the texts of the steps, and the picker on the project's page and on the phone. Later: a task's own step, "Customize", two approvals for `several`, the conflict report, the default risk, and the present step after a compaction.
