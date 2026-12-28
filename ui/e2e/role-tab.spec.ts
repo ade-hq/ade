@@ -3212,17 +3212,17 @@ test.describe("limit gates", () => {
       [
         "reset-unknown",
         stoppedAt({ ...at90, resets_at: null }),
-        `${gate.ceilingReached(90, null)}. ${gate.raiseAndStart.ceiling}`,
+        `${gate.ceilingReached(90, null)}. ${gate.raiseAndStart.ceiling} ${gate.changeBound.ceiling}`,
       ],
       [
         "ceiling-zero",
         stoppedAt({ ...at90, ...nothing }),
-        gate.nothingStarts.ceiling,
+        `${gate.nothingStarts.ceiling} ${gate.changeBound.ceiling}`,
       ],
       [
         "share-zero",
         stoppedAt({ ...share, ...nothing }),
-        gate.nothingStarts.share,
+        `${gate.nothingStarts.share} ${gate.changeBound.share}`,
       ],
       [
         "time-passed",
@@ -3297,6 +3297,39 @@ test.describe("limit gates", () => {
         await expect(line).toHaveText(gate.boundTimePassed.ceiling(90));
       }
     });
+
+    for (const [name, stop, place] of [
+      ["ceiling", at90, `settings=accounts#account-${accountId}`],
+      ["share", share, "tab=settings#project-account-plan"],
+      ["overflow", overflow, "tab=settings#project-account-plan"],
+    ] as const)
+      test(`the link beside the ${name} opens the place to change it, ${language}`, async ({
+        page,
+      }) => {
+        await page.addInitScript(
+          (value) => localStorage.setItem("ade.ui.language.v1", value),
+          language,
+        );
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stoppedAt({ ...stop, resets_at: null }),
+          epoch,
+          at,
+          accounts: [subscription],
+          limitAnswer: true,
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        await inTerminals(page)
+          .locator(".role-tab-gate")
+          .getByRole("link", { name: gate.changeBound[name], exact: true })
+          .click();
+        await expect
+          .poll(() => page.url(), `the place of the ${name}`)
+          .toContain(place);
+        await expect(inTerminals(page)).toBeHidden();
+      });
 
     test(`a signed-out account asks for the sign-in once, ${language}`, async ({
       page,

@@ -133,6 +133,9 @@ describe("an agent that adehq stopped at a bound of the person's", () => {
       gate.boundLifted.share(40),
       gate.boundLifted.overflow(80),
       gate.signInAndStart,
+      gate.changeBound.ceiling,
+      gate.changeBound.share,
+      gate.changeBound.overflow,
     ]).toEqual([
       "Потолок 90\u00a0% достигнут. adehq сам не продолжит: поднимите или уберите потолок и запустите агента.",
       "Предел проекта 40\u00a0% исчерпан. adehq сам не продолжит: увеличьте или уберите предел и запустите агента.",
@@ -149,6 +152,9 @@ describe("an agent that adehq stopped at a bound of the person's", () => {
       "Предел проекта 40\u00a0%, на котором остановлен агент, больше не действует. Запустите агента сами.",
       "Порог 80\u00a0% для резервного списка, на котором остановлен агент, больше не действует. Запустите агента сами.",
       "Войдите в аккаунт снова и запустите агента сами.",
+      "Изменить потолок",
+      "Изменить предел",
+      "Изменить порог",
     ]);
   });
 
@@ -170,6 +176,9 @@ describe("an agent that adehq stopped at a bound of the person's", () => {
       gate.boundLifted.share(40),
       gate.boundLifted.overflow(80),
       gate.signInAndStart,
+      gate.changeBound.ceiling,
+      gate.changeBound.share,
+      gate.changeBound.overflow,
     ]).toEqual([
       "90% ceiling reached. adehq will not go on by itself: raise or remove the ceiling and start the agent.",
       "Project limit 40% used up. adehq will not go on by itself: raise or remove the limit and start the agent.",
@@ -186,6 +195,9 @@ describe("an agent that adehq stopped at a bound of the person's", () => {
       "The project limit of 40% that stopped the agent no longer applies. Start the agent yourself.",
       "The 80% overflow maximum that stopped the agent no longer applies. Start the agent yourself.",
       "Sign in to the account again and start the agent yourself.",
+      "Change the ceiling",
+      "Change the limit",
+      "Change the maximum",
     ]);
   });
 });

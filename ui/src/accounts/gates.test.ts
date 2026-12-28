@@ -234,6 +234,21 @@ describe("a bound after which only the person starts the agent", () => {
     expect(line({ stop, lifted: true })).toBe(text.boundLifted[words](0));
   });
 
+  test("only a line that says to raise or remove the bound names it for its link", () => {
+    const change = (stop: Common_AccountGateStop, over = {}) =>
+      ownStartLine(facts({ stop, ...over }))?.change;
+    for (const [gate, words] of kinds) {
+      const stop = { ...shareStop, gate, limit_percent: 80 };
+      expect(change({ ...stop, resets_at: null })).toBe(words);
+      expect(change({ ...stop, limit_percent: 0, resets_at: null })).toBe(
+        words,
+      );
+      expect(change(stop)).toBeUndefined();
+      for (const over of [{ now: after }, { room: true }, { lifted: true }])
+        expect(change(stop, over)).toBeUndefined();
+    }
+  });
+
   test("nothing where adehq starts the agent, or has not said yet", () => {
     for (const [gate] of kinds)
       for (const goesOn of [true, undefined])

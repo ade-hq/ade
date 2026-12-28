@@ -141,16 +141,34 @@ function planBounds(
   });
 }
 
+/**
+ * What the person does before or beside a start: `signIn`, sign in to the
+ * account; `change`, raise or remove this bound. No `line`: another one speaks
+ * of the subscription's limit.
+ */
+export type OwnStart = {
+  line: string | null;
+  signIn: boolean;
+  change?: Bound;
+};
+
 /** A bound that holds the account, and what the person does about it. */
-function boundHolds({ kind, limit, resetsAt }: ReachedBound): string {
-  if (limit === 0 && kind !== "overflow") return text.nothingStarts[kind];
+function boundHolds({ kind, limit, resetsAt }: ReachedBound): OwnStart {
+  if (limit === 0 && kind !== "overflow")
+    return { line: text.nothingStarts[kind], signIn: false, change: kind };
   const reset = resetsAt ?? null;
   const reached = {
     ceiling: text.ceilingReached,
     share: text.shareReached,
     overflow: text.overflowExceeded,
   }[kind](limit, reset);
-  return `${reached}. ${reset ? text.startAfterReset : text.raiseAndStart[kind]}`;
+  return reset
+    ? { line: `${reached}. ${text.startAfterReset}`, signIn: false }
+    : {
+        line: `${reached}. ${text.raiseAndStart[kind]}`,
+        signIn: false,
+        change: kind,
+      };
 }
 
 /** What the tab of a stopped agent knows of its stop and its account. */
@@ -173,12 +191,9 @@ export type StopFacts = {
  * What the person has to do where nothing else starts the agent that adehq
  * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
  * holds the account now comes first, since the start is refused there.
- * `signIn`: a sign-in goes before that start. No `line`: another one speaks of
- * the subscription's limit. Null where `roleGateLine` has the words.
+ * Null where `roleGateLine` has the words.
  */
-export function ownStartLine(
-  facts: StopFacts,
-): { line: string | null; signIn: boolean } | null {
+export function ownStartLine(facts: StopFacts): OwnStart | null {
   const { stop, now, goesOn, room, lifted, full, signedOut } = facts;
   if (!stop || goesOn !== false) return null;
   const starts = (line: string) =>
@@ -208,7 +223,7 @@ export function ownStartLine(
           ...planBounds(facts.plan, now),
         ][0]
       : { kind, limit, resetsAt: stop.resets_at };
-  if (holding) return { line: boundHolds(holding), signIn: false };
+  if (holding) return boundHolds(holding);
   if (full) return { line: null, signIn: false };
   // A sign-out takes the numbers away, so an unknown bound is not the reason then.
   const unknown = facts.gates.find((gate) => gate.gate?.state === "unknown");

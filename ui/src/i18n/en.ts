@@ -7498,6 +7498,12 @@ export const en = {
         overflow: (limit: number) =>
           `The ${percentOf(limit)} overflow maximum that stopped the agent no longer applies. Start the agent yourself.`,
       },
+      /** The link beside a line that says to raise or remove the bound. */
+      changeBound: {
+        ceiling: "Change the ceiling",
+        share: "Change the limit",
+        overflow: "Change the maximum",
+      },
       signInAndStart:
         "Sign in to the account again and start the agent yourself.",
       /** ADE-710: the stop waits for a command that the agent left running. */

@@ -21,7 +21,7 @@ import {
   supportsFullLimit,
 } from "./FullLimitConfirmation";
 import {
-  SignInLink,
+  accountSettingsId,
   AccountPlanStatus,
   roleTitle,
   useRoleAccountPlan,
@@ -74,6 +74,7 @@ import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
 import { createPress, requireFreshEnter } from "../shell/press";
+import { followInApp, settingsHref } from "../shell/section-list";
 import {
   createChargeProgress,
   pressChargeAccount,
@@ -993,6 +994,20 @@ export function RoleTabHeader(props: {
       plan.skipped.find((row) => row.reason === "signed_out")?.account_id ===
         account;
     return linked && !moveNotice() && !noRoomSaid() ? undefined : account;
+  };
+  /** Where the person does what the line says first. */
+  const gateLink = () => {
+    const words = strings.accounts;
+    const change = ownStart()?.change;
+    const account = change === "ceiling" ? currentAccount() : signInHere();
+    if (account)
+      return {
+        href: `${settingsHref("accounts")}#${accountSettingsId(account)}`,
+        words: change ? words.gate.changeBound[change] : words.plan.signIn,
+      };
+    return change
+      ? { href: planHref(), words: words.gate.changeBound[change] }
+      : undefined;
   };
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () => {
@@ -2461,11 +2476,16 @@ export function RoleTabHeader(props: {
         {(reason) => (
           <p class="role-tab-gate" role="status">
             {reason()}
-            <Show when={signInHere()}>
-              {(account) => (
+            <Show when={gateLink()}>
+              {(link) => (
                 <>
                   {" "}
-                  <SignInLink account={account()} />
+                  <a
+                    href={link().href}
+                    onClick={(event) => followInApp(event, link().href)}
+                  >
+                    {link().words}
+                  </a>
                 </>
               )}
             </Show>

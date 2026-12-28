@@ -7529,6 +7529,12 @@ export const ru: typeof en = {
         overflow: (limit: number) =>
           `Порог ${percentOf(limit)} для резервного списка, на котором остановлен агент, больше не действует. Запустите агента сами.`,
       },
+      /** The link beside a line that says to raise or remove the bound. */
+      changeBound: {
+        ceiling: "Изменить потолок",
+        share: "Изменить предел",
+        overflow: "Изменить порог",
+      },
       signInAndStart: "Войдите в аккаунт снова и запустите агента сами.",
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
