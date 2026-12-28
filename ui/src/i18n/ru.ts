@@ -3886,7 +3886,7 @@ export const ru: typeof en = {
         [
           `круг ${numbers.format(round)} из ${numbers.format(max)}, частей ${numbers.format(declared)}`,
           ...(submitted < declared
-            ? [`без решения: ${numbers.format(declared - submitted)}`]
+            ? [`осталось проверить: ${numbers.format(declared - submitted)}`]
             : []),
         ].join(" · "),
       roundsUsed: (used: number, max: number) =>

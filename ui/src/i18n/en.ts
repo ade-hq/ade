@@ -3855,7 +3855,7 @@ export const en = {
         [
           `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(declared)} ${declared === 1 ? "part" : "parts"}`,
           ...(submitted < declared
-            ? [`pending: ${numbers.format(declared - submitted)}`]
+            ? [`${numbers.format(declared - submitted)} left to review`]
             : []),
         ].join(" · "),
       roundsUsed: (used: number, max: number) =>
