@@ -1,0 +1,112 @@
+name: ADE-89b joined core
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-89b-r11-joined-core]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  PRODUCT: cf593e231521ef6a03c7a048e0e5b1cc64c4c6eb
+
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &line-endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &tree
+        run: git diff --exit-code "$PRODUCT" -- . ':(exclude).github/workflows/quick.yml' ':(exclude).github/workflows/ade-89b-joined-core.yml'
+      - &cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+          cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+
+  whole-core:
+    name: Whole core (${{ matrix.suite }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 68
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, suite: library }
+          - { os: ubuntu-24.04, suite: library-control }
+          - { os: ubuntu-24.04, suite: library-standing }
+          - { os: ubuntu-24.04, suite: loopback-library }
+          - { os: ubuntu-24.04, suite: loopback-tasks }
+          - { os: ubuntu-24.04, suite: loopback-standing }
+          - { os: windows-2025, suite: windows-unit }
+          - { os: windows-2025, suite: windows-loopback }
+          - { os: windows-2025, suite: windows-loopback-standing }
+    defaults: *bash
+    steps:
+      - *line-endings
+      - *checkout
+      - *tree
+      - *cache
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          mkdir -p proof-logs
+          set -o pipefail
+          standing=ipc::control::tests::account_plan::standing::
+          case "$SUITE" in
+            windows-unit) cargo test --locked -p ade-core --features sandbox --no-fail-fast ;;
+            windows-loopback) bun run test:rust:loopback --no-fail-fast -- --skip "$standing" ;;
+            windows-loopback-standing) bun run test:rust:loopback --no-fail-fast --lib -- "$standing" ;;
+            *) node scripts/ci/rust-tests.mjs "$SUITE" ;;
+          esac 2>&1 | tee "proof-logs/$SUITE.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-89b-${{ matrix.suite }}
+          path: proof-logs
