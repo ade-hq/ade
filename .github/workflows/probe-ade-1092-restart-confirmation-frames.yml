@@ -76,4 +76,5 @@ jobs:
           name: ADE-1092-${{ matrix.engine }}-${{ matrix.suite.name }}-${{ strategy.job-index }}
           path: |
             browser.log
+            artifacts/browser/**/*ade-1092-*.png
           retention-days: 3
