@@ -52,8 +52,17 @@ jobs:
       - name: Apply the test-only forced order
         run: git apply ../probe/scripts/ci/ade-1085-antigravity-force.patch
       - name: Compile the case
+        id: compile
         run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
       - name: Force the look between the source edit and the tab list
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_waits_for_proof_from_its_only_antigravity_successor \
+            -- --exact --nocapture
+      - name: Withhold Antigravity proof before the forced look
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        env:
+          ADE_PROBE_UNANSWERED_AGY_VERSION: "1"
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
             ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_waits_for_proof_from_its_only_antigravity_successor \

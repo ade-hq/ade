@@ -1,5 +1,28 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/failed_answers.rs b/crates/ade-core/src/ipc/control/tests/account_plan/failed_answers.rs
+index aae2542e7..d985d2e7f 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/failed_answers.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/failed_answers.rs
+@@ -119,12 +119,17 @@ pub(super) async fn agy_with_kind(
+     fs::write(&program, "").unwrap();
+     let failed = Arc::new(AtomicUsize::new(0));
+     let count = failed.clone();
++    let no_proof = std::env::var_os("ADE_PROBE_UNANSWERED_AGY_VERSION").is_some();
+     let (send, receive) = mpsc::channel();
+     core.machine.register_program(
+         program,
+         Arc::new(move |ctx: ProcCtx, args| {
+             if args == ["--version"] {
+-                ctx.write_out(b"1.5.32\n").unwrap();
++                if no_proof {
++                    ctx.exit(1);
++                } else {
++                    ctx.write_out(b"1.5.32\n").unwrap();
++                }
+             } else if args == ["usage", "--json"] {
+                 if count.load(Ordering::Acquire) == 0 {
+                     ctx.write_out(&agy_usage()).unwrap();
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
-index 54def12e4..96b492b08 100644
+index 54def12e4..8aaca9882 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
 @@ -10,9 +10,13 @@ const HOUR: i64 = 60 * MINUTE;
@@ -32,7 +55,7 @@ index 54def12e4..96b492b08 100644
      let (successor, _, launches) = agy(&core, &mut owner).await;
      plan(
          &core,
-@@ -393,8 +403,26 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
+@@ -393,8 +403,41 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
      );
      let overage = json!({"account_id": pair.first.id, "overage": "possible"});
      ok(&owner.req("account.update", overage).await);
@@ -42,14 +65,29 @@ index 54def12e4..96b492b08 100644
 +        let role = worker.started["role"]["id"].as_str().unwrap();
 +        let open = db.open_episode(role).unwrap();
 +        let last = db.last_episode(role).unwrap();
++        if let Some(pick) = db.last_pick(&pair.project, role).unwrap() {
++            eprintln!("antigravity probe {label} pick: {}", json!(pick));
++        }
 +        eprintln!(
 +            "antigravity probe {label}: source={}, successor={}, open={open:?}, last={last:?}",
 +            pair.first.id, successor.id,
 +        );
++        open
 +    };
-+    show("after edit, before recovery look");
++    let _ = show("after edit, before recovery look");
 +    crate::supervisor::duty::tick(&core.service());
-+    show("after recovery look, before terminal list");
++    let after = show("after recovery look, before terminal list");
++    if std::env::var_os("ADE_PROBE_UNANSWERED_AGY_VERSION").is_some() {
++        let episode = after.expect("an unanswered Antigravity proof keeps the episode open");
++        assert_eq!(episode.state, crate::store::EpisodeState::Waiting);
++        assert_eq!(
++            episode.wait_reason.as_deref(),
++            Some(crate::pty::ANTIGRAVITY_PROOF)
++        );
++        assert_eq!(episode.account_id.as_deref(), Some(successor.id.as_str()));
++        assert_eq!(episode.wait_due_at, None);
++        assert_eq!(episode.attempts, 0);
++    }
      let mut window = window_with_limit_answer(&core).await;
      let tab = tab_after_limit(&mut window, &pair, &worker).await;
 +    eprintln!(
@@ -59,12 +97,12 @@ index 54def12e4..96b492b08 100644
      assert!(
          tab["limit_goes_on"].is_null(),
          "the successor still needs proof: {tab}"
-@@ -403,6 +431,8 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
+@@ -403,6 +446,8 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
 
      let overage = json!({"account_id": successor.id, "overage": "possible"});
      ok(&owner.req("account.update", overage).await);
 +    crate::supervisor::duty::tick(&core.service());
-+    show("after the successor is marked paid");
++    let _ = show("after the successor is marked paid");
      let tab = tab_after_limit(&mut window, &pair, &worker).await;
      assert_eq!(
          tab["limit_goes_on"], false,
