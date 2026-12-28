@@ -3,5 +3,5 @@
 mod listener;
 mod pass;
 
-pub use listener::{BindError, Gateway};
+pub use listener::{BindError, Gateway, LiveGenerations};
 pub use pass::{Binding, Pass, PassError, PassRecord, Passes};

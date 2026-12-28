@@ -1,36 +1,45 @@
 use std::{
-    fs::{self, File},
-    io,
+    fs, io,
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
+    ops::RangeInclusive,
     sync::Arc,
     time::Duration,
 };
 
 use ade_platform::Paths;
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     task::JoinSet,
-    time::timeout,
+    time::{sleep, timeout},
 };
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
 use super::Passes;
 
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
+const PORTS: RangeInclusive<u16> = 16384..=32767;
 const HEAD_LIMIT: usize = 16 * 1024;
+const REFUSAL_DRAIN_LIMIT: u64 = 512 * 1024;
+const REFUSAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECTION_LIMIT: usize = 64;
+
+/// Only the core, after inspecting the live processes under its installation
+/// lock, can decide whether the fixed address may be repaired.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LiveGenerations {
+    Present,
+    None,
+}
 
 #[derive(Debug)]
 pub enum BindError {
     AddressInUse(SocketAddr),
     Socket(io::Error),
-    Identity,
+    PortRecord,
+    PortRange,
+    NoFreePort,
 }
 
 impl std::fmt::Display for BindError {
@@ -38,108 +47,61 @@ impl std::fmt::Display for BindError {
         match self {
             Self::AddressInUse(address) => write!(formatter, "gateway address {address} is in use"),
             Self::Socket(_) => formatter.write_str("gateway listener could not bind"),
-            Self::Identity => formatter.write_str("gateway identity could not be opened"),
+            Self::PortRecord => formatter.write_str("saved gateway port could not be opened"),
+            Self::PortRange => formatter.write_str("system port range could not be read"),
+            Self::NoFreePort => formatter.write_str("no free port for the gateway"),
         }
     }
 }
 
 impl std::error::Error for BindError {}
 
-#[derive(Serialize, Deserialize)]
-struct Identity {
-    port: u16,
-    certificate_der: Vec<u8>,
-    private_key_der: Vec<u8>,
-}
-
-impl Identity {
-    fn new(port: u16) -> Result<Self, BindError> {
-        let CertifiedKey { cert, signing_key } =
-            generate_simple_self_signed(vec![LOOPBACK.to_string()])
-                .map_err(|_| BindError::Identity)?;
-        Ok(Self {
-            port,
-            certificate_der: cert.der().to_vec(),
-            private_key_der: signing_key.serialize_der(),
-        })
-    }
-
-    fn save(&self, paths: &dyn Paths, path: &Path) -> Result<(), BindError> {
-        let bytes = serde_json::to_vec(self).map_err(|_| BindError::Identity)?;
-        crate::lan::records::write_private(paths, path, &bytes).map_err(|_| BindError::Identity)?;
-        File::options()
-            .write(true)
-            .open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(|_| BindError::Identity)?;
-        paths
-            .sync_dir(path.parent().ok_or(BindError::Identity)?)
-            .map_err(|_| BindError::Identity)
-    }
-
-    fn acceptor(&self) -> Result<TlsAcceptor, BindError> {
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![self.certificate_der.clone().into()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.private_key_der.clone())),
-            )
-            .map_err(|_| BindError::Identity)?;
-        Ok(TlsAcceptor::from(Arc::new(config)))
-    }
-}
-
 pub struct Gateway {
     listener: TcpListener,
     address: SocketAddr,
-    acceptor: TlsAcceptor,
-    certificate_der: Vec<u8>,
     passes: Arc<Passes>,
 }
 
 impl Gateway {
-    /// Open under the core's installation lock. A saved port is never replaced
-    /// on bind failure. A client that trusts this certificate can reconnect.
-    pub async fn bind(paths: &dyn Paths) -> Result<Self, BindError> {
+    /// Open under the core's installation lock. While a linked-key generation
+    /// lives, every client keeps its address until that generation ends.
+    pub async fn bind(paths: &dyn Paths, live: LiveGenerations) -> Result<Self, BindError> {
+        let dynamic = dynamic_ports()?;
         let directory = paths.dirs().state.join("linked-key-gateway");
         paths
             .ensure_private_dir(&directory)
-            .map_err(|_| BindError::Identity)?;
-        let path = directory.join("identity.json");
-        let saved = match fs::read(&path) {
-            Ok(bytes) => {
-                let identity: Identity =
-                    serde_json::from_slice(&bytes).map_err(|_| BindError::Identity)?;
-                if identity.port == 0 {
-                    return Err(BindError::Identity);
+            .map_err(|_| BindError::PortRecord)?;
+        let record = directory.join("port");
+        let saved = fs::read_to_string(&record)
+            .map_err(|_| BindError::PortRecord)
+            .and_then(|text| {
+                let port = text
+                    .trim()
+                    .parse::<u16>()
+                    .map_err(|_| BindError::PortRecord)?;
+                if !PORTS.contains(&port) || dynamic.contains(&port) {
+                    return Err(BindError::PortRecord);
                 }
-                Some(identity)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return Err(BindError::Identity),
+                Ok(port)
+            });
+        let existing = match saved {
+            Ok(port) => bind_port(port).await,
+            Err(error) => Err(error),
         };
-        let requested = SocketAddr::from((LOOPBACK, saved.as_ref().map_or(0, |saved| saved.port)));
-        let listener = TcpListener::bind(requested).await.map_err(|error| {
-            if error.kind() == io::ErrorKind::AddrInUse {
-                BindError::AddressInUse(requested)
-            } else {
-                BindError::Socket(error)
+        let listener = match (existing, live) {
+            (Ok(listener), _) => listener,
+            (Err(BindError::PortRecord | BindError::AddressInUse(_)), LiveGenerations::None) => {
+                let (port, listener) = bind_free_port(&dynamic).await?;
+                crate::lan::records::write_private(paths, &record, port.to_string().as_bytes())
+                    .map_err(|_| BindError::PortRecord)?;
+                listener
             }
-        })?;
+            (Err(error), _) => return Err(error),
+        };
         let address = listener.local_addr().map_err(BindError::Socket)?;
-        let identity = match saved {
-            Some(identity) => identity,
-            None => {
-                let identity = Identity::new(address.port())?;
-                identity.save(paths, &path)?;
-                identity
-            }
-        };
         Ok(Self {
             listener,
             address,
-            acceptor: identity.acceptor()?,
-            certificate_der: identity.certificate_der,
             passes: Arc::new(Passes::default()),
         })
     }
@@ -149,11 +111,7 @@ impl Gateway {
     }
 
     pub fn origin(&self) -> String {
-        format!("https://{}", self.address)
-    }
-
-    pub fn certificate(&self) -> &[u8] {
-        &self.certificate_der
+        format!("http://{}", self.address)
     }
 
     pub fn passes(&self) -> &Passes {
@@ -161,18 +119,48 @@ impl Gateway {
     }
 
     pub async fn serve(&self) -> io::Result<()> {
+        self.serve_with(|| self.listener.accept()).await
+    }
+
+    #[cfg(feature = "test-loopback")]
+    #[doc(hidden)]
+    pub async fn serve_after_accept_error(&self, kind: io::ErrorKind) -> io::Result<()> {
+        let mut first = Some(io::Error::from(kind));
+        let listener = &self.listener;
+        self.serve_with(|| {
+            let first = first.take();
+            async move {
+                match first {
+                    Some(error) => Err(error),
+                    None => listener.accept().await,
+                }
+            }
+        })
+        .await
+    }
+
+    async fn serve_with<F>(&self, mut accept: impl FnMut() -> F) -> io::Result<()>
+    where
+        F: Future<Output = io::Result<(TcpStream, SocketAddr)>> + Send,
+    {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
-                incoming = self.listener.accept(), if connections.len() < CONNECTION_LIMIT => {
-                    let (stream, _) = incoming?;
-                    let acceptor = self.acceptor.clone();
+                incoming = accept(), if connections.len() < CONNECTION_LIMIT => {
+                    let stream = match incoming {
+                        Ok((stream, _)) => stream,
+                        Err(error) => {
+                            // The listener still owns its socket after a transient accept failure.
+                            if self.listener.local_addr().is_err() {
+                                return Err(error);
+                            }
+                            sleep(ACCEPT_RETRY).await;
+                            continue;
+                        }
+                    };
                     let passes = Arc::clone(&self.passes);
                     connections.spawn(async move {
-                        let _ = timeout(REQUEST_TIMEOUT, async {
-                            let mut stream = acceptor.accept(stream).await?;
-                            respond(&mut stream, &passes).await
-                        }).await;
+                        let _ = timeout(REQUEST_TIMEOUT, respond(stream, &passes)).await;
                     });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -181,7 +169,60 @@ impl Gateway {
     }
 }
 
-async fn respond(stream: &mut TlsStream<TcpStream>, passes: &Passes) -> io::Result<()> {
+async fn bind_port(port: u16) -> Result<TcpListener, BindError> {
+    let address = SocketAddr::from((LOOPBACK, port));
+    TcpListener::bind(address).await.map_err(|error| {
+        let kind = error.kind();
+        // Windows also reports access denied for an excluded or exclusively held port.
+        if kind == io::ErrorKind::AddrInUse
+            || cfg!(windows) && kind == io::ErrorKind::PermissionDenied
+        {
+            BindError::AddressInUse(address)
+        } else {
+            BindError::Socket(error)
+        }
+    })
+}
+
+async fn bind_free_port(dynamic: &RangeInclusive<u16>) -> Result<(u16, TcpListener), BindError> {
+    let count = PORTS.end() - PORTS.start() + 1;
+    let start = getrandom::u32().map_err(|_| BindError::NoFreePort)? % u32::from(count);
+    for offset in 0..u32::from(count) {
+        let index = (start + offset) % u32::from(count);
+        let port = PORTS.start() + u16::try_from(index).expect("index in the port range");
+        if dynamic.contains(&port) {
+            continue;
+        }
+        match bind_port(port).await {
+            Ok(listener) => return Ok((port, listener)),
+            Err(BindError::AddressInUse(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(BindError::NoFreePort)
+}
+
+#[cfg(target_os = "linux")]
+fn dynamic_ports() -> Result<RangeInclusive<u16>, BindError> {
+    let text = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .map_err(|_| BindError::PortRange)?;
+    let mut numbers = text.split_whitespace();
+    let mut next = || numbers.next().and_then(|word| word.parse::<u16>().ok());
+    let (Some(first), Some(last)) = (next(), next()) else {
+        return Err(BindError::PortRange);
+    };
+    if first > last || numbers.next().is_some() {
+        return Err(BindError::PortRange);
+    }
+    Ok(first..=last)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dynamic_ports() -> Result<RangeInclusive<u16>, BindError> {
+    Ok(49152..=65535)
+}
+
+async fn respond(mut stream: TcpStream, passes: &Passes) -> io::Result<()> {
     let mut head = Vec::new();
     let response = loop {
         // Reading only the head leaves the body untouched before authentication.
@@ -200,6 +241,15 @@ async fn respond(stream: &mut TlsStream<TcpStream>, passes: &Passes) -> io::Resu
     };
     let response = format!("HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     stream.write_all(response.as_bytes()).await?;
+    // Send the final status before discarding incoming bytes. Closing with a
+    // small request still in flight can otherwise reset the connection.
+    let mut incoming = (&mut stream).take(REFUSAL_DRAIN_LIMIT);
+    let mut discard = tokio::io::sink();
+    let _ = timeout(
+        REFUSAL_DRAIN_TIMEOUT,
+        tokio::io::copy(&mut incoming, &mut discard),
+    )
+    .await;
     stream.shutdown().await
 }
 
@@ -209,10 +259,11 @@ fn read_pass(head: &[u8]) -> Result<Option<&[u8]>, ()> {
     if !request.parse(head).map_err(|_| ())?.is_complete() {
         return Err(());
     }
-    let mut pass = None;
+    let mut bearer = None;
+    let mut api_key = None;
     for header in request.headers {
-        let value = if header.name.eq_ignore_ascii_case("x-api-key") {
-            header.value
+        let (slot, value) = if header.name.eq_ignore_ascii_case("x-api-key") {
+            (&mut api_key, header.value)
         } else if header.name.eq_ignore_ascii_case("authorization") {
             let split = header
                 .value
@@ -223,13 +274,19 @@ fn read_pass(head: &[u8]) -> Result<Option<&[u8]>, ()> {
             if !scheme.eq_ignore_ascii_case(b"bearer") {
                 return Err(());
             }
-            &rest[1..]
+            (&mut bearer, &rest[1..])
         } else {
             continue;
         };
-        if pass.replace(value).is_some() {
+        if slot.replace(value).is_some() {
             return Err(());
         }
     }
-    Ok(pass)
+    // Claude Code can send both credentials from the same helper result.
+    if let (Some(token), Some(key)) = (bearer, api_key)
+        && token != key
+    {
+        return Err(());
+    }
+    Ok(bearer.or(api_key))
 }

@@ -90,6 +90,22 @@ async fn only_the_current_generation_can_use_its_pass() {
         .await
         .unwrap();
     assert_eq!(admitted.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let matching = client
+        .post(&uri)
+        .bearer_auth(pass.as_str())
+        .header("x-api-key", pass.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(matching.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let conflicting = client
+        .post(&uri)
+        .bearer_auth(pass.as_str())
+        .header("x-api-key", "different-credential")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflicting.status(), StatusCode::BAD_REQUEST);
 
     let next = Binding {
         generation: 2,
@@ -166,6 +182,21 @@ async fn the_refusal_survives_a_body_still_being_sent() {
         .unwrap();
     assert_eq!(&response, b"HTTP/1.1 401");
 
+    let mut tail = [0; b" Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".len()];
+    timeout(DEADLINE, connection.read_exact(&mut tail))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &tail,
+        b" Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    assert!(
+        timeout(Duration::from_millis(100), connection.read_u8())
+            .await
+            .is_err(),
+        "the refused connection closed before the client could finish sending",
+    );
     timeout(DEADLINE, async {
         connection.write_all(&body).await?;
         connection.shutdown().await?;
