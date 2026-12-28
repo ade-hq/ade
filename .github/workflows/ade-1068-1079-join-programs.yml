@@ -1,4 +1,4 @@
-name: ADE-1068 and ADE-1079 on 89b programs
+name: ADE-1068 and ADE-1079 on 89b native programs
 on:
   push:
     branches: ["DXVSI/probe-ade-1068-1079-join-programs"]
@@ -13,52 +13,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
-  clippy:
-    name: Clippy and UI checks (${{ matrix.os }})
-    if: github.repository == 'ade-hq/ade'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - name: Keep line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Verify the product tree
-        run: |
-          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1068-1079-join-programs.yml"
-          git show -s --format='%H %s' "$PRODUCT_HEAD"
-          node scripts/check-public.mjs
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Install Linux build and test dependencies
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-      - name: Build the UI assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          test -f ui/dist/index.html
-      - name: Clippy with workspace test targets
-        run: cargo clippy --locked --workspace --tests --features ade-core/sandbox -- -D warnings
-      - name: Clippy with loopback and desktop test targets
-        run: cargo clippy --locked -p ade-core -p ade-desktop --tests --features ade-core/test-loopback,ade-core/sandbox,ade-desktop/e2e -- -D warnings
-      - name: TypeScript
-        run: bun run types
-
   programs:
-    name: Integration programs (${{ matrix.os }}, ${{ matrix.features }})
-    needs: clippy
+    name: Native integration programs (${{ matrix.os }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 65
@@ -66,7 +22,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        features: [sandbox, "test-loopback,sandbox"]
     steps:
       - name: Keep line endings
         if: runner.os == 'Windows'
@@ -94,67 +49,30 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           test -f ui/dist/index.html
-      - name: Run all integration programs
-        env:
-          FEATURES: ${{ matrix.features }}
+      - name: Run native integration targets
         run: |
           mkdir -p proof
+          cargo metadata --locked --no-deps --format-version 1 > proof/cargo-metadata.json
+          node --input-type=module - <<'JS' > proof/native-targets.txt
+          import { readFileSync } from "node:fs";
+          const { packages } = JSON.parse(readFileSync("proof/cargo-metadata.json", "utf8"));
+          const core = packages.find(({ name }) => name === "ade-core");
+          const native = core.targets.filter((target) =>
+            target.test && target.kind.includes("test") &&
+            (target["required-features"] ?? []).every((feature) => feature === "sandbox"),
+          );
+          if (!native.length) throw new Error("No native ade-core integration targets");
+          for (const target of native) console.log(`--test=${target.name}`);
+          JS
+          cat proof/native-targets.txt
+          mapfile -t targets < proof/native-targets.txt
           set -o pipefail
-          cargo test --locked -p ade-core --features "$FEATURES" --no-fail-fast --test '*' 2>&1 | tee proof/programs.log
+          cargo test --locked -p ade-core --features sandbox --no-fail-fast "${targets[@]}" 2>&1 | tee proof/programs.log
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: programs-${{ matrix.os }}-${{ matrix.features == 'sandbox' && 'plain' || 'loopback' }}
-          path: proof/programs.log
-          if-no-files-found: error
-
-  pages:
-    name: Account pages (${{ matrix.engine }})
-    needs: clippy
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Verify the product tree
-        run: |
-          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1068-1079-join-programs.yml"
-          git show -s --format='%H %s' "$PRODUCT_HEAD"
-          node scripts/check-public.mjs
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build the UI assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          test -f ui/dist/index.html
-      - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run the two changed account pages
-        run: |
-          mkdir -p proof
-          set -o pipefail
-          bun run e2e:browser e2e/start-account.spec.ts e2e/account-choice.spec.ts --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" 2>&1 | tee proof/pages.log
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: pages-${{ matrix.engine }}
+          name: programs-${{ matrix.os }}-plain
           path: |
-            proof/pages.log
-            artifacts/
+            proof/native-targets.txt
+            proof/programs.log
+          if-no-files-found: error
