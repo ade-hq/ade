@@ -119,6 +119,7 @@ function coreBridge({
   epoch,
   at,
   accounts,
+  resolvesDefault,
   projectSettings,
   shares,
   moveRefusal,
@@ -146,6 +147,7 @@ function coreBridge({
   epoch: string;
   at: string;
   accounts?: Common_Account[];
+  resolvesDefault?: boolean;
   projectSettings?: Common_AccountProjectSettings;
   shares?: Common_AccountProjectShare[];
   /** The details of the `no_move_target` refusal `account.move` answers with. */
@@ -224,6 +226,7 @@ function coreBridge({
     ...(extraTerminals ?? []),
   ];
   let rejectRestart = refuseRestart;
+  let relaunchAccount: string | undefined;
   // The account move the page asked for last (accounts.md 5.4).
   let asked: { terminal_id: string; to_account_id: string } | undefined;
   let failedReads = failedMoveReads ?? 0;
@@ -285,6 +288,9 @@ function coreBridge({
     ADE_ROLE_REQUESTS: requests,
     ADE_PROJECT_SETS: projectSets,
     ADE_UPDATE_ROLE_TERMINAL: updateTerminal,
+    ADE_CHANGE_RELAUNCH_ACCOUNT: (id: string) => {
+      relaunchAccount = id;
+    },
     ADE_MOVE_READS: () => moveReads,
     ADE_MODEL_OPTIONS_READS: () => modelOptionsReads,
     __TAURI_INTERNALS__: {
@@ -582,6 +588,32 @@ function coreBridge({
                   ],
                 });
                 break;
+              case "account.resolve": {
+                const { client, account_id } = frame.args as {
+                  client: string;
+                  account_id?: string;
+                };
+                const account = resolvesDefault
+                  ? accounts?.find(
+                      (row) =>
+                        row.client === client &&
+                        (account_id ? row.id === account_id : row.is_default),
+                    )
+                  : undefined;
+                if (!account) {
+                  unsupported(frame.id, frame.op);
+                  break;
+                }
+                reply(frame.id, {
+                  account,
+                  binding: {
+                    client,
+                    account_id: account.id,
+                    resolved_by: account_id ? "explicit" : "client_default",
+                  },
+                });
+                break;
+              }
               case "dialogue.read": {
                 const { terminal_id } = frame.args as { terminal_id: string };
                 if (
@@ -691,6 +723,33 @@ function coreBridge({
               }
               case "agent.relaunch": {
                 requests.push(frame.args);
+                const { expect_account_id } = frame.args as {
+                  expect_account_id?: string;
+                };
+                if (
+                  relaunchAccount &&
+                  expect_account_id &&
+                  relaunchAccount !== expect_account_id
+                ) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "conflict",
+                      message: "The account changed since it was shown",
+                      retryable: true,
+                      admitted: false,
+                      details: {
+                        reason: "account_changed",
+                        expected_account_id: expect_account_id,
+                        account_id: relaunchAccount,
+                      },
+                    },
+                  });
+                  break;
+                }
                 if (startedElsewhere) {
                   terminal.generation++;
                   terminal.state = "running";
@@ -2242,6 +2301,9 @@ test.describe("role menu during a state change", () => {
           terminal: scenario.before,
           epoch,
           at,
+          ...(scenario.outcome === "confirm"
+            ? { accounts: [subscription], resolvesDefault: true }
+            : {}),
         });
         await page.goto(`/?project=${projectId}`);
         const header = page
@@ -4099,6 +4161,111 @@ test.describe("account move", () => {
   );
 
   for (const width of [390, 1440]) {
+    test(
+      `Replace rejects a changed payer and keeps the form at ${width}px`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The phone sheet and desktop form must both preserve the chosen fields after a refusal in Chromium and WebKit.",
+        },
+      },
+      async ({ page }) => {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: {
+            ...stopped,
+            agent: {
+              ...stopped.agent!,
+              state: "waiting_input",
+              model: "claude-sonnet-5-5",
+              limit: null,
+            },
+          },
+          epoch,
+          at,
+          accounts: [{ ...subscription, overage: "possible" }, second],
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const model = form.getByRole("combobox", { name: "Модель" });
+        await model.click();
+        await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+        const effort = form.getByRole("combobox", { name: "Усилие" });
+        await effort.click();
+        await form.getByRole("option", { name: "Низкое", exact: true }).click();
+        const now = form.getByRole("radio", {
+          name: "Остановить и применить сейчас",
+        });
+        await now.check();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        const question = header.getByRole("group", {
+          name: "Прервать работу агента?",
+        });
+        await expect(
+          question.getByText(
+            `Когда лимит подписки кончится, «${subscription.label}» может тратить деньги сверх неё.`,
+          ),
+        ).toBeVisible();
+        await expect(
+          question.getByRole("button", { name: "Отмена" }),
+        ).toBeFocused();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+
+        await page.evaluate((next) => {
+          const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+            id: string,
+          ) => void;
+          change(next);
+        }, second.id);
+        await question.getByRole("button", { name: "Да, заменить" }).click();
+        await expect(
+          page.getByText(
+            `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+          ),
+        ).toBeVisible();
+        await expect(question).toHaveCount(0);
+        await expect(form).toBeVisible();
+        await expect(model).toContainText("Claude Opus 5.5");
+        await expect(effort).toHaveText("Низкое");
+        await expect(now).toBeChecked();
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          "running",
+        );
+        const requests = await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        );
+        expect(requests).toEqual([
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "resume",
+            model: "claude-opus-5-5",
+            effort: "low",
+            wait_ms: 0,
+            expect_account_id: subscription.id,
+          }),
+        ]);
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+      },
+    );
+  }
+
+  for (const width of [390, 1440]) {
     // What no width changes runs at one width.
     if (width === 390)
       test(
@@ -4239,6 +4406,7 @@ test.describe("account move", () => {
             role_id: roleId,
             expect_generation: 1,
             session: "resume",
+            expect_account_id: subscription.id,
             model: "claude-opus-5-5",
             effort: "max",
             wait_ms: 0,
@@ -4281,6 +4449,7 @@ test.describe("account move", () => {
           role_id: roleId,
           expect_generation: 2,
           session: "resume",
+          expect_account_id: subscription.id,
           model: "claude-sonnet-5-5",
           effort: null,
           wait_ms: 0,
@@ -4434,6 +4603,7 @@ test.describe("account move", () => {
           role_id: roleId,
           expect_generation: 1,
           session: "resume",
+          expect_account_id: subscription.id,
           model: null,
           effort: null,
           wait_ms: 0,
