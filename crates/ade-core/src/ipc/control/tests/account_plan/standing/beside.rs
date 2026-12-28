@@ -284,8 +284,7 @@ async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
-    let first = Role::limited(&core, &mut owner, &pair, "first").await;
-    let second = Role::limited(&core, &mut owner, &pair, "second").await;
+    let (first, second) = Role::two_limited(&core, &mut owner, &pair, ["first", "second"]).await;
     two_looks(&core).await;
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&first], reset);

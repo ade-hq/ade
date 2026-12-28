@@ -553,30 +553,26 @@ fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
         "UPDATE account_readings SET reading=json_set(reading,'$.read_at',?2), read_at=?3 WHERE account_id=?1",
         params![account, old.to_rfc3339(), old.timestamp_millis()],
     ).unwrap();
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        let offer = failed(
-            fixture.relaunch(&first, "resume", json!({})),
-            "account_unusable",
-            false,
-        );
-        assert_eq!(offer["reason"], "vendor_limit_reached");
-        let terms = &offer["confirm_full_limit"];
-        assert_eq!(terms["may_charge_extra"], true);
-        assert_eq!(terms["stale_undated"], true);
-        let shown = chrono::DateTime::parse_from_rfc3339(terms["read_at"].as_str().unwrap())
-            .unwrap()
-            .to_utc();
-        assert_eq!(shown, old);
-        let read_at = shown.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        ok(fixture.relaunch(
-            &first,
-            "resume",
-            json!({"expect_account_id":account,
-                   "confirm_full_limit":{"read_at":read_at,"confirm_extra_charge":true}}),
-        ));
-        return;
-    }
-    ok(fixture.relaunch(&first, "resume", json!({})));
+    let offer = failed(
+        fixture.relaunch(&first, "resume", json!({})),
+        "account_unusable",
+        false,
+    );
+    assert_eq!(offer["reason"], "vendor_limit_reached");
+    let terms = &offer["confirm_full_limit"];
+    assert_eq!(terms["may_charge_extra"], true);
+    assert_eq!(terms["stale_undated"], true);
+    let shown = chrono::DateTime::parse_from_rfc3339(terms["read_at"].as_str().unwrap())
+        .unwrap()
+        .to_utc();
+    assert_eq!(shown, old);
+    let read_at = shown.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    ok(fixture.relaunch(
+        &first,
+        "resume",
+        json!({"expect_account_id":account,
+               "confirm_full_limit":{"read_at":read_at,"confirm_extra_charge":true}}),
+    ));
 }
 
 #[test]

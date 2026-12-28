@@ -211,6 +211,27 @@ impl Role {
         Self::reaches_its_limit(core, &started, launch).await
     }
 
+    /// Two of them. Both start before the first one comes to its limit: after that the core asks the
+    /// person at a start on the account.
+    async fn two_limited(
+        core: &Core,
+        owner: &mut Client,
+        pair: &Pair,
+        keys: [&str; 2],
+    ) -> (Self, Self) {
+        let (project, account) = (&pair.project, &pair.first.id);
+        let (first, first_launch) = core
+            .launch(owner, project, account, keys[0], "worker")
+            .await;
+        let (second, second_launch) = core
+            .launch(owner, project, account, keys[1], "worker")
+            .await;
+        (
+            Self::reaches_its_limit(core, &first, first_launch).await,
+            Self::reaches_its_limit(core, &second, second_launch).await,
+        )
+    }
+
     async fn reaches_its_limit(core: &Core, started: &Value, launch: Launch) -> Self {
         let terminal = started["terminal"].clone();
         let peer = verified_claude(core, &terminal, &launch, false).await;
@@ -427,8 +448,7 @@ async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
     let (core, vendor, mut owner, pair) = fixture().await;
-    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
-    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
+    let (watched, plain) = Role::two_limited(&core, &mut owner, &pair, ["watched", "plain"]).await;
     ok(&owner
         .req(
             "role.recovery.set",
@@ -508,8 +528,8 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
-    let mut goes_on = Role::limited(&core, &mut owner, &pair, "goes-on").await;
-    let stays = Role::limited(&core, &mut owner, &pair, "stays").await;
+    let (mut goes_on, stays) =
+        Role::two_limited(&core, &mut owner, &pair, ["goes-on", "stays"]).await;
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&goes_on, &stays], reset);
     wait("both roles to be asked for", || {
