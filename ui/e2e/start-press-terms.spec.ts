@@ -777,6 +777,7 @@ test(
     await setup(page, {
       accounts: [google],
       roles: [waiting],
+      terminals: [],
       planPreviews: { [waiting.id]: plan(google, "start", "gemini-3-flash") },
     });
     await page.goto(`/?project=${singleId}&tab=overview`);
