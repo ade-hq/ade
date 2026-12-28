@@ -66,6 +66,8 @@ pub(crate) struct Slot {
     pub(crate) number: u64,
     pub(crate) subject: TaskSubject,
     pub(crate) independence: TaskIndependence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<i64>,
     selected: Option<String>,
     plan: Vec<Scope>,
     carried: Vec<Carried>,
@@ -395,11 +397,14 @@ pub(crate) fn admit(
             "Choose a part declared in this round",
         ));
     }
-    let number = store
+    let spent = store
         .task_used_review_rounds(task)
-        .map_err(|_| internal())?
-        + 1;
-    if number > max_rounds {
+        .map_err(|_| internal())?;
+    let number = spent + 1;
+    let grant = store
+        .task_review_grant(task, spent, max_rounds)
+        .map_err(|_| internal())?;
+    if number > max_rounds && grant.is_none() {
         return Err(error(
             TaskErrorCode::RoundLimit.into(),
             "The task has used its review rounds",
@@ -413,6 +418,7 @@ pub(crate) fn admit(
         number,
         subject: subject.clone(),
         independence,
+        grant,
         selected: args.review_part.clone(),
         plan: Vec::new(),
         carried: Vec::new(),

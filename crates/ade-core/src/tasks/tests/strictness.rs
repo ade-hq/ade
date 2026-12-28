@@ -785,3 +785,62 @@ fn named_steps_apply_the_review_budget_and_test_rule_to_the_task_kind() {
         }
     });
 }
+
+#[test]
+fn a_preset_upgrade_notifies_a_working_role_once_for_its_tasks() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        shop.account("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
+        shop.account("0198c000-0000-7000-8000-0000000000c2", "codex", 1);
+        shop.set(&Caller::Owner, json!("careful"), json!({}))
+            .unwrap();
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let Caller::Role { role_id, .. } = &pm else {
+            unreachable!()
+        };
+        let mut keys = Vec::new();
+        for title in ["Ordinary change", "Second change"] {
+            let message = json!({
+                "t":"req","id":1,"op":"task.create","op_id":Uuid::now_v7(),
+                "args":{"project_id":shop.project,"title":title,"kind":"implementation"}
+            });
+            let task = shop.send(&pm, message).unwrap()["task"].clone();
+            keys.push(task["key"].as_str().unwrap().to_owned());
+        }
+
+        let paths = core.service.platform.paths.as_ref();
+        let marker = paths.dirs().state.join("strictness-presets-v2.json");
+        std::fs::remove_file(marker).unwrap();
+        let store = core.service.store_handle().unwrap();
+        let after = |at| {
+            crate::strictness::presets_upgraded(&store.lock().unwrap(), paths, at).unwrap();
+            let mut rows = db
+                .prepare(
+                    "SELECT text, sent_at FROM messages WHERE to_role_id = ?1
+                      AND json_extract(notice, '$.event') = 'strictness_changed'",
+                )
+                .unwrap();
+            rows.query_map([role_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+        let at = crate::supervisor::now();
+        let notices = after(at);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].1, at);
+        for key in keys {
+            assert!(notices[0].0.contains(&key), "{}", notices[0].0);
+        }
+        assert!(
+            notices[0]
+                .0
+                .contains("Write tests for what you change and run those.")
+        );
+        assert_eq!(after(at + 1), notices);
+    });
+}
