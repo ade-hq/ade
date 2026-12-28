@@ -4328,6 +4328,134 @@ test.describe("account move", () => {
     );
   }
 
+  for (const { locale, width, height } of [
+    { locale: "ru", width: 390, height: 844 },
+    { locale: "en", width: 1200, height: 900 },
+  ]) {
+    test(`89b handover cost frame ${locale} ${width}`, async ({
+      page,
+    }, info) => {
+      const russian = locale === "ru";
+      const replace = russian ? "Заменить" : "Replace";
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await page.setViewportSize({ width, height });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        locale,
+      );
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [
+          { ...subscription, overage: "possible" },
+          { ...second, overage: "possible" },
+        ],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.locator(".role-tab-header").filter({
+        has: page.getByRole("button", {
+          name: russian ? "Ещё действия" : "More actions",
+        }),
+      });
+      await header
+        .getByRole("button", {
+          name: russian ? "Ещё действия" : "More actions",
+        })
+        .click();
+      await header
+        .getByRole("button", {
+          name: russian
+            ? "Заменить агента, модель или аккаунт…"
+            : "Replace agent, model, or account…",
+        })
+        .click();
+      const form = header.locator(".handover-panel");
+      await form
+        .getByRole("combobox", { name: russian ? "Модель" : "Model" })
+        .click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form
+        .getByRole("radio", {
+          name: russian
+            ? "Остановить и применить сейчас"
+            : "Stop and apply now",
+        })
+        .check();
+
+      const cost = form.locator(":scope > .role-launch-cost");
+      const refusal = form.locator(":scope > .handover-refusal");
+      const actions = form.locator(":scope > .handover-actions");
+      const submit = actions.getByRole("button", {
+        name: replace,
+        exact: true,
+      });
+      const capture = async (state: "cost-only" | "refusal-and-cost") => {
+        await expect(cost).toBeVisible();
+        await expect(submit).toBeEnabled();
+        await expect(actions).toBeInViewport({ ratio: 1 });
+        await expect(cost).toHaveCSS(
+          "padding-inline-start",
+          await actions.evaluate(
+            (node) => getComputedStyle(node).paddingInlineStart,
+          ),
+        );
+        await shot(page, {
+          path: info.outputPath(`89b-handover-${locale}-${width}-${state}.png`),
+          animations: "disabled",
+        });
+      };
+
+      await expect(refusal).toHaveCount(0);
+      await expect(cost).toContainText(subscription.label);
+      await capture("cost-only");
+      await submit.click();
+      const question = header.locator(".core-confirm");
+      await expect(question).toContainText(subscription.label);
+      await page.evaluate((next) => {
+        const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+          id: string,
+        ) => void;
+        change(next);
+      }, second.id);
+      await question
+        .getByRole("button", {
+          name: russian ? "Да, заменить" : "Yes, replace",
+        })
+        .click();
+      await expect(refusal).toContainText(second.label);
+      await expect(question).toHaveCount(0);
+      const updated: Common_Terminal = {
+        ...running,
+        accounts: [
+          {
+            client: "claude_code",
+            account_id: second.id,
+            resolved_by: "role",
+          },
+        ],
+      };
+      await page.evaluate((next) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(next);
+      }, updated);
+      await expect(cost).toContainText(second.label);
+      await capture("refusal-and-cost");
+    });
+  }
+
   for (const width of [390, 1440]) {
     // What no width changes runs at one width.
     if (width === 390)
