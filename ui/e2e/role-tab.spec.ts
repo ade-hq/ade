@@ -3891,6 +3891,8 @@ test.describe("account move", () => {
       ],
     },
     async ({ context }, info) => {
+      // Three pages, and one of them goes from window to window.
+      test.slow();
       const reasons = {
         ru: {
           refused: /Перенести сейчас нельзя: adehq не видит/,
@@ -3920,6 +3922,7 @@ test.describe("account move", () => {
           width,
           height: width === 390 ? 844 : 900,
         });
+        await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
           project,
           terminal: stopped,
@@ -3927,16 +3930,24 @@ test.describe("account move", () => {
           at,
           accounts: [subscription, second],
           moveRefusal: { reason: "continuation_pending" },
+          relaunchRefusal: {
+            reason: "account_changed",
+            expected_account_id: accountId,
+            account_id: secondAccountId,
+          },
         });
         await page.goto(
           `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
         );
         const head = page.locator(".terminal-head");
-        await head.getByRole("button", { name: words.more }).click();
-        await head
-          .getByRole("group", { name: words.more })
-          .getByRole("button", { name: words.menu })
-          .click();
+        const choose = async (name: string) => {
+          await head.getByRole("button", { name: words.more }).click();
+          await head
+            .getByRole("group", { name: words.more })
+            .getByRole("button", { name })
+            .click();
+        };
+        await choose(words.menu);
         const form = page.getByRole("form", { name: words.form });
         const move = form.getByRole("button", {
           name: words.move,
@@ -3993,6 +4004,93 @@ test.describe("account move", () => {
         await expect(said).toHaveCount(1);
         await expect(said).toContainText(refused);
         await expect(restart).toBeVisible();
+
+        if (width === 1440) {
+          const replacing = "Заменить агента, модель или аккаунт…";
+          const replacement = page.getByRole("form", {
+            name: "Заменить агента",
+          });
+          const replaceNow = async () => {
+            await replacement
+              .getByRole("radio", { name: "Остановить и применить сейчас" })
+              .check();
+            await replacement
+              .getByRole("button", { name: "Заменить", exact: true })
+              .click();
+          };
+          const confirmReplacement = page.getByRole("button", {
+            name: "Да, заменить",
+            exact: true,
+          });
+          // The keys alone: a press of the mouse beside a window closes it.
+          const goByKeys = async (name: string) => {
+            await page.keyboard.press("Control+K");
+            const palette = page.getByRole("dialog", {
+              name: "Палитра команд",
+            });
+            await palette.getByRole("combobox").fill(name);
+            await expect(
+              palette.getByRole("option", {
+                name,
+                exact: true,
+                selected: true,
+              }),
+            ).toBeVisible();
+            await page.keyboard.press("Enter");
+            await expect(palette).toBeHidden();
+          };
+
+          // A window takes its question with it: answered in the other one, it
+          // would send what no open window answers for.
+          await choose(words.menu);
+          await move.click();
+          await expect(confirm).toBeVisible();
+          await goByKeys(replacing);
+          await expect(replacement).toBeVisible();
+          await expect.soft(confirm).toHaveCount(0);
+          await replacement
+            .getByRole("button", { name: cancel, exact: true })
+            .click();
+
+          await choose(replacing);
+          await replaceNow();
+          await expect(confirmReplacement).toBeVisible();
+          await goByKeys(words.menu);
+          await expect(form).toBeVisible();
+          await expect.soft(confirmReplacement).toHaveCount(0);
+          await form.getByRole("button", { name: cancel, exact: true }).click();
+
+          // A refused replacement says its own reason, and the move's stays on the page.
+          await answerWith(page, "account.resolve", {
+            account: subscription,
+            binding: {
+              client: "claude_code",
+              account_id: accountId,
+              resolved_by: "client_default",
+            },
+          });
+          await choose(replacing);
+          await replacement
+            .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+            .click();
+          await expect(
+            replacement.getByText(`Начнётся на «${subscription.label}»`),
+          ).toBeVisible();
+          await replaceNow();
+          await confirmReplacement.click();
+          const inReplacement = replacement.getByRole("alert");
+          await expect(
+            inReplacement.filter({ hasText: "аккаунт сменился" }),
+          ).toBeVisible();
+          await shot(page, {
+            path: info.outputPath("ade-746-replacement-ru-1440.png"),
+            animations: "disabled",
+          });
+          await expect
+            .soft(inReplacement.filter({ hasText: refused }))
+            .toHaveCount(0);
+          await expect(said.filter({ hasText: refused })).toHaveCount(1);
+        }
         await page.close();
       }
     },
