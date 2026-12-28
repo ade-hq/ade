@@ -1296,7 +1296,7 @@ impl Flow<'_> {
             active(&db, &self.row)?;
             if let Err(cause) = self
                 .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
-                .and_then(|()| {
+                .and_then(|_| {
                     let Some(expected) = self.balance_prompt else {
                         return Ok(());
                     };
