@@ -1836,7 +1836,7 @@ export function ProjectTerminals(props: {
               narrowStopped() === undefined &&
               !narrowStoppedWindow()
             }
-            narrowStoppedNotes={narrowStopped() ?? narrowStoppedWindow()}
+            narrowStoppedNotes={narrowStopped() !== false}
             wideStoppedNotes={wide()}
             stoppedReasons={
               stoppedRole()
