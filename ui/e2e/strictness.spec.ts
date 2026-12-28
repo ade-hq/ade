@@ -376,6 +376,72 @@ for (const width of [390, 1440])
     });
   });
 
+test(
+  "the longest reviewer requirement fits the merge list at 390px",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { waiting } = everythingWaits();
+    const task = waiting.tasks[0]!;
+    const check = waiting.checks[task.id]!;
+    check.ready = false;
+    check.members[0]!.items.push({
+      name: "review_independent",
+      state: "fail",
+      reason: "unknown_vendor",
+      evidence: {},
+    });
+    await addControlCore(page, {
+      waiting,
+      available: true,
+      roles,
+      sessions: [],
+      consents: [],
+      ci: { state: "connect_github" },
+    });
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    await page
+      .getByRole("button", { name: `${task.key} ${task.title}`, exact: true })
+      .click();
+    const merge = page.getByRole("region", { name: "Слияние", exact: true });
+    const toggle = merge.locator(".task-part-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    const line = merge.getByText(
+      "поставщик ревьюера неизвестен, нужен известный и другой",
+      { exact: true },
+    );
+    await expect(line).toBeVisible();
+    await line.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(() =>
+        line.evaluate((element) => {
+          const row = element.closest("li")!.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const lines = Array.from(range.getClientRects());
+          return (
+            lines.length > 0 &&
+            lines.every(
+              (box) =>
+                box.left >= Math.max(row.left, 0) &&
+                box.right <= Math.min(row.right, innerWidth) &&
+                box.top >= Math.max(row.top, 0) &&
+                box.bottom <= Math.min(row.bottom, innerHeight),
+            )
+          );
+        }),
+      )
+      .toBe(true);
+    await noSideScroll(page, 390);
+    await shot(page, {
+      path: info.outputPath("merge-reviewer-requirement-390.png"),
+      animations: "disabled",
+    });
+  },
+);
+
 // Event: a person on a small laptop goes from Careful up to Fast or Draft by
 // the arrow keys and presses Enter, and the warning stood above the list's
 // visible part.
