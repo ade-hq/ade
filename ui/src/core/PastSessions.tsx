@@ -18,6 +18,7 @@ import type {
 import { createPointerPress, createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
+import type { Start } from "../accounts/StartAccounts";
 import { accountCostHint, launchChargeTerms } from "./launch-account";
 import { LaunchCostLine } from "./LaunchCostLine";
 import { plainHome } from "./moves";
@@ -378,7 +379,7 @@ export function TerminalSessionDialog(props: {
   program: AgentProgram;
   single: boolean;
   freshLabel: string;
-  defaultAccount?: string;
+  defaultStart?: Start;
   programBlock?: string;
   operationError: () => JSX.Element;
   close: () => void;
@@ -444,11 +445,34 @@ export function TerminalSessionDialog(props: {
       gateError() ||
       (gate() && gate() !== checked()?.request),
     );
+  const defaultAccount = createMemo(
+    (previous?: {
+      actions: ReturnType<typeof props.controls.accounts>;
+      project: string;
+      id?: string;
+    }) => {
+      const actions = props.controls.accounts();
+      const project = props.controls.projectId();
+      const answer = props.defaultStart;
+      // The open dialogue already offered this binding. A registry update
+      // refreshes the launch order, but the last offer stays pinned until a
+      // new answer comes. Its charges always come from the live registry.
+      const id =
+        answer?.kind === "account"
+          ? answer.accountId
+          : !answer &&
+              previous?.actions === actions &&
+              previous.project === project
+            ? previous.id
+            : undefined;
+      return { actions, project, id };
+    },
+  );
   const startAccountId = () => {
     const resume = picker.resume();
     return resume
       ? (picker.destination() ?? resume.account_id ?? undefined)
-      : props.defaultAccount;
+      : defaultAccount().id;
   };
   const shownAccountId = press.hold(startAccountId);
   const costAccount = press.hold(() => {

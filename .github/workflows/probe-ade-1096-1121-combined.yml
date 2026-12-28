@@ -29,6 +29,48 @@ jobs:
         run: bun install --frozen-lockfile
       - run: bun run types
 
+  previous-layout:
+    name: Previous controls reproduce both jumps (chromium)
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ENGINE: chromium
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - name: Restore the two product files from the previous carrier
+        run: |
+          git fetch --depth 1 origin 4afaa0d3f3864863ab46fffb6f069eb0537e77be
+          git restore --source=FETCH_HEAD -- ui/src/core/PastSessions.tsx ui/src/core/ProjectTerminals.tsx
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Require both geometry regressions at their named assertions
+        shell: bash
+        run: |
+          mkdir -p artifacts/previous-layout
+          set +e
+          node node_modules/@playwright/test/cli.js test 'start-cost-disclosure\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=1 \
+            --grep='Enable Dialogue discloses the resumed agent|Past Sessions fresh Start' \
+            --output=artifacts/previous-layout/test --trace=retain-on-failure --reporter=line \
+            | tee artifacts/previous-layout/results.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 1
+          grep -F '    Error: Enable Dialogue stays in place when the cost changes' artifacts/previous-layout/results.log
+          grep -F '    Error: Past Sessions Start stays in place while the default account refreshes' artifacts/previous-layout/results.log
+          grep -F '  2 failed' artifacts/previous-layout/results.log
+      - name: Save geometry control results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1121-previous-layout
+          path: artifacts/previous-layout
+          retention-days: 7
+
   desktop:
     name: Launch suites (${{ matrix.engine }})
     needs: types
@@ -66,7 +108,8 @@ jobs:
             node node_modules/@playwright/test/cli.js test \
               'start-press-terms\.spec\.ts$' 'start-cost-disclosure\.spec\.ts$' \
               --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
-              --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
+              --retries=0 --workers=4 --output=artifacts/press-and-disclosure \
+              --trace=retain-on-failure --reporter=line,json
       - name: Whole neighbouring desktop suites
         if: ${{ !cancelled() }}
         run: |
@@ -76,8 +119,9 @@ jobs:
               'start-account\.spec\.ts$' 'role-tab\.spec\.ts$' 'role-form-layout\.spec\.ts$' \
               '/handover\.spec\.ts$' 'past-sessions\.spec\.ts$' \
               --config=ui/playwright.config.ts --project="$ENGINE" \
-              --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
-      - name: Save results and chooser focus frames
+              --retries=0 --workers=4 --output=artifacts/neighbours \
+              --trace=retain-on-failure --reporter=line,json
+      - name: Save results and traces from both invocations
         if: always()
         uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -153,12 +197,29 @@ jobs:
         run: |
           node node_modules/@playwright/test/cli.js test 'start-cost-disclosure\.spec\.ts$' \
             --config=ui/playwright.config.ts --project="$ENGINE" \
-            --retries=0 --workers=3 --trace=retain-on-failure --reporter=line
+            --retries=0 --workers=3 --output=artifacts/disclosure \
+            --trace=retain-on-failure --reporter=line
+      - name: Capture both chooser focus frames at 390
+        if: ${{ !cancelled() && matrix.width == 390 }}
+        run: |
+          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" \
+            --grep='focuses the account field and accepts a late answer without starting' \
+            --retries=0 --workers=1 --output=artifacts/chooser \
+            --trace=retain-on-failure --reporter=line
       - name: Save disclosure frames
         if: always()
         uses: *upload
         with:
           name: ade-1121-ru-frames-${{ matrix.width }}
-          path: artifacts/browser/**/*.png
+          path: artifacts/disclosure
+          if-no-files-found: error
+          retention-days: 7
+      - name: Save chooser focus frames
+        if: always() && matrix.width == 390
+        uses: *upload
+        with:
+          name: ade-1096-chooser-focus-390
+          path: artifacts/chooser
           if-no-files-found: error
           retention-days: 7

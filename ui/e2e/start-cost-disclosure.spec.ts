@@ -343,10 +343,6 @@ function costDisclosure() {
         "The unknown cost line is visible beside Enable Dialogue",
       )
       .toBeVisible();
-    await disclosureFrame(
-      wording(dialogue, subscription.label, "unknown"),
-      "unknown",
-    );
     await updateAccount(page, {
       ...subscription,
       overage: "possible",
@@ -360,6 +356,14 @@ function costDisclosure() {
       wording(dialogue, subscription.label, "possible"),
       "possible",
     );
+    const chargeAction = {
+      name: ru.accounts.extraCharges.check,
+      exact: true,
+    };
+    const check = page
+      .locator(".project-terminals")
+      .getByRole("button", chargeAction);
+    await expect(check).toHaveCount(0);
 
     await button.scrollIntoViewIfNeeded();
     await rendered(page);
@@ -374,8 +378,39 @@ function costDisclosure() {
     await expect(
       wording(dialogue, subscription.label, "unknown"),
     ).toBeVisible();
+    await expect(check).toBeVisible();
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);
-    expect(await button.boundingBox()).toEqual(before);
+    expect(
+      await button.boundingBox(),
+      "Enable Dialogue stays in place when the cost changes",
+    ).toEqual(before);
+    await disclosureFrame(
+      frameWidth === 390
+        ? check
+        : wording(dialogue, subscription.label, "unknown"),
+      "unknown",
+    );
+
+    const viewport = page.viewportSize();
+    if (viewport?.width === 390) {
+      const note = dialogue.locator(".stopped-role-notes");
+      await expect(note).toBeVisible();
+      for (const line of await note.locator("p:visible, a:visible").all()) {
+        await line.scrollIntoViewIfNeeded();
+        await expect(line).toBeInViewport();
+      }
+      await check.scrollIntoViewIfNeeded();
+      await expect(check).toBeInViewport();
+      await check.focus();
+      await page.setViewportSize({ ...viewport, width: 1440 });
+      await expect(
+        page
+          .locator(".stopped-role .stopped-role-notes")
+          .getByRole("button", chargeAction),
+      ).toBeFocused();
+      await page.setViewportSize(viewport);
+      await expect(note.getByRole("button", chargeAction)).toBeFocused();
+    }
 
     await button.click();
     await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
@@ -570,9 +605,10 @@ function costDisclosure() {
   test("Past Sessions fresh Start discloses and uses the resolved default", async ({
     page,
   }) => {
-    await setup(page);
+    await setup(page, {}, "account.resolve");
     await page.goto(`/?project=${singleId}&tab=terminals`);
     await resolveSubscription(page, "client_default");
+    await releaseAnswers(page);
     await answerWith(page, "terminal.list", {
       terminals: [],
       past_sessions: {
@@ -603,9 +639,23 @@ function costDisclosure() {
     await dialog
       .getByRole("button", { name: ru.terminal.past.fresh, exact: true })
       .click();
+    const start = dialog.locator('button[type="submit"]');
+    await expect(dialog.locator(".launch-cost-slot")).toBeAttached();
+    await expect(start).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const initial = await start.boundingBox();
+    await holdAnswers(page, "account.resolve");
+    await updateAccount(page, { ...subscription, updated_at: ago(3) });
+    await answerIsLate(page);
+    await rendered(page);
+    expect(
+      await start.boundingBox(),
+      "Past Sessions Start stays in place while the default account refreshes",
+    ).toEqual(initial);
+    await releaseAnswers(page);
     await expectChargeDisclosure(
       dialog,
-      dialog.locator('button[type="submit"]'),
+      start,
       subscription,
       "terminal.create",
     );
@@ -981,21 +1031,25 @@ function costDisclosure() {
   test("A single-agent form starting on the default account discloses changed charges", async ({
     page,
   }) => {
-    await setup(page, { planPreviews: {} });
+    await setup(
+      page,
+      {
+        roles: [{ ...roles[2]!, state: "ended", terminal_id: null }],
+        planPreviews: {},
+      },
+      "account.resolve",
+    );
     await page.goto(`/?project=${singleId}&tab=overview`);
     await resolveSubscription(page, "client_default");
     await page
       .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
       .click();
     const form = page.locator(".single-agent-start:visible");
+    await answerIsLate(page);
+    await releaseAnswers(page);
     await expect(
-      form.getByText(
-        ru.terminal.single.launchOrderAccount(subscription.label),
-        {
-          exact: true,
-        },
-      ),
-    ).toBeVisible();
+      form.getByRole("combobox", { name: ru.terminal.single.account }),
+    ).toHaveText(ru.terminal.single.launchOrderAccount(subscription.label));
     await expectChargeDisclosure(
       form,
       form.locator('button[type="submit"]'),
