@@ -1,0 +1,80 @@
+name: ADE-1111 exchange follow-up
+on:
+  push:
+    branches: [DXVSI/probe-ade-1111-exchange-followup]
+permissions:
+  contents: read
+jobs:
+  exchange:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux build packages and Bun
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Put Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Build the web assets required by ade-core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Type-check the core test targets
+        run: cargo check --locked -p ade-core --tests
+      - name: Check the candidate
+        run: python .github/probe-1111-exchange/check.py candidate
+      - name: Check that each negative control fails at its own assertion
+        if: success()
+        run: python .github/probe-1111-exchange/check.py controls
+  request-census:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { client: claude, version: "2.1.345" }
+          - { client: claude, version: "2.1.358" }
+          - { client: codex, version: "0.178.0" }
+          - { client: codex, version: "0.180.0" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Download the checked pins
+        run: bash .github/probe-1111-exchange/download.sh "$RUNNER_TEMP/ade-clients"
+      - name: Capture request names with only loopback available
+        env:
+          PIN_CLIENT: ${{ matrix.client }}
+          PIN_VERSION: ${{ matrix.version }}
+        run: |
+          sudo unshare --net -- bash -euo pipefail -c '
+            ip link set lo up
+            test -z "$(ip -o link show up | awk -F": " '\''$2 != "lo" {print $2}'\'')"
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            sudo -u "$1" -- env -i PATH=/usr/bin:/bin "$2" "$3" "$4" "$5" "$6"
+          ' _ "$(id -un)" "$(command -v node)" "$PWD/.github/probe-1111-exchange/census.mjs" \
+            "$PIN_CLIENT" "$PIN_VERSION" "$RUNNER_TEMP/ade-clients/$PIN_CLIENT:$PIN_VERSION"
