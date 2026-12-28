@@ -52,11 +52,7 @@ impl PressedWait {
     }
 
     /// The time of the reading that this question brought, if one came in what is left.
-    pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
-        self.ask_after(service, account, None)
-    }
-
-    /// The same, where an answer to a question from before `stop` cannot stand in for this one.
+    /// An answer to a question from before `stop` cannot stand in for this one.
     pub(crate) fn ask_after(
         &self,
         service: &Service,
