@@ -558,6 +558,67 @@ function costDisclosure() {
     });
   }
 
+  test("Enable Dialogue retries a missing package in the same panel", async ({
+    page,
+  }) => {
+    const terminal = resumableWorker();
+    const roleId = terminal.agent!.role_id;
+    const account = { ...subscription, overage: "unknown" as const };
+    const next = plan(account);
+    const composer = ru.terminal.dialogue.composer;
+    await setup(page, {
+      accounts: [account, spare],
+      roles: [confirmedWorker(terminal.generation)],
+      terminals: [terminal],
+      dialogueTurn: null,
+      dialogueItems: [],
+      planPreviews: {
+        [roleId]: { ...next, next: { ...next.next!, transition: "resume" } },
+      },
+      launches: ["package_unavailable", "package_unavailable"],
+    });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
+    );
+    await page.locator(".terminal-head .role-tab-dialog").click();
+    const terminalsPanel = page.locator(".project-terminals");
+    const dialogue = terminalsPanel.locator(".role-view-dialogue:visible");
+    const enable = dialogue.getByRole("button", {
+      name: composer.enable,
+      exact: true,
+    });
+    const alert = dialogue.getByRole("alert");
+    const refusal = alert.getByText(composer.fetchFailed, { exact: true });
+    const cost = words.overageUnknown(account.label);
+    await expect(enable).toHaveAccessibleDescription(cost);
+    await enable.click();
+    await expect(refusal).toBeVisible();
+    await expect(terminalsPanel.getByRole("alert")).toHaveCount(1);
+
+    await holdAnswers(page, "agent.relaunch");
+    await alert.getByRole("button", { name: composer.prepareAgain }).click();
+    await answerIsLate(page);
+    await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(2);
+    await expect(terminalsPanel.getByRole("alert")).toHaveCount(0);
+    await releaseAnswers(page);
+
+    await expect(refusal).toBeVisible();
+    await expect(terminalsPanel.getByRole("alert")).toHaveCount(1);
+    await expect(enable).toHaveAccessibleDescription(cost);
+    const requests = (await controlRequests(page))
+      .filter(({ op }) => op === "agent.relaunch")
+      .map(({ args }) => args);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({
+      role_id: roleId,
+      expect_generation: terminal.generation,
+      expect_account_id: account.id,
+      managed: true,
+      session: "resume",
+    });
+    expect(requests[1]).toEqual(requests[0]);
+  });
+
   for (const [planned, width] of [
     [true, 390],
     [true, 1440],
