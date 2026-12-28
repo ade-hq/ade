@@ -415,14 +415,17 @@ async fn turning_off_the_plan_cancels_an_undated_cut_retry() {
     scene.no_question_before(scene.first_look + HALF_HOUR).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_next_undated_cut_look_survives_a_core_restart() {
-    let (mut scene, owner) = Retry::new(false).await;
-    scene.first_refusal(Some("reading_full")).await;
-    let shown = scene.core.service().notifications.test_shown().len();
-    drop(owner);
-    scene.core.restart();
-    let _owner = scene.core.owner().await;
+async fn set_reset_recovery(owner: &mut Client, worker: &Value, reboot: bool, reset: bool) {
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id":worker["role"]["id"], "on_reboot":reboot, "on_reset":reset,
+                "on_crash":false, "authority":"ade", "expect_revision":0}),
+        )
+        .await);
+}
+
+fn assert_source_ended(scene: &Retry) {
     let terminal_id = scene.stopped[0]["terminal"]["id"].as_str().unwrap();
     let ended: (String, bool) = scene
         .core
@@ -439,6 +442,18 @@ async fn the_next_undated_cut_look_survives_a_core_restart() {
         matches!(ended.0.as_str(), "lost" | "exited") && ended.1,
         "the Claude process ended before the retry: {ended:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_undated_cut_look_survives_a_core_restart() {
+    let (mut scene, owner) = Retry::new(false).await;
+    set_reset_recovery(&mut owner, &scene.stopped[0], false, true).await;
+    scene.first_refusal(Some("reading_full")).await;
+    let shown = scene.core.service().notifications.test_shown().len();
+    drop(owner);
+    scene.core.restart();
+    let _owner = scene.core.owner().await;
+    assert_source_ended(&scene);
     assert_eq!(
         stops_for_account(&scene.core, &scene.pair.first),
         [scene.since]
@@ -619,18 +634,13 @@ async fn a_person_stops_the_undated_cut(restart: bool, recovery_on: bool) {
     let worker = &scene.stopped[0];
     let terminal = &worker["terminal"];
     let role = &worker["role"];
-    ok(&owner
-        .req(
-            "role.recovery.set",
-            json!({"role_id":role["id"], "on_reboot":recovery_on, "on_reset":recovery_on,
-                "on_crash":false, "authority":"ade", "expect_revision":0}),
-        )
-        .await);
+    set_reset_recovery(&mut owner, worker, recovery_on, recovery_on).await;
     let due = if restart {
-        scene.first_refusal(Some("reading_full")).await;
+        look(&scene.core, scene.first_look).await;
         drop(owner);
         scene.core.restart();
         owner = scene.core.owner().await;
+        assert_source_ended(&scene);
         scene
             .core
             .service()
@@ -714,4 +724,35 @@ async fn stop_of_an_ended_undated_cut_clears_the_wait_with_recovery_on() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_of_a_running_undated_cut_clears_the_wait() {
     a_person_stops_the_undated_cut(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_undated_cut_stays_down_when_reset_recovery_is_off() {
+    let (mut scene, mut owner) = Retry::new(false).await;
+    set_reset_recovery(&mut owner, &scene.stopped[0], true, false).await;
+    scene.first_refusal(Some("reading_full")).await;
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    drop(owner);
+    scene.core.restart();
+    let _owner = scene.core.owner().await;
+    assert_source_ended(&scene);
+
+    let service = scene.core.service();
+    service.notifications.test_capture(&service);
+    let due = scene.first_look + HALF_HOUR;
+    let source_questions = scene.vendor.asked_of(&scene.pair.first);
+    let target_questions = scene.target_questions();
+    look(&scene.core, due).await;
+    scene.no_start();
+    assert_eq!(
+        scene.target_questions(),
+        target_questions,
+        "reset recovery is off"
+    );
+    assert_eq!(
+        scene.vendor.asked_of(&scene.pair.first),
+        source_questions,
+        "a lost cut with reset recovery off did not ask the source again"
+    );
+    assert!(service.notifications.test_shown().is_empty());
 }
