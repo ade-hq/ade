@@ -1,0 +1,109 @@
+name: 89b scoped recovery charge question
+on:
+  push:
+    branches: [DXVSI/probe-ade-89b-shared-charge-look]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        features: [sandbox, "sandbox,test-loopback"]
+        arm: [after]
+        include:
+          - os: macos-15
+            features: sandbox,test-loopback
+            arm: before
+    name: Compile (${{ matrix.os }}, ${{ matrix.features }}, ${{ matrix.arm }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - &cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - &assets
+        run: |
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>Core probe</title>' > ui/dist/index.html
+      - name: Remove only the three production changes
+        if: matrix.arm == 'before'
+        run: &restore-command |
+          product=e46f4b83a73f21ea578e2061f2cb52de3906207e
+          before=2c71c6d2f53e54a89b499e339b20adbca31c6e76
+          test "$(git rev-parse HEAD^)" = "$product"
+          test "$(git rev-parse HEAD^^)" = "$before"
+          git restore --source="$before" -- \
+            crates/ade-core/src/accounts/limits.rs \
+            crates/ade-core/src/pty/lifecycle/roles/recovery.rs \
+            crates/ade-core/src/supervisor/duty.rs
+          git diff --stat
+      - run: cargo clippy --locked -p ade-core --features "${{ matrix.features }}" --tests -- -D warnings
+
+  macos-cases:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *cache
+      - *assets
+      - name: Charge recovery and its review cases, then ten late recoveries
+        run: |
+          mkdir -p out
+          target=ipc::control::tests::account_plan::standing::charge_recovery
+          result=0
+          cargo test --locked -p ade-core --features sandbox,test-loopback --lib "$target::" -- --nocapture 2>&1 | tee out/charge-recovery.log || result=1
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' out/charge-recovery.log || result=1
+          for round in {1..10}; do
+            echo "Late recovery, round $round of 10" | tee -a out/late-recovery.log
+            cargo test --locked -p ade-core --features sandbox,test-loopback --lib "$target::review::a_recovery_that_arrives_during_a_charge_read_asks_for_its_own_payer" -- --exact --nocapture 2>&1 | tee -a out/late-recovery.log || result=1
+          done
+          test "$(grep -cE '^test result: ok\. 1 passed;' out/late-recovery.log || true)" = 10 || result=1
+          exit "$result"
+      - name: Remove only the three production changes
+        id: control-tree
+        if: "!cancelled()"
+        run: *restore-command
+      - name: Without the shared charge answer, the old case asks four times
+        if: "!cancelled() && steps.control-tree.outcome == 'success'"
+        run: |
+          mkdir -p out
+          target=ipc::control::tests::account_plan::standing::charge_recovery
+          set +e
+          cargo test --locked -p ade-core --features sandbox,test-loopback --lib "$target::silent_charge_read_retries_once_for_two_recoveries_after_a_restart" -- --exact --nocapture 2>&1 | tee out/without-mend.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 101
+          grep -F 'standing/charge_recovery.rs:225:' out/without-mend.log
+          grep -F 'assertion `left == right` failed: the clean answer also serves both roles' out/without-mend.log
+          grep -Eq '^ *left: 4$' out/without-mend.log
+          grep -Eq '^ *right: 3$' out/without-mend.log
+          grep -Eq '^test result: FAILED\. 0 passed; 1 failed;' out/without-mend.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-scoped-recovery-charge-look
+          path: out/
+          retention-days: 3
