@@ -120,6 +120,8 @@ pub(crate) struct Manager {
     /// The agents of the queued tasks, as the first pass read each.
     seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
     kept_off: Mutex<lifecycle::KeptOff>,
+    #[cfg(test)]
+    pub(crate) test_silence_horizon_ms: std::sync::atomic::AtomicI64,
 }
 
 struct Session {
@@ -889,6 +891,8 @@ impl Manager {
             unanswered: Mutex::default(),
             seen_dispatches: Mutex::default(),
             kept_off: Mutex::default(),
+            #[cfg(test)]
+            test_silence_horizon_ms: Default::default(),
         }
     }
 

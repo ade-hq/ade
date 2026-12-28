@@ -953,6 +953,11 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
     use crate::wire::usage::UsageNoneWhy;
 
     let core = looks_often("reading_min_interval_ms = 60000\n");
+    // Keep the shortened test horizon from expiring this fixture's 60-second retry on sight.
+    core.service()
+        .pty
+        .test_silence_horizon_ms
+        .store(120_000, Ordering::Relaxed);
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
     let (pair, mut role, _, packs) = setup(&core, &mut owner).await;
@@ -994,6 +999,15 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() {
+    antigravity_cut_turn_refusal(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_turn_refuses_antigravity_extra_charges() {
+    antigravity_cut_turn_refusal(true).await;
+}
+
+async fn antigravity_cut_turn_refusal(credits: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let (pair, mut role, _, packs) = setup(&core, &mut owner).await;
@@ -1009,14 +1023,22 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
         )
         .await;
     assert_eq!(ok(&catalog)["models"][0]["id"], "gemini-4-neon-high");
-    // The catalogue and quota can be read even when Google Cloud can pay for a turn.
-    let config = core.service().platform.paths.home().join(".gemini/config");
-    fs::create_dir_all(&config).unwrap();
-    fs::write(
-        config.join("config.json"),
-        r#"{"userSettings":{"enableAdc":true}}"#,
-    )
-    .unwrap();
+    // The catalogue and quota can be read even when the account cannot take the turn for free.
+    if credits {
+        fs::write(
+            antigravity.home.join("settings.json"),
+            r#"{"useG1Credits":true}"#,
+        )
+        .unwrap();
+    } else {
+        let config = core.service().platform.paths.home().join(".gemini/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.json"),
+            r#"{"userSettings":{"enableAdc":true}}"#,
+        )
+        .unwrap();
+    }
     let qwen = Account::register(&core, &mut owner, "qwen", AccountClient::QwenCode, false).await;
     qwen.reading(&core, 20, in_an_hour());
     let qwen_starts = Arc::new(AtomicUsize::new(0));
@@ -1057,7 +1079,12 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
     let skipped = blocks(&core, &role).pop().unwrap().0;
     let skipped = skipped.as_array().unwrap();
     assert_eq!(skipped[0]["account_id"], antigravity.id);
-    assert_eq!(skipped[0]["reason"], "billing_route_unknown");
+    let expected = if credits {
+        "possible_overage"
+    } else {
+        "antigravity_adc"
+    };
+    assert_eq!(skipped[0]["explanation"]["reason"], expected);
     assert!(
         skipped.iter().all(|skip| skip["account_id"] != qwen.id),
         "Qwen was considered for the cut turn"

@@ -2102,7 +2102,18 @@ fn ended_waits(
         let newer = !updated.is_empty();
         changed |= newer;
         waited.extend(updated);
-        match silence::due(store, &core, &mut block, changed, at)? {
+        match silence::due(
+            store,
+            &core,
+            &mut block,
+            changed,
+            at,
+            #[cfg(test)]
+            service
+                .pty
+                .test_silence_horizon_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )? {
             silence::Due::Nothing => {}
             silence::Due::Asks(accounts) => {
                 waited.extend(accounts);

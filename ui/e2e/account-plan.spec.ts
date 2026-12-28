@@ -378,6 +378,7 @@ async function open(
     heldUntil?: string;
     /** Claude was restored after Codex failed to begin work. */
     cutTurnReset?: string;
+    antigravityRefusal?: "antigravity_adc" | "possible_overage";
     returnDelay?: Common_Terminal["account_return_delay"];
   } = {},
 ) {
@@ -410,7 +411,8 @@ async function open(
   };
   const reset = options.cutTurnReset;
   if (reset && terminal.agent) {
-    terminal.cut_turn_reset_at = reset;
+    const refusal = options.antigravityRefusal;
+    if (!refusal) terminal.cut_turn_reset_at = reset;
     terminal.accounts = [
       { client: "claude_code", account_id: claude.id, resolved_by: "explicit" },
     ];
@@ -429,11 +431,21 @@ async function open(
       client: "claude_code",
       from_account_id: claude.id,
       evidence: {
-        signal: "claude_cut_turn_codex_failed",
+        signal: refusal
+          ? "claude_cut_turn_handover"
+          : "claude_cut_turn_codex_failed",
         detail: "The limit cut the turn",
         reading: null,
       },
-      skipped: [{ account_id: active.id, reason: "successor_did_not_start" }],
+      skipped: refusal
+        ? [
+            {
+              account_id: "01a254bc-f780-7004-8004-5eed00000076",
+              reason: "unavailable",
+              explanation: { reason: refusal },
+            },
+          ]
+        : [{ account_id: active.id, reason: "successor_did_not_start" }],
       created_at: reset,
     };
   }
@@ -1274,6 +1286,44 @@ for (const language of ["ru", "en"] as const)
         ),
         animations: "disabled",
       });
+    });
+  }
+
+for (const language of ["ru", "en"] as const)
+  for (const refusal of ["antigravity_adc", "possible_overage"] as const) {
+    test(`Overview explains Antigravity's refusal, ${refusal} ${language}`, async ({
+      page,
+    }) => {
+      const reset = new Date(Date.now() + 3_600_000).toISOString();
+      await open(page, language, `/?project=${teamProject.id}&tab=overview`, {
+        cutTurnReset: reset,
+        antigravityRefusal: refusal,
+      });
+      const copy = catalogs[language];
+      const why = {
+        en: {
+          antigravity_adc:
+            "Google Cloud sign-in is enabled. Work may be billed there instead of to the subscription.",
+          possible_overage:
+            "extra charges beyond the subscription are possible here.",
+        },
+        ru: {
+          antigravity_adc:
+            "включён вход через Google Cloud: работа может списываться там, а не с подписки.",
+          possible_overage: "на этом аккаунте возможна доплата после лимита.",
+        },
+      }[language][refusal];
+      await expect(
+        page.getByText(
+          copy.terminal.role.moveCutTurn(
+            "Worker 1",
+            copy.accounts.clients.claude_code,
+            reset,
+            why,
+          ),
+          { exact: true },
+        ),
+      ).toBeVisible();
     });
   }
 

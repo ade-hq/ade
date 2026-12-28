@@ -459,17 +459,18 @@ export function moveBlockedText(terminal: Common_Terminal): string {
         : undefined;
   const reset = cutTurnRefusalReset(terminal);
   if (block && reset) {
-    const reason = block.skipped[0]?.reason;
-    const skip = (reason && moveSkipText(reason)) || text.moveNowhere;
-    const namesProgram = Object.values(strings.accounts.clients).some((name) =>
-      skip.startsWith(name),
-    );
+    const first = block.skipped[0];
+    const skip = (first && displayedMoveSkipText(first)) || text.moveNowhere;
+    const startsWithName = [
+      ...Object.values(strings.accounts.clients),
+      "Google Cloud",
+    ].some((name) => skip.startsWith(name));
     const why = program
       ? text.moveCutTurnProgramFailed(
           program,
           signal === "claude_cut_turn_antigravity_failed",
         )
-      : namesProgram
+      : startsWithName
         ? skip
         : skip.replace(/^\p{Lu}/u, (letter) => letter.toLocaleLowerCase());
     return text.moveCutTurn(

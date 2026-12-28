@@ -260,7 +260,11 @@ pub(super) fn due(
     block: &mut AccountMoveBlocked,
     another: bool,
     at: i64,
+    #[cfg(test)] test_horizon_ms: i64,
 ) -> Result<Due> {
+    let last_ms = LAST_MS;
+    #[cfg(test)]
+    let last_ms = last_ms.max(test_horizon_ms);
     let waits = |skip: &AccountMoveSkip| skip.unanswered.is_some() && skip.until.is_some();
     if !block.skipped.iter().any(waits) {
         return Ok(Due::Nothing);
@@ -277,7 +281,7 @@ pub(super) fn due(
         }
         let first = since(skip).unwrap_or(at);
         let until = skip.until.as_deref().and_then(parse_limit_timestamp);
-        let hour_over = first.saturating_add(LAST_MS + TRY_MS);
+        let hour_over = first.saturating_add(last_ms + TRY_MS);
         let cut = cut_off(skip, core);
         let once = asked_once(store, &skip.account_id)?;
         if left || shown.until.is_none() {
@@ -294,7 +298,7 @@ pub(super) fn due(
                 skip.until = None;
                 over = true;
             }
-        } else if until.is_none_or(|until| until <= at || until > at.saturating_add(LAST_MS)) {
+        } else if until.is_none_or(|until| until <= at || until > at.saturating_add(last_ms)) {
             // Only a question that was put writes a time after that of the one more look. This core
             // has put it and got no result.
             let put = until.is_some_and(|until| until > first.saturating_add(ONCE_MS[0]));
