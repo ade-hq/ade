@@ -106,10 +106,10 @@ jobs:
             cargo test --locked -p ade-core --lib --features test-loopback,sandbox \
               "viewed_tab::$case_name" -- --nocapture >"$log" 2>&1 || status=$?
             printf '\nRound %s: %s (%s expected)\n' "$round" "$case_name" "$expected"
-            grep -E '^test result:| panicked at |^the idle worker must stop|^error:' "$log" || true
+            grep -E '^test result:| panicked at | idle_confirmed=|^the idle worker must stop|^error:' "$log" || true
             if [[ "$expected" == red ]]; then
               if [[ "$status" -eq 0 ]] ||
-                ! grep -Fq 'the idle worker must stop after the hand-in: pending=true' "$log" ||
+                ! grep -Fq 'the idle worker must stop after the hand-in: pending=true, adapter_state="waiting_input", idle_confirmed=true' "$log" ||
                 ! grep -Fq '0 passed; 1 failed;' "$log"; then
                 failed=1
                 cat "$log"
