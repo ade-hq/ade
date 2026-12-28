@@ -303,10 +303,15 @@ function CheckResults(props: { task: Task; checks: Checks | null }) {
   );
 }
 
+function reviewVerdict(task: Task) {
+  const verdict = task.rounds?.verdict;
+  return verdict === undefined ? lastVerdict(task.reviewLog) : verdict;
+}
+
 /** The folded line of each part on a phone. */
 function partLines(session: TeamSession, task: Task) {
   const log = task.reviewLog ?? legacyLog(task);
-  const verdict = task.rounds?.verdict ?? lastVerdict(task.reviewLog);
+  const verdict = reviewVerdict(task);
   const rounds =
     task.rounds?.used ??
     (task.reviewLog
@@ -334,7 +339,7 @@ function partLines(session: TeamSession, task: Task) {
             rounds,
             verdict
               ? detail.verdictOf[verdict]
-              : task.review
+              : !task.rounds?.partPlan && task.review
                 ? detail.verdict[task.review.verdict]
                 : "",
             openBlocking(log ?? undefined),
@@ -403,7 +408,7 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   if (holderProblem(session, task, Date.now())) return "path";
   if (asksOwner(session, task)) return "messages";
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
-  if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
+  if (reviewVerdict(task) === "changes" || openBlocking(log) > 0)
     return "review";
   if (
     task.checks?.status === "failed" ||
@@ -432,7 +437,7 @@ function TaskParts(props: {
   );
   const lines = () => partLines(props.session, props.task);
   const log = () => props.task.reviewLog;
-  const verdict = () => lastVerdict(log());
+  const verdict = () => reviewVerdict(props.task);
   return (
     <div class="task-detail-grid" data-phone={phone() ? "" : undefined}>
       <div class="task-main">
@@ -554,13 +559,14 @@ function TaskParts(props: {
           class="task-review"
           title={detail.review}
           summary={lines().review}
+          foldedSummary={props.task.rounds?.partPlan !== undefined}
           badge={
             verdict()
               ? {
                   tone: verdict() === "approve" ? "ok" : "danger",
                   label: detail.verdictOf[verdict() ?? "approve"],
                 }
-              : props.task.review
+              : !props.task.rounds?.partPlan && props.task.review
                 ? {
                     tone: verdictTone[props.task.review.verdict],
                     label: detail.verdict[props.task.review.verdict],

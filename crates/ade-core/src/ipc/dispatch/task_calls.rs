@@ -1414,7 +1414,7 @@ fn review_inputs(
 }
 
 enum ReviewObservation {
-    Submission(Option<TaskReviewReceiptFiles>, bool),
+    Submission(Option<TaskReviewReceiptFiles>, bool, Option<TaskSubject>),
     Verification(Box<(TaskRecord, TaskMutation, TaskResult)>),
     SameMaker(Pool),
 }
@@ -1552,7 +1552,7 @@ impl Service {
                             .is_ok_and(|evidence| evidence != tasks::coverage::Coverage::Stale)
                     });
                     store = shared.lock().expect("store poisoned");
-                    files.map(|files| ReviewObservation::Submission(files, covers))
+                    files.map(|files| ReviewObservation::Submission(files, covers, current))
                 }
                 Request::ReviewVerifyFix(call) => {
                     let evidence = reviews::verify_evidence(&store, &task, &call.args)?;
@@ -1613,7 +1613,10 @@ impl Service {
             }
             let mut allowed = None;
             let (mutation, result) = match (request, planned?) {
-                (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
+                (
+                    Request::ReviewSubmit(call),
+                    ReviewObservation::Submission(files, covers, current),
+                ) => {
                     let list = chain::assignments(&store, &task)?;
                     let (mut mutation, result) = reviews::submit(
                         &store,
@@ -1621,7 +1624,7 @@ impl Service {
                         &mut task,
                         &call.args,
                         &list,
-                        (files, covers),
+                        (files, covers, current.as_ref()),
                         now(),
                     )?;
                     *return_stop =

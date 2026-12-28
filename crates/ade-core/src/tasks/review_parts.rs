@@ -14,8 +14,8 @@ use crate::{
     supervisor::Service,
     wire::tasks::{
         TaskAssignArgs, TaskErrorCode, TaskFixVerification, TaskIndependence, TaskReviewPart,
-        TaskReviewPartSpec, TaskReviewProgress, TaskReviewReceipt, TaskSubject, TaskSubjectRef,
-        TaskVerdict,
+        TaskReviewPartSpec, TaskReviewProgress, TaskReviewReceipt, TaskReviewSummaryVerdict,
+        TaskSubject, TaskSubjectRef, TaskVerdict,
     },
 };
 
@@ -128,9 +128,7 @@ impl Slot {
         let parts = parts
             .into_iter()
             .map(|(receipt, carried)| {
-                let verification = journal
-                    .verification(receipt)
-                    .filter(|check| check.subject == *subject);
+                let verification = verification_for(journal, receipt, Some(subject));
                 PartOutcome {
                     receipt,
                     verification,
@@ -186,25 +184,64 @@ impl Slot {
         &self,
         journal: &'a Reviews,
     ) -> Option<Vec<(&'a TaskReviewReceipt, bool)>> {
-        let mut covered = Vec::with_capacity(self.plan.len() + self.carried.len());
-        for scope in &self.plan {
-            covered.push(self.receipt(scope, journal)?);
-        }
-        for carried in self.carried.iter().filter(|carried| {
-            !self
-                .plan
-                .iter()
-                .any(|scope| scope.spec.id == carried.scope.spec.id)
-        }) {
-            let receipt = journal
-                .receipts
-                .iter()
-                .find(|receipt| receipt.id == carried.receipt_id)?;
-            covered.push((receipt, true));
-        }
+        let mut covered = self.standing(journal).collect::<Option<Vec<_>>>()?;
         covered.sort_by_key(|(receipt, _)| receipt.round);
         Some(covered)
     }
+
+    pub(crate) fn summary_verdict(
+        &self,
+        journal: &Reviews,
+        subject: Option<&TaskSubject>,
+    ) -> Option<TaskReviewSummaryVerdict> {
+        let mut pending = false;
+        for evidence in self.standing(journal) {
+            if let Some((receipt, _)) = evidence {
+                if receipt.verdict == TaskVerdict::Changes
+                    && verification_for(journal, receipt, subject).is_none()
+                {
+                    return Some(TaskReviewSummaryVerdict::Changes);
+                }
+            } else {
+                pending = true;
+            }
+        }
+        (!pending).then_some(TaskReviewSummaryVerdict::Approve)
+    }
+
+    fn standing<'a>(
+        &self,
+        journal: &'a Reviews,
+    ) -> impl Iterator<Item = Option<(&'a TaskReviewReceipt, bool)>> {
+        let declared = self.plan.iter().map(|scope| self.receipt(scope, journal));
+        let carried = self
+            .carried
+            .iter()
+            .filter(|carried| {
+                !self
+                    .plan
+                    .iter()
+                    .any(|scope| scope.spec.id == carried.scope.spec.id)
+            })
+            .map(|carried| {
+                journal
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.id == carried.receipt_id)
+                    .map(|receipt| (receipt, true))
+            });
+        declared.chain(carried)
+    }
+}
+
+fn verification_for<'a>(
+    journal: &'a Reviews,
+    receipt: &TaskReviewReceipt,
+    subject: Option<&TaskSubject>,
+) -> Option<&'a TaskFixVerification> {
+    journal
+        .verification(receipt)
+        .filter(|check| Some(&check.subject) == subject)
 }
 
 pub(crate) struct RoundOutcome<'a> {

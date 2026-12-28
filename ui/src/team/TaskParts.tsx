@@ -82,8 +82,10 @@ export function TaskPart(props: {
   phone: boolean;
   class: string;
   title: string;
-  /** The one line a folded part shows. */
+  /** The summary under the heading on a phone. */
   summary: string;
+  /** Wrap the summary and show it only while the part is folded. */
+  foldedSummary?: boolean;
   badge?: { tone: Tone; label: string } | null;
   /** Open at first on a phone. */
   open: boolean;
@@ -129,7 +131,14 @@ export function TaskPart(props: {
             <span class="task-part-name" id={titleId}>
               {props.title}
             </span>
-            <span class="task-part-summary">{props.summary}</span>
+            <Show when={!props.foldedSummary || !open()}>
+              <span
+                class="task-part-summary"
+                data-wrap={props.foldedSummary ? "" : undefined}
+              >
+                {props.summary}
+              </span>
+            </Show>
             <span class="chevron" aria-hidden="true">
               <ChevronDown />
             </span>
@@ -872,7 +881,9 @@ export function ReviewLogBody(props: {
                         />
                         <time class="message-time">{entry.at}</time>
                       </p>
-                      <Badge tone="muted">{detail.reviewNoAnswer}</Badge>
+                      <span class="team-badges">
+                        <Badge tone="muted">{detail.reviewNoAnswer}</Badge>
+                      </span>
                     </li>
                   );
               }

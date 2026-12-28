@@ -862,6 +862,10 @@
   white-space: nowrap;
 }
 
+.task-part-summary[data-wrap] {
+  white-space: normal;
+}
+
 .task-part-toggle .chevron {
   grid-area: chevron;
   display: inline-flex;
