@@ -76,10 +76,14 @@ impl Bound {
             db.replace_account_plan(&pair.project, revision, plan)
                 .unwrap();
         }
+        let service = core.service();
+        let scope = GateScope::Project(pair.project.clone());
+        let checked = move || service.pty.test_enforce_gate_scope(&service, scope);
+        tokio::task::spawn_blocking(checked).await.unwrap();
+        // A changed ceiling reaches the tabs by this request alone.
         let ceiling = limit.filter(|_| self == Self::Ceiling);
         let change = json!({"account_id": pair.first.id, "limit_ceiling_percent": ceiling});
         ok(&owner.req("account.update", change).await);
-        check_gates(core, &pair.project);
     }
 }
 
