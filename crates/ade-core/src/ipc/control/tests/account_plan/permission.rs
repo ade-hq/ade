@@ -89,6 +89,7 @@ async fn every_launch_carries_the_saved_full_access() {
     let terminal = &resumed["terminal"];
     let mut peer = verified_claude(&core, terminal, &second, true).await;
     idle(&core, &mut peer, terminal, &second).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     check_gates(&core, &pair.project);
     let moved = last_launch(&core);

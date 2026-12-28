@@ -812,11 +812,68 @@ async fn tries_spent_on_the_second_account(
 /// spent there do not use up the one after that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_client_keeps_failing_on_the_second_account_comes_back_after_the_reset() {
-    let (core, pair, worker, reset, _) =
-        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
-    works_again(&core);
-    reset_passes(&core, &pair, reset, 20).await;
-    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    for home_has_more in [false, true] {
+        let (core, pair, worker, reset, _) =
+            tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
+        let home = transcript(&worker.launch);
+        let spare = pair
+            .second
+            .home
+            .join(home.strip_prefix(&pair.first.home).unwrap());
+        let copied = fs::read(&spare).unwrap();
+        let mut expected = fs::read(&home).unwrap();
+        assert_eq!(expected, copied);
+        if home_has_more {
+            let line = json!({"type":"assistant", "timestamp":timestamp(now()),
+                "sessionId":worker.launch.session, "uuid":Uuid::now_v7(),
+                "message":{"role":"assistant","content":[{"type":"text","text":"Already at home"}]}});
+            expected.extend_from_slice(format!("{line}\n").as_bytes());
+            fs::write(&home, &expected).unwrap();
+        }
+        fs::File::options()
+            .write(true)
+            .open(&home)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let modified = fs::metadata(&home).unwrap().modified().unwrap();
+        super::return_source::assert_not_approved(&core, &pair, &pair.first);
+
+        works_again(&core);
+        if home_has_more {
+            can_be_asked(&pair.first);
+            let later = now() + 300 * MINUTE;
+            past_reset(&core, reset, || {
+                pair.first.reading(&core, 100, later);
+                pair.second.reading(&core, 100, later);
+            })
+            .await;
+            two_looks(&core).await;
+            assert_no_launch(&core);
+            assert_eq!(waiting(&core).0, 2);
+            under_lock(&core, || {
+                pair.first.reading(&core, 20, later);
+                looks_again(&core);
+            });
+        } else {
+            reset_passes(&core, &pair, reset, 20).await;
+        }
+        let returned = last_launch(&core);
+        assert_resume(&returned, &pair.first, &worker.launch);
+        let terminal = json!({"id":worker.terminal["id"], "generation":6});
+        let _peer = verified_claude(&core, &terminal, &returned, true).await;
+        assert_eq!(fs::read(&home).unwrap(), expected);
+        assert_eq!(fs::metadata(&home).unwrap().modified().unwrap(), modified);
+        super::return_source::assert_not_approved(&core, &pair, &pair.first);
+        assert_eq!(
+            counted_rows(
+                &core,
+                "recovery_history WHERE reason = 'claude_copy_approval'"
+            ),
+            0
+        );
+        assert_no_launch(&core);
+    }
 }
 
 /// Event: the same, and the first account is still full when its reset has passed, as by another

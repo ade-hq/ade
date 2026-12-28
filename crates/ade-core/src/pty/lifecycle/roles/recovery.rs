@@ -12,7 +12,7 @@ use crate::{
         moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
     },
     agents::continuation::{self, Choice},
-    claude::{Confirmation, StartSource},
+    claude::{Confirmation, StartSource, carry},
     homes::codex_process::Recorded,
     ipc::receipts::Receipt,
     pick::{Hold, PolicyError, Purpose},
@@ -403,6 +403,29 @@ struct ExactResume {
     seen: Option<i64>,
     source: String,
     plan: Option<EffectiveAccountPlan>,
+}
+
+/// The selected home, if this terminal previously held the verified conversation there.
+fn previous_session_home(
+    service: &Service,
+    store: &Store,
+    exact: &ExactResume,
+    target: &AccountRecord,
+    id: &str,
+) -> Result<Option<PathBuf>> {
+    let Some(home) = service.account_home(target) else {
+        return Ok(None);
+    };
+    let held = store
+        .held_claude_session_before(
+            &exact.row.id,
+            exact.row.generation,
+            &target.account.id,
+            &home,
+            id,
+        )
+        .map_err(store_failure)?;
+    Ok(held.then_some(home))
 }
 
 /// A wait for numbers or for room while the account that a move left is signed out is a wait for
@@ -2258,8 +2281,8 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (target, mut role, location) = {
-            let db = store.lock().expect("store poisoned");
+        let (target, mut role, location, history_at_target) = {
+            let mut db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
             let current = terminal(&db, &exact.row.id)?;
@@ -2276,7 +2299,28 @@ impl Manager {
                 Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
                 checked => checked?,
             };
+            let (target, history_at_target) = if exact.binding.client == AccountClient::ClaudeCode
+                && let Some(home) = previous_session_home(service, &db, exact, &target, id)?
+            {
+                // The role order and terminal fence still hold during the transcript read.
+                drop(db);
+                let present = carry::already_present(&adapter.home, &home, id).unwrap_or(false);
+                db = store.lock().expect("store poisoned");
+                let current_target = db
+                    .account(&pick.selected.account_id)
+                    .map_err(store_failure)?;
+                let Some(current_target) = current_target.filter(|current| {
+                    current.account.id == target.account.id
+                        && service.account_home(current).as_deref() == Some(home.as_path())
+                }) else {
+                    return Ok(Err(refused("account")));
+                };
+                (current_target, present)
+            } else {
+                (target, false)
+            };
             if exact.binding.client == AccountClient::ClaudeCode
+                && !history_at_target
                 && !db
                     .allows_claude_copy(&exact.project.id, &target.account.id)
                     .map_err(store_failure)?
@@ -2305,7 +2349,7 @@ impl Manager {
                 Err(cause) if not_admitted(&cause) => return Ok(Err(cause)),
                 admitted => admitted?,
             };
-            (target, role, location)
+            (target, role, location, history_at_target)
         };
         pick.apply(&mut role);
         let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
@@ -2317,7 +2361,9 @@ impl Manager {
         {
             return Ok(Ok(Carried::Overloaded(until)));
         }
-        if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
+        if !history_at_target
+            && let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id)
+        {
             return Ok(Err(cause));
         }
         admission.line = line.is_some();

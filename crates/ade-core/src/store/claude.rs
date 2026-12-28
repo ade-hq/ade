@@ -617,6 +617,36 @@ impl Store {
             .transpose()
     }
 
+    /// Whether this terminal previously held the verified Claude session in this account's home.
+    pub(crate) fn held_claude_session_before(
+        &self,
+        terminal: &str,
+        generation: u64,
+        account: &str,
+        home: &Path,
+        session: &str,
+    ) -> Result<bool, StoreError> {
+        let Some(home) = home.to_str() else {
+            return Ok(false);
+        };
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM generations WHERE terminal_id = ?1 AND n < ?2
+                 AND json_extract(launch, '$.account_id') = ?3
+                 AND json_extract(launch, '$.adapter.home') = ?4
+                 AND json_extract(launch, '$.adapter.binding.session.id') = ?5
+                 AND json_extract(launch, '$.adapter.binding.session.client') = 'claude_code'
+                 AND json_extract(launch, '$.adapter.binding.session.verification') = 'verified')",
+            params![
+                terminal,
+                sqlite_integer(generation)?,
+                account,
+                home,
+                session
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     /// What each generation, running or ended, noted about a model without capacity in the last
     /// half hour. Another kind of account has limits of its own there, so it says nothing about
     /// a subscription (pick.md, "An overloaded model").

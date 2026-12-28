@@ -41,7 +41,7 @@ fn generation_two(core: &Core, terminal: &Value) -> Option<(Option<String>, bool
     ).ok()
 }
 
-fn assert_not_approved(core: &Core, pair: &Pair, target: &Account) {
+pub(super) fn assert_not_approved(core: &Core, pair: &Pair, target: &Account) {
     let service = core.service();
     let db = service.store_handle().unwrap();
     assert!(
@@ -276,11 +276,23 @@ async fn a_spare_that_continued_requires_copy_consent_to_return_home() {
         .first
         .home
         .join(path.strip_prefix(&pair.second.home).unwrap());
-    assert_eq!(fs::read_to_string(original).unwrap(), old);
+    assert_eq!(fs::read_to_string(&original).unwrap(), old);
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
+    due(&core, || {});
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.first, &spare);
+    assert_eq!(fs::read(&original).unwrap(), fs::read(&path).unwrap());
+    assert_no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_a_spare_fails_a_third_account_requires_consent_and_copies_from_home() {
+    for equal_transcript in [false, true] {
+        third_account_requires_consent(equal_transcript).await;
+    }
+}
+
+async fn third_account_requires_consent(equal_transcript: bool) {
     let (core, pair, worker, _) = failed_spare().await;
     let terminal = &worker.started["terminal"];
     let mut owner = core.owner().await;
@@ -295,6 +307,11 @@ async fn after_a_spare_fails_a_third_account_requires_consent_and_copies_from_ho
     if staged.exists() {
         fs::remove_file(staged).unwrap();
     }
+    let target = third.home.join(relative);
+    if equal_transcript {
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(&original, &target).unwrap();
+    }
     under_lock(&core, || third.reading(&core, 20, far_reset()));
     let members = [
         (&pair.first, Some(50)),
@@ -305,7 +322,11 @@ async fn after_a_spare_fails_a_third_account_requires_consent_and_copies_from_ho
     assert_not_approved(&core, &pair, &third);
     due(&core, || {});
     waits_for_copy(&core, terminal, &third).await;
-    assert!(!third.home.join(relative).exists());
+    if equal_transcript {
+        assert_eq!(fs::read(&target).unwrap(), fs::read(&original).unwrap());
+    } else {
+        assert!(!target.exists());
+    }
     approve_claude_copy(&core, &pair.project, &[&third]);
     due(&core, || {});
     let next = last_launch(&core);
