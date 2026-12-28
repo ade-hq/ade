@@ -655,7 +655,6 @@ export function HandoverPanel(props: {
   );
   /** A planned start or move can get its model from the plan. */
   const planGives = press.hold(() => {
-    if (model().trim()) return undefined;
     if (planMode() === "loading" || planMode() === "unknown") return {};
     const shown = launch.currentPreview();
     const next = shown?.next;
@@ -664,14 +663,18 @@ export function HandoverPanel(props: {
       !planned() ||
       picked() ||
       (picked() === undefined && shown?.choice?.applies);
+    // A preview for a named model cannot describe what choosing Default would start.
+    if (model().trim()) return usesOwn ? undefined : {};
     if (!usesOwn) {
       if (!next) return {};
       if (fresh() || next.account_id !== props.currentAccount())
         return { name: planModelName(next, models) };
     }
+    // A new handover with an explicit null model uses the account's default.
+    if (fresh()) return undefined;
     const saved = sameClient() && chosenModel();
     if (saved) return { name: defaultName(models ?? [], saved) };
-    return fresh() ? undefined : {};
+    return {};
   });
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
@@ -846,6 +849,12 @@ export function HandoverPanel(props: {
         : undefined,
   });
   const shownLegacy = press.hold(legacy.shown);
+  const modelAccount = () => {
+    const selected = account();
+    if (selected || !fresh()) return selected;
+    const resolved = shownLegacy()?.resolution.binding.account_id;
+    return catalog()?.account_id === resolved ? resolved : undefined;
+  };
   const readLegacyWords = (shown: ReturnType<typeof legacy.shown>) =>
     describeResolution(
       shown?.resolution,
@@ -1189,7 +1198,7 @@ export function HandoverPanel(props: {
                   roleLayout
                   launchOrder={usesAccountLaunchOrder(accounts(), {
                     mode: planMode(),
-                    account: account(),
+                    account: modelAccount(),
                     requiresChoice: Boolean(toName()),
                   })}
                   live={modelOptions}
