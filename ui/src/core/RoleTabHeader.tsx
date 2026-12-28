@@ -45,6 +45,7 @@ import {
 } from "../accounts/extra-charges";
 import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { accountRemainingPercent } from "../accounts/limit-left";
+import { usesPaidBilling } from "../accounts/paid-billing";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
@@ -103,8 +104,11 @@ import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
+  heldDispatchWait,
+  undatedTabLine,
   refusedAgain,
   restartObstacle,
+  undatedLimitWait,
 } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
@@ -1357,6 +1361,18 @@ export function RoleTabHeader(props: {
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
+    const wait = props.terminal.waits;
+    if (wait && (undatedLimitWait(wait) || heldDispatchWait(wait))) {
+      const reset = props.terminal.agent?.limit?.resets_at;
+      return {
+        line: reset
+          ? `${text.limitLine(currentAccountLabel(), reset)} ${strings.waiting.undatedLimit.lettersWaiting}`
+          : undatedTabLine(wait, props.terminal.agent?.client ?? "codex"),
+        restore: false,
+        limit: true,
+        describes: false,
+      };
+    }
     // ADE-483: once the limit has reset, the line names what still bars the
     // start, which the button only describes.
     if (restoreLimit())
@@ -2235,12 +2251,29 @@ export function RoleTabHeader(props: {
       props.controls.accounts()?.list(),
     );
   };
+  const payerWarning = (session: LaunchSession) => {
+    if (session !== "resume") return undefined;
+    const payer =
+      accountPlan.mode() === "none"
+        ? resolutions.resume.shown()?.resolution.paid_elsewhere
+        : launchPreviews.resume.preview()?.paid_elsewhere;
+    if (payer?.kind === "key" && !payer.path && !payer.variable) {
+      const account = sessionCostAccount(session);
+      if (account && usesPaidBilling(account)) return undefined;
+    }
+    return payer && strings.waiting.payer.unknown(payer);
+  };
   const sessionCost = (session: LaunchSession) =>
-    accountCostHint(sessionCostAccount(session));
+    [payerWarning(session), accountCostHint(sessionCostAccount(session))]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const startCostId = createUniqueId();
   const cost = useChargeNotice(
     startCostId,
-    () => sessionCostAccount(startSession()),
+    () =>
+      payerWarning(startSession())
+        ? undefined
+        : sessionCostAccount(startSession()),
     () =>
       startHint() && !(props.startOnly && !managedFallback() && startReason())
         ? sessionCost(startSession())

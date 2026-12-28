@@ -145,6 +145,13 @@ pub(super) async fn wait(
                     event["generation"],
                     event["at"].as_str().unwrap_or_default(),
                 );
+                if condition == "needs_owner"
+                    && let Some(reset) = find(&result["tabs"], "terminal_id", id)
+                        .filter(|tab| tab["agent_state"] == "at_limit")
+                        .and_then(|tab| tab["limit"]["resets_at"].as_str())
+                {
+                    println!("  Limit resets at {reset}");
+                }
             }
         }
     } else {

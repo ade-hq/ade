@@ -12,6 +12,17 @@ use crate::{
     },
 };
 
+pub(crate) fn unreadable_conversation(language: Language) -> &'static str {
+    match language {
+        Language::English => {
+            "Not recovered: the previous conversation could not be read. Restart the agent with a new session."
+        }
+        Language::Russian => {
+            "Не восстановлен: прежний разговор не удалось прочитать. Перезапустите агента с новой сессией."
+        }
+    }
+}
+
 fn fresh_after_billing_russian(outcome: FreshAfterBilling) -> &'static str {
     match outcome {
         FreshAfterBilling::WithContext => {
@@ -30,17 +41,12 @@ impl Notifications {
         account: &Account,
         count: usize,
         single: Option<(&str, &str)>,
-        (terminal, project): (&str, &str),
+        target: (&str, &str),
     ) {
         service.trace("notifications.recovery_waiting_for_charges");
         let language = Language::chosen(service);
         let program = client_name(account.client);
         let account = &account.label;
-        let title = match (single, language) {
-            (Some((agent, project)), _) => format!("{agent}, {project}"),
-            (None, Language::English) => format!("Agents waiting: {count}"),
-            (None, Language::Russian) => format!("Агенты ждут: {count}"),
-        };
         let text = match language {
             Language::English => {
                 let agents = if count == 1 { "agent" } else { "agents" };
@@ -53,6 +59,51 @@ impl Notifications {
                     "{program} полчаса не отвечает, есть ли доплата на «{account}». adehq спросит ещё, или запустите сами."
                 )
             }
+        };
+        self.recovery_waiting_for_account(service, (language, text), count, single, target);
+    }
+
+    pub(crate) fn recovery_waiting_for_reset(
+        &self,
+        service: &Arc<Service>,
+        client: AccountClient,
+        reader: bool,
+        count: usize,
+        single: Option<(&str, &str)>,
+        target: (&str, &str),
+    ) {
+        service.trace("notifications.recovery_waiting_for_reset");
+        let language = Language::chosen(service);
+        let program = client_name(client);
+        let text = match (language, reader) {
+            (Language::English, true) => format!(
+                "The {program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab."
+            ),
+            (Language::Russian, true) => format!(
+                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента."
+            ),
+            (Language::English, false) => format!(
+                "The {program} limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab."
+            ),
+            (Language::Russian, false) => format!(
+                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента."
+            ),
+        };
+        self.recovery_waiting_for_account(service, (language, text), count, single, target);
+    }
+
+    fn recovery_waiting_for_account(
+        &self,
+        service: &Arc<Service>,
+        (language, text): (Language, String),
+        count: usize,
+        single: Option<(&str, &str)>,
+        (terminal, project): (&str, &str),
+    ) {
+        let title = match (single, language) {
+            (Some((agent, project)), _) => format!("{agent}, {project}"),
+            (None, Language::English) => format!("Agents waiting: {count}"),
+            (None, Language::Russian) => format!("Агенты ждут: {count}"),
         };
         let (_, label) = Asks::TurnEnded.words(language);
         self.deliver_labelled(
@@ -128,6 +179,13 @@ impl Notifications {
         let missing_program = reason == Some("client_not_installed");
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
+            _ if reason == Some("handover_transcript_unavailable") => (
+                match language {
+                    Language::English => "A role",
+                    Language::Russian => "Роль",
+                },
+                unreadable_conversation(language).into(),
+            ),
             Language::English if reason == Some("extra_charges_unchecked") => (
                 "A role",
                 format!("Not recovered{why}. Start the agent yourself."),
@@ -299,6 +357,10 @@ pub(crate) fn words(
         "unsupported_resume" => (
             "the agent program cannot resume this session",
             "программа агента не может возобновить эту сессию",
+        ),
+        "handover_transcript_unavailable" => (
+            "the previous conversation could not be read",
+            "прежний разговор не удалось прочитать",
         ),
         "no_account" => ("the role has no account", "у роли нет аккаунта"),
         "account_policy" => (

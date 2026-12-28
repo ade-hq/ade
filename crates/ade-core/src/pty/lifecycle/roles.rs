@@ -45,7 +45,10 @@ use crate::{
     strictness,
     supervisor::timestamp,
     wire::{
-        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy, parse_limit_timestamp},
+        accounts::{
+            AccountBinding, AccountKind, PaidElsewhere, ResolveArgs, ResolvedBy,
+            parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
@@ -4191,13 +4194,14 @@ impl Manager {
                             .is_some_and(|record| {
                                 let session = prepared.session();
                                 let cwd = row.cwd_canonical.as_path();
-                                crate::accounts::moves::metered_refusal(&record).is_none()
+                                (limit.resets_at.is_some() || record.reads_undated_limits())
+                                    && crate::accounts::moves::metered_refusal(&record).is_none()
                                     && super::moves::paid_elsewhere(service, &record, session, cwd)
                                         .is_none()
                             });
                     Some(UnreadDispatchAfterReset {
                         by_itself,
-                        at: Some(timestamp(limit.resets_at)),
+                        at: limit.resets_at.map(timestamp),
                     })
                 } else {
                     None
@@ -4984,31 +4988,67 @@ fn plan_launch(
         }
         check_transcript(&home, session)?;
     }
+    let owner_resume = matches!(
+        options.gates,
+        Gates::Pressed
+            | Gates::PressedWithUnknown
+            | Gates::PressedByPlan
+            | Gates::PressedWithoutFull
+            | Gates::PressedAtFull(_)
+            | Gates::PressedAtUnknown(_)
+    );
     let mut held_dispatch_for_reset = false;
+    let mut released_undated_resume = false;
     let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
-        let store = service.store_handle().ok_or_else(internal)?;
-        let store = store.lock().expect("store poisoned");
+        let handle = service.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let previous_limit = |store: &Store| {
+            store
+                .limit_before_resume(&row.id, row.generation, binding, Some(&account.account_id))
+                .map_err(store_failure)
+        };
+        let (mut limit, room) = previous_limit(&store)?;
+        released_undated_resume = room;
+        if owner_resume
+            && let Some(stopped) = limit.as_ref().filter(|limit| limit.resets_at.is_none())
+            && let Some(record) = store.account(&account.account_id).map_err(store_failure)?
+        {
+            if record.reads_undated_limits() {
+                let since = stopped.since;
+                drop(store);
+                // The reader coalesces recent questions since the stop. Judge what it saved.
+                let _ = service.read_limits_after_stop(&account.account_id, since);
+                store = handle.lock().expect("store poisoned");
+                (limit, released_undated_resume) = previous_limit(&store)?;
+            } else {
+                released_undated_resume = record.keeps_undated_limit();
+            }
+        }
         let mail = read_dispatch_mail(&store, &role.id)?;
         if mail.is_some() {
-            let limit = store
-                .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
-                .map_err(store_failure)?;
-            if let Some(limit) = limit {
+            if let Some(limit) =
+                limit.filter(|limit| limit.resets_at.is_some() || !released_undated_resume)
+            {
                 // The explicit resume is the person's try after the announced time. Account
                 // admission still decides whether this launch can take place.
-                let can_continue = if limit.resets_at <= now() {
-                    true
-                } else if let Some(reading) = store
-                    .account(&account.account_id)
-                    .map_err(store_failure)?
-                    .and_then(|account| account.account.limits)
-                {
-                    let answer_at = store
-                        .limit_evidence_at(&account.account_id, &reading)
-                        .map_err(store_failure)?;
-                    crate::agents::standing::proves_reset(&reading, answer_at, limit.resets_at)
-                } else {
-                    false
+                let can_continue = match limit.resets_at {
+                    Some(reset) if reset <= now() => true,
+                    Some(reset) => {
+                        if let Some(reading) = store
+                            .account(&account.account_id)
+                            .map_err(store_failure)?
+                            .and_then(|account| account.account.limits)
+                        {
+                            let answer_at = store
+                                .limit_evidence_at(&account.account_id, &reading)
+                                .map_err(store_failure)?
+                                .filter(|at| *at >= limit.since);
+                            crate::agents::standing::proves_reset(&reading, answer_at, reset)
+                        } else {
+                            false
+                        }
+                    }
+                    None => false,
                 };
                 held_dispatch_for_reset = !can_continue;
                 if can_continue {
@@ -5077,6 +5117,8 @@ fn plan_launch(
         None => client.adapter.launch(request, env, row.updated_at),
     }
     .map_err(|cause| not_launched(role.client, &cause))?;
+    plan.generation.released_undated_resume = released_undated_resume;
+    plan.generation.pressed_with_held_dispatch = owner_resume && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),
@@ -5622,6 +5664,42 @@ fn attach_catalogue(
             .trace
             .emit(&plan.spec.tag, None, ade_platform::Stage::Core(reason));
     }
+}
+
+/// The payer of the role's exact conversation, only if it lives on the account just resolved.
+pub(crate) fn resolved_codex_payer(
+    service: &Service,
+    args: &ResolveArgs,
+    resolved: &AccountBinding,
+) -> Option<PaidElsewhere> {
+    if resolved.client != AccountClient::Codex {
+        return None;
+    }
+    let (role_id, project_id) = (args.role_id.as_deref()?, args.project_id.as_deref()?);
+    let account_id = resolved.account_id.as_str();
+    let (account, session, row) = {
+        let shared = service.store_handle()?;
+        let store = shared.lock().expect("store poisoned");
+        let role = store.role(role_id).ok()??;
+        if role.removed_at.is_some() || role.project_id != project_id {
+            return None;
+        }
+        let binding = verified_binding(&role).ok()?;
+        if binding.client != AccountClient::Codex || !binding.resumable {
+            return None;
+        }
+        let row = role_terminal(&store, &role).ok()?;
+        if resume_source(&store, &row, binding).ok()?.as_deref() != Some(account_id) {
+            return None;
+        }
+        (store.account(account_id).ok()??, binding.id.clone()?, row)
+    };
+    super::moves::paid_elsewhere(
+        service,
+        &account,
+        Some(&session),
+        row.cwd_canonical.as_path(),
+    )
 }
 
 pub(super) fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {

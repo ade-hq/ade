@@ -39,6 +39,7 @@ mod permission;
 mod picked_client;
 mod private_server;
 mod reading_questions;
+mod recovery_letters;
 mod role_profile;
 mod room_wakes;
 mod shared_codex_home;
@@ -346,56 +347,111 @@ fn fake_codex_at_version(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, version, on_request, on_launch, || 20)
+}
+
+fn fake_codex_with_limit(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, "0.177.0", on_request, on_launch, used_percent)
+}
+
+fn fake_codex_with_version_and_limit(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_limit_reply(core, version, on_request, on_launch, move || {
+        json!({"rateLimits":{"limitId":"codex","primary":{
+            "usedPercent":used_percent(),"windowDurationMins":300,"resetsAt":now()/1000+3600,
+        }}})
+    })
+}
+
+fn fake_codex_with_limit_reply(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    limits: impl Fn() -> Value + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
     fs::write(&program, "fixture Codex executable").unwrap();
     let (send, receive) = mpsc::channel();
-    core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
-        if args == ["--version"] {
-            ctx.write_out(format!("codex-cli {version}\n").as_bytes()).unwrap();
-        } else if args.last().is_some_and(|last| last == "app-server") {
-            let mut buffer = Vec::new();
-            while let Some(request) = protocol_line(&ctx, &mut buffer) {
-                let method = request["method"].as_str().unwrap_or_default();
-                on_request(&ctx, method);
-                let result = match method {
-                    "initialize" => json!({"userAgent":"fixture"}),
-                    "account/read" => codex_account(&ctx),
-                    "account/rateLimits/read" if ctx.environment().get(OsStr::new("CODEX_HOME"))
-                        .is_some_and(|home| Path::new(home).join(TELLS_NO_LIMITS).exists()) => return,
-                    "account/rateLimits/read" => ctx.environment().get(OsStr::new("CODEX_HOME"))
-                        .and_then(|home| fs::read(Path::new(home).join(CODEX_LIMIT_ANSWER)).ok())
-                        .map_or_else(
-                            || json!({"rateLimits":{"limitId":"codex","primary":{
-                                "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
-                            }}}),
-                            |answer| serde_json::from_slice(&answer).unwrap(),
-                        ),
-                    "config/read" => match codex_settings(&ctx) {
-                        Some(settings) => settings,
-                        None => return,
-                    },
-                    _ => continue,
-                };
-                if ctx.write_out(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes()).is_err() {
-                    return;
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("codex-cli {version}\n").as_bytes())
+                    .unwrap();
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let method = request["method"].as_str().unwrap_or_default();
+                    on_request(&ctx, method);
+                    let result = match method {
+                        "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read" => codex_account(&ctx),
+                        "account/rateLimits/read"
+                            if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
+                                |home| Path::new(home).join(TELLS_NO_LIMITS).exists(),
+                            ) =>
+                        {
+                            return;
+                        }
+                        "account/rateLimits/read" => ctx
+                            .environment()
+                            .get(OsStr::new("CODEX_HOME"))
+                            .and_then(|home| {
+                                fs::read(Path::new(home).join(CODEX_LIMIT_ANSWER)).ok()
+                            })
+                            .map_or_else(&limits, |answer| {
+                                serde_json::from_slice(&answer).unwrap()
+                            }),
+                        "config/read" => match codex_settings(&ctx) {
+                            Some(settings) => settings,
+                            None => return,
+                        },
+                        _ => continue,
+                    };
+                    if ctx
+                        .write_out(
+                            format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes(),
+                        )
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            } else {
+                let resume = args.windows(2).find(|pair| pair[0] == "resume");
+                let session =
+                    resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+                on_launch(ctx.pid(), resume.is_some());
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    args,
+                    session,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                loop {
+                    match ctx.next_event(true, BOUND) {
+                        Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
+                        _ => return,
+                    }
                 }
             }
-        } else {
-            let resume = args.windows(2).find(|pair| pair[0] == "resume");
-            let session =
-                resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
-            on_launch(ctx.pid(), resume.is_some());
-            send.send(Launch {pid:ctx.pid(), env:ctx.environment().clone(), args, session, input_bytes:Default::default()}).unwrap();
-            loop {
-                match ctx.next_event(true, BOUND) {
-                    Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
-                    _ => return,
-                }
-            }
-        }
-    }));
+        }),
+    );
     receive
 }
 
@@ -2452,6 +2508,14 @@ async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
 }
 
 fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
+    pack_git_on_check(core, allow, || {})
+}
+
+fn pack_git_on_check(
+    core: &Core,
+    allow: bool,
+    on_check: impl Fn() + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
     let checks = Arc::new(AtomicUsize::new(0));
     let observed = checks.clone();
     let project = core.root.path().canonicalize().unwrap().join("team");
@@ -2465,6 +2529,7 @@ fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
                 Some("origin") => "https://github.com/example/team.git\n".into(),
                 _ if args.iter().any(|arg| arg == "check-ignore") => {
                     observed.fetch_add(1, Ordering::AcqRel);
+                    on_check();
                     ctx.exit(if allow { 0 } else { 1 });
                     return;
                 }

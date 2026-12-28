@@ -14,7 +14,7 @@ use super::{
     },
 };
 use crate::{
-    supervisor::timestamp,
+    supervisor::{recovery_reason::RecoveryLaunch, timestamp},
     wire::{
         agents::{
             AccountClient, RecoveryAuthority, RecoveryCause, RecoveryHistoryEntry,
@@ -414,7 +414,7 @@ impl Store {
     ) -> Result<RecoveryMark, StoreError> {
         Ok(read_one(
             &self.connection,
-            "SELECT stop_reason, at_limit, resets_at FROM recovery_marks
+            "SELECT stop_reason, at_limit, CASE WHEN at_limit THEN resets_at END FROM recovery_marks
              WHERE terminal_id = ?1 AND generation = ?2",
             params![terminal, sqlite_integer(generation)?],
             |row| {
@@ -426,6 +426,43 @@ impl Store {
             },
         )?
         .unwrap_or_default())
+    }
+
+    /// Keep the date of this live stop while its full reading can still be seen. `at_limit`
+    /// remains false until the generation ends, and a later stop has a different `since`.
+    pub(crate) fn remember_live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+        reset: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO recovery_marks (terminal_id, generation, resets_at, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (terminal_id, generation) DO UPDATE
+             SET resets_at = excluded.resets_at, recorded_at = excluded.recorded_at
+             WHERE NOT recovery_marks.at_limit AND (recovery_marks.resets_at IS NOT excluded.resets_at
+                 OR recovery_marks.recorded_at <> excluded.recorded_at)",
+            params![terminal, sqlite_integer(generation)?, reset, since],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT resets_at FROM recovery_marks
+             WHERE terminal_id = ?1 AND generation = ?2 AND recorded_at = ?3 AND NOT at_limit",
+            params![terminal, sqlite_integer(generation)?, since],
+            |row| row.get(0).map_err(StoreError::from),
+        )?
+        .flatten())
     }
 
     /// Closed episodes whose owner notification was allocated and not yet delivered.
@@ -531,6 +568,25 @@ impl Store {
             params![role],
             |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
         )
+    }
+
+    /// The launch recorded for the generation whose recovery is being confirmed.
+    pub(crate) fn recovery_launch_reason(
+        &self,
+        episode: &Episode,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(target) = episode.target_generation else {
+            return Ok(None);
+        };
+        Ok(read_one(
+            &self.connection,
+            "SELECT reason FROM recovery_history
+             WHERE role_id = ?1 AND episode_id = ?2 AND kind = 'attempt' AND to_generation = ?3
+             ORDER BY seq DESC LIMIT 1",
+            params![episode.role_id, episode.id, sqlite_integer(target)?],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
     }
 
     /// The launches that an episode has made.
@@ -673,7 +729,10 @@ impl Store {
     ) -> Result<(Vec<RecoveryHistoryEntry>, bool), StoreError> {
         let mut entries = read_many(
             &self.connection,
-            "SELECT * FROM recovery_history WHERE role_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            "SELECT h.*, e.reason AS launch_reason FROM recovery_history h
+             LEFT JOIN recovery_episodes e ON e.id = h.episode_id
+               AND h.kind = 'recovered' AND e.state = 'recovered'
+             WHERE h.role_id = ?1 AND h.seq > ?2 ORDER BY h.seq LIMIT ?3",
             params![role, sqlite_integer(after)?, i64::from(limit) + 1],
             history_entry,
         )?;
@@ -714,20 +773,26 @@ impl Store {
                 crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(
                     episode.reason.as_deref(),
                 );
-            let replacement_generation =
-                crate::supervisor::recovery_reason::FreshAfterBilling::from_reason(
-                    episode.reason.as_deref(),
-                )
+            let launch = RecoveryLaunch::from_stored_reason(episode.reason.as_deref());
+            let fresh_session = launch.and_then(RecoveryLaunch::fresh_session);
+            let replacement_generation = launch
+                .filter(|launch| !matches!(launch, RecoveryLaunch::Resume))
                 .and(episode.target_generation);
             Some(RecoveryLast {
                 outcome: episode.outcome()?,
                 cause: episode.cause,
                 reason: if successor_charges.is_some() {
                     Some(crate::wire::agents::RecoverySuccessorCharges::display_reason().into())
+                } else if matches!(
+                    launch,
+                    Some(RecoveryLaunch::Resume | RecoveryLaunch::Fresh(_))
+                ) {
+                    None
                 } else {
                     episode.reason
                 },
                 successor_charges,
+                fresh_session,
                 replacement_generation,
                 at: timestamp(episode.closed_at?),
             })
@@ -1061,20 +1126,31 @@ fn episode(row: &Row<'_>) -> Result<Episode, StoreError> {
 }
 
 fn history_entry(row: &Row<'_>) -> Result<RecoveryHistoryEntry, StoreError> {
+    let launch_reason: Option<String> = row.get("launch_reason")?;
+    let fresh_session = RecoveryLaunch::from_stored_reason(launch_reason.as_deref())
+        .and_then(RecoveryLaunch::fresh_session);
     let optional = |column: &str| -> Result<Option<u64>, StoreError> {
         row.get::<_, Option<i64>>(column)?.map(unsigned).transpose()
     };
+    let kind = from_text(row, "kind")?;
+    let mut reason: Option<String> = row.get("reason")?;
+    if kind == RecoveryHistoryKind::Attempt
+        && RecoveryLaunch::from_stored_reason(reason.as_deref()).is_some()
+    {
+        reason = None;
+    }
     Ok(RecoveryHistoryEntry {
         seq: unsigned(row.get("seq")?)?,
         episode_id: row.get("episode_id")?,
         at: timestamp(row.get("at")?),
-        kind: from_text(row, "kind")?,
+        kind,
         source: from_text(row, "source")?,
         cause: optional_text(row, "cause")?,
         from_generation: optional("from_generation")?,
         to_generation: optional("to_generation")?,
         account_id: row.get("account_id")?,
-        reason: row.get("reason")?,
+        reason,
+        fresh_session,
         due_at: row.get::<_, Option<i64>>("due_at")?.map(timestamp),
         op_id: row.get("op_id")?,
     })

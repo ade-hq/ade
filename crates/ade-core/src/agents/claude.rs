@@ -366,6 +366,12 @@ pub struct Generation {
     /// The limit that this launch still stands at, from the generation before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) carried_limit: Option<CarriedLimit>,
+    /// A room answer or a person's start without a reader released the prior undated stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) released_undated_resume: bool,
+    /// A manual resume started the process while its previously undated stop still held mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pressed_with_held_dispatch: bool,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
@@ -461,6 +467,8 @@ impl Generation {
             over_before: None,
             cut: Cut::default(),
             carried_limit: None,
+            released_undated_resume: false,
+            pressed_with_held_dispatch: false,
             ended_in: None,
             continuation: None,
             session_model: None,
@@ -551,11 +559,12 @@ impl Generation {
     }
 
     /// When the last turn that ended by itself did; a later one that was cut does not hide it.
-    /// For a client that adehq restarts: Claude Code reports `Stop`, and Codex's record says which
-    /// turn was done.
+    /// Claude Code and Antigravity report the outcome in hooks. Codex proves it in its rollout.
     pub(crate) fn ended_well_at(&self) -> Option<i64> {
         match self.binding.client {
-            AccountClient::Codex => self.turn.done_at,
+            AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => {
+                self.turn.done_at
+            }
             _ => self.last_stop,
         }
     }
@@ -645,8 +654,13 @@ impl Generation {
             if report.truncated
                 && self.binding.session.verification == AdapterVerification::Verified
             {
-                self.turn
-                    .ended(at, TurnOutcome::Done, None, Named::default());
+                self.turn.ended_by_client(
+                    at,
+                    TurnOutcome::Done,
+                    None,
+                    Named::default(),
+                    self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+                );
             }
         }
         if self.binding.client == AccountClient::Antigravity {

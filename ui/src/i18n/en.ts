@@ -146,6 +146,14 @@ const roleQuotaUsage = (fiveHour: number, week: number) => {
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
+const accountLimitReset = (iso: string, now: number) => {
+  const time = moment(iso, new Date(now)).replace(
+    /,? (\d{2}:\d{2})$/,
+    " at $1",
+  );
+  return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
+};
+
 /** Behind the reason of a blocked move, or alone where that stands above. */
 /** A role's state, in its row and in the count of a folded branch (ADE-933). */
 const roleState = { running: "Running", idle: "Idle", ended: "Stopped" };
@@ -1170,13 +1178,7 @@ export const en = {
       left: (windows: string) => `Left: ${windows}`,
       reached: "Limit reached",
       reachedWindow: (window: string) => `Limit reached (${window})`,
-      reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now)).replace(
-          /,? (\d{2}:\d{2})$/,
-          " at $1",
-        );
-        return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
-      },
+      reset: accountLimitReset,
       unknown: "Limit unknown",
       awaitingReading: "The limit has reset, waiting for new numbers",
       asOf: (line: string, iso: string, now: number) =>
@@ -2972,6 +2974,22 @@ export const en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    undatedLimit: {
+      lettersWaiting: "Letters are waiting.",
+      many: (count: number) => `Agents waiting: ${count}`,
+      advice: (program: string) =>
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab.`,
+      adviceWithoutReader: (program: string) =>
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab.`,
+      tab: (program: string) =>
+        `It is unknown when the ${program} limit resets. Letters are waiting, and adehq keeps checking.`,
+      tabWithoutReader: (program: string) =>
+        `It is unknown when the ${program} limit resets. Letters are waiting; go on yourself.`,
+      sender: (program: string, reset?: string | null) =>
+        reset
+          ? `The letter is waiting: the agent is at its ${program} limit. It ${accountLimitReset(reset, Date.now())}.`
+          : `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
+    },
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
@@ -8664,6 +8682,8 @@ export const en = {
         binding_changed: "the session changed",
         not_resumable: "the session cannot be resumed",
         unsupported_resume: "the agent program cannot resume this session",
+        handover_transcript_unavailable:
+          "the previous conversation could not be read",
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
@@ -8712,6 +8732,15 @@ export const en = {
             : `extra charges are possible on ${possible}`;
         return `The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and ${details}. Start the agent yourself.`;
       },
+      freshSession: {
+        sameProgram: "The previous conversation could not be continued.",
+        switched: (program: string) =>
+          `The previous conversation was not continued when the agent switched to ${program}.`,
+        withContext:
+          "A new session was started and given the context. The previous one is kept.",
+      },
+      unreadableConversation:
+        "Not recovered: the previous conversation could not be read. Restart the agent with a new session.",
       freshAfterBilling: {
         withContext:
           "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",

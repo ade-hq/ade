@@ -17,11 +17,13 @@ mod model_list;
 mod restart;
 mod resumed;
 mod stopped_work;
+mod undated_wait;
 mod went_on;
 
 const PROVED: &str = "recovery.limit_reset_proved";
 const STANDS: &str = "recovery.stands_after_reset";
 const MINUTE: i64 = 60_000;
+const USAGE_QUESTION: &str = "test.claude_get_usage";
 
 /// What the vendor answers to a reading without a turn, and how often it was asked.
 #[derive(Default)]
@@ -38,6 +40,8 @@ struct Vendor {
     seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
     undated: AtomicBool,
+    /// The answer is current, but the used-up window has no reset date.
+    without_window_end: AtomicBool,
     /// The client stays after its answer until its input is closed, as the real one does.
     stays: AtomicBool,
     /// How often a client that stayed was given a second line.
@@ -75,6 +79,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
     core.launches = launches;
     let double = vendor.clone();
     let registrations = claude_answers::Registrations::default();
+    let trace = core.service().platform.trace.clone();
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
@@ -104,7 +109,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
-                    double.asked.lock().unwrap().push(folder.clone());
+                    {
+                        let mut asked = double.asked.lock().unwrap();
+                        let label = folder.file_name().and_then(OsStr::to_str).unwrap_or("");
+                        trace.emit(label, None, Stage::Core(USAGE_QUESTION));
+                        asked.push(folder.clone());
+                    }
                     while double.silent.load(Ordering::SeqCst) {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                             return;
@@ -135,6 +145,23 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     };
                     if double.undated.load(Ordering::SeqCst) {
                         claude_answers::reply(&ctx, &request, limits.told().0);
+                        return;
+                    }
+                    if double.without_window_end.load(Ordering::SeqCst) {
+                        let (mut reply, mut kept) = limits.told();
+                        for windows in [
+                            &mut reply["response"]["response"]["rate_limits"],
+                            &mut kept["utilization"],
+                        ] {
+                            windows["five_hour"]["resets_at"] = Value::Null;
+                            for row in windows["limits"].as_array_mut().unwrap() {
+                                if row["group"] == "session" {
+                                    row["resets_at"] = Value::Null;
+                                }
+                            }
+                        }
+                        claude_answers::keep(&ctx, kept);
+                        claude_answers::reply(&ctx, &request, reply);
                         return;
                     }
                     claude_answers::answer_to(&ctx, &request, limits);
@@ -337,6 +364,83 @@ async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
 
 fn has_a_probe() -> bool {
     ade_platform::host_os() != ade_platform::HostOs::Windows
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
+    let dialogue = Dialogue::install(&core)
+        .await
+        .expect("managed Claude fixture");
+    let started = ok(&owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "client": "claude_code", "managed": true,
+                "account_id": pair.first.id,
+                "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let role = Role::reaches_its_limit(&core, &started, launch).await;
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let since = shared
+        .lock()
+        .unwrap()
+        .undated_limit(terminal, 1)
+        .unwrap()
+        .unwrap()
+        .1
+        .since;
+    let reset = now() + 300 * MINUTE;
+    vendor.says(2, reset);
+    *vendor.seven_day.lock().unwrap() = Some((5, reset + 6 * 24 * 60 * MINUTE));
+    let before = vendor.asked_of(&pair.first);
+    let call = |action| json!({"terminal_id": terminal, "expect_generation": 1, "action": action});
+    ok(&owner
+        .req("dialogue.turn", call(json!({"kind":"status"})))
+        .await);
+    assert_eq!(
+        vendor.asked_of(&pair.first),
+        before,
+        "reading the dialogue asks nothing"
+    );
+    let action = call(
+        json!({"kind":"submit", "id":"8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+                            "text":"Continue the work"}),
+    );
+    ok(&owner.req("dialogue.turn", action.clone()).await);
+    wait(
+        "the dialogue message asks and saves quota for live Claude",
+        || {
+            let store = shared.lock().unwrap();
+            let asked_at = store.limits_asked_at(&pair.first.id).unwrap()?;
+            (vendor.asked_of(&pair.first) == before + 1
+                && asked_at > since
+                && store.undated_limit(terminal, 1).unwrap().is_none())
+            .then_some(())
+        },
+    )
+    .await;
+    ok(&owner.req("dialogue.turn", action).await);
+    assert_eq!(vendor.asked_of(&pair.first), before + 1);
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

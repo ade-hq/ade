@@ -4,15 +4,15 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    claude::Generation,
+    claude::{CarriedLimit, Generation},
     pty::lifecycle::limit_handover,
     store::{Store, StoreError},
     supervisor::timestamp,
     wire::{
         accounts::{AccountClient, MoveSignal, PaidElsewhere, parse_limit_timestamp},
         agents::{
-            AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
-            RecoveryCause,
+            AdapterAgentMode, AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState,
+            AdapterVerification, RecoveryCause,
         },
         control::ControlSet,
         tasks::{TaskMail, TaskNoticeEvent},
@@ -113,6 +113,7 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
 pub(crate) struct Reading {
     pub(crate) wait: Waits,
     pub(crate) queued: Vec<TaskMail>,
+    pub(crate) immediate_undated_notice: Option<(String, CarriedLimit)>,
 }
 
 impl From<Waits> for Reading {
@@ -120,6 +121,7 @@ impl From<Waits> for Reading {
         Self {
             wait,
             queued: Vec::new(),
+            immediate_undated_notice: None,
         }
     }
 }
@@ -204,15 +206,51 @@ pub(crate) fn read_with_mail(
             wait = None;
         }
     }
-    if matches!(
-        &wait,
-        Some(Waits {
-            reason: WaitReason::Permission | WaitReason::Question | WaitReason::HooksQuestion,
-            ..
-        })
-    ) || moves.running
+    if moves.running
+        || wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason != WaitReason::Limit)
     {
         return Ok(wait.map(Reading::from));
+    }
+    if let Some((account, limit)) = store.undated_limit(tab.id, tab.generation)? {
+        // Keep the ordinary rule for when a limit calls for a person, including Claude's
+        // idle confirmation and the time a project gives its own move.
+        let immediate = wait.is_some()
+            && if let Some(project) = tab.project {
+                store.agent_mode(project)? == Some(AdapterAgentMode::Single)
+                    || tab.binding.notes.contains(&AdapterNote::ManagedDialogue)
+                    || store
+                        .role(&tab.binding.role_id)?
+                        .and_then(|role| role.control)
+                        .is_some_and(|control| {
+                            matches!(control.set, ControlSet::Pm | ControlSet::Lead)
+                        })
+            } else {
+                false
+            };
+        if immediate || store.undated_limit_handed_off(&account)? {
+            let has_reader = store
+                .account(&account)?
+                .is_some_and(|record| record.reads_undated_limits());
+            let kind = if has_reader { "" } else { "manual:" };
+            return Ok(Some(Reading {
+                wait: Waits {
+                    id: format!(
+                        "{UNDATED_LIMIT_WAIT}{kind}{}:{}",
+                        limit.generation, limit.since
+                    ),
+                    reason: WaitReason::Limit,
+                    since: timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                },
+                queued: Vec::new(),
+                immediate_undated_notice: immediate.then_some((account, limit)),
+            }));
+        }
+        return Ok(None);
     }
     match resumed_idle(store, tab)?.or(wait) {
         Some(wait) => Ok(Some(wait.into())),
@@ -307,6 +345,7 @@ fn unread(
             by_room: false,
         },
         queued,
+        immediate_undated_notice: None,
     }))
 }
 
@@ -383,6 +422,8 @@ pub(crate) fn permission_id(generation: u64, asked: &Asked, since: i64) -> Strin
 pub(crate) fn limit_reset_id(generation: u64, since: i64) -> String {
     format!("limit_reset:{generation}:{since}")
 }
+
+pub(crate) const UNDATED_LIMIT_WAIT: &str = "limit_undated:";
 
 /// Until when a dialogue at its limit goes on by adehq's line, where the person allowed that.
 fn line_bound(tab: &Tab) -> Option<i64> {

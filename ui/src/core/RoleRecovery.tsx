@@ -58,6 +58,8 @@ export function recoveryStatus(
   if (!last) return t.states.idle;
   if (last.successor_charges)
     return successorChargeNote(last.successor_charges);
+  if (last.reason === "handover_transcript_unavailable")
+    return t.unreadableConversation;
   const replacement = freshRecoveryNote(last);
   if (replacement) return replacement;
   return t.last(

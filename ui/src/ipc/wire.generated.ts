@@ -2692,6 +2692,7 @@ export type Common_account_plan_preview_result = {
   automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
+  paid_elsewhere?: Common_PaidElsewhere;
   charge_check?: {
     account_id: Common_Uuid7;
     remaining_percent?: number;
@@ -3050,6 +3051,7 @@ export type Common_account_resolve_args = {
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
   account: Common_Account;
+  paid_elsewhere?: Common_PaidElsewhere;
 };
 
 export type Common_account_check_sign_in_args = {
@@ -5107,6 +5109,7 @@ export type Common_RecoveryHistoryEntry = {
   to_generation: number | null;
   account_id: Common_Uuid7 | null;
   reason: string | null;
+  fresh_session?: Common_RecoveryFreshSession;
   due_at: Common_Timestamp | null;
   op_id: Common_Uuid7 | null;
 };
@@ -5250,6 +5253,12 @@ export type Common_AccountPlanRoleChoice = {
   applies: boolean;
   reason: string | null;
   retry_at: Common_Timestamp | null;
+};
+
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
 };
 
 export type Accounts_profile_choice = {
@@ -7394,12 +7403,6 @@ export type Common_RestartObstacle =
   | "paused"
   | "refused";
 
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
-
 export type Projects_ci_job = {
   name: string;
   status:
@@ -7537,6 +7540,7 @@ export type Common_RoleRecovery = {
     cause: Common_RecoveryCause;
     reason: string | null;
     replacement_generation?: number;
+    fresh_session?: Common_RecoveryFreshSession;
     successor_charges?: {
       possible: Common_RecoveryChargeGroup;
       unchecked: Common_RecoveryChargeGroup;
@@ -7670,6 +7674,10 @@ export type Common_AgentQuestionChoice = {
 
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
+export type Common_RecoveryFreshSession = {
+  switched_to: Common_AccountClient | null;
+};
+
 export type Common_AdapterHandoverTarget = {
   local?: Common_LocalDestination;
   client?: Common_AccountClient;
@@ -7742,6 +7750,9 @@ export type Common_AccountPlanOtherModel = {
   reason?:
     "not_allowed" | "paused" | "not_on_account" | "no_room" | "overloaded";
 };
+
+export type Common_PaidElsewhereKind =
+  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Accounts_import_account_choice = {
   label?: string | null;
@@ -8928,9 +8939,6 @@ export type Common_LastKnownExtraCharges = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
-
-export type Common_PaidElsewhereKind =
-  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Common_AdapterIntroduction = string;
 

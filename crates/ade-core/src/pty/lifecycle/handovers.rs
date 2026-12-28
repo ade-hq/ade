@@ -26,7 +26,7 @@ use crate::{
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
 use crate::pty::standing::by_core;
-use crate::supervisor::recovery_reason::FreshAfterBilling;
+use crate::supervisor::recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch};
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -1664,7 +1664,9 @@ impl Flow<'_> {
                         account: Some(pick.selected.account_id.as_str()),
                         ..gate::StartLimitCheck::default()
                     }),
-                fresh_after_billing(self.recovery.as_ref()),
+                self.recovery
+                    .as_ref()
+                    .map(roles::recovery::Admission::launch),
             ),
         );
         if let Ok(launch) = &planned {
@@ -1807,7 +1809,7 @@ fn plan_successor(
         Gates,
         bool,
         Option<gate::StartLimitCheck<'_>>,
-        Option<FreshAfterBilling>,
+        Option<RecoveryLaunch>,
     ),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
@@ -1887,7 +1889,7 @@ fn missing_conversation() -> Failure {
         ErrorCode::MoveNotSupported,
         "The outgoing conversation could not be read for handover",
         false,
-        json!({"reason": "handover_transcript_unavailable"}),
+        json!({"reason": RecoveryEndReason::HandoverTranscriptUnavailable.code()}),
     )
 }
 

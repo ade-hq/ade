@@ -828,7 +828,11 @@ pub(crate) fn planned_reset(
                 | crate::wire::agents::RecoveryAuthority::Outside
         )
     });
-    Ok((own_authority && reset_enabled(db, &row, generation)?).then_some(carried.resets_at))
+    if own_authority && reset_enabled(db, &row, generation)? {
+        Ok(carried.resets_at)
+    } else {
+        Ok(None)
+    }
 }
 
 pub(crate) fn reset_failed(

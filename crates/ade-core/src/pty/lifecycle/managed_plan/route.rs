@@ -1252,7 +1252,7 @@ impl Press {
                     Beside {
                         pressed: (!preview).then_some(&mut *pressed),
                         token: asks_token.then_some(&mut token),
-                        billing: None,
+                        ..Beside::default()
                     },
                 ),
             ) {
@@ -1516,6 +1516,20 @@ pub(super) fn preview_launch(
         press.effort.clone_from(&args.effort);
         press
     };
+    let paid_elsewhere = if let Some(source) = press
+        .source
+        .as_ref()
+        .filter(|source| source.client == AccountClient::Codex)
+    {
+        let account = db
+            .lock()
+            .expect("store poisoned")
+            .account(&source.account_id)
+            .map_err(store_failure)?;
+        account.and_then(|row| moves::paid_elsewhere(service, &row, Some(&source.id), &press.cwd))
+    } else {
+        None
+    };
     let mut unasked = PressedCharges::default();
     let choice = press.chosen(service, db, true, &mut unasked)?;
     let choice = choice.map(|chosen| {
@@ -1584,6 +1598,7 @@ pub(super) fn preview_launch(
         "choice": choice,
     }));
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
+    answer.extend(paid_elsewhere.map(|payer| ("paid_elsewhere".into(), json!(payer))));
     if !paused && let Some(check) = charge_check {
         answer.insert(CHARGE_CHECK.into(), check);
     }

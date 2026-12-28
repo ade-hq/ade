@@ -2784,6 +2784,7 @@
                 "cause": { "$ref": "#/$defs/RecoveryCause" },
                 "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
                 "replacement_generation": { "type": "integer", "minimum": 1 },
+                "fresh_session": { "$ref": "#/$defs/RecoveryFreshSession" },
                 "successor_charges": {
                   "type": "object",
                   "required": ["possible", "unchecked"],
@@ -2807,6 +2808,18 @@
         "waiting_account_id": {
           "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
           "$ref": "#/$defs/Uuid7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RecoveryFreshSession": {
+      "description": "Recovery started a verified new conversation with context from the previous conversation, which was read in place.",
+      "type": "object",
+      "required": ["switched_to"],
+      "properties": {
+        "switched_to": {
+          "description": "The new program, or null when the same program could not resume.",
+          "oneOf": [{ "$ref": "#/$defs/AccountClient" }, { "type": "null" }]
         }
       },
       "additionalProperties": false
@@ -2868,6 +2881,7 @@
         "to_generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
         "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
+        "fresh_session": { "$ref": "#/$defs/RecoveryFreshSession" },
         "due_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
         "op_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
       },
@@ -4447,6 +4461,7 @@
         "automatic_accounts": {"description": "Only for automatic_accounts: each subscription in the chosen plan and its automatic admission.", "type": "array", "items": {"$ref": "#/$defs/AccountPlanAutomaticAccount"}},
         "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
         "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]},
+        "paid_elsewhere": {"description": "Only for the exact Codex conversation in a Resume preview, when its payer differs or cannot be verified.", "$ref": "#/$defs/PaidElsewhere"},
         "charge_check": {"description": "When the plan gives no account and an overdue extra-charge answer alone stands in the way, the account to check and its measured remaining quota when available. The preview itself makes no check.", "type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "remaining_percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100}}, "required": ["account_id"], "additionalProperties": false}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
@@ -5203,7 +5218,7 @@
     "account_resolve_result": {
       "type": "object",
       "required": ["binding", "account"],
-      "properties": { "binding": { "$ref": "#/$defs/AccountBinding" }, "account": { "$ref": "#/$defs/Account" } }
+      "properties": { "binding": { "$ref": "#/$defs/AccountBinding" }, "account": { "$ref": "#/$defs/Account" }, "paid_elsewhere": { "description": "Only when the resolved Codex account holds the role's exact conversation and its payer differs or cannot be verified. Applies only to a Resume.", "$ref": "#/$defs/PaidElsewhere" } }
     },
     "account_project_get_args": {
       "type": "object",
