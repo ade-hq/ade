@@ -164,10 +164,25 @@ async fn invalidate_spare(handover: bool, change: ChangeAtStop, after_stop: bool
                 .is_some(),
             "the waiting agent must stay alive: handover={handover}, change={change:?}"
         );
+    }
+    let list = owner
+        .req("terminal.list", json!({"project_id":project}))
+        .await;
+    let tab = ok(&list)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    assert_eq!(tab["generation"], terminal["generation"]);
+    assert_eq!(tab["key_balance_refusal"]["account_id"], source.id);
+    if after_stop {
         assert_eq!(
-            adapter(&core, terminal).unwrap()["key_balance_refusal"]["account_id"],
-            source.id
+            tab["state"], "exited",
+            "the old generation ended, with its balance refusal still shown"
         );
+    } else {
+        assert_eq!(tab["waits"]["reason"], "key_balance");
     }
     assert!(
         launches.try_recv().is_err(),
