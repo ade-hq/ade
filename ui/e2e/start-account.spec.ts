@@ -10102,6 +10102,62 @@ test(
 );
 
 test(
+  "89b a press that begins while charges are checked cannot restart",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Disabled buttons route pointer input differently in Chromium and WebKit.",
+    },
+  },
+  async ({ page }) => {
+    const free: Common_Account = {
+      ...antigravitySubscription,
+      id: "01a254bc-f780-7004-8004-5eed00000490",
+      overage: "none",
+    };
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page, free);
+    await holdAnswers(page, "account.resolve");
+    const question = await paletteRelaunch(page, "new");
+    const checking = question.getByRole("button", {
+      name: view.words.checkingCharges,
+      exact: true,
+    });
+    await answerIsLate(page);
+    await expect(checking).toBeDisabled();
+    await answerWith(page, "account.resolve", resolvedLaunch(free, "role"));
+    const before = await receivedTimes(page, "account.resolve");
+    const button = await checking.boundingBox();
+    if (!button) throw new Error("The charge check has no pointer target");
+    await page.mouse.move(
+      button.x + button.width / 2,
+      button.y + button.height / 2,
+    );
+    await page.mouse.down();
+    try {
+      await releaseAnswers(page);
+      await expect
+        .poll(() => receivedTimes(page, "account.resolve"))
+        .toBeGreaterThan(before);
+      await expect(
+        checking,
+        "The checking button stays disabled during the press",
+      ).toBeDisabled();
+    } finally {
+      await page.mouse.up();
+    }
+    expect(await view.relaunches()).toEqual([]);
+    await question
+      .getByRole("button", { name: view.role.confirmYes(view.role.newSession) })
+      .click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: free.id }]);
+  },
+);
+
+test(
   "ADE-1023 plain Antigravity resume does not name the registered default",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
