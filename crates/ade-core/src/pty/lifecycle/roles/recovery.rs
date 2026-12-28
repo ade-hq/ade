@@ -1537,7 +1537,7 @@ impl Manager {
         // The client whose numbers have no time is still held in the folder, and nothing newer
         // comes from it.
         let told = unknown && ran && service.undated_verdict(&account).is_some();
-        let (unresolved, due, older) = {
+        let (unresolved, due, handed_off, older) = {
             let db = store.lock().expect("store poisoned");
             let unresolved = db
                 .undated_limit(&episode.terminal_id, episode.current_generation)
@@ -1549,9 +1549,14 @@ impl Manager {
             } else {
                 None
             };
+            let handed_off = unresolved
+                && db
+                    .undated_limit_handed_off(&account.account.id)
+                    .map_err(store_failure)?;
             (
                 unresolved,
                 due,
+                handed_off,
                 room_predates_stop(&db, episode, &account).map_err(store_failure)?,
             )
         };
@@ -1599,7 +1604,7 @@ impl Manager {
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));
                 }
-                _ if unresolved || (older && recorded_reset.is_some()) => {
+                _ if handed_off || (older && recorded_reset.is_some()) => {
                     return replace(wait("limit", limit_due, limit_due.is_some()));
                 }
                 _ => {
