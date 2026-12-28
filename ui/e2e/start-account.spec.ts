@@ -7050,6 +7050,18 @@ test(
     await expect(start).toBeDisabled();
     const planRequests = await sentTimes(page, "account.plan.get");
     await holdAnswers(page, "account.plan.preview");
+    await start.evaluate((button) => {
+      new MutationObserver((records) => {
+        if (
+          button.getAttribute("aria-disabled") !== "true" ||
+          records.some(({ oldValue }) => oldValue !== "true")
+        )
+          button.setAttribute("data-enabled-between-reads", "");
+      }).observe(button, {
+        attributeFilter: ["aria-disabled"],
+        attributeOldValue: true,
+      });
+    });
     for (let index = 0; index < planRequests; index++)
       await releaseNextAnswer(page);
     await expect
@@ -7057,6 +7069,7 @@ test(
       .toBeGreaterThan(0);
     expect(await receivedTimes(page, "account.plan.preview")).toBe(0);
     await expect(start).toBeDisabled();
+    await expect(start).not.toHaveAttribute("data-enabled-between-reads");
     await start.dispatchEvent("click");
     expect(await view.relaunches()).toEqual([]);
 
@@ -7252,7 +7265,10 @@ test(
         account: { ...account, overage: "possible" },
       });
       await settled(page);
-      await expect(cost).toHaveCount(0);
+      await expect(
+        cost,
+        "The cost change waits for a new Start press",
+      ).toHaveCount(0);
     } finally {
       await page.mouse.up();
     }
