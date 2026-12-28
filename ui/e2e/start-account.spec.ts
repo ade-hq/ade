@@ -7522,6 +7522,7 @@ for (const change of ["wording only", "account charges"] as const) {
       ],
     },
     async ({ page }) => {
+      await addLateAnswers(page);
       const account: Common_Account = {
         ...legacyIncluded,
         overage: "possible",
