@@ -1,0 +1,219 @@
+name: Team mail carrier
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1124-mail]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arm: head
+          - os: windows-2025
+            arm: head
+          - os: ubuntu-24.04
+            arm: without-reply
+          - os: ubuntu-24.04
+            arm: without-clock-rules
+    steps:
+      - &line-endings
+        name: Keep line endings
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &prerequisites
+        name: Install Linux prerequisites
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - &cargo-cache
+        name: Restore locked Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - &placeholder-ui
+        name: Supply the build script's page input
+        run: mkdir -p ui/dist && touch ui/dist/index.html
+      - name: Compile the selected arm
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          node scripts/ci/probe-team-mail.mjs "$ARM"
+          cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+
+  repeat:
+    name: Tasks and mail, ten rounds (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - *line-endings
+      - *checkout
+      - *node
+      - *prerequisites
+      - *cargo-cache
+      - *placeholder-ui
+      - &linux-temp
+        name: Keep Linux test files in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Put Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: List and repeat the task tests, including mail and the clock guard
+        run: |
+          mkdir -p out
+          cargo metadata --locked --no-deps --format-version 1 > out/targets.json
+          args=(--locked -p ade-core --features sandbox --lib tasks::)
+          cargo test "${args[@]}" -- --list 2>&1 | tee out/cases.log
+          expected=$(grep -Ec '^tasks::.*: test[[:space:]]*$' out/cases.log)
+          for case in the_trial_deadline_letters_pass both_deadline_rewrites_in_the_refusal_can_be_sent \
+            a_taskless_worker_can_answer_the_pm_that_wrote_to_it naming_a_letter_preserves_the_workers_existing_mail_scope \
+            a_reviewer_can_reply_to_a_letter_from_a_live_session; do
+            grep -F "::$case: test" out/cases.log
+          done
+          result=0
+          for round in {1..10}; do
+            echo "Tasks round $round of 10"
+            log="out/tasks-$round.log"
+            cargo test "${args[@]}" 2>&1 | tee "$log" || result=1
+            grep -F 'test result:' "$log" || result=1
+            if ! grep -Ex "running $expected tests[[:space:]]*" "$log"; then result=1; fi
+          done
+          exit "$result"
+      - name: Keep the complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: team-mail-tasks-${{ runner.os }}
+          path: out/
+          retention-days: 3
+
+  controls:
+    name: Reply and deadline controls, then conformance
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *line-endings
+      - *checkout
+      - *node
+      - *prerequisites
+      - *cargo-cache
+      - *placeholder-ui
+      - *linux-temp
+      - name: Check the exact negative controls
+        run: |
+          mkdir -p out
+          reply=crates/ade-core/src/ipc/control/grants.rs
+          clock=crates/ade-core/src/tasks/clock_claims.rs
+          trap 'git restore -- "$reply" "$clock"' EXIT
+          expect_failure() {
+            local name=$1 log="out/$2.log" diagnostic=$3
+            if cargo test --locked -p ade-core --features sandbox --lib "$name" -- --exact --nocapture 2>&1 | tee "$log"; then
+              echo "::error::The control passed: $name"
+              return 1
+            fi
+            grep -Fx 'running 1 test' "$log"
+            grep -Fx "test $name ... FAILED" "$log"
+            grep -E '^test result: FAILED[.] 0 passed; 1 failed;' "$log"
+            grep -F "$diagnostic" "$log"
+          }
+          node scripts/ci/probe-team-mail.mjs without-reply
+          expect_failure tasks::tests::mail::a_taskless_worker_can_answer_the_pm_that_wrote_to_it reply 'PermissionDenied'
+          grep -F 'outside_scope' out/reply.log
+          git restore -- "$reply"
+
+          node scripts/ci/probe-team-mail.mjs without-clock-rules
+          expect_failure tasks::clock_claims::tests::the_trial_deadline_letters_pass calculated \
+            'Counted from your card at 13:24 that is 15:24.'
+          expect_failure tasks::clock_claims::tests::permission_to_continue_past_a_time_is_a_question permission \
+            'May we continue past 15:24?'
+      - name: Run conformance on the intact head
+        run: |
+          git diff --exit-code
+          cargo test --locked -p ade-core --features sandbox --test conformance 2>&1 | tee out/conformance.log
+      - name: Keep the complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: team-mail-controls-conformance
+          path: out/
+          retention-days: 3
+
+  core:
+    name: All core programs (Linux)
+    if: github.repository == 'ade-hq/ade'
+    needs: [repeat, controls]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - *line-endings
+      - *checkout
+      - *node
+      - *prerequisites
+      - *cargo-cache
+      - name: Install pinned Bun and test locales
+        run: bash scripts/ci/hosted-setup.sh bun locales
+      - name: Restore locked Bun downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Build page assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - *linux-temp
+      - name: Run every core program in both builds
+        run: |
+          mkdir -p out
+          result=0
+          cargo test --locked -p ade-core --features sandbox --no-fail-fast 2>&1 | tee out/core-native.log || result=1
+          cargo test --locked -p ade-core --features test-loopback,sandbox --no-fail-fast 2>&1 | tee out/core-loopback.log || result=1
+          exit "$result"
+      - name: Keep the complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: team-mail-all-core
+          path: out/
+          retention-days: 3
