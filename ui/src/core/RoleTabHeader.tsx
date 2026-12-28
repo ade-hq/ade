@@ -2472,6 +2472,10 @@ export function RoleTabHeader(props: {
       </>
     );
   };
+  const checkingSaidByStartNote = () =>
+    !props.startOnly &&
+    startActionReason() === strings.accounts.plan.checking &&
+    shownStartHint() === strings.accounts.plan.checking;
   const startAction = () => (
     <RoleAction
       label={
@@ -2488,7 +2492,8 @@ export function RoleTabHeader(props: {
       hint={props.startOnly ? shownStartHint() : undefined}
       hintNote={props.startOnly ? startCost() : undefined}
       hintNoteId={props.startOnly ? startCostId : undefined}
-      reason={startActionReason()}
+      reason={checkingSaidByStartNote() ? undefined : startActionReason()}
+      unavailable={checkingSaidByStartNote()}
       hideReason={Boolean(startProgress() && startReason() === text.busy)}
       keepFocus={
         Boolean(naming(startSession()) || startWaiting()) ||
