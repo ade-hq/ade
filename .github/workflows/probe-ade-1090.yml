@@ -1,0 +1,181 @@
+name: ADE-1090 start a new session after unreadable recovery
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1090-recovery-new-session"]
+permissions:
+  contents: read
+
+jobs:
+  types:
+    if: github.repository == 'ade-hq/ade'
+    name: Type check (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [product, control]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Restore the old UI for the control
+        if: matrix.arm == 'control'
+        run: &old_ui |
+          git restore --source=179fe9c91948140eb70fbabd2bd6403017bae0f7 -- \
+            ui/src/core/CoreRoster.tsx ui/src/core/ProjectTerminals.tsx \
+            ui/src/core/RoleTabHeader.tsx ui/src/i18n/en.ts ui/src/i18n/ru.ts ui/src/team/team.css
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.0.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: node node_modules/typescript/bin/tsc --noEmit -p ui/tsconfig.json
+
+  unit:
+    if: github.repository == 'ade-hq/ade'
+    name: UI units including strings.test.ts
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run test:ui
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: ${{ matrix.suite }} (${{ matrix.engine }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            suite: Recovery and roster
+            files: recovery-start.spec.ts roster-start.spec.ts
+          - engine: webkit
+            suite: Recovery and roster
+            files: recovery-start.spec.ts roster-start.spec.ts
+          - engine: chromium
+            suite: Role tab
+            files: role-tab.spec.ts
+          - engine: webkit
+            suite: Role tab
+            files: role-tab.spec.ts
+          - engine: chromium
+            suite: Start account
+            files: start-account.spec.ts
+          - engine: webkit
+            suite: Start account
+            files: start-account.spec.ts
+          - engine: chromium
+            suite: Limits
+            files: limit-reset.spec.ts limit-room.spec.ts agent-limits.spec.ts
+          - engine: webkit
+            suite: Limits
+            files: limit-reset.spec.ts limit-room.spec.ts agent-limits.spec.ts
+    env:
+      ADE_ENGINE: ${{ matrix.engine }}
+      ADE_FILES: ${{ matrix.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_ENGINE"
+      - name: Verify the selection
+        run: node node_modules/@playwright/test/cli.js test $ADE_FILES --config ui/playwright.config.ts --project="$ADE_ENGINE" --list
+      - name: Run the selected files
+        run: node node_modules/@playwright/test/cli.js test $ADE_FILES --config ui/playwright.config.ts --project="$ADE_ENGINE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: failure-${{ matrix.suite }}-${{ matrix.engine }}
+          path: artifacts/browser/
+
+  control:
+    if: github.repository == 'ade-hq/ade'
+    name: Old UI must choose Resume (${{ matrix.engine }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Restore the old UI
+        run: *old_ui
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_ENGINE"
+      - name: Show the old Resume request in place of New
+        run: |
+          set -o pipefail
+          node node_modules/@playwright/test/cli.js test recovery-start.spec.ts --config ui/playwright.config.ts --project="$ADE_ENGINE" \
+            --grep 'starts fresh even with|project roster names|fallback keeps the new' 2>&1 | tee control.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: old-resume-${{ matrix.engine }}
+          path: |
+            control.log
+            artifacts/browser/
+
+  frames:
+    if: github.repository == 'ade-hq/ade'
+    name: PM frames at 390
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - run: node node_modules/@playwright/test/cli.js test ade-1090-frames.spec.ts --config ui/playwright.config.ts --project=webkit --list
+      - run: node node_modules/@playwright/test/cli.js test ade-1090-frames.spec.ts --config ui/playwright.config.ts --project=webkit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ADE-1090-frames
+          path: |
+            artifacts/browser/**/*.png
+            artifacts/browser/**/error-context.md
+          if-no-files-found: error
