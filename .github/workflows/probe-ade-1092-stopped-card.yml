@@ -1,7 +1,7 @@
-name: ADE-1092 stopped controls proof
+name: ADE-1092 stopped controls follow-up
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-stopped-card-proof"]
+    branches: ["DXVSI/probe-ade-1092-stopped-followup"]
 defaults:
   run:
     shell: bash
@@ -38,7 +38,9 @@ jobs:
         run: bun run types
       - name: Check the baseline arm
         run: |
-          bash scripts/ci/probe-ade-1092-stopped-card.sh baseline
+          bash scripts/ci/probe-ade-1092-stopped-card.sh setup baseline
+          bun run types
+          bash scripts/ci/probe-ade-1092-stopped-card.sh setup regression
           bun run types
 
   named:
@@ -50,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium, webkit]
-        arm: [fixed, baseline]
+        arm: [fixed, baseline, regression]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -61,9 +63,8 @@ jobs:
       - *node
       - *bun
       - *dependencies
-      - name: Make the baseline tree
-        if: matrix.arm == 'baseline'
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh baseline
+      - name: Prepare the selected tree
+        run: bash scripts/ci/probe-ade-1092-stopped-card.sh setup "$ARM"
       - &build
         name: Build the page
         run: bun run build
@@ -98,6 +99,10 @@ jobs:
             start-account-2,
             start-account-3,
             roster-start,
+            dialogue,
+            refusal-in-view,
+            local-role-tab,
+            terminal-focus,
           ]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -116,7 +121,7 @@ jobs:
           case "$PART" in
             role-tab-*) file=role-tab; shard="${PART##*-}/2" ;;
             start-account-*) file=start-account; shard="${PART##*-}/3" ;;
-            roster-start) file=roster-start; shard="1/1" ;;
+            *) file="$PART"; shard="1/1" ;;
           esac
           bash scripts/browser-e2e.sh "ui/e2e/$file.spec.ts" --project="$ENGINE" \
             --shard="$shard" --grep-invert 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
@@ -145,4 +150,48 @@ jobs:
         with:
           name: ADE-1092-frames
           path: artifacts/ade-1092/
+          retention-days: 3
+
+  phone:
+    name: ${{ matrix.engine }} · Phone single-agent (real core)
+    needs: named
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - *build
+      - *image
+      - name: Run the real-core phone single-agent file
+        run: |
+          export TMPDIR="$PWD/.tmp"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          mkdir -p "$TMPDIR"
+          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$(git rev-parse HEAD)" \
+            cargo build --locked -p ade-core --features test-loopback --bin ade-core
+          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
+          core="$CARGO_TARGET_DIR/debug/ade-core"
+          fixture="$CARGO_TARGET_DIR/debug/examples/phone-core"
+          version="$("$core" --version)"
+          build=${version#ade-core }
+          bash scripts/build-phone.sh "$build"
+          node ui/e2e-phone/run.mjs "$fixture" "$ENGINE" "$build" "$core" single-agent | tee phone-single-agent.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ${{ matrix.engine }}-phone-single-agent
+          path: |
+            phone-single-agent.log
+            artifacts/phone/
           retention-days: 3

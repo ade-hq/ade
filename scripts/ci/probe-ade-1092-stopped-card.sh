@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ ${1:-} == baseline ]]; then
-  git restore --source=179fe9c91948140eb70fbabd2bd6403017bae0f7 --worktree -- \
-    ui/src/core/ProjectTerminals.tsx ui/src/core/RoleTabHeader.tsx \
-    ui/src/core/legacy-launch.ts ui/src/dialogue/dialogue.css
+if [[ ${1:-} == setup ]]; then
+  case "${2:?}" in
+    fixed) ;;
+    baseline)
+      git restore --source=179fe9c91948140eb70fbabd2bd6403017bae0f7 --worktree -- \
+        ui/src/core/ProjectTerminals.tsx ui/src/core/RoleTabHeader.tsx \
+        ui/src/core/legacy-launch.ts ui/src/dialogue/dialogue.css ui/src/team/global-roster.css ;;
+    regression)
+      git restore --source=94e9685693ade507708e2290ce6c3de4cefb6a0e --worktree -- \
+        ui/src/core/ProjectTerminals.tsx ui/src/core/RoleTabHeader.tsx \
+        ui/src/dialogue/dialogue.css ui/src/team/global-roster.css ;;
+  esac
   exit
 fi
 
-# This run chooses the five-second case by name in both engines. The card keeps its normal tags.
-sed -i '/"ADE-913 Start goes after five seconds/{n;s/{ tag: \["@chromium", "@nightly-webkit"\] }/{}/;}' \
-  ui/e2e/start-account.spec.ts
+layout='Show output stays under the pointer when charges are possible at 390px|stopped Start in common list|a late saved Codex payer keeps the stopped buttons at 390px|a late plan and its silent preview'
+press='the palette cannot|a different saved Codex payer|a plan cost change'
+case "$ARM" in
+  fixed) names="$layout|$press" ;;
+  baseline) names="$press" ;;
+  regression) names="$layout" ;;
+esac
 status=0
 bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE" \
-  --grep 'ADE-1092|ADE-913 Start goes after five seconds' --grep-invert 'ADE-1092 frame' \
-  --workers=2 --retries=0 --reporter=json > named.json || status=$?
+  --grep "ADE-1092 ($names)" --workers=2 --retries=0 --reporter=json > named.json || status=$?
 
 node --input-type=module - "$status" "$ARM" <<'NODE'
 import assert from "node:assert/strict";
@@ -32,42 +43,36 @@ function readSuite(suite) {
 }
 for (const suite of report.suites) readSuite(suite);
 
-const controls = [
-  ["Show output stays under the pointer when charges are", "Show output stays under the pointer", 3],
-  ["stopped buttons keep their boxes without a press", "Both stopped buttons stay put when the answer arrives", 2],
-  ["already open output stays", "The open output stays under the finger", 1],
-  ["stopped Start waits for its account", "No Start before the payer answer", 1],
-  ["palette cannot start a stopped agent", "The palette sends no Start before the payer answer", 1],
-  ["stopped Start in agents", "Stopped Start in agents sends nothing before the payer answer", 1],
-  ["stopped Start in common list", "Stopped Start in common list sends nothing before the payer answer", 1],
-  ["stopped Start in overview", "Stopped Start in overview sends nothing before the payer answer", 1],
-  ["the cost fallback immediately after an error", "A payer error shows the cost fallback", 1],
-  ["a core without account lookup", "An older core shows the cost fallback", 1],
-  ["Start goes after five seconds", "Start before five seconds sends nothing", 1],
-  ["already known account keeps Start live", undefined, 1],
-  ["a late plan and its silent preview", "The fallback uses the first wait's deadline", 1],
-  ["a late saved Codex payer", "No Resume before the Codex payer", 2],
-  ["a different saved Codex payer", "The changed Codex payer waits for a new press", 1],
-  ["a plan cost change during the press", "toHaveCount", 1],
-];
-const total = controls.reduce((sum, [, , count]) => sum + count, 0);
-assert.equal(cases.length, total, "named browser cases");
-let correctCount = 0;
-for (const [name, assertion, count] of controls) {
+const checks = {
+  regression: [
+    ["Show output stays under the pointer when charges are possible at 390px", "toBeInViewport"],
+    ["stopped Start in common list", "Start in common list keeps its box"],
+    ["a late saved Codex payer keeps the stopped buttons at 390px", "toBeInViewport"],
+    ["a late plan and its silent preview", "The fallback uses the first wait's deadline"],
+  ],
+  baseline: [
+    ["the palette cannot", "The palette sends no Start before the payer answer"],
+    ["a different saved Codex payer", "The changed Codex payer waits for a new press"],
+    ["a plan cost change", "The cost change waits for a new Start press"],
+  ],
+};
+const expected = arm === "fixed" ? [...checks.regression, ...checks.baseline] : checks[arm];
+let correct = 0;
+for (const [name, assertion] of expected) {
   const matches = cases.filter(({ title }) => title.includes(name));
-  assert.equal(matches.length, count, name);
-  for (const { title, results } of matches) {
-    assert.equal(results.length, 1, title);
-    const result = results[0];
-    const expectedRed = arm === "baseline" && assertion;
-    const correct = expectedRed
-      ? result.status === "failed" && result.errors.some((error) => error.message?.includes(assertion))
-      : result.status === "passed";
-    correctCount += Number(correct);
-    console.log(`${title}: ${correct ? expectedRed || "passed" : result.status + " " + JSON.stringify(result.errors)}`);
+  if (matches.length !== 1 || matches[0].results.length !== 1) {
+    console.error(name, matches);
+    continue;
   }
+  const { title, results: [result] } = matches[0];
+  const accepted = arm === "fixed"
+    ? result.status === "passed"
+    : result.status === "failed" && result.errors.some((error) => error.message?.includes(assertion));
+  correct += Number(accepted);
+  console.log(`${title}: ${accepted ? arm === "fixed" ? "passed" : assertion : result.status + " " + JSON.stringify(result.errors)}`);
 }
-console.log(`${correctCount} of ${total} reached the expected result on ${arm}`);
-assert.equal(correctCount, total);
-assert.equal(Number(status), arm === "baseline" ? 1 : 0);
+console.log(`${correct} of ${expected.length} reached the expected result on ${arm}`);
+assert.equal(cases.length, expected.length);
+assert.equal(correct, expected.length);
+assert.equal(Number(status), arm === "fixed" ? 0 : 1);
 NODE

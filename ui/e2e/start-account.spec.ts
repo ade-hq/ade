@@ -6742,6 +6742,7 @@ test("ADE-1092 frame ru 390 saved Codex without another payer", async ({
 });
 
 for (const [language, width] of [
+  ["ru", 320],
   ["ru", 390],
   ["ru", 1200],
   ["en", 390],
@@ -6786,6 +6787,20 @@ for (const [language, width] of [
       if (state === "checking") await expect(start).toBeDisabled();
       else await expect(start).toBeEnabled();
       await expect(start).toBeInViewport({ ratio: 1 });
+      const output = card.getByRole("button", {
+        name: catalogs[language].terminal.transcript.show,
+        exact: true,
+      });
+      await expect(output).toBeInViewport({ ratio: 1 });
+      if (width === 320) {
+        const startBox = (await start.boundingBox())!;
+        const outputBox = (await output.boundingBox())!;
+        expect(
+          startBox.x + startBox.width <= outputBox.x ||
+            startBox.y + startBox.height <= outputBox.y,
+          "The two controls have no overlap at 320px",
+        ).toBe(true);
+      }
       if (state !== "checking") await expect(cost).toBeInViewport({ ratio: 1 });
       await shot(page, {
         path: `artifacts/ade-1092/${language}-${width}-${state}.png`,
