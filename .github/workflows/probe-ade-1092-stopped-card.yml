@@ -1,7 +1,7 @@
-name: ADE-1092 stopped Start blur and WebKit trace
+name: ADE-1092 short stopped card layout diagnostics
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-blur"]
+    branches: ["DXVSI/probe-ade-1092-card-layout"]
 defaults:
   run:
     shell: bash
@@ -11,11 +11,7 @@ permissions:
 
 jobs:
   types:
-    name: Page types · ${{ matrix.arm }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [blur-red, original]
+    name: Page types
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -39,10 +35,8 @@ jobs:
         name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Check types against the selected tree
-        env:
-          ARM: ${{ matrix.arm }}
         run: |
-          bash scripts/ci/probe-ade-1092-blur.sh setup "$ARM"
+          bash scripts/ci/probe-ade-1092-card-layout.sh setup
           bun run types
 
   browser:
@@ -54,11 +48,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {engine: chromium, arm: blur-red}
-          - {engine: webkit, arm: blur-red}
-          - {engine: chromium, arm: wide}
-          - {engine: webkit, arm: wide}
-          - {engine: webkit, arm: original}
+          - {engine: chromium, arm: short}
+          - {engine: webkit, arm: short}
+          - {engine: webkit, arm: long}
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -70,21 +62,16 @@ jobs:
       - *bun
       - *dependencies
       - name: Prepare the selected tree
-        run: bash scripts/ci/probe-ade-1092-blur.sh setup "$ARM"
+        run: bash scripts/ci/probe-ade-1092-card-layout.sh setup
       - name: Build the page
         run: bun run build
       - name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
       - name: Run the selected cases
-        run: bash scripts/ci/probe-ade-1092-blur.sh
+        run: bash scripts/ci/probe-ade-1092-card-layout.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
           name: stopped-start-${{ matrix.engine }}-${{ matrix.arm }}
-          path: |
-            blur.json
-            wide.log
-            original-set.log
-            original-repeats.log
-            artifacts/browser/
+          path: artifacts/browser/
           retention-days: 3
