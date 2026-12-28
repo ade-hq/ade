@@ -1,5 +1,7 @@
 use super::*;
 
+mod retry;
+
 const HALF_HOUR: i64 = 30 * MINUTE;
 
 async fn limited_worker(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role {
