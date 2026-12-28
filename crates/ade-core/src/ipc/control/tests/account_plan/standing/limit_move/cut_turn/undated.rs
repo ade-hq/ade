@@ -197,3 +197,58 @@ async fn a_plain_429_continues_the_same_session_once_after_a_fresh_room_answer()
     assert_eq!(packs.load(Ordering::Acquire), 0);
     assert!(launches.try_recv().is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pre_stop_quota_request_cannot_supply_a_reset_to_an_undated_stop() {
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, packs) = setup(&core, &mut owner).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    stop_without_date(&core, &mut role, "late-quota-reply").await;
+    let stopped_at = limit_stop(&core, &role)["at"].as_i64().unwrap();
+    let stale_reset = in_an_hour();
+
+    // The sample and its storage time are both later than the stop. Only its request predates it.
+    under_lock(&core, || {
+        pair.first
+            .reading_at(&core, 100, stale_reset, now().max(stopped_at + 1));
+        let saved = core
+            .db()
+            .execute(
+                "UPDATE account_readings SET reading = json_set(reading, '$.asked_at', ?2)
+                 WHERE account_id = ?1",
+                params![pair.first.id, stopped_at - 1000],
+            )
+            .unwrap();
+        assert_eq!(saved, 1);
+    });
+    two_looks(&core).await;
+    assert_eq!(
+        awaited(&core, &role),
+        None,
+        "the old request supplied a reset"
+    );
+    assert!(shown_cut_reset(&mut owner, &pair, &role).await.is_null());
+    stays_where_it_is(&core, &role);
+    assert_eq!(packs.load(Ordering::Acquire), 0);
+    assert!(launches.try_recv().is_err());
+
+    let fresh_reset = stale_reset + MINUTE;
+    five_hour(
+        &core,
+        &pair.first,
+        (100, fresh_reset),
+        now().max(stopped_at + 1),
+    );
+    wait("the reset from the post-stop question", || {
+        (awaited(&core, &role) == Some((fresh_reset, false))).then_some(())
+    })
+    .await;
+}
