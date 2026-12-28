@@ -342,7 +342,8 @@
 
 .account-key-spending-note,
 .account-key-controls > .account-key-spending-note + .account-facts,
-.account-key-controls > .accounts-note {
+.account-key-controls > .accounts-note,
+.account-key-controls > .accounts-form {
   margin-block-start: var(--space-2);
 }
 
@@ -567,6 +568,12 @@
 
 .accounts-form h5 {
   font-size: var(--text-md);
+}
+
+.accounts-form > label:has(> input[type="password"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* An account name is up to 80 characters with no space required: the edit
