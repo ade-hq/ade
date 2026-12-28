@@ -278,6 +278,19 @@ fn launch_agent(program: &str) -> Option<LoadAgent> {
     }
 }
 
+impl Service {
+    fn publish_load(&self, sample: MachineLoad) {
+        let mut current = self.machine_load.lock().expect("machine load poisoned");
+        if *current != sample {
+            *current = sample.clone();
+            if self.hub.has_subscribers(Topic::Machine) {
+                self.hub
+                    .publish(SubscriptionData::MachineLoadUpdated(sample), None);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,19 +342,6 @@ mod tests {
         for count in [1, 3] {
             assert!(estimate(ProjectMemorySample::Resident, count, 200).is_none());
             assert!(estimate(ProjectMemorySample::Proportional(vec![40; count]), 2, 200).is_none());
-        }
-    }
-}
-
-impl Service {
-    fn publish_load(&self, sample: MachineLoad) {
-        let mut current = self.machine_load.lock().expect("machine load poisoned");
-        if *current != sample {
-            *current = sample.clone();
-            if self.hub.has_subscribers(Topic::Machine) {
-                self.hub
-                    .publish(SubscriptionData::MachineLoadUpdated(sample), None);
-            }
         }
     }
 }
