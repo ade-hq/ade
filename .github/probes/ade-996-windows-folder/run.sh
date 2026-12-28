@@ -2,8 +2,6 @@
 set -euo pipefail
 
 mode=${1:?compile or rounds}
-node scripts/check-public.mjs
-bash scripts/ci/hosted-setup.sh bun
 bun install --frozen-lockfile
 bun run build
 

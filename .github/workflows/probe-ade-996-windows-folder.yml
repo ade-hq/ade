@@ -30,6 +30,8 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
       - run: bash .github/probes/ade-996-windows-folder/run.sh compile
 
   rounds:
@@ -50,6 +52,8 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
       - name: Put the files of the Windows tests on drive D
         run: |
           test -d 'D:/'
