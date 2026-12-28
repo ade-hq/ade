@@ -23,8 +23,7 @@ rounds() {
   done
   echo "RESULT $short: fell $fell of $times"
 }
-rounds late_press::a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume 3
-rounds late_press::a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume 3
-rounds codex_keeps_its_unread_task_at_its_own_limit_on_resume 10
-rounds late_press::watch_who_asks_in_the_plain_scene 10
+rounds late_press::the_cores_own_question_over_the_write_does_not_open_a_used_up_account 5
+rounds late_press::a_later_failed_question_does_not_open_a_used_up_account 3
+rounds codex_keeps_its_unread_task_at_its_own_limit_on_resume 3
 exit "$missing"

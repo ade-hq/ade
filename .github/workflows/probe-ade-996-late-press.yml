@@ -1,4 +1,4 @@
-name: ADE-996 a late answer before the press
+name: ADE-996 the other late answers
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
