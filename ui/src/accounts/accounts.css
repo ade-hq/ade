@@ -346,7 +346,8 @@
   margin-block-start: var(--space-2);
 }
 
-.account-key-spending-note {
+.account-key-spending-note,
+.account-key-status {
   font-size: var(--text-sm);
 }
 

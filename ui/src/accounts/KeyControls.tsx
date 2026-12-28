@@ -151,7 +151,9 @@ export function KeyControls(props: {
           ref={(element) => props.ref?.(element)}
           onKeyDown={dropRepeatedEnter}
         >
-          <p role="status">{keyStatus(key())}</p>
+          <p class="account-key-status" role="status">
+            {keyStatus(key())}
+          </p>
           <Show when={previousKeyInUse()}>
             <p class="muted account-key-spending-note" role="status">
               {text.previousKeyInUse}
