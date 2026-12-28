@@ -177,6 +177,12 @@ impl Core {
         link.call(op, args, Some(Uuid::now_v7()))
     }
 
+    pub fn fixture_reply(&mut self, op: &str, args: Value) -> Value {
+        self.link.as_mut().unwrap().exchange(&json!({
+            "t": "req", "id": 1, "op": op, "args": args, "op_id": Uuid::now_v7(),
+        }))
+    }
+
     /// A Git project of the person's with one commit. Returns its id.
     pub fn project(&mut self, name: &str) -> Value {
         let path = self.root.join(PROJECTS).join(name);
@@ -201,6 +207,13 @@ impl Core {
             assert!(status.success(), "git {args:?}");
         }
         self.write("project.register", json!({"path": path}))["project"]["id"].clone()
+    }
+
+    pub fn fixture_database(&self) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open(self.platform.paths.dirs().state.join("ade.sqlite3"))
+            .unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db
     }
 
     pub fn tab(&mut self, id: &Value) -> Value {
@@ -262,7 +275,7 @@ impl Drop for Core {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
-        if thread::panicking() {
+        if thread::panicking() && std::env::var_os("ADE_924_PROBE_ADMISSION").is_none() {
             let log = fs::read_to_string(self.root.join("core.log")).unwrap_or_default();
             let lines: Vec<_> = log.lines().collect();
             let end = &lines[lines.len().saturating_sub(40)..];
