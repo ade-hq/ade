@@ -143,6 +143,10 @@ function waitsFor(
   if (reason === "try_failed") return words.tryFailed;
   if (reason === "extra_charges_unanswered" && client)
     return words.comesBack.waitingForCharges(clientNames[client]);
+  const silent = Object.entries(clientNames).find(
+    ([key]) => reason === `handover_unanswered_${key}`,
+  );
+  if (silent) return words.waitingFor(words.waitingForProgram(silent[1]));
   const known =
     reason === "sign_in" && account
       ? words.waitingSignIn(account)

@@ -355,7 +355,11 @@ pub(crate) fn preflight(
     {
         return Err(key_error());
     }
-    let Some(models) = fetch(&url, secret.as_ref(), CHECK_TIME)? else {
+    let bound = crate::accounts::handover_deadline::duration(AccountClient::OpenCode2, CHECK_TIME);
+    if bound.is_zero() {
+        return Ok(None);
+    }
+    let Some(models) = fetch(&url, secret.as_ref(), bound)? else {
         return Ok(None);
     };
     admit(&models, &local.model)

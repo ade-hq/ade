@@ -1446,6 +1446,10 @@ export const en = {
 
   handover: {
     program: {
+      unanswered: (program: string, running: boolean) =>
+        running
+          ? `${program} is not responding, so the replacement was not started. The agent keeps working. Try again.`
+          : `${program} is not responding, so the replacement was not started. Try again.`,
       otherClient: (source: string, target: string) =>
         `${target} cannot continue the ${source} session. The new agent will receive the context in a file.`,
       clientMismatch: (program: string) =>
@@ -8526,6 +8530,7 @@ export const en = {
         session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
+      waitingForProgram: (program: string) => `for ${program} to respond`,
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) =>
         `for a sign-in to the account “${account}”`,

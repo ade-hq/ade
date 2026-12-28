@@ -83,6 +83,36 @@ pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
 pub(crate) const EXTRA_CHARGES_UNANSWERED: &str = "extra_charges_unanswered";
 pub(crate) const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
 
+const SILENT_PROGRAMS: [(AccountClient, &str); 5] = [
+    (AccountClient::ClaudeCode, "handover_unanswered_claude_code"),
+    (AccountClient::Codex, "handover_unanswered_codex"),
+    (AccountClient::QwenCode, "handover_unanswered_qwen_code"),
+    (
+        AccountClient::Antigravity,
+        "handover_unanswered_antigravity",
+    ),
+    (AccountClient::OpenCode2, "handover_unanswered_open_code2"),
+];
+
+pub(crate) fn silent_handover_program(reason: Option<&str>) -> Option<AccountClient> {
+    SILENT_PROGRAMS
+        .iter()
+        .find_map(|&(client, code)| (reason == Some(code)).then_some(client))
+}
+
+fn wait_for_handover_program(client: AccountClient) -> Attempt {
+    let reason = SILENT_PROGRAMS
+        .iter()
+        .find_map(|&(program, reason)| (client == program).then_some(reason))
+        .expect("the program has a handover wait reason");
+    Attempt::Wait {
+        reason,
+        until: None,
+        evidence: false,
+        account: None,
+    }
+}
+
 fn unanswered_charges(row: &AccountRecord) -> bool {
     matches!(
         row.account.client,
@@ -2051,6 +2081,9 @@ impl Manager {
                 }
                 Err(cause) => cause,
             };
+            if let Some(client) = handovers::unanswered_program(&cause) {
+                return Ok(Some(wait_for_handover_program(client)));
+            }
             let db = store.lock().expect("store poisoned");
             if db
                 .open_episode(&episode.role_id)

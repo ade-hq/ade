@@ -28,7 +28,7 @@ use crate::{
     pick::CAPACITY_BLOCK_MS,
     pty::{
         ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN,
-        SIGN_IN_CHECK,
+        SIGN_IN_CHECK, lifecycle::roles::recovery::silent_handover_program,
     },
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
@@ -270,8 +270,10 @@ pub(crate) fn tick(service: &Arc<Service>) {
     };
     let mut stepped = false;
     let mut charge_waiters = false;
+    let mut silent_programs = false;
     for episode in episodes {
         charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
+        silent_programs |= silent_handover_program(episode.wait_reason.as_deref()).is_some();
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
                 deadline_reached(&episode, at)
@@ -292,6 +294,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
     }
     if charge_waiters {
         notify_charge_waiters(service, &store, at);
+    }
+    if silent_programs {
+        notify_silent_programs(service, &store, at);
     }
     continuation::tick(service, &store);
     if stepped {
@@ -361,6 +366,99 @@ fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) 
                 .as_ref()
                 .map(|(agent, project)| (agent.as_str(), project.as_str())),
             (&first.terminal_id, &first.project_id),
+        );
+    }
+}
+
+fn notify_silent_programs(service: &Arc<Service>, store: &Mutex<Store>, at: i64) {
+    let notices = (|| -> Result<_> {
+        let mut store = store.lock().expect("store poisoned");
+        let episodes = store.open_episodes()?;
+        let mut notices = Vec::new();
+        for client in AccountClient::REGISTERED {
+            let waiters: Vec<_> = episodes
+                .iter()
+                .filter(|episode| {
+                    episode.state == EpisodeState::Waiting
+                        && silent_handover_program(episode.wait_reason.as_deref()) == Some(client)
+                })
+                .collect();
+            let Some(first) = waiters.first() else {
+                continue;
+            };
+            let notified = waiters.iter().any(|episode| episode.notified_at.is_some());
+            if !notified
+                && !waiters.iter().any(|episode| {
+                    episode
+                        .wait_started_at
+                        .is_some_and(|started| at.saturating_sub(started) >= CHARGE_WAIT_NOTICE_MS)
+                })
+            {
+                continue;
+            }
+            let count = waiters.len();
+            let single = if count == 1 {
+                match (
+                    store.role(&first.role_id)?,
+                    store.project(&first.project_id)?,
+                ) {
+                    (Some(role), Some(project)) => {
+                        Some((role.shown_title().to_owned(), project.name))
+                    }
+                    _ => continue,
+                }
+            } else {
+                None
+            };
+            // Carry the notice to every current waiter so one agent leaving the wait does not
+            // make another agent who's still waiting produce a second notice.
+            let marked: Vec<_> = waiters
+                .iter()
+                .filter(|episode| episode.notified_at.is_none())
+                .map(|episode| Episode {
+                    notified_at: Some(at),
+                    ..(**episode).clone()
+                })
+                .collect();
+            let changes: Vec<_> = marked
+                .iter()
+                .map(|episode| {
+                    Change::PutRecovery(RecoveryWrite {
+                        policy: None,
+                        episode: Some(episode),
+                        history: &[],
+                        mail: None,
+                    })
+                })
+                .collect();
+            if !changes.is_empty() {
+                store.apply(&changes)?;
+            }
+            if !notified {
+                notices.push((
+                    client,
+                    count,
+                    single,
+                    first.terminal_id.clone(),
+                    first.project_id.clone(),
+                ));
+            }
+        }
+        Ok(notices)
+    })();
+    let Ok(notices) = notices else {
+        service.trace("recovery.notify_mark_failed");
+        return;
+    };
+    for (client, count, single, terminal, project) in notices {
+        service.notifications.recovery_waiting_for_program(
+            service,
+            client,
+            count,
+            single
+                .as_ref()
+                .map(|(agent, project)| (agent.as_str(), project.as_str())),
+            (&terminal, &project),
         );
     }
 }
@@ -483,7 +581,10 @@ pub(crate) fn look_again_waiting(
 ) -> Result<()> {
     let at = now();
     for mut episode in store.open_episodes()? {
-        if episode.state == EpisodeState::Waiting && concerns(store, &episode) {
+        if episode.state == EpisodeState::Waiting
+            && silent_handover_program(episode.wait_reason.as_deref()).is_none()
+            && concerns(store, &episode)
+        {
             episode.due_at = Some(at);
             write(store, &episode, Vec::new())?;
         }
@@ -974,7 +1075,9 @@ pub(crate) enum By<'a> {
 }
 
 fn deadline_reached(episode: &Episode, at: i64) -> bool {
-    at >= episode.deadline_at && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
+    at >= episode.deadline_at
+        && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
+        && silent_handover_program(episode.wait_reason.as_deref()).is_none()
 }
 
 /// An integrated duty's episode waits for its request. The core enforces its deadline
@@ -1294,11 +1397,35 @@ fn schedule_wait(
     if reason != EXTRA_CHARGES_UNANSWERED {
         episode.finish_charge_wait(at);
     }
+    let silent_program = silent_handover_program(Some(reason));
+    let previous_program = silent_handover_program(episode.wait_reason.as_deref());
+    if previous_program.is_some() && previous_program != silent_program {
+        if let Some(started) = episode.wait_started_at.take() {
+            let elapsed = at.saturating_sub(started.max(episode.opened_at)).max(0);
+            episode.deadline_at = episode.deadline_at.saturating_add(elapsed);
+        }
+        episode.notified_at = None;
+    }
     // The reset that a kept try waits behind stays while the reading after it is still to come.
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
-    let due = if reason == EXTRA_CHARGES_UNANSWERED {
+    let due = if let Some(client) = silent_program {
+        let delay = if previous_program == Some(client) {
+            CHARGE_RECHECK_MS
+        } else {
+            episode.wait_started_at = Some(at);
+            episode.notified_at = store.open_episodes()?.into_iter().find_map(|waiting| {
+                (waiting.id != episode.id
+                    && waiting.state == EpisodeState::Waiting
+                    && silent_handover_program(waiting.wait_reason.as_deref()) == Some(client))
+                .then_some(waiting.notified_at)
+                .flatten()
+            });
+            FIRST_CHARGE_RECHECK_MS
+        };
+        at.saturating_add(delay)
+    } else if reason == EXTRA_CHARGES_UNANSWERED {
         let same_charge_wait =
             episode.wait_reason.as_deref() == Some(reason) && episode.account_id == account;
         if !same_charge_wait {
@@ -1388,15 +1515,17 @@ fn schedule_wait(
     }
     // A look asked for while this one was at work stands. A time that did not change is the one
     // this pass came for.
-    let due = match episode.due_at {
+    let due = match episode.due_at.filter(|_| silent_program.is_none()) {
         Some(asked) if Some(asked) != read => due.min(asked),
         _ => due,
     };
-    episode.due_at = Some(if reason == EXTRA_CHARGES_UNANSWERED {
-        due
-    } else {
-        due.min(episode.deadline_at)
-    });
+    episode.due_at = Some(
+        if reason == EXTRA_CHARGES_UNANSWERED || silent_program.is_some() {
+            due
+        } else {
+            due.min(episode.deadline_at)
+        },
+    );
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
         row.reason = Some(reason.into());
@@ -2607,6 +2736,9 @@ fn write_failed(
     let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
     let notice = Uuid::now_v7().to_string();
     episode.notice_id = Some(notice.clone());
+    if silent_handover_program(episode.wait_reason.as_deref()).is_some() {
+        episode.notified_at = None;
+    }
     let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
     owner.reason = Some(reason.into());
     owner.op_id = Some(notice);

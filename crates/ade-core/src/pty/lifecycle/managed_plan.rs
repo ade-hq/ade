@@ -282,7 +282,9 @@ impl PressedCharges {
 
     pub(super) fn refresh_antigravity(&mut self, service: &Service, candidates: &[AccountRecord]) {
         for row in candidates {
-            service.refresh_antigravity_for_start(row, self.deadline());
+            let until =
+                crate::accounts::handover_deadline::limit(row.account.client, self.deadline());
+            service.refresh_antigravity_for_start(row, until);
         }
     }
 
@@ -291,7 +293,7 @@ impl PressedCharges {
         let client = row.account.client;
         self.seen.insert(id.clone());
         if charge_route_verified(service, row, cwd)? {
-            let until = self.deadline();
+            let until = crate::accounts::handover_deadline::limit(client, self.deadline());
             self.read.insert(id.clone());
             let proof = service.wait_for_pressed_charge_reading(id, until);
             if client == AccountClient::Antigravity {

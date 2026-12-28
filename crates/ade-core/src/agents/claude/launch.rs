@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     ffi::OsStr,
     fs,
     io::{self, Read},
@@ -39,14 +40,104 @@ pub(crate) enum LaunchRead<'a> {
         account: &'a str,
         version: Option<&'a LaunchVersion>,
     },
+    Handover {
+        account: &'a str,
+        program: &'a HandoverProgram,
+    },
 }
 
 impl LaunchRead<'_> {
     fn account(&self) -> &str {
         match self {
-            Self::Limits(account) | Self::NamedAntigravity { account, .. } => account,
+            Self::Limits(account)
+            | Self::NamedAntigravity { account, .. }
+            | Self::Handover { account, .. } => account,
         }
     }
+}
+
+/// The launcher's observed version is valid only for the program checked before the handover.
+pub(crate) struct HandoverProgram {
+    program: PathBuf,
+    file: ade_platform::FileId,
+    revision: fs::Metadata,
+    version: Option<String>,
+}
+
+type VersionFiles = Vec<(PathBuf, Option<HandoverProgram>)>;
+
+thread_local! {
+    // Scoped to one successor plan. A version answer cannot outlive the file it came from.
+    static HANDOVER_VERSION: RefCell<Option<VersionFiles>> = const { RefCell::new(None) };
+}
+
+impl HandoverProgram {
+    pub(crate) fn observe<T>(
+        plan: impl FnOnce() -> T,
+    ) -> (T, impl FnOnce(&Platform, &LaunchPlan) -> Option<Self>) {
+        struct Restore(Option<VersionFiles>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                HANDOVER_VERSION.replace(self.0.take());
+            }
+        }
+
+        let restore = Restore(HANDOVER_VERSION.replace(Some(Vec::new())));
+        let result = plan();
+        let observed = HANDOVER_VERSION.take().unwrap_or_default();
+        drop(restore);
+        (result, move |platform, plan| {
+            let path = &plan.spec.program;
+            let mut proof = match observed.into_iter().rev().find(|(asked, _)| asked == path) {
+                Some((_, proof)) => proof?,
+                None => Self::capture(platform, path.clone())?,
+            };
+            if !proof.matches(platform, path) {
+                return None;
+            }
+            proof.version.clone_from(&plan.generation.client_version);
+            Some(proof)
+        })
+    }
+
+    fn capture(platform: &Platform, program: PathBuf) -> Option<Self> {
+        Some(Self {
+            file: platform.paths.file_id(&program).ok()?,
+            revision: fs::metadata(&program).ok()?,
+            program,
+            version: None,
+        })
+    }
+
+    pub(crate) fn matches(&self, platform: &Platform, program: &Path) -> bool {
+        platform.paths.file_id(program).ok().as_ref() == Some(&self.file)
+            && fs::metadata(program)
+                .is_ok_and(|current| ade_platform::same_file_revision(&current, &self.revision))
+    }
+
+    pub(crate) fn unchanged(&self, platform: &Platform) -> bool {
+        self.matches(platform, &self.program)
+    }
+
+    fn use_program(
+        &self,
+        platform: &Platform,
+        program: PathBuf,
+    ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
+        if !self.matches(platform, &program) {
+            return Err(handover_program_changed());
+        }
+        Ok((program, self.version.clone()))
+    }
+}
+
+fn handover_program_changed() -> Error<ErrorCode> {
+    error(
+        ErrorCode::Conflict,
+        "The replacement's program changed while the handover was being prepared",
+        true,
+        json!({"reason": "handover_program_changed"}),
+    )
 }
 
 const SETTINGS_FILE: &str = "claude-settings.json";
@@ -118,7 +209,34 @@ impl LaunchAccount {
         let account = resolution.account;
         let home = launch_home(&account)?;
         let platform = &service.platform;
-        let (program, client_version) = if managed {
+        if matches!(read, Some(LaunchRead::Handover { account: id, .. }) if id != account.id.as_str())
+        {
+            return Err(handover_program_changed());
+        }
+        let read = read.filter(|read| read.account() == account.id.as_str());
+        let (program, client_version) = if let Some(LaunchRead::Handover { program, .. }) = read {
+            let path = if managed {
+                super::managed_package::cached_program(service)?
+            } else if args.client == AccountClient::OpenCode2 {
+                let home = home
+                    .as_deref()
+                    .ok_or_else(|| client_not_installed(args.client))?;
+                let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
+                [AccountClient::OpenCode2.program(), "opencode"]
+                    .into_iter()
+                    .filter_map(|name| {
+                        platform
+                            .shells
+                            .resolve_program(OsStr::new(name), &scoped)
+                            .ok()
+                    })
+                    .find(|path| path == &program.program)
+                    .ok_or_else(handover_program_changed)?
+            } else {
+                Self::program(service, args.client, cwd, env, false)?.0
+            };
+            program.use_program(platform, path)?
+        } else if managed {
             super::managed_package::launch_program(service, cwd, env)?
         } else if args.client == AccountClient::OpenCode2 {
             let home = home
@@ -128,9 +246,7 @@ impl LaunchAccount {
             let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
-        } else if let Some(LaunchRead::NamedAntigravity { version, .. }) =
-            read.filter(|read| read.account() == account.id.as_str())
-        {
+        } else if let Some(LaunchRead::NamedAntigravity { version, .. }) = read {
             let program = crate::clients::start::find(platform, args.client, env)
                 .map_err(|_| client_not_installed(args.client))?;
             let version = version.and_then(|read| read.for_program(platform, &program));
@@ -164,7 +280,7 @@ impl LaunchAccount {
             .map_err(|_| client_not_installed(client))?;
 
         let version = probe
-            .then(|| detect_version(platform, &program, cwd, env))
+            .then(|| detect_client_version(platform, client, &program, cwd, env))
             .flatten();
         Ok((program, version))
     }
@@ -204,7 +320,13 @@ impl LaunchAccount {
                     .shells
                     .resolve_program(OsStr::new(name), scoped)
                     .ok()?;
-                let version = detect_version(platform, &program, cwd, scoped)?;
+                let version = detect_client_version(
+                    platform,
+                    AccountClient::OpenCode2,
+                    &program,
+                    cwd,
+                    scoped,
+                )?;
                 let version = crate::agents::opencode::version_in(&version);
                 crate::agents::opencode::pinned(version).then(|| (program, version.to_owned()))
             })
@@ -233,7 +355,27 @@ pub(super) fn detect_version(
     cwd: &Path,
     env: &Environment,
 ) -> Option<String> {
+    detect_client_version(platform, AccountClient::ClaudeCode, program, cwd, env)
+}
+
+fn detect_client_version(
+    platform: &Platform,
+    client: AccountClient,
+    program: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> Option<String> {
     const BOUND: Duration = Duration::from_secs(2);
+    let remaining = || crate::accounts::handover_deadline::duration(client, BOUND);
+    if remaining().is_zero() {
+        return None;
+    }
+    HANDOVER_VERSION.with_borrow_mut(|observed| {
+        if let Some(observed) = observed {
+            let path = program.to_owned();
+            observed.push((path.clone(), HandoverProgram::capture(platform, path)));
+        }
+    });
     let spec = LaunchSpec {
         program: program.to_owned(),
         args: vec!["--version".into()],
@@ -263,7 +405,7 @@ pub(super) fn detect_version(
         }
     });
     if !matches!(
-        child.tree.wait(BOUND),
+        child.tree.wait(remaining()),
         Ok(Some(
             ExitStatus::UnixCode { code: 0 } | ExitStatus::WindowsCode { code: 0 }
         ))
@@ -271,7 +413,7 @@ pub(super) fn detect_version(
         let _ = child.tree.stop(Signal::Terminate, Duration::ZERO);
         return None;
     }
-    let output = receive.recv_timeout(BOUND).ok();
+    let output = receive.recv_timeout(remaining()).ok();
     if output.is_none() {
         let _ = child.tree.stop(Signal::Terminate, Duration::ZERO);
     }

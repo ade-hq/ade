@@ -638,6 +638,7 @@ impl Service {
         turn: Turn,
         until: Instant,
     ) -> Option<AccountSignIn> {
+        let until = super::handover_deadline::limit(AccountClient::ClaudeCode, until);
         let (at, mark) = (now(), self.sign_in_mark(row));
         let output = match self.claude_status_command(row, cwd) {
             None => None,

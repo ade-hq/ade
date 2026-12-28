@@ -171,7 +171,10 @@ pub(super) fn inspect(
     read_quota: bool,
 ) -> Option<Answer> {
     let (env, program) = command_environment(platform, row)?;
-    let until = Instant::now() + timeout;
+    let until = super::handover_deadline::limit(
+        crate::wire::agents::AccountClient::Antigravity,
+        Instant::now() + timeout,
+    );
     let inspected = || {
         let path = platform.paths.canonicalize(&program).ok()?;
         let file = platform.paths.file_id(path.as_path()).ok()?;
@@ -182,7 +185,11 @@ pub(super) fn inspect(
         .then(inspected)
         .flatten();
     let proof_env = keep.as_ref().map(|_| env.clone());
-    let version = detection::version(platform, &env, &program, timeout)?;
+    let remaining = until.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+    let version = detection::version(platform, &env, &program, remaining)?;
     if let (Some(version_slot), Some((program, file, revision))) = (adapter_version, &identity) {
         *version_slot = Some(LaunchVersion {
             program: program.clone(),
@@ -257,6 +264,8 @@ pub(super) fn read_usage(
     program: PathBuf,
     until: Instant,
 ) -> Option<Answer> {
+    let until =
+        super::handover_deadline::limit(crate::wire::agents::AccountClient::Antigravity, until);
     let spec = launch_spec(platform, env, program, ["usage", "--json"], "agy_usage")?;
     let (code, bytes) = vendor_output(
         platform,

@@ -313,6 +313,10 @@ fn ask(
     until: Instant,
     sent: Option<&AtomicBool>,
 ) -> Option<Value> {
+    let until = super::handover_deadline::limit(AccountClient::Codex, until);
+    if Instant::now() >= until {
+        return None;
+    }
     let spec = crate::clients::start::expand(platform, spec).ok()?;
     let mut child = platform
         .processes

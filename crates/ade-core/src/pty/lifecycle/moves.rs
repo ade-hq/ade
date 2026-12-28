@@ -1099,6 +1099,12 @@ impl Manager {
                     self.return_later(service, store, &session, here, checked_return, cause)?;
                     return Ok(false);
                 }
+                if result
+                    .as_ref()
+                    .is_err_and(|cause| super::handovers::unanswered_program(cause).is_some())
+                {
+                    return result.map(|_| false);
+                }
                 if at_limit
                     && matches!(&result, Err(cause) if crate::accounts::moves::no_answer(cause))
                 {
@@ -1328,13 +1334,20 @@ impl Manager {
             let automatic = Some((prompt, apart));
             let result =
                 (service.pty).move_from_prompt(&service, &store, &id, generation, None, automatic);
+            let waiting = result
+                .as_ref()
+                .is_err_and(|error| super::handovers::unanswered_program(error).is_some());
             {
                 let mut tries = shared.lock().expect("limit tries poisoned");
                 tries.trying = false;
                 tries.ended_at = now();
                 // Nothing began, and no refusal says that something had changed meanwhile.
-                tries.stays = prompt.may_wait && result.as_ref().is_ok_and(JsonObject::is_empty);
-                tries.unanswered = unanswered.load(std::sync::atomic::Ordering::Acquire);
+                tries.stays =
+                    prompt.may_wait && (waiting || result.as_ref().is_ok_and(JsonObject::is_empty));
+                tries.unanswered = waiting || unanswered.load(std::sync::atomic::Ordering::Acquire);
+            }
+            if waiting {
+                return;
             }
             if result.is_err_and(|error| error.code == ErrorCode::Internal) {
                 service.trace("account.auto_move_failed");
@@ -1820,6 +1833,9 @@ impl Manager {
                                 Ok(result) => return Ok(result),
                                 Err(error) => error,
                             };
+                            if super::handovers::unanswered_program(&error).is_some() {
+                                return Err(error);
+                            }
                             fetch.handover_failed(&error);
                             let current =
                                 terminal(&store.lock().expect("store poisoned"), &row.id)?;

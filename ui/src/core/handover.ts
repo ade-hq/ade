@@ -13,6 +13,7 @@ import type {
 import { coreDetail, reasonText, type ErrorTexts } from "./errors";
 import { moveErrorText } from "./moves";
 import { strings } from "../strings";
+import { clientNames } from "../terminal/agents";
 
 const text = strings.handover;
 
@@ -426,6 +427,16 @@ export function vendor(client: Common_AccountClient): string {
  * own line (ADE-191 B1); the other shared errors keep theirs.
  */
 export const handoverErrorText: ErrorTexts = (code, details) => {
+  if (code === "timeout" && details.reason === "handover_program_unanswered") {
+    const program = Object.entries(clientNames).find(
+      ([client]) => client === details.client,
+    )?.[1];
+    if (program)
+      return text.program.unanswered(
+        program,
+        details.outgoing_running === true,
+      );
+  }
   if (code === "conflict") {
     if (details.state === "handing_over") return text.errors.handingOver;
     if (details.reason === "pack_not_ignored") return text.errors.notIgnored;

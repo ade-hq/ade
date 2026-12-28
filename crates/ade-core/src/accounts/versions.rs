@@ -172,14 +172,19 @@ pub(super) fn verified_program(
         return Some(version);
     }
     let identity = Identity::read(paths, &key.1)?;
+    let available = super::handover_deadline::duration(client, budget);
+    if available.is_zero() {
+        return None;
+    }
     let (_, probe) = cache.reserve(&key, &identity, false);
     if probe {
         let timeout = budget
             .saturating_sub(super::probe::STOP_GRACE)
+            .min(available)
             .min(service.accounts.vendor_timeout);
         probe_version(service, client, &key, identity, env, timeout);
     } else {
-        cache.wait(&key, &identity, budget);
+        cache.wait(&key, &identity, available);
     }
     cache.observed(paths, client, &key.1)
 }

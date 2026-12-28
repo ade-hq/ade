@@ -180,6 +180,7 @@ pub(super) fn read_until(
     row: &AccountRecord,
     until: Instant,
 ) -> Result<Snapshot, Why> {
+    let until = crate::accounts::handover_deadline::limit(AccountClient::Antigravity, until);
     let platform = &service.platform;
     let (env, program) = agy_usage::command_environment(platform, row).ok_or(Why::Unsupported)?;
     let version = versions::verified_program(
