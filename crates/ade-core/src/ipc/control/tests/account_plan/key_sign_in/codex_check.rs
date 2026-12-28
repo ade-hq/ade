@@ -114,7 +114,11 @@ impl Drop for Vendor {
     }
 }
 
-pub(super) fn mark_handoff(core: &Core, account: &Account, terminal: &Value) {
+pub(in crate::ipc::control::tests::account_plan) fn mark_handoff(
+    core: &Core,
+    account: &Account,
+    terminal: &Value,
+) {
     let handle = core.service().store_handle().unwrap();
     let store = handle.lock().unwrap();
     let slot = store
@@ -144,7 +148,7 @@ pub(super) fn mark_handoff(core: &Core, account: &Account, terminal: &Value) {
     );
 }
 
-async fn close_turn(
+pub(in crate::ipc::control::tests::account_plan) async fn close_turn(
     core: &Core,
     terminal: &Value,
     rollout: &Path,
