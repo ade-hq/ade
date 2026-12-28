@@ -1,0 +1,92 @@
+name: ADE-1135 selected Codex catalogue on Windows
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1135-codex-list-windows]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: Windows Clippy (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [baseline, candidate]
+    steps:
+      - name: Keep line endings on Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun on Windows
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Prepare and compile this arm
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          bash scripts/ci/ade-1135-windows.sh prepare "$ARM"
+          cargo clippy --locked -p ade-core --lib --tests --features test-loopback,sandbox -- -D warnings
+
+  cases:
+    name: Windows selected launcher baseline and candidate
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings on Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun on Windows
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Use a short temporary directory for Windows fixtures
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Require the named refusal on baseline and a launch on candidate
+        run: |
+          result=0
+          for arm in baseline candidate; do
+            bash scripts/ci/ade-1135-windows.sh case "$arm" || result=1
+          done
+          exit "$result"
+      - name: Save raw case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1135-windows-cases
+          path: probe-logs/*.log
