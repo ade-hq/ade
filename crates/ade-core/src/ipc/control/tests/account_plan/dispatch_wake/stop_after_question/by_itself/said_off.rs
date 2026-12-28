@@ -19,6 +19,10 @@ enum Reply {
     SaysOff,
 }
 
+/// How long a word counts where the first one is to be too old, and how old that one is.
+const SHORT: i64 = 2_000;
+const COPY: i64 = 4_000;
+
 const SILENT: [Reply; 2] = [Reply::EndsAtOnce, Reply::Hangs];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +44,10 @@ enum Change {
     PossibleMeanwhile,
     /// The vendor has never said anything about charges.
     NoWord,
+    /// The same, and its first word is one from the client's copy, which is too old by now.
+    NoWordThenOld,
+    /// The same, and while the client is asked an answer from before tells of charges.
+    NoWordThenCharged,
 }
 
 /// What the client does when it is asked. Until `questions` begins it answers as always.
@@ -117,7 +125,12 @@ impl Vendor {
                                     return;
                                 }
                             }
-                            let limits = claude_answers::Limits::recorded(now());
+                            let age = if change == Change::NoWordThenOld {
+                                COPY
+                            } else {
+                                0
+                            };
+                            let limits = claude_answers::Limits::recorded(now() - age);
                             let (mut answer, kept) = limits.told();
                             answer["response"]["response"]["rate_limits"]["extra_usage"] =
                                 json!({"is_enabled": false});
@@ -176,9 +189,13 @@ async fn says(page: &mut Client, account: &Account, overage: &str) {
 
 /// `person`: what the person has answered about extra charges before the window opens.
 async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
+    let fresh = match change {
+        Change::NoWordThenOld => SHORT,
+        _ => FRESH,
+    };
     let mut core = Core::start_fixture(
         FakeContainment::Cgroup,
-        "recovery_tick_ms = 600000\n",
+        &format!("recovery_tick_ms = 600000\nlimit_fresh_ms = {fresh}\n"),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     core.service().pty.test_queue_turn_gates();
@@ -229,14 +246,16 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
         says(&mut owner, &account, person).await;
     }
     match change {
-        Change::NoWord => under_lock(&core, || {
-            let changed = core.db().execute(
-                "UPDATE accounts SET extra_charge_evidence =
+        Change::NoWord | Change::NoWordThenOld | Change::NoWordThenCharged => {
+            under_lock(&core, || {
+                let changed = core.db().execute(
+                    "UPDATE accounts SET extra_charge_evidence =
                     json_remove(extra_charge_evidence, '$.program') WHERE id = ?1",
-                [&account.id],
-            );
-            assert_eq!(changed.unwrap(), 1);
-        }),
+                    [&account.id],
+                );
+                assert_eq!(changed.unwrap(), 1);
+            })
+        }
         Change::SignInBefore => {
             after(word).await;
             signs_in(&account.home);
@@ -263,6 +282,18 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
         }
         if reply == Reply::SaysOff {
             account.reading_at(&core, 31, now() + HOUR, before_the_stop);
+        }
+        if change == Change::NoWordThenCharged {
+            let charged = json!({"source":"claude_usage", "answer":"possible", "at":word});
+            under_lock(&core, || {
+                let changed = core.db().execute(
+                    "UPDATE accounts SET extra_charge_contradicted = 1, extra_charge_evidence =
+                        json_set(COALESCE(extra_charge_evidence, '{}'), '$.program', json(?2))
+                     WHERE id = ?1",
+                    params![account.id, charged.to_string()],
+                );
+                assert_eq!(changed.unwrap(), 1);
+            });
         }
         assert!(
             lines(&mut page).await.is_empty(),
@@ -448,4 +479,20 @@ async fn a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_
     opens(Reply::SaysOff, Change::Contradicted)
         .await
         .is_down("the new word passed an earlier charge");
+}
+
+/// The same where the vendor had said nothing of charges before the question. Its first word counts
+/// while it is fresh and nothing speaks against it, and a person's no does not stand in for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_word_without_new_limits_is_held_to_the_same() {
+    if not_run() {
+        return;
+    }
+    opens(Reply::SaysOff, Change::NoWord).await.is_back();
+    opens_where(Reply::SaysOff, Change::NoWordThenOld, "none")
+        .await
+        .is_down("the person's no stood in for a first word that is too old");
+    opens(Reply::SaysOff, Change::NoWordThenCharged)
+        .await
+        .is_down("the first word passed a charge");
 }
