@@ -29,29 +29,34 @@ export { createAction, type Action } from "./action";
 export function ChooseLaunchAccount(props: {
   id: string;
   fieldId: string;
+  show: boolean;
   advice?: string;
 }) {
   return (
-    <div id={props.id} class="choose-launch-account">
-      <Show when={props.advice}>
+    <div id={props.id} class={props.show ? undefined : "visually-hidden"}>
+      <Show when={props.show && props.advice}>
         {(advice) => (
           <div role="alert">
             <p class="role-error">{advice()}</p>
           </div>
         )}
       </Show>
-      <button
-        type="button"
-        class="link-button"
-        aria-controls={props.fieldId}
-        onClick={() => {
-          const field = document.getElementById(props.fieldId);
-          field?.scrollIntoView({ block: "nearest" });
-          field?.focus({ preventScroll: true });
-        }}
-      >
-        {strings.accounts.extraCharges.unchosen}
-      </button>
+      <div role="status" class="choose-launch-account">
+        <Show when={props.show}>
+          <button
+            type="button"
+            class="link-button"
+            aria-controls={props.fieldId}
+            onClick={() => {
+              const field = document.getElementById(props.fieldId);
+              field?.scrollIntoView({ block: "nearest" });
+              field?.focus({ preventScroll: true });
+            }}
+          >
+            {strings.accounts.extraCharges.unchosen}
+          </button>
+        </Show>
+      </div>
     </div>
   );
 }

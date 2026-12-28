@@ -943,8 +943,13 @@ test.describe("ADE-1096 unnamed account at Start", () => {
       async ({ page }, info) => {
         await page.setViewportSize({ width: 390, height: 900 });
         const { form, start } = await open(page, chargeable);
+        const status = form
+          .locator(".choose-launch-account")
+          .and(form.getByRole("status"));
+        await expect(status).toBeAttached();
+        await expect(status).toBeEmpty();
         await start.click();
-        const chooseAccount = form.getByRole("button", {
+        const chooseAccount = status.getByRole("button", {
           name: choose,
           exact: true,
         });

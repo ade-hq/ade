@@ -1993,13 +1993,12 @@ export function StartForm(props: {
             </p>
           )}
         </Show>
-        <Show when={chooseLaunchAccount()}>
-          <ChooseLaunchAccount
-            id={ids.chooseLaunchAccount}
-            fieldId={ids.account}
-            advice={launchCheck.advice()}
-          />
-        </Show>
+        <ChooseLaunchAccount
+          id={ids.chooseLaunchAccount}
+          fieldId={ids.account}
+          show={chooseLaunchAccount()}
+          advice={launchCheck.advice()}
+        />
         <div class="core-form-actions">
           <button
             type="submit"

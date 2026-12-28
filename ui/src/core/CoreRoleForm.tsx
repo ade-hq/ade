@@ -1172,13 +1172,12 @@ export function CoreRoleForm(props: {
             </p>
           )}
         </Show>
-        <Show when={chooseLaunchAccount()}>
-          <ChooseLaunchAccount
-            id={chooseLaunchAccountId}
-            fieldId={accountId}
-            advice={launchCheck.advice()}
-          />
-        </Show>
+        <ChooseLaunchAccount
+          id={chooseLaunchAccountId}
+          fieldId={accountId}
+          show={chooseLaunchAccount()}
+          advice={launchCheck.advice()}
+        />
       </RoleForm>
       <Show when={modelAsked()?.empty}>
         <p id={modelWhyId} class="muted">
