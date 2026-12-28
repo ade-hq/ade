@@ -1,0 +1,36 @@
+name: ADE-1076 and ADE-1078 Codex tab frames
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1076-1078-frames"]
+permissions:
+  contents: read
+jobs:
+  frames:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Verify the selected scenes
+        run: node node_modules/@playwright/test/cli.js test ui/e2e/ade-1076-1078-frames.spec.ts --config ui/playwright.config.ts --project=webkit --list
+      - name: Capture the nine Codex tab frames
+        run: node node_modules/@playwright/test/cli.js test ui/e2e/ade-1076-1078-frames.spec.ts --config ui/playwright.config.ts --project=webkit
+      - name: Upload frames and failure snapshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-1078-codex-tab-frames
+          path: |
+            artifacts/browser/**/*.png
+            artifacts/browser/**/error-context.md
+          if-no-files-found: error
