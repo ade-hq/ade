@@ -2379,9 +2379,14 @@ export function RoleTabHeader(props: {
   const shownPlanStartAccount = press.hold(() =>
     planStartAccount(startSession()),
   );
+  const startActionReason = () => {
+    if (props.stoppedLayoutPending) return text.busy;
+    return managedFallback() ? undefined : (startReason() ?? startWaiting());
+  };
   const startTerms = (live: boolean) => {
     const session = live ? readStartSession() : startSession();
     return {
+      ...target(),
       session,
       account:
         accountPlan.mode() === "none"
@@ -2390,16 +2395,13 @@ export function RoleTabHeader(props: {
             ? planStartAccount()
             : shownPlanStartAccount(),
       cost: live ? startCostLine(true) : heldStartCostLine(),
+      blocked: Boolean(startActionReason()),
     };
   };
-  const startActionReason = () => {
-    if (props.stoppedLayoutPending) return text.busy;
-    return managedFallback() ? undefined : (startReason() ?? startWaiting());
-  };
-  const startPress = createPointerPress(() => ({
-    blocked: Boolean(startActionReason()),
-    terms: startTerms(false),
-  }));
+  const startPress = createPointerPress(
+    () => startTerms(false),
+    () => press.live(() => startTerms(true)),
+  );
   const menuCost = (session: LaunchSession) =>
     stopped()
       ? startCostLine(false, undefined, session, "menu")
@@ -2680,6 +2682,7 @@ export function RoleTabHeader(props: {
           "keydown",
           (event) => {
             if (paletteSession()) dropRepeatedEnter(event);
+            if (!event.defaultPrevented) startPress.key(event);
           },
           true,
         );
@@ -2727,26 +2730,8 @@ export function RoleTabHeader(props: {
         press.begin(event);
       }}
       run={(event) => {
-        const pressed = startPress.take(event);
+        if (!startPress.accept(event)) return;
         closeMenu();
-        // A pointer released over a newly laid out or remounted button did
-        // not press this Start. Keyboard activation still has detail zero.
-        if (props.stoppedStartMount && event.detail && !pressed) return;
-        if (pressed) {
-          const live = startTerms(true);
-          if (
-            pressed.blocked ||
-            pressed.terms.session !== live.session ||
-            pressed.terms.account !== live.account ||
-            pressed.terms.cost !== live.cost
-          )
-            return;
-        } else if (
-          planStartAccount() !== shownPlanStartAccount() ||
-          startCostLine() !== heldStartCostLine()
-        ) {
-          return;
-        }
         const fallback = managedFallback();
         if (fallback) {
           fallback();
