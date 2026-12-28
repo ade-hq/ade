@@ -247,6 +247,16 @@ async function measure(executable, binary, client, version, mode) {
     const [exit] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
     for (const line of output.split("\n")) {
+      if (line.startsWith("cache-dialogue-reply ")) {
+        console.log(
+          line
+            .replaceAll(replacement, "[synthetic key]")
+            .replaceAll(old, "[synthetic key]")
+            .replaceAll(seed, "[synthetic value]")
+            .replaceAll(dir, "[fixture directory]"),
+        );
+        continue;
+      }
       if (
         /^(?:cache sample turn=\d+ at-ms=\d+|cache-(?:stage [a-z-]+|rotation same-process=true turns=\d+ old=\d+ new=\d+ B=0|401 bound=true ended=(?:true|false) signed=\d+ typed-completion=(?:true|false) typed-other=(?:true|false)))$/u.test(
           line,

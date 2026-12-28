@@ -86,12 +86,16 @@ impl Link {
         })
     }
 
-    fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+    fn reply(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
         let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
         if let Some(op_id) = op_id {
             frame["op_id"] = json!(op_id);
         }
-        let response = self.exchange(&frame);
+        self.exchange(&frame)
+    }
+
+    fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        let response = self.reply(op, args, op_id);
         assert_eq!(response["ok"], true, "{op}: {response}");
         response["result"].clone()
     }
@@ -177,10 +181,8 @@ impl Core {
         link.call(op, args, Some(Uuid::now_v7()))
     }
 
-    pub fn fixture_reply(&mut self, op: &str, args: Value) -> Value {
-        self.link.as_mut().unwrap().exchange(&json!({
-            "t": "req", "id": 1, "op": op, "args": args, "op_id": Uuid::now_v7(),
-        }))
+    pub fn fixture_reply(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        self.link.as_mut().unwrap().reply(op, args, op_id)
     }
 
     /// A Git project of the person's with one commit. Returns its id.

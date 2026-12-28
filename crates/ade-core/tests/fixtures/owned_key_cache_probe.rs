@@ -148,7 +148,11 @@ fn submit(core: &mut Core, terminal: &Value, generation: &Value, client: &str, t
                 "terminal_id": terminal, "expect_generation": generation,
                 "action": {"kind":"submit", "id":Uuid::now_v7(), "text":text}
             }),
+            None,
         );
+        if reply["ok"] != true {
+            println!("cache-dialogue-reply {reply}");
+        }
         assert!(reply["ok"] == true, "managed fixture turn refused");
     } else {
         core.types(terminal, text);
@@ -258,6 +262,7 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
         json!({
             "client":client_id, "label":"ADE fixture launch", "key":format!("{prefix}-{seed}"),
         }),
+        Some(Uuid::now_v7()),
     );
     assert!(added["ok"] == true, "synthetic enrollment refused");
     let account = &added["result"]["account"];
@@ -287,7 +292,7 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
         "control":{"set":"worker"}, "prompt":"Reply to the warm fixture.",
     });
     println!("cache-stage unadmitted");
-    let refused = core.fixture_reply("agent.start", args.clone());
+    let refused = core.fixture_reply("agent.start", args.clone(), Some(Uuid::now_v7()));
     assert!(refused["error"]["details"]["reason"] == "key_spending_off");
     assert_eq!(count(&dir, "old"), 0);
     assert_eq!(count(&dir, "b"), 0);
@@ -297,7 +302,7 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
     }
     fs::write(&admission, id).unwrap();
     println!("cache-stage warm");
-    let started = core.fixture_reply("agent.start", args);
+    let started = core.fixture_reply("agent.start", args, Some(Uuid::now_v7()));
     assert!(
         started["ok"] == true,
         "synthetic linked client failed to start"
@@ -324,6 +329,7 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
         json!({
             "account_id":id, "key":format!("{prefix}-{seed}-next"),
         }),
+        Some(Uuid::now_v7()),
     );
     assert!(replaced["ok"] == true, "synthetic replacement refused");
     fs::write(dir.join("replaced-at"), now_ms().to_string()).unwrap();
