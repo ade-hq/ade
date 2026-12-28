@@ -16,6 +16,7 @@ mod missing_package;
 mod model_list;
 mod restart;
 mod resumed;
+mod stop_beside;
 mod stopped_work;
 mod undated_stop;
 mod went_on;

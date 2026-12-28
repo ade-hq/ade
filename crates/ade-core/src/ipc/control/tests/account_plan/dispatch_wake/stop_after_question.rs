@@ -7,6 +7,7 @@ use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 
 mod at_work;
 mod by_agents;
+mod by_itself;
 mod late_yes;
 mod other_roads;
 mod waiting_letter;
@@ -859,15 +860,8 @@ async fn a_start_that_no_person_pressed_keeps_its_gates_after_the_stop() {
     let service = scene.core.service();
     let (id, project) = (scene.account.id.clone(), scene.team.project.clone());
     std::thread::spawn(move || {
-        for gates in [
-            Gates::Strict,
-            Gates::StrictHandover,
-            Gates::Asked,
-            Gates::AskedOnOwn,
-        ] {
-            let passed = service.check_start_gates(&id, Some(&project), gates);
-            assert!(passed.is_ok(), "{gates:?}: {passed:?}");
-        }
+        let passed = service.check_start_gates(&id, Some(&project), Gates::Strict);
+        assert!(passed.is_ok(), "{passed:?}");
     })
     .join()
     .unwrap();
