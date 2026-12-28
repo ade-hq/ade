@@ -534,6 +534,90 @@ function resolution(account: Common_Account): Result<"account.resolve"> {
   };
 }
 
+test.describe("ADE-1096 outside review controls", () => {
+  async function openRoleForm(page: Page) {
+    await setup(page, { terminals: [], roles: [], planPreviews: {} });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await answerWith(page, "account.resolve", {
+      ...resolution(original),
+      binding: {
+        ...resolution(original).binding,
+        resolved_by: "client_default",
+      },
+    } satisfies Result<"account.resolve">);
+    await page
+      .getByRole("button", { name: ru.team.roster.add, exact: true })
+      .click();
+    const form = page.getByRole("form", { name: ru.team.roleForm.title });
+    await form
+      .getByRole("textbox", { name: ru.team.roleForm.name, exact: true })
+      .fill("Штатный агент");
+    return form;
+  }
+
+  test(
+    "a role form rejects charges changed on the default account during its press",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const box = (await start.boundingBox())!;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      const latest = { ...chargeable, updated_at: ago(0) };
+      await updateAccount(page, latest);
+      await expect(start).toBeEnabled();
+      await page.mouse.up();
+      await expectNoRequest(page, "agent.start");
+
+      await start.click();
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+      await expectNoRequest(page, "agent.start", 1);
+    },
+  );
+
+  test(
+    "holding Enter in the role name cannot start again after charges change",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      await form
+        .getByRole("combobox", {
+          name: ru.terminal.single.account,
+          exact: true,
+        })
+        .click();
+      await page
+        .getByRole("option", { name: original.label, exact: true })
+        .click();
+      const name = form.getByRole("textbox", {
+        name: ru.team.roleForm.name,
+        exact: true,
+      });
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled();
+      await name.focus();
+      await page.keyboard.down("Enter");
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+      await expect(start).toBeEnabled();
+      await updateAccount(page, { ...chargeable, updated_at: ago(0) });
+      await name.focus();
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await expectNoRequest(page, "agent.start", 1);
+
+      await name.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(2);
+      await expectNoRequest(page, "agent.start", 2);
+    },
+  );
+});
+
 for (const single of [true, false]) {
   test(
     `ADE-1096 ${single ? "single-agent Resume" : "Past Sessions Continue"} keeps the source that was pressed`,
