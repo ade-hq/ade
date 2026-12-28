@@ -830,6 +830,72 @@ async fn a_possible_draft_keeps_the_assignment_unread_without_restarting() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_codex_preview_omits_the_payer_for_a_pending_session_with_a_draft() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, original) = team.codex(&core, &launches).await;
+    let (resumed, launch) = team.resume(&first, &launches).await;
+    assert_eq!(launch.session, original.session);
+
+    let terminal = &resumed["terminal"];
+    let attached = terminal_call(
+        &mut team.owner,
+        "terminal.attach",
+        json!({"terminal_id":terminal["id"],"mode":"control"}),
+    )
+    .await;
+    // The unsent draft rules out a pristine resume without verifying the session.
+    terminal_call(
+        &mut team.owner,
+        "terminal.input",
+        json!({"stream":attached["stream"],"expect_generation":terminal["generation"],
+            "data":"VW5zZW50IHRleHQ="}),
+    )
+    .await;
+    terminal_call(
+        &mut team.owner,
+        "terminal.detach",
+        json!({"stream":attached["stream"]}),
+    )
+    .await;
+
+    let role = resumed["role"]["id"].as_str().unwrap();
+    let pending = core
+        .service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .role(role)
+        .unwrap()
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(pending.id.as_deref(), Some(launch.session.as_str()));
+    assert_eq!(
+        pending.verification,
+        crate::wire::agents::AdapterVerification::Pending
+    );
+
+    let mut picker = directory_test_picker(&core).await;
+    let response = picker
+        .req(
+            "account.resolve",
+            json!({"project_id":team.project,"role_id":role,
+                "client":"codex","account_id":account.id}),
+        )
+        .await;
+    let preview = ok(&response);
+    assert_eq!(preview["binding"]["account_id"], account.id);
+    assert!(
+        preview.get("paid_elsewhere").is_none(),
+        "the pending session with an unsent draft cannot be resumed now: {response}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_after_a_turn_warns_and_resume_starts_the_existing_assignment() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
