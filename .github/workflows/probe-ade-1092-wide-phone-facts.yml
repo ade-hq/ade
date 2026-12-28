@@ -1,0 +1,76 @@
+name: ADE-1092 full-width phone facts
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-wide-phone-facts"]
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Page and case types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &dependencies
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check the product and case types
+        run: bun run types
+
+  named:
+    name: ${{ matrix.engine }} · long-name facts width
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - &build
+        name: Build the page
+        run: bun run build
+      - &image
+        name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Measure the existing cases
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/roster-start.spec.ts --project="$ENGINE" \
+            --grep 'paid Start hint fits a long account name at 390px' \
+            --workers=1 --retries=0 --reporter=list 2>&1 | tee geometry.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-wide-phone-facts-${{ matrix.engine }}
+          path: |
+            geometry.log
+            artifacts/browser/**/ade-1092-long-name-diagnostic.png
+          retention-days: 3

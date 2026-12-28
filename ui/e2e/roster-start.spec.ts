@@ -80,6 +80,9 @@ async function printStoppedGeometry(page: Page, scene: string) {
       ".terminal-tabs-row",
       ".role-tab-header",
       ".role-tab-header > *",
+      ".role-tab-who",
+      ".role-tab-facts",
+      ".role-tab-facts > *",
       ".role-views",
       ".role-view-terminal",
       ".stopped-role",
@@ -878,6 +881,21 @@ for (const [width, height] of [
           animations: "disabled",
         });
         await expect(tabStart).toBeInViewport({ ratio: 1 });
+        await publishEvent(page, "terminal.updated", 100, {
+          terminal: {
+            ...tab,
+            state: "running",
+            exit: null,
+            agent: { ...tab.agent, state: "waiting_input" },
+          } satisfies Common_Terminal,
+        });
+        await expect(
+          page.locator(".role-tab-header .role-tab-state"),
+        ).toHaveText("Работает");
+        await printStoppedGeometry(page, "long paid name running");
+        await publishEvent(page, "terminal.updated", 101, { terminal: tab });
+        await expect(tabStart).toBeVisible();
+        await expect(cost).toBeVisible();
         await expect(cost).toBeInViewport({ ratio: 1 });
         await shot(page, {
           path: info.outputPath("ade-906-ru-390-paid-start-tab.png"),
