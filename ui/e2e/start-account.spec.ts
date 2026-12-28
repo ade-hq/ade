@@ -10510,9 +10510,14 @@ const payerEngines = {
 async function askCodexRestartFromPalette(page: Page) {
   await page.keyboard.press("Control+K");
   const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
-  const label = ru.actions.labels.roleResume;
+  const label = ru.terminal.role.restartSession;
   await palette.getByRole("combobox").fill(label);
-  await palette.getByRole("option", { name: label, exact: true }).click();
+  const restart = palette.getByRole("option", { name: label, exact: true });
+  await expect(
+    restart,
+    "The palette opens the restart question while the payer is being checked",
+  ).toBeEnabled();
+  await restart.click();
 }
 
 for (const route of [
@@ -10586,13 +10591,51 @@ for (const route of [
   );
 }
 
-for (const answer of ["planned pending", "error", "timeout"] as const) {
+test(
+  "89b payer review: a planned new session shows only the account cost",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      previews: {
+        new: preview(account, "start"),
+        resume: { ...preview(account, "resume"), paid_elsewhere: codexPayer },
+      },
+    });
+    await view.openMenu();
+    await expect(view.menu).toContainText(codexPayerLine);
+    await view.menu
+      .getByRole("button", { name: view.role.newSession, exact: true })
+      .click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      ru.core.launchAccount.overagePossible(account.label),
+    );
+    await expect(
+      question.getByText(codexPayerLine, { exact: false }),
+    ).toHaveCount(0);
+    await question.locator("button.danger").click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
+
+for (const [planned, answer] of [
+  [true, "pending"],
+  [true, "error"],
+  [true, "timeout"],
+  [false, "error"],
+  [false, "timeout"],
+] as const) {
   test(
-    `89b payer review: Codex restart while the payer check is ${answer}`,
+    `89b payer review: Codex restart while the ${planned ? "planned" : "unplanned"} payer check is ${answer}`,
     { annotation: payerEngines },
     async ({ page }) => {
       if (answer === "timeout") await page.clock.install();
-      const planned = answer === "planned pending";
       const op = planned ? "account.plan.preview" : "account.resolve";
       await addLateAnswers(page, answer === "error" ? undefined : op);
       if (answer === "error") await refuseFromLoad(page, [op]);
@@ -10619,7 +10662,7 @@ for (const answer of ["planned pending", "error", "timeout"] as const) {
         ).toBeFocused();
         await yes.dispatchEvent("click");
         expect(await view.relaunches()).toEqual([]);
-        if (planned) {
+        if (answer === "pending") {
           await answerWith(page, op, {
             ...preview(account, "resume"),
             paid_elsewhere: codexPayer,
@@ -10627,7 +10670,8 @@ for (const answer of ["planned pending", "error", "timeout"] as const) {
           await releaseAnswers(page);
         } else await page.clock.fastForward(5_000);
       }
-      const warning = planned ? codexPayerLine : view.words.maybePaidStart;
+      const warning =
+        answer === "pending" ? codexPayerLine : view.words.maybePaidStart;
       await expect(
         question.locator(".role-launch-cost"),
         "Restart shows the payer result or fallback before it can confirm",
@@ -10655,6 +10699,7 @@ test(
       },
     });
     await view.openMenu();
+    await expect(view.menu).toContainText(account.label);
     await view.menu
       .getByRole("button", { name: view.role.restartSession, exact: true })
       .click();
