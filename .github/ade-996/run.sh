@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs each case by name and prints its whole output. A fall is recorded here, not judged; the job
+# fails only when a case did not run.
+set -uo pipefail
+mkdir -p logs
+module=ipc::control::tests::account_plan::dispatch_wake
+missing=0
+cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > logs/build.log 2>&1 || {
+  grep -aA14 '^error' logs/build.log | sed -n 1,160p
+  exit 1
+}
+rounds() {
+  local name=$1 times=$2 short=${1##*::} fell=0 round log
+  for round in $(seq "$times"); do
+    log="logs/$short-$round.log"
+    cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
+      -- "$module::$name" --exact --show-output > "$log" 2>&1 || fell=$((fell + 1))
+    grep -aqE '^test result: .* [01] passed; [01] failed; .* filtered out' "$log" && grep -aq '^running 1 test' "$log" || {
+      echo "NOT RUN: $name"; missing=1; tail -n 40 "$log"
+    }
+    echo "##### $short, round $round of $times"
+    { grep -aE '^ADE996|^test |panicked at|^assertion|^Codex must|^the late answer|^ +(left|right):|^waiting for|^called ' "$log" || true; } | cut -c1-2600
+  done
+  echo "RESULT $short: fell $fell of $times"
+}
+rounds late_press::a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume 3
+rounds late_press::a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume 3
+rounds codex_keeps_its_unread_task_at_its_own_limit_on_resume 10
+rounds late_press::watch_who_asks_in_the_plain_scene 10
+exit "$missing"
