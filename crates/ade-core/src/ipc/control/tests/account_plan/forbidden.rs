@@ -237,6 +237,9 @@ async fn a_rule_between_the_check_and_the_stop_leaves_the_agent_running() {
         })
         .await;
 
+        if session == "resume" {
+            approve_claude_copy(&core, &pair.project, &[&pair.first]);
+        }
         let extra = json!({"session":session, "account_id":pair.first.id, "model":SONNET,
             "wait_ms":60_000});
         let args = role.args(1, extra);

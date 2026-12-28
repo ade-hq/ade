@@ -1486,6 +1486,7 @@ async fn reached_gate_moves_the_verified_session_once() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, launch, _peer) = move_at_gate(&core, &mut owner, &pair, now() + 3_600_000).await;
     let terminal = &first["terminal"];
     assert_home(&launch, &pair.second);
@@ -1513,6 +1514,7 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
         .await;
     let peer = verified_claude(&core, &started["terminal"], &source, false).await;
     reboot_policy(&mut owner, &started).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     drop(peer);
     core.restart();
@@ -2108,6 +2110,7 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     reset_window(&core, &pair.first, reset).await;
@@ -2117,6 +2120,7 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
             .recv_timeout(Duration::from_millis(250))
             .is_err()
     );
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     // The idle report can trigger failback before the test observes the old
     // generation's idle state. Verify the resumed process and settled move.
     report_idle(&mut peer, &current, &second).await;
@@ -2384,6 +2388,7 @@ async fn reordering_after_the_departure_does_not_create_a_failback() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, true).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let terminal = json!({"id":first["terminal"]["id"], "generation":2});
     reset_window(&core, &pair.first, reset).await;
@@ -3384,6 +3389,7 @@ async fn restarting_before_successor_proof_settles_the_move_once() {
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &source, false).await;
     idle(&core, &mut peer, terminal, &source).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     check_gates(&core, &pair.project);
     let pending = last_launch(&core);
