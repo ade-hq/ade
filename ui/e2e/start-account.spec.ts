@@ -7603,7 +7603,7 @@ test(
     const { start } = stoppedCardActions(page);
     await expect(start).toBeVisible();
     const limit = page
-      .locator(".role-tab-limit")
+      .locator(".role-tab-limit > p")
       .filter({ hasText: account.label });
     await expect(limit).toBeVisible();
     const items = [view.role.restartSession, view.role.newSession].map((name) =>
