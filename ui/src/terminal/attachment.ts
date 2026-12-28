@@ -12,7 +12,7 @@ type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 type Resume = { epoch: string; seq: number };
 
 export interface TerminalDisplay {
-  reset(): void | Promise<void>;
+  reset(isCurrent: () => boolean): void | Promise<void>;
   resize(cols: number, rows: number): void;
   resized?(cols: number, rows: number, elapsedMs?: number): void;
   generationChanged?(): void;
@@ -344,7 +344,7 @@ export class TerminalAttachment {
     const snapshot = segment.snapshot;
     if (!snapshot) throw new Error("Missing terminal snapshot");
     const { meta, buffer } = snapshot;
-    const resetting = this.display.reset();
+    const resetting = this.display.reset(() => this.isCurrent(active, segment));
     if (resetting) {
       await resetting;
       if (!this.isCurrent(active, segment)) return;

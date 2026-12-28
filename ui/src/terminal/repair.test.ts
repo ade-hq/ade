@@ -97,12 +97,7 @@ it.each([true, false])(
     repair.rendered();
     const beforeSnapshotPaint = repair.renderCount();
     const recovery = snapshot.mock.calls[0]![0];
-    type Complete = (
-      check: RepairCheck,
-      attached: boolean,
-      renderBefore?: number,
-    ) => void;
-    (repair.completed as Complete)(recovery, true, beforeSnapshotPaint);
+    repair.completed({ ...recovery, renderBefore: beforeSnapshotPaint }, true);
     if (painted) repair.rendered();
     await vi.advanceTimersByTimeAsync(2000);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("terminal_view_repair", {

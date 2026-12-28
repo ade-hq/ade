@@ -803,11 +803,11 @@ export function TerminalView(props: {
         clearActions();
       }
       const display = {
-        reset() {
+        reset(isCurrent?: () => boolean) {
           const wait = repairing && repair.waitForReset();
           if (wait)
             return wait.then(() => {
-              if (next === attachment) {
+              if (next === attachment && isCurrent?.() !== false) {
                 restoreScroll = rememberRepairScroll(terminal);
                 resetDisplay();
               }
@@ -836,6 +836,8 @@ export function TerminalView(props: {
           // One write at a time: the next one waits for this one's `done`.
           liveOutput = live && next === attachment && next.ownsSize;
           terminal.write(bytes, () => {
+            // A reset can paint before the new snapshot has been parsed.
+            if (repairing && !live) renderBefore = repair.renderCount();
             liveOutput = false;
             done();
           });
@@ -883,7 +885,7 @@ export function TerminalView(props: {
             if (repairing) {
               restoreScroll?.();
               restoreScroll = undefined;
-              repair.completed(repairing, true);
+              repair.completed({ ...repairing, renderBefore }, true);
               repairing = undefined;
             } else {
               repair.schedule({

@@ -213,6 +213,18 @@ pub fn terminal_view_repair(
     if webview.label() != "main" {
         return;
     }
+    save(&terminal_view_repair_line(
+        result, renderer, old_cols, new_cols, elapsed_ms,
+    ));
+}
+
+fn terminal_view_repair_line(
+    result: TerminalRepairResult,
+    renderer: TerminalRenderer,
+    old_cols: u16,
+    new_cols: u16,
+    elapsed_ms: u64,
+) -> String {
     let result = match result {
         TerminalRepairResult::Repaired => "repaired",
         TerminalRepairResult::NotRepaired => "not repaired",
@@ -222,10 +234,14 @@ pub fn terminal_view_repair(
         TerminalRenderer::Dom => "dom",
         TerminalRenderer::Webgl => "webgl",
     };
-    save(&format!(
+    format!(
         "terminal view {result} (renderer={renderer} old_cols={old_cols} new_cols={new_cols} elapsed_ms={elapsed_ms})"
-    ));
+    )
 }
+
+#[cfg(test)]
+#[path = "failed_start/terminal_repair_tests.rs"]
+mod terminal_repair_tests;
 
 /// The page is in the window: from here a failure is no failed start.
 pub fn opened() {

@@ -369,17 +369,20 @@ test("a late size waits for the reader and restores the same rows at the reset b
   await expect(marker(page)).toBeVisible();
   // xterm itself clears its selection if the row count changes.
   await resize(page, 1360, 0);
-  await scroll(page, "up");
-  await expect(marker(page)).toHaveCount(0);
+  await expect(marker(page)).toBeVisible();
   await selectRow(page);
   await resize(page, 1160, 2500);
   await page.clock.fastForward(600);
   await expect(selection(page)).not.toHaveCount(0);
+  await expect(marker(page)).toBeVisible();
   expect(await state(page)).toMatchObject({ attaches: 1, log: [] });
 
-  await rows(page)
-    .first()
-    .click({ position: { x: 8, y: 5 } });
+  await scroll(page, "up");
+  await expect(marker(page)).toHaveCount(0);
+  // xterm's row text is a visual layer, so click through it as a person would.
+  const first = await rows(page).first().boundingBox();
+  if (!first) throw Error("Expected a visible scrollback row");
+  await page.mouse.click(first.x + 8, first.y + first.height / 2);
   await expect(selection(page)).toHaveCount(0);
   expect(await state(page)).toMatchObject({ attaches: 1, log: [] });
   await scroll(page, "down");
@@ -419,6 +422,9 @@ test("a stream resync while a selected snapshot waits keeps the text and selecti
   await page.evaluate(() => window.adeRepairFixture.resync());
   await page.clock.fastForward(31_000);
   await page.clock.runFor(100);
-  expect(await rows(page).allTextContents()).toEqual(before);
+  expect(
+    await rows(page).allTextContents(),
+    "resync must keep the displayed rows",
+  ).toEqual(before);
   await expect(selection(page)).not.toHaveCount(0);
 });
