@@ -3367,7 +3367,7 @@ impl Manager {
                 .and_then(|pick| pick.admitted(None, launch.row.generation));
             let changes = history::changes(decision.as_ref());
             if let Gates::PressedAtUnknown(press) = gates {
-                service.accounts.unknown_limits.bind(press, receipt)?;
+                service.accounts.unknown_limits.bind(press, &receipt)?;
             }
             if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                 return Ok(result);
