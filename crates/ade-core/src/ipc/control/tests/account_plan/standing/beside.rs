@@ -426,7 +426,8 @@ async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_o
     let _peer = verified_claude(&core, &lead["terminal"], &launch, false).await;
     let (mut caller, _) = core.capability(&launch).await;
     let worker = idle_one(&core, &mut owner, &pair.project, &pair.first, false).await;
-    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let organization = Uuid::now_v7();
+    claude_copy_organizations(&worker.launch, &pair.second, organization, organization);
     let at = now() - 2 * MINUTE;
     five_hour(&core, &pair.first, (20, at + FIVE_HOURS), at);
     core.service().accounts.proofs.age(2 * MINUTE);

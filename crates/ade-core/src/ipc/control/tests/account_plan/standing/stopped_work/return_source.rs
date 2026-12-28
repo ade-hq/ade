@@ -336,3 +336,38 @@ async fn third_account_requires_consent(equal_transcript: bool) {
         fs::read(original).unwrap()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_after_a_spare_failed_before_spawn_names_the_account_that_ran() {
+    use crate::ipc::control::tests::account_plan::holds;
+    use crate::wire::accounts::{MoveSignal, MoveSkipReason};
+
+    let (core, pair, worker, reset) = failed_spare().await;
+    let terminal = &worker.started["terminal"];
+    let store = holds::store(&core);
+    holds::write_hold(&store, &pair.first.id, now() + 60 * MINUTE);
+    reset_comes(&core, reset);
+    due(&core, || {
+        pair.first.reading(&core, 20, far_reset());
+        pair.second.reading(&core, 100, far_reset());
+    });
+
+    let block = wait("the hold after the failed move", || {
+        store
+            .lock()
+            .unwrap()
+            .active_move_block(terminal["id"].as_str().unwrap())
+            .unwrap()
+            .filter(|block| block.evidence.signal == MoveSignal::AccountHeld)
+    })
+    .await;
+    assert_eq!(block.from_account_id, pair.first.id);
+    let held: Vec<_> = block
+        .skipped
+        .iter()
+        .filter(|skip| skip.reason == MoveSkipReason::AccountHeld)
+        .map(|skip| &skip.account_id)
+        .collect();
+    assert_eq!(held, [&pair.first.id]);
+    assert_no_launch(&core);
+}

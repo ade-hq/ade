@@ -95,8 +95,9 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     if method == "silent" {
                         return;
                     }
-                    let status = json!({"authMethod": method, "subscriptionType": "pro",
-                                        "configDirectory": home.map(PathBuf::from)});
+                    let mut status = json!({"authMethod": method, "subscriptionType": "pro",
+                                            "configDirectory": home.map(PathBuf::from)});
+                    add_claude_organization(&mut status, home.map(Path::new));
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 ["mcp", "serve"] => claude_answers::answer(&ctx),

@@ -435,6 +435,34 @@ fn transcript(launch: &Launch) -> PathBuf {
     path
 }
 
+// Supply the two pieces of organization proof only in scenes that opt in.
+const CLAUDE_ORGANIZATION_FIXTURE: &str = "claude-organization-fixture";
+
+fn claude_copy_organizations(launch: &Launch, target: &Account, source: Uuid, destination: Uuid) {
+    use std::io::Write;
+
+    let owner = json!({"type": "session-owner", "organizationUuid": source});
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(launch))
+        .unwrap();
+    writeln!(file, "{owner}").unwrap();
+    fs::write(
+        target.home.join(CLAUDE_ORGANIZATION_FIXTURE),
+        destination.to_string(),
+    )
+    .unwrap();
+}
+
+fn add_claude_organization(status: &mut Value, home: Option<&Path>) {
+    if let Some(organization) =
+        home.and_then(|path| fs::read_to_string(path.join(CLAUDE_ORGANIZATION_FIXTURE)).ok())
+    {
+        status["email"] = json!("claude-fixture@example.invalid");
+        status["orgId"] = json!(organization);
+    }
+}
+
 async fn verified_claude(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
     let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
     let envelope = json!({"terminal": terminal});

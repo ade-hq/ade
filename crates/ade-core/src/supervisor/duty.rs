@@ -843,17 +843,8 @@ fn open(
     // An integrated duty's episode waits for the duty's request, which may
     // come at once; the writer only enforces its deadline.
     let duty = policy.authority == RecoveryAuthority::Duty;
-    let source = match &role.session {
-        Some(session) => store.conversation_generation(
-            &generation.terminal_id,
-            generation.n,
-            session.client,
-            session.id.as_deref(),
-        )?,
-        None => generation.n,
-    };
     let account = store
-        .claude_account(&generation.terminal_id, source)?
+        .claude_account(&generation.terminal_id, generation.n)?
         .map(|binding| binding.account_id);
     let mut episode = Episode {
         id: Uuid::now_v7().to_string(),
@@ -1764,10 +1755,7 @@ pub(crate) fn left_bound(store: &Store, episode: &Episode) -> Result<Option<Left
         return Ok(None);
     };
     // A start that was refused holds no account: the recovery goes by the one that was left.
-    let current = store.claude_account(
-        &episode.terminal_id,
-        conversation_generation(store, episode)?,
-    )?;
+    let current = store.claude_account(&episode.terminal_id, episode.current_generation)?;
     Ok(current
         .filter(|current| current.account_id != bound.account)
         .map(|_| bound))
