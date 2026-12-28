@@ -135,7 +135,10 @@ fn scene(automatic: bool) -> (Setup, Value, PathBuf) {
     setup.resume_confirmed(next, &carried);
     let confirmed = poll("the target reported its resume", || {
         let state = setup.fixture.mv_tab(&tab);
-        (state["agent"]["session"]["verification"] != "pending").then_some(state)
+        (state["agent"]["session"]["verification"]
+            .as_str()
+            .is_some_and(|value| value != "pending"))
+        .then_some(state)
     });
     let move_state = setup.fixture.mv_get(&moved["move_id"])["state"].clone();
     println!(
@@ -155,7 +158,6 @@ fn terminal_has(fixture: &mut Fixture, tab: &Value, marker: &str) -> bool {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_manual_move_must_not_show_free_while_the_ownership_dialog_is_open() {
     let (mut setup, _, _) = scene(false);
     let tab = setup.tab();
@@ -167,7 +169,6 @@ fn a_manual_move_must_not_show_free_while_the_ownership_dialog_is_open() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn an_automatic_move_must_not_show_free_while_the_ownership_dialog_is_open() {
     let (mut setup, _, _) = scene(true);
     let tab = setup.tab();
@@ -179,7 +180,6 @@ fn an_automatic_move_must_not_show_free_while_the_ownership_dialog_is_open() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn an_ownership_copy_must_keep_the_same_role_and_adopt_the_new_conversation() {
     let (mut setup, move_, original) = scene(false);
     let tab = setup.tab();

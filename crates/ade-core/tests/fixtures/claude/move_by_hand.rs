@@ -21,6 +21,7 @@ use tokio::io::AsyncReadExt;
 use super::*;
 use crate::claude_answers;
 
+#[cfg(target_os = "linux")]
 #[path = "ownership_replay.rs"]
 mod ownership_replay;
 
@@ -286,10 +287,12 @@ fn moving_with(
                         config,
                         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
                     });
-                    if !ownership_replay::serve(&process, &home, &args) {
-                        process.write_out(b"ADE role fixture\n").unwrap();
-                        let _ = process.sleep(Duration::from_secs(60));
+                    #[cfg(target_os = "linux")]
+                    if ownership_replay::serve(&process, &home, &args) {
+                        return;
                     }
+                    process.write_out(b"ADE role fixture\n").unwrap();
+                    let _ = process.sleep(Duration::from_secs(60));
                 }
             }
         }),
