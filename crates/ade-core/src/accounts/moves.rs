@@ -355,9 +355,7 @@ impl Service {
             return unknown.then(PaidElsewhere::unnamed);
         }
         let id = session?;
-        let Some(home) = self.account_home(row) else {
-            return Some(PaidElsewhere::unnamed());
-        };
+        let home = self.account_home(row)?;
         let Ok(store) = self.codex_resume_store(row, true) else {
             return Some(PaidElsewhere::unnamed());
         };

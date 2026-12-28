@@ -210,7 +210,7 @@ impl CodexHistory {
         if !same_home {
             return None;
         }
-        if !self.cwd.is_dir() {
+        if !self.cwd.is_dir() || service.account_home(account).is_none() {
             return Some(PaidElsewhere::unnamed());
         }
         let Ok(env) = super::moves::billing_environment(service, AccountClient::Codex) else {
@@ -5796,23 +5796,30 @@ fn resolved_codex_history(
     {
         return Ok(None);
     }
-    let row = role_terminal(&store, &role)?;
+    let Some(row) = codex_history_terminal(&store, &role)? else {
+        return Ok(None);
+    };
     let pristine;
     let binding = match verified_binding(&role) {
         Ok(binding) => binding,
-        Err(refusal) => {
-            pristine = service
-                .pty
-                .pristine_resume(service, &store, &row, &role)?
-                .ok_or(refusal)?;
+        Err(_) => {
+            let Some(idle) = service.pty.pristine_resume(service, &store, &row, &role)? else {
+                return Ok(None);
+            };
+            pristine = idle;
             &pristine.binding
         }
     };
+    if !binding.resumable {
+        return Ok(None);
+    }
     let source = resume_source(&store, &row, binding)?;
     let cwd = role_location(service, &store, project_id, &role_cwd(&row))?;
-    let history =
+    let Some(history) =
         CodexHistory::for_resume(service, &store, &row, binding, source, cwd.cwd.as_path())?
-            .ok_or_else(|| not_resumable("missing"))?;
+    else {
+        return Ok(None);
+    };
     let account_id = &resolved.account_id;
     let account = store
         .account(account_id)
@@ -5825,6 +5832,14 @@ fn saved_codex_session(binding: &AdapterSession) -> bool {
     binding.client == AccountClient::Codex && binding.id.is_some()
 }
 
+fn codex_history_terminal(store: &Store, role: &AdapterRole) -> Result<Option<TerminalRecord>> {
+    let Some(id) = role.terminal_id.as_deref() else {
+        return Ok(None);
+    };
+    let row = terminal(store, id)?;
+    Ok((row.state != State::Closed).then_some(row))
+}
+
 fn codex_offer_history(
     service: &Service,
     store: &Store,
@@ -5832,14 +5847,22 @@ fn codex_offer_history(
     account: &str,
     generation: u64,
 ) -> Result<Option<CodexHistory>> {
-    let role = live_role(store, role_id)?;
+    let Some(role) = store.role(role_id).map_err(store_failure)? else {
+        return Ok(None);
+    };
     if role.removed_at.is_some() || !role.session.as_ref().is_some_and(saved_codex_session) {
         return Ok(None);
     }
-    let binding = verified_binding(&role)?;
-    let row = role_terminal(store, &role)?;
-    expect_generation(row.generation, Some(generation))?;
-    if resume_source(store, &row, binding)?.as_deref() != Some(account) {
+    let Ok(binding) = verified_binding(&role) else {
+        return Ok(None);
+    };
+    let Some(row) = codex_history_terminal(store, &role)? else {
+        return Ok(None);
+    };
+    if !binding.resumable
+        || row.generation != generation
+        || resume_source(store, &row, binding)?.as_deref() != Some(account)
+    {
         return Ok(None);
     }
     CodexHistory::for_resume(

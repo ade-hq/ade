@@ -1090,6 +1090,43 @@ async fn the_adopted_codex_preview_and_offer_report_an_unreadable_payer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_codex_preview_keeps_quiet_before_a_fresh_session_is_verified() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    account.catalogue(&[MODEL]);
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    launches.recv_timeout(BOUND).unwrap();
+    let terminal = &started["terminal"];
+    wait("the fresh Codex session is pending", || {
+        let state = adapter(&core, terminal)?;
+        let session = &state["binding"]["session"];
+        (session["id"].is_null() && session["verification"] == "pending").then_some(())
+    })
+    .await;
+
+    let mut picker = directory_test_picker(&core).await;
+    let args = stop(&started);
+    let response = picker
+        .req(
+            "account.resolve",
+            json!({"project_id":project,"role_id":args["role_id"],
+                "client":"codex","account_id":account.id}),
+        )
+        .await;
+    let preview = ok(&response);
+    assert_eq!(preview["binding"]["account_id"], account.id);
+    assert!(
+        preview.get("paid_elsewhere").is_none(),
+        "a new session with no resumable conversation needs no payer warning: {response}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_codex_preview_names_an_unknown_payer_when_the_agents_directory_is_gone() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
