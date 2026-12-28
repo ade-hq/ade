@@ -61,9 +61,7 @@
   display: flex;
 }
 
-.role-field-row
-  .dropdown[data-has-footer]
-  .dropdown-value:not(:has(> .model-label-name)) {
+.role-field-row .dropdown[data-has-footer]:not(.model-choice) .dropdown-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

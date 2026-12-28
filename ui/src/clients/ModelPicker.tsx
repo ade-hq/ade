@@ -388,6 +388,7 @@ export function ModelPicker(props: {
       <div class="single-agent-field">
         <label for={modelId}>{text.model}</label>
         <Dropdown
+          class="model-choice"
           id={modelId}
           label={text.model}
           fullValueTitle={props.roleLayout}
@@ -442,16 +443,16 @@ export function ModelPicker(props: {
           anchored={props.anchored}
           value={selection()}
           renderLabel={(option, place) => {
-            if (option.value === other) return option.label;
-            if (option.value)
-              return <span class="model-label-name">{option.label}</span>;
+            if (option.value) return option.label;
             const name = defaultModelName();
             const origin = place === "row" ? defaultOrigin() : undefined;
             return (
               <>
                 {name ? (
                   <>
-                    {text.namedDefault("")}
+                    <span class="model-label-prefix">
+                      {text.namedDefault("")}
+                    </span>
                     <span class="model-label-name">{name}</span>
                   </>
                 ) : (

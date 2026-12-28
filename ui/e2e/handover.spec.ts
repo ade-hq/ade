@@ -1440,6 +1440,7 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
   const viewport = page.viewportSize()!;
   for (const width of [390, 1440]) {
     await page.setViewportSize({ ...viewport, width });
+    await model.scrollIntoViewIfNeeded();
     await capture(
       form,
       info.outputPath(`fresh-model-pending-${width}.png`),
