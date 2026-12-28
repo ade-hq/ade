@@ -62,7 +62,7 @@ index 015a54503cacc70fdfb4dd4aafc9ed46c32881ee..28136b31ec49a9e36cf8c4e79dbf8d82
                          reset => reset,
                      };
 diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
-index 5e9910473d9b965c29a3d4386c76f882e9529cd4..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
+index f27f7e6e77de4008296d2b323fe78903bd6adba9..21b234d66e84826b1251088f06d3b6c83093d19e 100644
 --- a/crates/ade-core/src/store/undated_limits.rs
 +++ b/crates/ade-core/src/store/undated_limits.rs
 @@ -162,7 +162,7 @@ impl Store {

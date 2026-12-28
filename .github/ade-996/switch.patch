@@ -254,7 +254,7 @@ index 28136b31ec49a9e36cf8c4e79dbf8d8291d9da02..70e4720f24237d218d4fcc4dafd205dc
              for state in [AdapterState::Running, AdapterState::WaitingApproval] {
                  stops.saves(1, (1_000, None), |agent| {
 diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
-index a592d898c816a0d62264380ebcc7f2174f8b031c..5eecaaea59abb67ddac071b03689b73b9f993a0c 100644
+index 21b234d66e84826b1251088f06d3b6c83093d19e..380f648ec9225a6825ae3d8a8c22538b2dc33ec5 100644
 --- a/crates/ade-core/src/store/undated_limits.rs
 +++ b/crates/ade-core/src/store/undated_limits.rs
 @@ -162,7 +162,14 @@ impl Store {

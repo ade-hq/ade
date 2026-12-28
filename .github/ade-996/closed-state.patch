@@ -12,7 +12,7 @@ index e70b9c5eecd0b06b58866db5ba2f56e720172ce3..7bb1416a961647111962b4f44d1d7f64
          if self.binding.state != state {
              self.binding.state = state;
 diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
-index b943e322e0619718f4430304e00186b124e70c1e..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
+index 9d266226a1c3e7654cde1f54792f806c6a787d34..21b234d66e84826b1251088f06d3b6c83093d19e 100644
 --- a/crates/ade-core/src/store/undated_limits.rs
 +++ b/crates/ade-core/src/store/undated_limits.rs
 @@ -189,7 +189,7 @@ impl Store {

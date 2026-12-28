@@ -392,6 +392,19 @@ case ${1:?} in
     all 10 a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer \
       a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop
     ;;
+  late-yes)
+    # The question has expired. The page's own fields, a resume first.
+    module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::late_yes
+    all 10 a_late_yes_to_a_resume_gets_a_new_question \
+      a_late_yes_to_a_resume_in_a_plan_gets_a_new_question \
+      a_late_yes_to_a_resume_on_the_chosen_account_gets_a_new_question \
+      a_late_yes_to_a_resume_beside_a_choice_of_another_client_gets_a_new_question \
+      a_late_yes_to_a_resume_of_claude_gets_a_new_question \
+      a_late_yes_to_enable_the_dialogue_gets_a_new_question \
+      a_late_yes_to_a_new_session_gets_a_new_question \
+      a_late_yes_to_a_start_gets_a_new_question \
+      a_yes_to_a_resume_ends_when_the_person_chooses_another_account
+    ;;
   controls)
     asks='started without a question'
     codex=a_press_on_codex_asks_while_the_agent_of_the_yes_is_at_work

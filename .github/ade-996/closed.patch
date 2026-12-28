@@ -475,7 +475,7 @@ index 82d59fb989207a576a17c5de35d2c24916b65d31..0f9fcfe258a08b4f5025467a0e875492
      fn codex_room_asked_before_the_stop_does_not_replace_it() {
          keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);
 diff --git a/crates/ade-core/src/accounts/unknown_limit.rs b/crates/ade-core/src/accounts/unknown_limit.rs
-index adadc2d307cf14ec1f95944a56fe3ed978cb7f86..d00979ab1a7662121636f5432d4fc457f20917e9 100644
+index adadc2d307cf14ec1f95944a56fe3ed978cb7f86..48d8fc6efd9bb0ae6048c67388b4ab413907b5ee 100644
 --- a/crates/ade-core/src/accounts/unknown_limit.rs
 +++ b/crates/ade-core/src/accounts/unknown_limit.rs
 @@ -13,6 +13,7 @@ use uuid::Uuid;
@@ -531,7 +531,23 @@ index adadc2d307cf14ec1f95944a56fe3ed978cb7f86..d00979ab1a7662121636f5432d4fc457
                      operation: None,
                  },
              );
-@@ -228,7 +237,7 @@ impl Offers {
+@@ -196,6 +205,15 @@ impl Offers {
+         cause
+     }
+ 
++    /// Every question that stands was put too long ago.
++    #[cfg(test)]
++    pub(crate) fn test_expire(&self) {
++        let at = Instant::now();
++        for offer in self.0.lock().expect("limit offers poisoned").values_mut() {
++            offer.expires = at;
++        }
++    }
++
+     /// Claim for one operation ID. Retries with that same ID still go through the normal
+     /// operation receipt, so a repeated response cannot spawn a second process.
+     pub(crate) fn claim(
+@@ -228,7 +246,7 @@ impl Offers {
          let scope = Scope::of(receipt, args, account).ok_or_else(internal)?;
          let operation = receipt.request.op_id;
          let mut offers = self.0.lock().expect("limit offers poisoned");
@@ -540,7 +556,7 @@ index adadc2d307cf14ec1f95944a56fe3ed978cb7f86..d00979ab1a7662121636f5432d4fc457
              .get_mut(&confirmation.offer_id)
              .filter(|offer| {
                  offer.expires > Instant::now()
-@@ -239,9 +248,14 @@ impl Offers {
+@@ -239,9 +257,14 @@ impl Offers {
              })
              .map(|offer| {
                  offer.operation = Some(operation);
@@ -1290,10 +1306,10 @@ index 67a278b7988e2658c9bcfeb52362ad4aee85b58c..a95ed1b1dfeb3ec903dfb8c87472c399
      assert_eq!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e8d4c91aaa1a4ef51fabd42e6864018e4e5b84d
+index 0000000000000000000000000000000000000000..5a277bc4e337085f50e4aae3599b8e388b8b3c88
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1024 @@
 +//! A person presses on an account whose room was asked for before an agent stopped at its limit.
 +use super::{
 +    failed_read::{Failure, HOUR, Program, after, answered},
@@ -1302,6 +1318,7 @@ index 0000000000000000000000000000000000000000..6e8d4c91aaa1a4ef51fabd42e6864018
 +use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 +
 +mod at_work;
++mod late_yes;
 +
 +const OFFER: &str = "confirm_unknown_limit";
 +
@@ -1537,6 +1554,18 @@ index 0000000000000000000000000000000000000000..6e8d4c91aaa1a4ef51fabd42e6864018
 +        (*op, args)
 +    }
 +
++    /// The same with exactly the fields that the page sends. A resume names its account by
++    /// `expect_account_id` alone.
++    fn pages_yes(&self, press: &(&'static str, Value), offer: &Value) -> (&'static str, Value) {
++        let (op, mut args) = self.yes(press, offer);
++        args["by_plan"] = json!(false);
++        if args["session"] != "resume" {
++            args["account_id"] = json!(self.account.id);
++            args["client"] = json!("codex");
++        }
++        (op, args)
++    }
++
 +    /// The old yes, sent for the agent that it `started` and that runs now, is worth nothing and
 +    /// leaves that agent alone: the stop still stands, so it gets a question of its own. A yes to a
 +    /// new question about the same press gives one more start.
@@ -1545,7 +1574,7 @@ index 0000000000000000000000000000000000000000..6e8d4c91aaa1a4ef51fabd42e6864018
 +        let mut args = stop(&started);
 +        args["session"] = json!("new");
 +        let press = ("agent.relaunch", args);
-+        let old = self.press(&self.yes(&press, offer)).await;
++        let old = self.press(&self.pages_yes(&press, offer)).await;
 +        assert!(self.launches.try_recv().is_err(), "one yes starts once");
 +        assert_ne!(self.unknown(&old), *offer, "the old yes came back: {old}");
 +        let terminal = &started["terminal"];
@@ -1558,7 +1587,7 @@ index 0000000000000000000000000000000000000000..6e8d4c91aaa1a4ef51fabd42e6864018
 +        self.asks_about(&asked, OFFER);
 +        let fresh = &asked["error"]["details"][OFFER]["offer_id"];
 +        assert_ne!(fresh, offer, "{asked}");
-+        let again = self.press(&self.yes(&press, fresh)).await;
++        let again = self.press(&self.pages_yes(&press, fresh)).await;
 +        self.started_once(&again);
 +    }
 +
@@ -2537,6 +2566,239 @@ index 0000000000000000000000000000000000000000..0bb4077e0cffc29ab7c998a26dc3dcb7
 +        }
 +    }
 +}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/late_yes.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/late_yes.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602dad8ab7e
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/late_yes.rs
+@@ -0,0 +1,227 @@
++//! The person says yes after the question has expired. The page sends that yes with its own fields.
++//! The stop still stands, so the press gets a new question, starts nothing and ends no agent.
++use super::*;
++use crate::ipc::control::tests::account_plan::{choice::choose, team_dialogue::with_dialogue};
++
++/// What the project and the role say about the account of the session.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Order {
++    /// The project has no plan of accounts.
++    Unplanned,
++    NoChoice,
++    OwnChoice,
++    /// The saved choice is an account of another client, where this session cannot go.
++    OtherClient,
++}
++
++fn forget_choice(core: &Core, role: &Value) {
++    let forget = "DELETE FROM role_accounts WHERE role_id = ?1";
++    under_lock(core, || core.db().execute(forget, [role.as_str()]).unwrap());
++}
++
++fn expire(core: &Core) {
++    core.service().accounts.unknown_limits.test_expire();
++}
++
++impl Order {
++    async fn holds(self, core: &Core, team: &mut Team, account: &Account, role: &Value) {
++        if self == Self::Unplanned {
++            return;
++        }
++        plan(core, &team.project, &[(account, None)], &[], false);
++        forget_choice(core, role);
++        match self {
++            Self::Unplanned | Self::NoChoice => {}
++            Self::OwnChoice => choose(core, role, account),
++            Self::OtherClient => {
++                let client = AccountClient::ClaudeCode;
++                let owner = &mut team.owner;
++                let other = Account::register(core, owner, "other", client, false).await;
++                choose(core, role, &other);
++            }
++        }
++    }
++}
++
++async fn asks_anew(road: Road, order: Order) {
++    let mut scene = Scene::new(Failure::NoNetwork).await;
++    scene.program.fail(&scene.account);
++    let role = scene.worker["role"]["id"].clone();
++    order
++        .holds(&scene.core, &mut scene.team, &scene.account, &role)
++        .await;
++    let press = scene.args(road);
++    let asked = scene.press(&press).await;
++    println!("ADE1105 {road:?}, {order:?}, the question: {asked}");
++    let offer = scene.unknown(&asked);
++
++    expire(&scene.core);
++    let late = scene.press(&scene.pages_yes(&press, &offer)).await;
++    println!("ADE1105 {road:?}, {order:?}, the late yes: {late}");
++    let fresh = scene.unknown(&late);
++    assert_ne!(fresh, offer, "the old question came back: {late}");
++    assert!(
++        terminal_generation(&scene.core, &scene.worker["terminal"], 1).is_some(),
++        "a late yes ended the agent: {late}"
++    );
++
++    let answer = scene.press(&scene.pages_yes(&press, &fresh)).await;
++    println!("ADE1105 {road:?}, {order:?}, the yes in time: {answer}");
++    scene.started_once(&answer);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_resume_gets_a_new_question() {
++    asks_anew(Road::Resume, Order::Unplanned).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_resume_in_a_plan_gets_a_new_question() {
++    asks_anew(Road::Resume, Order::NoChoice).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_resume_on_the_chosen_account_gets_a_new_question() {
++    asks_anew(Road::Resume, Order::OwnChoice).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_resume_beside_a_choice_of_another_client_gets_a_new_question() {
++    asks_anew(Road::Resume, Order::OtherClient).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_new_session_gets_a_new_question() {
++    for order in [Order::Unplanned, Order::NoChoice, Order::OwnChoice] {
++        asks_anew(Road::New, order).await;
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_start_gets_a_new_question() {
++    for order in [Order::Unplanned, Order::NoChoice] {
++        asks_anew(Road::Start, order).await;
++    }
++}
++
++/// The person has since put the role on another account of the same client. The session would go
++/// there, so no yes about the first account holds, in time or late.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_yes_to_a_resume_ends_when_the_person_chooses_another_account() {
++    for late in [false, true] {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        scene.program.fail(&scene.account);
++        let role = scene.worker["role"]["id"].clone();
++        Order::NoChoice
++            .holds(&scene.core, &mut scene.team, &scene.account, &role)
++            .await;
++        let press = scene.args(Road::Resume);
++        let asked = scene.press(&press).await;
++        let offer = scene.unknown(&asked);
++
++        let second = Account::create_codex(&mut scene.team.owner, "codex-two").await;
++        second.catalogue(&["gpt-6.2-sol"]);
++        let at = now();
++        answered(&scene.core, &second, 60, Some(at + HOUR), at);
++        let accounts = [(&scene.account, None), (&second, None)];
++        plan(&scene.core, &scene.team.project, &accounts, &[], false);
++        choose(&scene.core, &role, &second);
++        if late {
++            expire(&scene.core);
++        }
++        let answer = scene.press(&scene.pages_yes(&press, &offer)).await;
++        println!("ADE1105 another choice, late {late}: {answer}");
++        scene.nothing_starts(&answer);
++        let details = &answer["error"]["details"];
++        assert_eq!(details["reason"], "account_changed", "{answer}");
++        assert_eq!(details["account_id"], second.id, "{answer}");
++        assert!(
++            terminal_generation(&scene.core, &scene.worker["terminal"], 1).is_some(),
++            "a yes that does not hold ended the agent: {answer}"
++        );
++    }
++}
++
++/// Claude Code, which nobody can ask here. `dialogue`: the button for the dialogue of an agent
++/// that has ended.
++async fn claude_asks_anew(dialogue: bool, order: Order) {
++    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++    if dialogue {
++        let Some(with) = with_dialogue(core).await else {
++            eprintln!("this system has no package for the dialogue");
++            return;
++        };
++        core = with;
++    }
++    let mut team = Team::start(&core).await;
++    let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
++    let terms = json!({"account_id":account.id, "overage":"unknown"});
++    ok(&team.owner.req("account.update", terms).await);
++    let mut args = stop(&worker);
++    if dialogue {
++        let ended = args.clone();
++        ok(&team
++            .owner
++            .mutation("agent.stop", ended, Uuid::now_v7())
++            .await);
++        args["managed"] = json!(true);
++    }
++    order
++        .holds(&core, &mut team, &account, &worker["role"]["id"])
++        .await;
++    args["session"] = json!("resume");
++    let owner = &mut team.owner;
++    let row = || -> (i64, String) {
++        let row = "SELECT generation, state FROM terminals WHERE id = ?1";
++        let id = worker["terminal"]["id"].as_str().unwrap();
++        core.db()
++            .query_row(row, [id], |row| Ok((row.get(0)?, row.get(1)?)))
++            .unwrap()
++    };
++    let before = row();
++    let question = |answer: &Value| {
++        assert_eq!(answer["ok"], false, "started without a question: {answer}");
++        let details = &answer["error"]["details"];
++        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
++        assert_eq!(details["account_id"], account.id, "{answer}");
++        assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
++        assert!(core.launches.try_recv().is_err(), "started: {answer}");
++        assert_eq!(row(), before, "the agent did not stay as it was: {answer}");
++        details[OFFER]["offer_id"].clone()
++    };
++    let yes = |offer: &Value| {
++        let mut args = args.clone();
++        args["expect_account_id"] = json!(account.id);
++        args["by_plan"] = json!(false);
++        args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
++        args
++    };
++    let op = "agent.relaunch";
++    let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
++    println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the question: {asked}");
++    let offer = question(&asked);
++
++    expire(&core);
++    let late = owner.mutation(op, yes(&offer), Uuid::now_v7()).await;
++    println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the late yes: {late}");
++    let fresh = question(&late);
++    assert_ne!(fresh, offer, "the old question came back: {late}");
++
++    let answer = owner.mutation(op, yes(&fresh), Uuid::now_v7()).await;
++    println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the yes in time: {answer}");
++    assert_eq!(ok(&answer)["terminal"]["generation"], 2, "{answer}");
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_a_resume_of_claude_gets_a_new_question() {
++    for order in [Order::Unplanned, Order::NoChoice, Order::OwnChoice] {
++        claude_asks_anew(false, order).await;
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_yes_to_enable_the_dialogue_gets_a_new_question() {
++    for order in [Order::Unplanned, Order::NoChoice, Order::OwnChoice] {
++        claude_asks_anew(true, order).await;
++    }
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
 index 35e3c2f13256c668178c4660d674eff59702784e..a981c1e559361b6a5e70da6d862d34e1d9df4b17 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
@@ -3326,6 +3588,19 @@ index 91188fa58da7394ff2e38970ed65217d24bb7c8f..e92216451f3b7d599fefa165a0db0707
          worker.terminal = ok(&resumed)["terminal"].clone();
          let launch = last_launch(&core);
          let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs b/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
+index 978266661572a9f646ef3e4a844e4312e6dffc9e..1a8962a96dad1891c0e3ac9fbecf49f397a744d5 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
+@@ -72,7 +72,7 @@ pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static s
+     Some((program, package.version))
+ }
+ 
+-async fn with_dialogue(core: Core) -> Option<Core> {
++pub(super) async fn with_dialogue(core: Core) -> Option<Core> {
+     let (program, version) = dialogue_package(&core).await?;
+     core.machine.register_program(
+         program,
 diff --git a/crates/ade-core/src/ipc/control/tests/stop_reasons.rs b/crates/ade-core/src/ipc/control/tests/stop_reasons.rs
 index 72e61609513db902cc4a1818bad16b3e2296f109..b9064fe788f4871104344746c4dea8f13bce8280 100644
 --- a/crates/ade-core/src/ipc/control/tests/stop_reasons.rs
@@ -4521,7 +4796,7 @@ index af0d4a8b12e7d9bd37704629875a269458d24d07..0a5a3f959a0d783b0300c124c0ea0a40
  pub(crate) mod window_close;
  
 diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
-index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
+index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..21b234d66e84826b1251088f06d3b6c83093d19e 100644
 --- a/crates/ade-core/src/store/undated_limits.rs
 +++ b/crates/ade-core/src/store/undated_limits.rs
 @@ -1,4 +1,7 @@
@@ -4577,7 +4852,7 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..a592d898c816a0d62264380ebcc7f217
 +    seen_at: Millis,
 +    /// When the turn ended that ran into it, as Codex recorded it.
 +    turn: Option<Millis>,
-+    resets_at: Option<Millis>,
++    pub(crate) resets_at: Option<Millis>,
 +}
 +
 +impl NewestStop {
