@@ -4476,7 +4476,7 @@ test.describe("a plan whose accounts cannot start", () => {
       const scene = {
         previews: byPlan,
         refusals: [refusal],
-        ...(unplanned ? { unplanned } : {}),
+        ...(unplanned ? { unplanned, unusable: { claude_code: refusal } } : {}),
       };
       await open(page, "ru", 390, scene, "agents");
       const { start } = await startForm(page, "ru");

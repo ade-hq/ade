@@ -144,6 +144,7 @@ import { StartError } from "./StartError";
 import {
   createAction,
   ActionError,
+  ChooseLaunchAccount,
   createAnswerView,
   PressNote,
   Progress,
@@ -1971,9 +1972,11 @@ export function StartForm(props: {
           )}
         </Show>
         <Show when={chooseLaunchAccount()}>
-          <p id={ids.chooseLaunchAccount} class="role-error" role="status">
-            {strings.accounts.extraCharges.unchosen}
-          </p>
+          <ChooseLaunchAccount
+            id={ids.chooseLaunchAccount}
+            fieldId={ids.account}
+            advice={launchCheck.advice()}
+          />
         </Show>
         <div class="core-form-actions">
           <button

@@ -108,7 +108,12 @@ import {
 } from "./sent-role";
 import { askedModel, lacksModel } from "./waiting-launch";
 import { StartError } from "./StartError";
-import { createAnswerView, PressNote, Progress } from "./parts";
+import {
+  ChooseLaunchAccount,
+  createAnswerView,
+  PressNote,
+  Progress,
+} from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
   accountChoice,
@@ -1154,9 +1159,11 @@ export function CoreRoleForm(props: {
           )}
         </Show>
         <Show when={chooseLaunchAccount()}>
-          <p id={chooseLaunchAccountId} class="role-error" role="status">
-            {strings.accounts.extraCharges.unchosen}
-          </p>
+          <ChooseLaunchAccount
+            id={chooseLaunchAccountId}
+            fieldId={accountId}
+            advice={launchCheck.advice()}
+          />
         </Show>
       </RoleForm>
       <Show when={modelAsked()?.empty}>
