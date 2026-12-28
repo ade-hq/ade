@@ -84,7 +84,7 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
-import { createLegacyResolution } from "./legacy-launch";
+import { createLegacyResolution, legacyDefault } from "./legacy-launch";
 import {
   createChargeProgress,
   createEarlyChargeCheck,
@@ -338,7 +338,7 @@ export function CoreRoleForm(props: {
     !local() &&
     !resume() &&
     !selectedAccount() &&
-    (planMode() === "loading" || launch.loading());
+    (planMode() === "loading" || launch.loading() || launchOrder.loading());
   /** The core's own answer to the last press is newer than the list's. */
   const changed = () =>
     changedOn(
@@ -348,7 +348,12 @@ export function CoreRoleForm(props: {
     );
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   const firstAccount = () => {
-    if (!planned()) return text.launchOrder;
+    if (!planned()) {
+      const order = shownLaunchOrder();
+      return order
+        ? strings.terminal.single.launchOrderAccount(order.account.label)
+        : text.launchOrder;
+    }
     const now = changed();
     return now
       ? strings.core.launchAccount.byPlan(nameOf(now))
@@ -419,12 +424,8 @@ export function CoreRoleForm(props: {
   const launchOrder = createLegacyResolution({
     actions: props.controls.accounts,
     request: () =>
-      !local() &&
-      !resume() &&
-      !selectedAccount() &&
-      planMode() === "none" &&
-      startClient() === "antigravity"
-        ? { client: "antigravity", project_id: props.controls.projectId() }
+      !local() && !resume() && !selectedAccount() && planMode() === "none"
+        ? { client: startClient(), project_id: props.controls.projectId() }
         : undefined,
     session: () => "new",
     refusal: props.controls.operationError,
@@ -432,18 +433,24 @@ export function CoreRoleForm(props: {
     version: () =>
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
   });
+  const shownLaunchOrder = press.hold(() => launchOrder.shown()?.resolution);
+  const startAccountId = () =>
+    local()
+      ? undefined
+      : resume()
+        ? props.defaults?.account_id
+        : selectedAccount(shownAccounts()) ||
+          shownPlanAccount() ||
+          chargesToCheck()?.id ||
+          shownLaunchOrder()?.binding.account_id;
   const terms = () => {
     const source = resume();
     const plan = preview();
+    const order = shownLaunchOrder();
     const picked = selectedAccount(shownAccounts());
     const expected =
       source || local() || picked ? undefined : shownPlanAccount();
-    const account = source
-      ? props.defaults?.account_id
-      : picked ||
-        shownPlanAccount() ||
-        chargesToCheck()?.id ||
-        launchOrder.shown()?.resolution.binding.account_id;
+    const account = startAccountId();
     return {
       expected,
       terms: [
@@ -451,7 +458,10 @@ export function CoreRoleForm(props: {
         source,
         source && confirmed(),
         account,
-        plan?.paid_elsewhere ?? launchOrder.shown()?.resolution.paid_elsewhere,
+        plan?.paid_elsewhere ?? order?.paid_elsewhere,
+        order?.binding.resolved_by === "client_default"
+          ? legacyDefault(props.controls.accounts(), startClient())?.id
+          : undefined,
         launchChargeTerms(props.controls.accounts(), account),
         startClient(),
         local() ? destination() : undefined,
@@ -469,12 +479,7 @@ export function CoreRoleForm(props: {
     ({ expected }) => expected,
   );
   const googleCloudWarning = press.hold(() => {
-    if (local()) return;
-    const id = resume()
-      ? props.defaults?.account_id
-      : selectedAccount() ||
-        shownPlanAccount() ||
-        launchOrder.shown()?.resolution.account.id;
+    const id = startAccountId();
     const account = props.controls
       .accounts()
       ?.list()
@@ -678,7 +683,8 @@ export function CoreRoleForm(props: {
           // A pause that came during the press is drawn after it.
           if (!local() && isPaused(launch.preview()) && !shownPaused()) return;
           const id = selectedAccount(shownAccounts());
-          const expected = shownPlanAccount();
+          const expected =
+            shownPlanAccount() ?? shownLaunchOrder()?.binding.account_id;
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (
             !local() &&

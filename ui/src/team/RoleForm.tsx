@@ -299,6 +299,10 @@ function LiveRoleForm(props: LiveRoleFormProps) {
     <form
       class="role-form role-form-live"
       aria-labelledby={props.labelledBy}
+      onKeyDown={(event) => {
+        // Enter in a text field can otherwise synthesize another submit click.
+        if (event.key === "Enter" && event.repeat) event.preventDefault();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (props.busy || props.submitDisabled) return;
