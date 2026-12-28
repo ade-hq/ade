@@ -1611,6 +1611,7 @@ impl Manager {
             if balance {
                 if process
                     .as_ref()
+                    .filter(|process| process.generation == row.generation)
                     .and_then(|process| prompt_key(&store, &adapter, process, now()))
                     != automatic
                 {
@@ -2789,11 +2790,15 @@ impl Run {
                         return Err(Exit::Failed(unsupported("not_at_limit")));
                     }
                 }
-                self.check_automatic_setting()?;
                 // Keep the return acceptance and an automatic move's writer fence ordered.
                 let mut automatic_store = self
                     .automatic
                     .map(|_| self.store.lock().expect("store poisoned"));
+                if let Some(store) = &automatic_store {
+                    self.check_automatic_setting(store)?;
+                } else if self.plan_pick.is_some() {
+                    self.check_automatic_setting(&self.store.lock().expect("store poisoned"))?;
+                }
                 if let Some(store) = &automatic_store
                     && store
                         .return_stop(&self.record.terminal_id, process.generation)
@@ -2949,11 +2954,13 @@ impl Run {
             if self
                 .session
                 .running()
+                .filter(|process| process.generation == self.record.generation)
                 .and_then(|process| prompt_key(&db, &adapter, &process, now()))
                 != Some(prompt)
             {
                 return Err(Exit::Failed(unsupported("not_at_limit")));
             }
+            self.check_automatic_setting(&db)?;
         } else if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()
         {
@@ -3278,20 +3285,23 @@ impl Run {
             && billing_route::codex_saved_openai(&self.service, &self.record.vendor_session_id)
     }
 
-    fn check_automatic_setting(&self) -> Step {
+    fn check_automatic_setting(&self, store: &Store) -> Step {
+        if self.automatic.is_some_and(|prompt| prompt.balance) {
+            let target = &self.record.to_account_id;
+            if !balance_target(store, target).map_err(Exit::Failed)? {
+                return Err(Exit::Failed(skipped(target, MoveSkipReason::Unavailable)));
+            }
+            crate::accounts::gate::refuse_held(store, target).map_err(Exit::Failed)?;
+        }
         if let Some(pick) = &self.plan_pick {
-            let store = self.store.lock().expect("store poisoned");
-            pick.recheck_admitted(&self.service, &store, None)
+            pick.recheck_admitted(&self.service, store, None)
                 .map_err(Exit::Failed)?;
             return Ok(());
         }
         if self.automatic.is_none() {
             return Ok(());
         }
-        let settings = self
-            .store
-            .lock()
-            .expect("store poisoned")
+        let settings = store
             .project_accounts(&self.project)
             .map_err(|cause| Exit::Failed(store_failure(cause)))?;
         if !settings.auto_move
@@ -3321,17 +3331,9 @@ impl Run {
     /// The whole rule of accounts.md 5.3 again, since the account may have changed since
     /// admission. Once the agent has `stopped`, only by what the core knows.
     fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
-        self.check_automatic_setting()?;
         let (row, permission) = {
             let store = self.store.lock().expect("store poisoned");
-            if self.automatic.is_some_and(|prompt| prompt.balance)
-                && !balance_target(&store, &self.record.to_account_id).map_err(Exit::Failed)?
-            {
-                return Err(Exit::Failed(skipped(
-                    &self.record.to_account_id,
-                    MoveSkipReason::Unavailable,
-                )));
-            }
+            self.check_automatic_setting(&store)?;
             let row = store
                 .terminal(&self.record.terminal_id)
                 .map_err(|_| Exit::Failed(internal()))?

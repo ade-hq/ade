@@ -1331,7 +1331,7 @@ impl Flow<'_> {
                 .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
                 .and_then(|()| match &self.pick {
                     // The outgoing agent goes on when the account no longer takes the new one.
-                    Some(pick) if !self.unattended() => {
+                    Some(pick) if !self.unattended() || self.balance_prompt.is_some() => {
                         pick.recheck_admitted(self.service, &db, None).map(|_| ())
                     }
                     _ => Ok(()),
