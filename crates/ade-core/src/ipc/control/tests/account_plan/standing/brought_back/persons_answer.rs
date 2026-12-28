@@ -70,6 +70,19 @@ impl Open {
         let agent = with_pages(core, &self.asks.role).await;
         self.wait = waits_on(core, &self.asks.role, agent, 60_000).await;
     }
+
+    /// The agent listens for the first time, and nothing that is there already ends that wait.
+    async fn listens_in_vain(&mut self, core: &Core, what: &str) {
+        let role = &self.asks.role;
+        self.wait = with_pages(core, role).await;
+        let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
+        let request = json!({"t": "req", "id": 1, "op": "event.wait", "args": args});
+        self.wait.send(&request).await;
+        tokio::select! {
+            answer = self.wait.read() => panic!("{what}: the wait ended: {answer}"),
+            () = wait("the open wait", || still_open(core, role).then_some(())) => {}
+        }
+    }
 }
 
 async fn asks_by_mail(core: &Core, pair: &Pair, role: &Role) -> Value {
@@ -333,8 +346,9 @@ async fn a_sign_out_ends_the_word_of_an_answer_that_waits() {
             says_next(&core, &vendor, Some(method)).await;
             says_next(&core, &vendor, Some("silent")).await;
 
-            open.listens(&core).await;
-            waits_there(&core, &open, 1, &format!("{what}: on an older word")).await;
+            let older = format!("{what}: on an older word");
+            open.listens_in_vain(&core, &older).await;
+            waits_there(&core, &open, 1, &older).await;
             signs_in_anew(&pair, "{ }");
             answers(&vendor, None);
             later(&core, 2 * MINUTE);
