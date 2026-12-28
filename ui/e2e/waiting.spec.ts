@@ -3,12 +3,14 @@
 // answered through them, so an answer given in another window takes the row
 // away here too, and a source that does not answer says so in its place.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Common_Terminal, Common_Waits } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import { offCentre } from "./support/labels";
 import {
   addControlCore,
   agentTerminal,
   controlRequests,
+  mainAccount,
   publishTerminal,
   singleId,
   teamId,
@@ -112,6 +114,74 @@ async function settled(page: Page) {
     page.locator('.section-count[data-state="loading"]'),
   ).toHaveCount(0);
 }
+
+test("two agents with a refused key share one account row in the Overview", async ({
+  page,
+}, info) => {
+  const setup = nothingWaits();
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const first = {
+    ...worker,
+    agent: { ...worker.agent!, state: "waiting_input" },
+  } satisfies Common_Terminal;
+  const second = {
+    ...first,
+    id: "01a254bc-f780-7041-8041-000000000101",
+    title: "Ревьюер",
+    agent: { ...first.agent, role_id: "01a254bc-f780-7041-8041-000000000102" },
+  } satisfies Common_Terminal;
+  setup.waiting.terminals = [first, second];
+  await open(page, setup, { width: 1440 });
+  await settled(page);
+  const waits = kind(page, "permissions").locator("[data-waiting]");
+  const card = page.locator(
+    `[data-project-id="${teamId}"] .project-item-state`,
+  );
+  const summary = page.locator('.project-now-line[data-line="stands"]');
+  await expect(waits).toHaveCount(0);
+  const refused = (terminal: Common_Terminal): Common_Terminal => ({
+    ...terminal,
+    key_sign_in_refusal: { account_id: mainAccount },
+    waits: {
+      id: `key_sign_in:${terminal.id}`,
+      reason: "key_sign_in" as Common_Waits["reason"],
+      since: terminal.agent!.state_since,
+    },
+  });
+  await publishTerminal(page, refused(first));
+  await publishTerminal(page, refused(second));
+  await expect(waits).toHaveCount(1);
+  await expect(waits.first()).toContainText("Ключ API аккаунта");
+  await expect(card).toContainText(/ключ/i);
+  await expect(summary).toContainText(/ключ/i);
+  await expect(
+    page.locator('.project-now-line[data-line="rests"]'),
+  ).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot(page, {
+    path: info.outputPath("key-sign-in-overview.ru.390.png"),
+  });
+  await publishTerminal(page, {
+    ...refused(first),
+    state: "exited",
+    process: null,
+    waits: undefined,
+    agent: { ...first.agent, state: "ended" },
+  });
+  await expect(waits).toHaveCount(1);
+  await publishTerminal(page, second);
+  await expect(waits).toHaveCount(0);
+
+  await publishTerminal(page, refused(second));
+  await expect(waits).toHaveCount(1);
+  await waits.first().click();
+  await expect(page).toHaveURL(
+    new RegExp(`[?&]settings=accounts.*#account-${mainAccount}$`),
+  );
+});
 
 /**
  * What a narrow row must not do: split a word of a project's name or of a

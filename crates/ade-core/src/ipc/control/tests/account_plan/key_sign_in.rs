@@ -4,6 +4,7 @@ use super::*;
 use crate::wire::tasks::TaskMailKept;
 
 mod announced_mail;
+mod overview;
 
 struct Session {
     started: Value,
@@ -71,6 +72,10 @@ impl Session {
 
 fn mark_linked(core: &Core, account: &Account, terminal: &Value) {
     key_without_limit::mark_key_without_limit(core, account);
+    mark_linked_launch(core, terminal);
+}
+
+fn mark_linked_launch(core: &Core, terminal: &Value) {
     let handle = core.service().store_handle().unwrap();
     let _store = handle.lock().unwrap();
     assert_eq!(
