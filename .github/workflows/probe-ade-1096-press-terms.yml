@@ -32,7 +32,7 @@ jobs:
     name: Press terms and original account refusal (${{ matrix.engine }})
     needs: types
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:
@@ -47,9 +47,8 @@ jobs:
       - *install
       - run: bun run build
       - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
-      - name: Run the fifteen unchanged press cases in this engine
-        id: cases
-        continue-on-error: true
+      - &press-config
+        name: Select the press cases in both engines
         run: |
           mkdir -p artifacts
           cat > ui/playwright.press-terms.config.ts <<'TS'
@@ -63,8 +62,13 @@ jobs:
             use: { ...config.use, screenshot: "only-on-failure" },
           };
           TS
+      - name: Run the fifteen unchanged press cases in this engine
+        id: cases
+        continue-on-error: true
+        run: |
           node node_modules/@playwright/test/cli.js test start-press-terms.spec.ts \
             --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --grep-invert='ADE-1096 charge control:' \
             --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
       - name: Require eleven passes and the four header failures
         if: always() && steps.cases.outcome != 'skipped'
@@ -113,27 +117,153 @@ jobs:
           console.log("Passed:", passed, "expected header reds:", expectedRed, "unexpected:", mismatches);
           if (mismatches || passed !== 11 || expectedRed !== 4) process.exitCode = 1;
           JS
-      - name: Run six original assertions and the approved Google Cloud case
+      - name: Run start-account whole
         if: always() && steps.cases.outcome != 'skipped'
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/account-expectation.json
         run: |
-          filter='A new role pressed as the core answers asks for the account it showed|A waiting role pressed as the plan changes asks for what its row showed|Full access asks again when the plan changes the client under the press|a late Google Cloud warning stays above Start without moving it during a press'
           node node_modules/@playwright/test/cli.js test 'start-account\.spec\.ts$' \
-            --config=ui/playwright.config.ts --project="$ENGINE" --grep="$filter" \
+            --config=ui/playwright.config.ts --project="$ENGINE" \
             --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
-          node --input-type=module <<'JS'
-          import { readFileSync } from "node:fs";
-
-          const { stats } = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "utf8"));
-          console.log("Account expectation:", stats);
-          if (stats.expected !== 7 || stats.skipped || stats.unexpected || stats.flaky) process.exitCode = 1;
-          JS
       - name: Save browser results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ade-1096-press-terms-${{ matrix.engine }}
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  neighbours:
+    name: Handover, role tab and Past Sessions (${{ matrix.engine }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/neighbour-results.json
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Run full Handover, role tab and Past Sessions files
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test \
+            'handover\.spec\.ts$' 'role-tab\.spec\.ts$' 'past-sessions\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" \
+            --retries=0 --workers=4 --trace=retain-on-failure --reporter=line,json
+      - name: Save browser results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1096-neighbours-${{ matrix.engine }}
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  charges:
+    name: Changed charges / ${{ matrix.tree }} / ${{ matrix.engine }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [product, control]
+        engine: [chromium, webkit]
+    env:
+      TREE: ${{ matrix.tree }}
+      ENGINE: ${{ matrix.engine }}
+      PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/changed-charges.json
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - name: Accept changed terms for a matching press in the control only
+        if: matrix.tree == 'control'
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+
+          const file = "ui/src/shell/press.ts";
+          const source = readFileSync(file, "utf8");
+          const accept = /  function accept\(event: MouseEvent\) \{[\s\S]*?\n  \}\n  onCleanup\(clear\);/g;
+          if ([...source.matchAll(accept)].length !== 1) throw new Error("Expected one accept implementation");
+          writeFileSync(file, source.replace(accept, [
+            "  function accept(event: MouseEvent) {",
+            "    const pressed = take(event);",
+            "    return !event.detail || Boolean(pressed);",
+            "  }",
+            "  onCleanup(clear);",
+          ].join("\n")));
+          JS
+          bun run types
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - *press-config
+      - name: Run both cases of charges arriving during the press
+        id: charge-cases
+        continue-on-error: true
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test \
+            'start-account\.spec\.ts$' 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --grep='a late Google Cloud warning stays above Start without moving it during a press|ADE-1096 charge control:' \
+            --retries=0 --workers=2 --trace=retain-on-failure --reporter=line,json
+      - name: Read both named outcomes and require the no-start failure in the control
+        if: always() && steps.charge-cases.outcome != 'skipped'
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from "node:fs";
+
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "utf8"));
+          const markers = new Map([
+            ["ADE-1023 a late Google Cloud warning stays above Start without moving it during a press", /start-account\.spec\.ts:12063:\d+/],
+            ["ADE-1096 charge control: a saved single agent needs a fresh press for the same account's Google Cloud warning", /start-press-terms\.spec\.ts:204:\d+/],
+          ]);
+          let mismatches = report.errors?.length ?? 0;
+          let successes = 0;
+          function visit(suite) {
+            for (const spec of suite.specs ?? []) {
+              const title = spec.title.replace(/ (?:@chromium|@nightly-webkit)\b/g, "");
+              const marker = markers.get(title);
+              markers.delete(title);
+              const result = spec.tests[0]?.results[0];
+              const errors = result?.errors ?? [];
+              const proof = errors[0]?.stack ?? errors[0]?.message ?? "";
+              const ok = marker && spec.tests.length === 1 && spec.tests[0].results.length === 1 &&
+                (process.env.TREE === "control"
+                  ? result?.status === "failed" && errors.length === 1 && marker.test(proof)
+                  : result?.status === "passed" && errors.length === 0);
+              if (ok) {
+                successes++;
+                console.log(process.env.TREE === "control" ? "EXPECTED NO-START FAILURE" : "PASS", title, marker.source);
+              } else {
+                mismatches++;
+                console.log("UNEXPECTED", title, result?.status, proof);
+              }
+            }
+            for (const child of suite.suites ?? []) visit(child);
+          }
+          for (const suite of report.suites) visit(suite);
+          if (mismatches || markers.size || successes !== 2) throw new Error("Expected both named charge outcomes");
+          if (process.env.TREE === "control") process.exitCode = 1;
+          JS
+      - name: Save browser results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1096-charges-${{ matrix.tree }}-${{ matrix.engine }}
           path: artifacts
           if-no-files-found: ignore
           retention-days: 7

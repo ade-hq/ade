@@ -762,3 +762,60 @@ for (const continuing of [false, true]) {
     },
   );
 }
+
+test(
+  "ADE-1096 charge control: a saved single agent needs a fresh press for the same account's Google Cloud warning",
+  engines,
+  async ({ page }) => {
+    const waiting = {
+      ...roles[2]!,
+      client: google.client,
+      model: null,
+      terminal_id: null,
+      state: "never_started" as const,
+    };
+    await setup(page, {
+      accounts: [google],
+      roles: [waiting],
+      planPreviews: { [waiting.id]: plan(google, "start", "gemini-3-flash") },
+    });
+    await page.goto(`/?project=${singleId}&tab=overview`);
+    const card = page.locator(".single-agent-idle");
+    const button = card.getByRole("button", {
+      name: rosterText.start(waiting.title),
+      exact: true,
+    });
+    const warning = card.getByText(ru.core.antigravityRoute.warning, {
+      exact: true,
+    });
+    await expect(warning).toHaveCount(0);
+    await expect(button).toBeEnabled();
+    const pressed = await button.elementHandle();
+    const pointer = {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      bubbles: true,
+    };
+    try {
+      await button.dispatchEvent("pointerdown", { ...pointer, buttons: 1 });
+      await updateAccount(page, googleCloud);
+      expect(
+        await button.evaluate(
+          (current, initial) => current === initial,
+          pressed,
+        ),
+        "the release reaches the button that was pressed",
+      ).toBe(true);
+      await button.dispatchEvent("pointerup", { ...pointer, buttons: 0 });
+      await clickFromPointer(button);
+    } finally {
+      await pressed.dispose();
+    }
+    await expectNoRequest(page, "agent.start");
+    await expect(warning).toBeVisible();
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+  },
+);
