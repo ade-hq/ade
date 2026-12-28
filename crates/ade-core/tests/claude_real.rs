@@ -38,6 +38,9 @@ use serde_json::{Value, json};
 mod real_client;
 use real_client::{Core, PROJECTS};
 
+#[path = "fixtures/claude/ownership_recording.rs"]
+mod ownership_recording;
+
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
 const ORGANIZATION: &str = "00000000-0000-4000-8000-000000000002";
 /// The name under which Claude Code keeps the last limits it was given, and their time in it.
@@ -388,11 +391,12 @@ impl StandIn {
         }
         *number += 1;
         let word = renewal(&request.account, *number);
+        let (account, organization, email) = ownership_recording::identity(&request.account);
         let body = json!({"token_type": "Bearer", "access_token": word, "refresh_token": word,
             "expires_in": 28_800,
             "scope": "user:inference user:profile user:sessions:claude_code",
-            "account": {"uuid": ACCOUNT, "email_address": "owner@example.invalid"},
-            "organization": {"uuid": ORGANIZATION, "name": "Stand-in"}});
+            "account": {"uuid": account, "email_address": email},
+            "organization": {"uuid": organization, "name": "Stand-in"}});
         answer("200 OK", &body)
     }
 
@@ -462,12 +466,13 @@ impl StandIn {
                 answer("200 OK", &body)
             }
             "/api/oauth/profile" => {
+                let (account, organization, email) = ownership_recording::identity(account);
                 let body = json!({
-                    "account": {"uuid": ACCOUNT, "full_name": "Stand-in",
-                        "display_name": "Stand-in", "email": "owner@example.invalid",
+                    "account": {"uuid": account, "full_name": "Stand-in",
+                        "display_name": "Stand-in", "email": email,
                         "has_claude_max": true, "has_claude_pro": false,
                         "created_at": "2026-01-01T00:00:00Z"},
-                    "organization": {"uuid": ORGANIZATION, "name": "Stand-in",
+                    "organization": {"uuid": organization, "name": "Stand-in",
                         "organization_type": "claude_max",
                         "billing_type": "stripe_subscription",
                         "rate_limit_tier": "default_claude_max_5x",
@@ -512,7 +517,8 @@ fn given(home: &Path) -> i64 {
 /// Saves a made-up sign-in with `word` that lasts so much longer.
 fn save_sign_in(home: &Path, word: &str, lasts: TimeDelta) {
     let expires = (Utc::now() + lasts).timestamp_millis();
-    let sign_in = json!({"organizationUuid": ORGANIZATION, "claudeAiOauth": {
+    let (_, organization, _) = ownership_recording::identity(word);
+    let sign_in = json!({"organizationUuid": organization, "claudeAiOauth": {
         "accessToken": word, "refreshToken": renewal(word, 0), "expiresAt": expires,
         "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"],
         "subscriptionType": "max", "rateLimitTier": "default_claude_max_5x"}});
@@ -550,9 +556,10 @@ fn signs_in(core: &mut Core, word: &str) -> (Value, PathBuf) {
     save_sign_in(&home, word, TimeDelta::days(1));
     // The questions of a first start, answered beforehand, and the account that a real sign-in
     // writes beside them.
+    let (account_uuid, organization, email) = ownership_recording::identity(word);
     let state = json!({"hasCompletedOnboarding": true, "theme": "dark", "oauthAccount": {
-        "accountUuid": ACCOUNT, "emailAddress": "owner@example.invalid",
-        "displayName": "Stand-in", "organizationUuid": ORGANIZATION,
+        "accountUuid": account_uuid, "emailAddress": email,
+        "displayName": "Stand-in", "organizationUuid": organization,
         "organizationName": "Stand-in", "organizationRole": "admin", "workspaceRole": null,
         "organizationType": "claude_max", "billingType": "stripe_subscription",
         "hasExtraUsageEnabled": false,
