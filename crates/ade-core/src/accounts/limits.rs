@@ -1295,6 +1295,63 @@ mod qwen_tests {
         }
     }
 
+    /// A used-up window asked for at 8, and room asked for at 10. The two overlap when the window was
+    /// seen at 10 or later, and then it stays, whichever answer comes first.
+    #[test]
+    fn a_used_up_window_stays_against_an_overlapping_question_in_either_order() {
+        for (client, source) in [
+            (AccountClient::Codex, LimitSource::CodexAppServer),
+            (AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl),
+            (AccountClient::Antigravity, LimitSource::AgyUsage),
+            (AccountClient::OpenCode2, LimitSource::OpenCode2Console),
+        ] {
+            let reading = |percent: u32, reset: Option<i64>, at| {
+                let window = AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(Number::from(percent)),
+                    resets_at: reset.map(timestamp),
+                    window_minutes: None,
+                    reached: percent == 100,
+                };
+                Policy::default().reading(source, vec![window], true, at)
+            };
+            for reset in [Some(AT + 3_600_000), None] {
+                // When the window was seen, whether it comes first, when the second answer is saved,
+                // whether the window stays.
+                for (seen, first, saved, stays) in [
+                    (AT + 12, true, AT + 15, true),
+                    (AT + 12, false, AT + 15, true),
+                    (AT + 10, true, AT + 15, true),
+                    (AT + 10, false, AT + 15, true),
+                    (AT + 9, true, AT + 15, false),
+                    (AT + 9, false, AT + 15, false),
+                    // The clock was set back after the room had come: nothing says which was first.
+                    (AT + 9, false, AT + 9, true),
+                ] {
+                    let mut fx = account_fixture(client);
+                    let full = reading(100, reset, seen);
+                    let room = reading(20, Some(AT + 3_600_000), AT + 14);
+                    let mut answers = [(full.clone(), AT + 8), (room.clone(), AT + 10)];
+                    if !first {
+                        answers.reverse();
+                    }
+                    for ((answer, asked), at) in answers.into_iter().zip([AT + 14, saved]) {
+                        fx.store
+                            .save_limit_answer(&mut fx.row, answer, None, asked, at)
+                            .unwrap();
+                    }
+                    let id = fx.row.account.id.clone();
+                    assert_eq!(
+                        fx.store.account(&id).unwrap().unwrap().account.limits,
+                        Some(if stays { full } else { room }),
+                        "{client:?}: used up until {reset:?}, seen at {seen}, first {first}, then saved at {saved}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn codex_room_asked_before_the_stop_does_not_replace_it() {
         keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);
