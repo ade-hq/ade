@@ -5896,6 +5896,7 @@ export type Local_models_engine = {
   cpu_fallback: boolean;
   gpu: "none" | "verification_pending" | "verified";
   refusal: Local_models_engine_refusal | null;
+  startable_models?: string[];
   placement?: Local_models_engine_placement;
   progress?: Local_models_managed_install;
   failure?: Local_models_engine_failure;

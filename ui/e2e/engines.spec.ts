@@ -8,6 +8,7 @@
 // older core without `engines`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { ru } from "../src/i18n/ru";
 import type { Args, Result } from "../src/ipc/wire";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
@@ -21,6 +22,8 @@ type Scenario =
   | "staged"
   | "choice"
   | "firstGpuStart"
+  | "vllmNoModel"
+  | "vllmOneModel"
   | "older";
 
 const reviewedCatalogue = JSON.parse(
@@ -113,10 +116,36 @@ function managedOllama(): NonNullable<View["managed"]> {
   };
 }
 
+function modelsOnDisk(names: string[]): Row[] {
+  return [
+    row({
+      engine: "strata",
+      backend: "hip",
+      gpu: "verification_pending",
+    }),
+    row({
+      engine: "vllm",
+      backend: "rocm",
+      install: "staged",
+      version: "0.34.0+rocm100",
+      gpu: "verification_pending",
+      startable_models: names,
+    }),
+  ];
+}
+
 const scenarios: Record<
   Exclude<Scenario, "older">,
   Pick<View, "engines" | "devices" | "managed" | "using_managed">
 > = {
+  vllmNoModel: {
+    engines: modelsOnDisk([]),
+    devices: [radeonCard(radeon)],
+  },
+  vllmOneModel: {
+    engines: modelsOnDisk(["gpt-oss-20b"]),
+    devices: [radeonCard(radeon)],
+  },
   firstGpuStart: {
     engines: [
       row({
@@ -328,6 +357,8 @@ function bridge(
     scenario === "verified" ||
     scenario === "staged" ||
     scenario === "firstGpuStart" ||
+    scenario === "vllmNoModel" ||
+    scenario === "vllmOneModel" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
       : {};
@@ -911,6 +942,52 @@ test(
     await expect(cuda.getByRole("alert")).toHaveText(
       "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
     );
+  },
+);
+
+test(
+  "a row offers to run only a model that is on the disk, and says when there is none (ADE-982)",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person sees and presses it: WebKit runs it at night",
+    },
+  },
+  async ({ page }) => {
+    const none = await block390(page, "vllmNoModel");
+    const empty = engineRow(none.block, "vLLM");
+    await expect(empty.locator(".engines-no-model")).toHaveText(
+      ru.localModels.engines.noModelOnDisk,
+    );
+    await expect(empty.getByRole("button")).toHaveCount(0);
+    await expect(empty.getByRole("combobox")).toHaveCount(0);
+    await wordsIntact(none.block);
+
+    const one = engineRow(await visit(page, "vllmOneModel"), "vLLM");
+    await expect(one.getByRole("combobox")).toHaveCount(0);
+    await expect(one.locator(".engines-no-model")).toHaveCount(0);
+    await one
+      .getByRole("button", { name: words.ru.runGpu, exact: true })
+      .click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { adeEngineActions: unknown[] })
+              .adeEngineActions,
+        ),
+      )
+      .toContainEqual({
+        action: "engine",
+        engine: "vllm",
+        backend: "rocm",
+        command: { kind: "start", model: "gpt-oss-20b" },
+      });
+
+    // An older core names no models: every model of the engine stays offered.
+    const older = engineRow(await visit(page, "firstGpuStart"), "vLLM");
+    await expect(older.getByRole("option")).toHaveCount(3);
   },
 );
 

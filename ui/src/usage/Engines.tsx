@@ -288,10 +288,26 @@ function EngineItem(props: {
       engine === "strata" || engine === "vllm"
         ? catalogueEngine[engine]
         : undefined;
-    return (props.models ?? []).filter((model) => model.engine === name);
+    // Core names the models on the disk that a start would take; an older core
+    // names none, and every catalogue model of the engine is offered.
+    const startable = props.row.startable_models;
+    return (props.models ?? []).filter(
+      (model) =>
+        model.engine === name &&
+        (startable === undefined || startable.includes(model.name)),
+    );
   };
   const [chosen, choose] = createSignal<string>();
-  const model = () => chosen() ?? props.row.model ?? options()[0]?.name;
+  const model = () => {
+    const offered = (name: string | null | undefined) =>
+      options().some((option) => option.name === name) ? name : undefined;
+    return props.row.startable_models === undefined
+      ? (chosen() ?? props.row.model ?? options()[0]?.name)
+      : (offered(chosen()) ?? offered(props.row.model) ?? options()[0]?.name);
+  };
+  // Run has nothing to start: no model of this engine is on the disk.
+  const noModel = () =>
+    props.row.startable_models !== undefined && options().length === 0;
   const failure = () =>
     props.row.failure ??
     (props.row.progress?.phase === "failed"
@@ -356,7 +372,10 @@ function EngineItem(props: {
         <Show
           when={
             props.act &&
-            (offer().install || offer().cancel || offer().run || offer().stop)
+            (offer().install ||
+              offer().cancel ||
+              (offer().run && !noModel()) ||
+              offer().stop)
           }
         >
           <div class="local-models-actions">
@@ -432,6 +451,9 @@ function EngineItem(props: {
           </div>
         </Show>
       </div>
+      <Show when={props.act && offer().run && noModel()}>
+        <p class="muted engines-no-model">{text.noModelOnDisk}</p>
+      </Show>
       <RowRefusal row={props.row} />
       <Show when={props.row.placement}>
         {(placement) => (
