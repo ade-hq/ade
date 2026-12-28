@@ -1,0 +1,60 @@
+name: Integration programs of heads waiting for a join
+# Question: does any program under crates/ade-core/tests fail on these heads? Their own runs held the library alone.
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-integration-programs"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  programs:
+    name: ${{ matrix.card.name }} ${{ matrix.features }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        card:
+          - { name: "1085", sha: a612b9c3b96171cc64da5940e324f0f755c14db9 }
+          - { name: "1075", sha: 2405af403a2f5208c4503b34230f2a47b39a04e6 }
+        features: ["sandbox", "test-loopback,sandbox"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The head under test
+        run: |
+          git checkout -q --detach "${{ matrix.card.sha }}"
+          echo "UNDER TEST $(git rev-parse HEAD)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Every integration program of the core
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --features "${{ matrix.features }}" --no-fail-fast --test '*' 2>&1 | tee programs.log
+      - if: always()
+        name: Totals
+        run: |
+          grep -aE 'Running tests/|^test result|^test .*FAILED$|panicked at|^error' programs.log | cut -c1-400 || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: programs-${{ matrix.card.name }}-${{ strategy.job-index }}
+          path: programs.log
+          if-no-files-found: ignore
+          retention-days: 7
