@@ -866,25 +866,32 @@ async fn handover_after_account_change(change: BeforeHandoverSpawn) {
         "the plan must be admitted before the account changes: {reply}"
     );
     write.unwrap();
-    if matches!(change, BeforeHandoverSpawn::CodexStaleLimits) {
-        assert!(
-            limits.load(Ordering::Acquire) > before,
-            "the launcher proof hid the new limits question: {reply}"
-        );
-        assert_account(ok(&reply), &target);
-        assert_home(&codex.recv_timeout(BOUND).unwrap(), &target);
-    } else if matches!(change, BeforeHandoverSpawn::CodexPin) {
+    if matches!(
+        change,
+        BeforeHandoverSpawn::CodexStaleLimits | BeforeHandoverSpawn::CodexPin
+    ) {
+        if matches!(change, BeforeHandoverSpawn::CodexStaleLimits) {
+            assert!(
+                limits.load(Ordering::Acquire) > before,
+                "the launcher proof hid the new limits question: {reply}"
+            );
+        }
         assert_account(ok(&reply), &target);
         let launch = codex.recv_timeout(BOUND).unwrap();
-        assert_home(&launch, &target);
-        assert!(
-            launch
-                .args
-                .windows(2)
-                .any(|pair| pair == ["-c", r#"model_provider="openai""#]),
-            "the Codex handover did not pin the built-in provider: {:?}",
-            launch.args
+        assert_eq!(
+            launch.env.get(OsStr::new("CODEX_HOME")),
+            Some(target.home.as_os_str())
         );
+        if matches!(change, BeforeHandoverSpawn::CodexPin) {
+            assert!(
+                launch
+                    .args
+                    .windows(2)
+                    .any(|pair| pair == ["-c", r#"model_provider="openai""#]),
+                "the Codex handover did not pin the built-in provider: {:?}",
+                launch.args
+            );
+        }
     } else {
         assert_eq!(
             reply["error"]["details"]["reason"], "billing_unverified",
