@@ -104,7 +104,7 @@ async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
         Arc::new(move |ctx: ProcCtx, args| {
             if args == ["--version"] {
                 if let Some(kept) = kept.lock().unwrap().take() {
-                    asked.send(ctx.pid()).unwrap();
+                    asked.send((ctx.pid(), Instant::now())).unwrap();
                     kept.recv_timeout(BOUND).unwrap();
                 }
                 let _ = ctx.write_out(b"codex-cli 0.177.0\n");
@@ -120,7 +120,7 @@ async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
         "account_id":codex.id, "model":"gpt-6.2-sol", "effort":"high", "cwd":{"kind":"project"}});
     let first =
         tokio::spawn(async move { owner.mutation("agent.start", args, Uuid::now_v7()).await });
-    let reader = question
+    let (reader, asked_at) = question
         .recv_timeout(BOUND)
         .expect("Codex received the launch version question");
     let second = tokio::time::timeout(
@@ -135,6 +135,7 @@ async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
     )
     .await;
     let still_reading = !first.is_finished() && core.machine.identity_of(reader).is_some();
+    println!("VERSION_PARKED_MS {}", asked_at.elapsed().as_millis());
     let _ = release.send(());
 
     let first = first.await.unwrap();

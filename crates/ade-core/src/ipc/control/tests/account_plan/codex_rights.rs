@@ -295,7 +295,7 @@ async fn repeat_during_codex_read(resume: bool) {
             reads.fetch_add(1, Ordering::AcqRel);
             let first = first_read.lock().unwrap().take();
             if let Some((asked, kept)) = first {
-                let _ = asked.send(ctx.pid());
+                let _ = asked.send((ctx.pid(), Instant::now()));
                 let _ = kept.recv_timeout(BOUND);
             }
         }
@@ -322,7 +322,7 @@ async fn repeat_during_codex_read(resume: bool) {
     let id = Uuid::now_v7();
     let first_args = args.clone();
     let first = tokio::spawn(async move { owner.mutation(op, first_args, id).await });
-    let reader = tokio::time::timeout(BOUND, question)
+    let (reader, asked_at) = tokio::time::timeout(BOUND, question)
         .await
         .expect("Codex did not receive the launch question")
         .unwrap();
@@ -359,6 +359,9 @@ async fn repeat_during_codex_read(resume: bool) {
     let still_reading = !first.is_finished() && core.machine.identity_of(reader).is_some();
     let repeat_waited = !repeat.is_finished() && reads.load(Ordering::Acquire) == 1;
     let before_release = launches.try_recv();
+    if !resume {
+        println!("VERSION_PARKED_MS {}", asked_at.elapsed().as_millis());
+    }
     let _ = release.send(());
 
     stopped.expect("another agent in the project could not stop during the read");
