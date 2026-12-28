@@ -14,6 +14,7 @@ use crate::api::process::{
     ProcessIn, ProcessSupervisor, ProcessTree, RecordedTree, StopReport, Survivors, UnitState,
 };
 use crate::error::PlatformError;
+use crate::trace::Stage;
 use crate::types::{BootId, Containment, ExitStatus, LaunchSpec, ProcessIdentity, Signal};
 
 /// Bytes a piped stream holds before its writer waits.
@@ -435,6 +436,7 @@ impl ProcessSupervisor for FakeSupervisor {
     ) -> Result<PipedChild, PlatformError> {
         let inst = &self.inst;
         let (program, args) = pty::resolve(inst, spec)?;
+        inst.trace.emit(&spec.tag, None, Stage::SpawnBegin);
         let (unit, stdin, stdout, stderr) = {
             let mut state = inst.world.lock();
             let unit = state.new_unit(inst.id, &spec.tag, false);

@@ -52,9 +52,10 @@ impl Scene {
     }
 
     /// Codex gives no answer to the press, so the person is asked and nothing has started.
-    async fn asks_first(&self, road: &str, (op, args): (&'static str, Value)) {
+    async fn asks_first(&mut self, road: &str, (op, args): (&'static str, Value)) {
         self.program.fail(&self.account);
         let asked = self.program.questions();
+        self.begun = starts(&self.core, 0).len();
         let mut owner = self.core.owner().await;
         // Some presses are answered only once the new agent has proved itself.
         let pressed = tokio::spawn(async move { owner.mutation(op, args, Uuid::now_v7()).await });
@@ -99,7 +100,7 @@ async fn can_go_on(core: &Core, role: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_past_session_on_the_stopped_account_asks_first() {
-    let scene = Scene::new(Failure::NoNetwork).await;
+    let mut scene = Scene::new(Failure::NoNetwork).await;
     let session = Uuid::now_v7().to_string();
     let dir = scene.account.home.join("sessions/2026/01/02");
     fs::create_dir_all(&dir).unwrap();
@@ -192,6 +193,7 @@ async fn a_letter_for_an_idle_agent_of_the_stopped_account_waits() {
     let (mut scene, idle) = Scene::beside_an_idle_agent(Failure::NoNetwork).await;
     scene.program.fail(&scene.account);
     let args = scene.team.assignment(&idle, "For the idle agent").await;
+    let begun = starts(&scene.core, 0).len();
     let given = dispatch(&mut scene.team.owner, args).await;
     println!("ADE1108 a letter for an idle agent: {given}");
     ok(&given);
@@ -199,6 +201,7 @@ async fn a_letter_for_an_idle_agent_of_the_stopped_account_waits() {
         scene.launches.recv_timeout(BOUND).is_err(),
         "started without a question: a letter for an idle agent"
     );
+    began_nothing(&scene.core, begun, &given);
     let terminal = &idle["terminal"];
     let generation = terminal["generation"].as_u64().unwrap();
     assert!(terminal_generation(&scene.core, terminal, generation).is_some());

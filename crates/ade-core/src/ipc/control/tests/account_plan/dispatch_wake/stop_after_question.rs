@@ -82,6 +82,36 @@ fn question(answer: &Value, account: &Account, name: &str, settled: Settled) -> 
     offer["offer_id"].clone()
 }
 
+/// Each start of an agent after the first `before`, as terminal and generation. The core's trace has
+/// it before the program is made, so also where the client has not reported itself yet.
+fn starts(core: &Core, before: usize) -> Vec<String> {
+    let trace = core.trace.0.lock().unwrap();
+    let begun = (trace.iter()).filter(|event| event.stage == ade_platform::Stage::SpawnBegin);
+    let agents = begun.filter(|event| {
+        (event.tag.rsplit_once(':'))
+            .is_some_and(|(id, n)| Uuid::parse_str(id).is_ok() && n.parse::<u64>().is_ok())
+    });
+    agents.skip(before).map(|event| event.tag.clone()).collect()
+}
+
+/// The answer's agent began, and it began once.
+fn began_once(core: &Core, before: usize, answer: &Value) {
+    let terminal = &ok(answer)["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let agent = format!("{id}:{}", terminal["generation"]);
+    assert_eq!(
+        starts(core, before),
+        [agent],
+        "one yes, one start: {answer}"
+    );
+}
+
+/// No agent began.
+fn began_nothing(core: &Core, before: usize, answer: &Value) {
+    let begun = starts(core, before);
+    assert!(begun.is_empty(), "began without a yes, {begun:?}: {answer}");
+}
+
 struct Scene {
     core: Core,
     program: Program,
@@ -90,6 +120,8 @@ struct Scene {
     account: Account,
     worker: Value,
     first: Launch,
+    /// How many agents had begun before the newest press.
+    begun: usize,
 }
 
 impl Scene {
@@ -140,6 +172,7 @@ impl Scene {
         let given = dispatch(&mut team.owner, args).await;
         assert!(ok(&given)["assignment_id"].is_string(), "{given}");
         assert!(launches.try_recv().is_err());
+        let begun = starts(&core, 0).len();
         Self {
             core,
             program,
@@ -148,6 +181,7 @@ impl Scene {
             account,
             worker,
             first,
+            begun,
         }
     }
 
@@ -257,6 +291,7 @@ impl Scene {
     }
 
     async fn press(&mut self, (op, args): &(&str, Value)) -> Value {
+        self.begun = starts(&self.core, 0).len();
         let owner = &mut self.team.owner;
         owner.mutation(op, args.clone(), Uuid::now_v7()).await
     }
@@ -267,6 +302,7 @@ impl Scene {
             "started without a question"
         );
         assert_eq!(answer["ok"], false, "started without a question: {answer}");
+        began_nothing(&self.core, self.begun, answer);
     }
 
     /// The question that says that the limits are unknown.
@@ -327,6 +363,7 @@ impl Scene {
         ok(answer);
         let launch = self.launches.recv_timeout(BOUND).unwrap();
         assert!(self.launches.try_recv().is_err(), "one press starts once");
+        began_once(&self.core, self.begun, answer);
         launch
     }
 }
@@ -827,7 +864,10 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
                 ("agent.start", args)
             };
             let owner = &mut team.owner;
+            let begun = || starts(&core, 0).len();
+            let before = begun();
             let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
+            began_nothing(&core, before, &asked);
             println!("ADE1105 used up {used_up}, resume {resume}: {asked}");
             assert_eq!(asked["ok"], false, "started without a question: {asked}");
             assert!(
@@ -846,12 +886,15 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             args[field] = yes;
             args["expect_account_id"] = json!(account.id);
             let started = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
-            let started = ok(&started).clone();
             core.launches.recv_timeout(BOUND).unwrap();
+            began_once(&core, before, &started);
+            let started = ok(&started).clone();
+            let before = begun();
             if used_up {
                 let again = owner.mutation(op, args, Uuid::now_v7()).await;
                 assert_eq!(again["ok"], false, "one yes starts once: {again}");
                 assert!(core.launches.try_recv().is_err(), "one yes starts once");
+                began_nothing(&core, before, &again);
                 continue;
             }
             // The old yes for the agent that runs now, and then a new question about that press.
@@ -882,12 +925,15 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
                 "started without a question"
             );
             let fresh = asks(&asked);
+            began_nothing(&core, before, &asked);
             next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
             next["by_plan"] = json!(false);
             next["expect_account_id"] = json!(account.id);
-            ok(&owner.mutation(op, next, Uuid::now_v7()).await);
+            let answer = owner.mutation(op, next, Uuid::now_v7()).await;
+            ok(&answer);
             core.launches.recv_timeout(BOUND).unwrap();
             assert!(core.launches.try_recv().is_err(), "one yes starts once");
+            began_once(&core, before, &answer);
             println!("ADE1105 used up {used_up}, resume {resume}: one more start by its own yes");
         }
     }
