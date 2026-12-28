@@ -4,7 +4,7 @@
 //! while the agent worked.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -491,6 +491,17 @@ fn long_silence(
         .map(|held| (account, held))
 }
 
+/// The one notice of a client that is silent for long.
+struct SilenceToTell {
+    account: crate::wire::accounts::Account,
+    count: usize,
+    /// The agent and its project, where only one waits.
+    single: Option<(String, String)>,
+    /// The first of them, whose tab the notice opens.
+    terminal: String,
+    project: String,
+}
+
 /// What becomes of a letter that is there now.
 pub(crate) enum LetterWay {
     /// adehq keeps it from nobody.
@@ -948,7 +959,7 @@ impl Manager {
     /// waits for the person, until the client answers, the person lets the agent go on or nothing
     /// waits there. The person is told once for the account. Called every second, beside the pass that
     /// waits for the client.
-    pub(crate) fn tells_of_silence(&self, service: &Service) {
+    pub(crate) fn tells_of_silence(&self, service: &Arc<Service>) {
         if service.status_data().core.state != CoreState::Ready || self.check_stopping().is_err() {
             return;
         }
@@ -960,7 +971,7 @@ impl Manager {
             let silent = questions.iter().filter(|(_, one)| one.is_silent_for_long());
             silent.map(|(account, _)| account.clone()).collect()
         };
-        let mut waiting = HashSet::new();
+        let mut waiting = BTreeMap::<String, Vec<(Arc<Session>, Arc<Running>)>>::new();
         for session in self.all() {
             let Some(process) = session.running() else {
                 continue;
@@ -972,20 +983,97 @@ impl Manager {
                 long_silence(service, &store, &session.id, &process, &long)
             };
             let silence = silence.map(|(account, silence)| {
-                waiting.insert(account);
+                let tabs = waiting.entry(account).or_default();
+                tabs.push((session, process.clone()));
                 silence
             });
             process.waits_in_silence(silence);
         }
-        let mut questions = self.questions.0.lock().expect("questions poisoned");
-        for account in waiting {
-            if let Some(question) = questions.get_mut(&account)
-                && question.is_silent_for_long()
-                && !std::mem::replace(&mut question.silence_told, true)
+        #[cfg(test)]
+        super::tests_hook::before_silence_is_told(waiting.keys());
+        for (account, tabs) in waiting {
+            let Some(told) = self.silence_to_tell(service, &store, &account, tabs) else {
+                continue;
+            };
+            service.trace("changed_payer.silence_told");
+            let single = told.single.as_ref();
+            service.notifications.silent_about_payer(
+                service,
+                &told.account,
+                told.count,
+                single.map(|(agent, project)| (agent.as_str(), project.as_str())),
+                (&told.terminal, &told.project),
+            );
+        }
+    }
+
+    /// Who waits for the client of this account, for the one notice of its silence. A press and the
+    /// handing over of a letter need the store, so what still waits is looked at under its lock and
+    /// marked as told there. A tab counts where the silence is its row: at a limit that is the limit.
+    fn silence_to_tell(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        account: &str,
+        mut tabs: Vec<(Arc<Session>, Arc<Running>)>,
+    ) -> Option<SilenceToTell> {
+        let told = |question: &Question| question.silence_told;
+        if (self.questions.0.lock().expect("questions poisoned"))
+            .get(account)
+            .is_none_or(told)
+        {
+            return None;
+        }
+        tabs.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
+        let long = HashSet::from([account.to_owned()]);
+        let store = store.lock().expect("store poisoned");
+        let mut rows = Vec::new();
+        for (session, process) in tabs {
+            let silence = long_silence(service, &store, &session.id, &process, &long)
+                .map(|(_, silence)| silence);
+            process.waits_in_silence(silence.clone());
+            let Some(silence) = silence else {
+                continue;
+            };
+            let Some(tab) = store.terminal(&session.id).ok().flatten() else {
+                continue;
+            };
+            let Ok(view) = self.load_view(service, &store, tab) else {
+                continue;
+            };
+            if view
+                .waits
+                .as_ref()
+                .is_some_and(|wait| wait.id == silence.id)
             {
-                service.trace("changed_payer.silence_told");
+                rows.push(view);
             }
         }
+        let first = rows.first()?;
+        let project = first.project_id.clone()?;
+        let single = (rows.len() == 1)
+            .then(|| {
+                let role = store
+                    .role_record(&first.agent.as_ref()?.role_id, false)
+                    .ok()??;
+                let project = store.project(&project).ok()??;
+                Some((role.shown_title().to_owned(), project.name))
+            })
+            .flatten();
+        let account_row = store.account(account).ok()??.account;
+        let mut questions = self.questions.0.lock().expect("questions poisoned");
+        let question = questions.get_mut(account)?;
+        // The client may have answered since.
+        if !question.is_silent_for_long() || std::mem::replace(&mut question.silence_told, true) {
+            return None;
+        }
+        Some(SilenceToTell {
+            account: account_row,
+            count: rows.len(),
+            single,
+            terminal: first.id.clone(),
+            project,
+        })
     }
 
     fn on_account(&self, store: &SharedStore, account: &str) -> Vec<(Arc<Session>, Arc<Running>)> {

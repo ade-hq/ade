@@ -33,7 +33,11 @@ import {
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { moveBlockedText } from "./moves";
-import { refusedAgain, waitSentence } from "../waiting/agent-wait";
+import {
+  refusedAgain,
+  silentPayerWait,
+  waitSentence,
+} from "../waiting/agent-wait";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import {
   accountChoice,
@@ -837,6 +841,10 @@ function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
     case "limit_reset":
       if (refusedAgain(wait)) return text.waiting.limit_refused;
       return wait.by_room ? text.waiting.limit_room : text.waiting.limit_reset;
+    case "payer_changed":
+      return silentPayerWait(wait)
+        ? waitSentence(terminal, wait)
+        : text.waiting.payer_changed;
     default:
       return text.waiting[wait.reason];
   }

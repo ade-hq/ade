@@ -2301,8 +2301,28 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    static SILENCE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
     static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
+
+    /// Parks the pass that has found a long silence of this account, before it tells the person.
+    pub(crate) fn park_silence(account: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        let parked = Some((account.to_owned(), gate.clone()));
+        *SILENCE.lock().expect("silence hook poisoned") = parked;
+        gate
+    }
+
+    pub(super) fn before_silence_is_told<'a>(mut accounts: impl Iterator<Item = &'a String>) {
+        let gate = {
+            let mut slot = SILENCE.lock().expect("silence hook poisoned");
+            let found = (slot.as_ref()).is_some_and(|(id, _)| accounts.any(|one| one == id));
+            slot.take_if(|_| found).map(|(_, gate)| gate)
+        };
+        if let Some(gate) = gate {
+            gate.park();
+        }
+    }
 
     /// Gives the next spawned tab in this project a server before its start is recorded.
     pub(crate) fn give_server_before_record(project: &str, server: Lease) {

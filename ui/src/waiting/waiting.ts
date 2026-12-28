@@ -47,7 +47,12 @@ import {
   type ProjectReads,
 } from "./project-reads";
 import { isBranchGone } from "../overview/strictness";
-import { agentWait, undatedLimitWait } from "./agent-wait";
+import {
+  accountOf,
+  agentWait,
+  silentPayerWait,
+  undatedLimitWait,
+} from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
 import {
   noAnswer,
@@ -314,24 +319,22 @@ export function createWaiting(source: ProjectsSource) {
       );
       const grouped = new Map<
         string,
-        Common_Terminal & { undatedLimitCount?: number }
+        Common_Terminal & { accountWaits?: number }
       >();
       for (const tab of list.rows) {
-        const account = undatedLimitWait(tab.waits)
-          ? tab.accounts?.find(({ client }) => client === tab.agent?.client)
-              ?.account_id
-          : undefined;
-        const key = account ? `account:${account}` : tab.id;
+        // Agents that wait for one thing of their account have one row.
+        const awaited = undatedLimitWait(tab.waits)
+          ? "account"
+          : silentPayerWait(tab.waits)
+            ? "silence"
+            : undefined;
+        const account = awaited && accountOf(tab);
+        const key = account ? `${awaited}:${account}` : tab.id;
         const earlier = grouped.get(key);
-        if (earlier?.undatedLimitCount !== undefined) {
-          earlier.undatedLimitCount += 1;
+        if (earlier?.accountWaits !== undefined) {
+          earlier.accountWaits += 1;
         } else {
-          grouped.set(
-            key,
-            undatedLimitWait(tab.waits)
-              ? { ...tab, undatedLimitCount: 1 }
-              : tab,
-          );
+          grouped.set(key, awaited ? { ...tab, accountWaits: 1 } : tab);
         }
       }
       return { ...list, rows: [...grouped.values()] };

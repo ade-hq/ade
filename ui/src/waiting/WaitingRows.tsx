@@ -41,7 +41,7 @@ import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
 import { moveBlockedText, waitsForTry } from "../core/moves";
-import { refusedAgain, waitReason, waitTitle } from "./agent-wait";
+import { refusedAgain, rowReason, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
@@ -377,14 +377,18 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
  * everything else opens the tab, where alone it can be dealt with.
  */
 export function AgentRow(
-  props: AgentRowProps & { wait: Common_Waits; undatedLimitCount?: number },
+  props: AgentRowProps & {
+    wait: Common_Waits;
+    /** How many agents wait with it for the same of their account. */
+    accountWaits?: number;
+  },
 ) {
   const asks = () =>
     props.wait.reason === "permission" || props.wait.reason === "question";
   const inDialogue = () => answeredInDialogue(props.terminal);
   const Icon = () => waitIcon[props.wait.reason]();
   const title = () => {
-    const count = props.undatedLimitCount;
+    const count = props.accountWaits;
     if (count === undefined) return waitTitle(props.terminal, props.wait);
     return count > 1
       ? text.undatedLimit.many(count)
@@ -404,13 +408,16 @@ export function AgentRow(
             props.wait.reason === "payer_changed"
           }
           where={[
-            props.undatedLimitCount === undefined ? props.project : undefined,
+            props.accountWaits === undefined ? props.project : undefined,
             // Where the title says it, no reason under it says it again.
             refusedAgain(props.wait)
               ? undefined
-              : waitReason(props.wait, props.terminal.agent?.client),
+              : rowReason(props.terminal, props.wait),
           ]}
-          wide={Boolean(props.wait.paid_elsewhere)}
+          wide={
+            Boolean(props.wait.paid_elsewhere) ||
+            props.wait.reason === "payer_changed"
+          }
           at={props.wait.since}
           action={
             asks() || props.wait.reason === "hooks_question"

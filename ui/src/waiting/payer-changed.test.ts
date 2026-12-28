@@ -8,7 +8,9 @@ import type {
   Common_Waits,
 } from "../ipc/wire.generated";
 import { language, setLanguage, strings } from "../strings";
-import { waitReason, waitSentence, waitTitle } from "./agent-wait";
+import { nameAccounts } from "../core/comes-back";
+import { waitWord } from "../data/projects-source";
+import { rowReason, waitReason, waitSentence, waitTitle } from "./agent-wait";
 
 const path = "/home/me/.claude/settings.json";
 const tab = {
@@ -69,6 +71,48 @@ test("the row asks for a decision and says why in the words of the tab", () => {
       expect(strings.shell.card.waits.payer_changed).toBe(words.short);
     }
   } finally {
+    setLanguage(before);
+    flush();
+  }
+});
+
+const silence = {
+  ru: {
+    tab: "Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
+    row: "Claude Code полчаса не отвечает, кто вошёл в «Main». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента.",
+  },
+  en: {
+    tab: "Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
+    row: "Claude Code has not said for half an hour who is signed in to “Main”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab.",
+  },
+};
+
+test("a silent client is no word that somebody else pays", () => {
+  const before = language();
+  nameAccounts((id) => (id === "mine" ? "Main" : undefined));
+  const waits: Common_Waits = {
+    id: "payer_unanswered:1:7",
+    reason: "payer_changed",
+    since: "2026-12-28T01:00:00.000Z",
+  };
+  const on = (account_id: string) =>
+    ({
+      ...tab,
+      waits,
+      accounts: [{ client: "claude_code", account_id, resolved_by: "role" }],
+    }) as Common_Terminal;
+  try {
+    for (const now of ["ru", "en"] as const) {
+      setLanguage(now);
+      flush();
+      expect(rowReason(on("mine"), waits)).toBe(silence[now].row);
+      expect(rowReason(on("gone"), waits), "no name").toBe(silence[now].tab);
+      expect(waitSentence(on("mine"), waits)).toBe(silence[now].tab);
+      expect(waitTitle(on("mine"), waits)).toBe("Dev");
+      expect(waitWord(on("mine"))).toBe("payer_unanswered");
+    }
+  } finally {
+    nameAccounts(() => undefined);
     setLanguage(before);
     flush();
   }

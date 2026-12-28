@@ -93,6 +93,15 @@ The task's row and the letter to the PM still speak of a reset: the record of a 
 
 `payer_changed` has no words of its own for why: the small line of its row is the sentence of the tab (core-ipc.md 4.5.17). A client that only does not say who is signed in makes no such wait at first. When it has been silent for half an hour, each tab where a letter or an event waits for its answer has one, without `paid_elsewhere`, and the person is told once for the account. It goes by itself with the answer, when the person lets the agent go on or when nothing waits there any more. The half hour counts from when the first question ended without an answer. Once five minutes have passed since the last one ended so, it begins anew, and a restart of the core forgets it, since no session outlives the core. The notice has the title «{agent}, {project}» and opens the agent's tab, where the person decides.
 
+Such a silence is a matter of the account and says nothing of who pays. In the list of what waits, all tabs that it holds on one account are one row, apart from the row of the same account's limit, and the one notice has the same words. Where only one agent waits, the title is «{agent}, {project}», else «Агенты ждут: {n}» or "Agents waiting: {n}". Row and notice open one of these tabs. A tab at a limit has the limit as its row and counts here only once that is over. The project's page and the page of a single agent show the line of the tab.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Row and notice of the silence | «{client} полчаса не отвечает, кто вошёл в «{account}». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента.» | "{client} has not said for half an hour who is signed in to “{account}”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab." |
+| Project card at the silence | «неизвестно, кто вошёл в аккаунт» | "not known who is signed in" |
+
+The words for another payer that is known:
+
 | Place | Russian | English |
 | --- | --- | --- |
 | Row of a waiting list | «{role}: работа может идти не по подписке, решите, продолжать ли» | "{role}: work may not be on the subscription, decide whether to go on" |

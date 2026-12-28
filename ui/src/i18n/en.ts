@@ -3009,6 +3009,9 @@ export const en = {
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
     payerChanged: (role: string) =>
       `${role}: work may not be on the subscription, decide whether to go on`,
+    /** The client has long not said who is signed in; the words of the notice. */
+    payerSilent: (program: string, account: string) =>
+      `${program} has not said for half an hour who is signed in to “${account}”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab.`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /**
@@ -5061,6 +5064,7 @@ export const en = {
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         payer_changed: "work may not be on the subscription",
+        payer_unanswered: "not known who is signed in",
         unread: "has unread messages",
       },
     },

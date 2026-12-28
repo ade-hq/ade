@@ -7,6 +7,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
+import { accountName } from "../core/comes-back";
 import { heldLine } from "../core/letters-held";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
@@ -24,6 +25,27 @@ export const heldDispatchWait = (wait: Common_Waits | undefined) =>
 
 export const undatedLimitWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
+
+/**
+ * A client has not said for half an hour who is signed in (accounts.md 1.7).
+ * Nobody knows that the payer has changed, so no word says it.
+ */
+export const silentPayerWait = (wait: Common_Waits | undefined) =>
+  wait?.reason === "payer_changed" && !wait.paid_elsewhere;
+
+/** The account that an agent's tab works on. */
+export const accountOf = ({ accounts, agent }: Common_Terminal) =>
+  accounts?.find(({ client }) => client === agent?.client)?.account_id;
+
+/** What stands under the title of a tab's row in a list. */
+export function rowReason(terminal: Common_Terminal, wait: Common_Waits) {
+  const client = terminal.agent?.client;
+  const account = silentPayerWait(wait) ? accountOf(terminal) : undefined;
+  const name = account && accountName(account);
+  return client && name
+    ? strings.waiting.payerSilent(strings.accounts.clients[client], name)
+    : waitReason(wait, client);
+}
 
 const noLimitReader = (wait: Common_Waits) =>
   wait.id.startsWith("limit_undated:manual:");
@@ -92,6 +114,7 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
+  if (silentPayerWait(wait)) return terminal.title;
   return titles()[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
 }
 
@@ -123,6 +146,7 @@ export function waitReason(
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   if (undatedLimitWait(wait))
     return undatedTabLine(wait, terminal.agent?.client ?? "codex");
+  if (silentPayerWait(wait)) return heldLine(wait, terminal.agent?.client);
   const title = waitTitle(terminal, wait);
   return keptLetter(wait) || wait.reason === "payer_changed"
     ? `${title}. ${waitReason(wait, terminal.agent?.client)}`

@@ -81,6 +81,30 @@ impl Notifications {
         self.recovery_waiting_for_account(service, (language, text), count, single, target);
     }
 
+    /// Letters or events wait for a client that has long not said who is signed in (accounts.md 1.7).
+    pub(crate) fn silent_about_payer(
+        &self,
+        service: &Arc<Service>,
+        account: &Account,
+        count: usize,
+        single: Option<(&str, &str)>,
+        target: (&str, &str),
+    ) {
+        service.trace("notifications.silent_about_payer");
+        let language = Language::chosen(service);
+        let program = client_name(account.client);
+        let account = &account.label;
+        let text = match language {
+            Language::English => format!(
+                "{program} has not said for half an hour who is signed in to “{account}”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab."
+            ),
+            Language::Russian => format!(
+                "{program} полчаса не отвечает, кто вошёл в «{account}». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента."
+            ),
+        };
+        self.recovery_waiting_for_account(service, (language, text), count, single, target);
+    }
+
     fn recovery_waiting_for_account(
         &self,
         service: &Arc<Service>,

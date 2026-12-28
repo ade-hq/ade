@@ -2993,6 +2993,9 @@ export const ru: typeof en = {
       `${role}: попытка не удалась, запустите агента`,
     payerChanged: (role: string) =>
       `${role}: работа может идти не по подписке, решите, продолжать ли`,
+    /** The client has long not said who is signed in; the words of the notice. */
+    payerSilent: (program: string, account: string) =>
+      `${program} полчаса не отвечает, кто вошёл в «${account}». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента.`,
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
     /**
@@ -5094,6 +5097,7 @@ export const ru: typeof en = {
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         payer_changed: "работа может идти не по подписке",
+        payer_unanswered: "неизвестно, кто вошёл в аккаунт",
         unread: "есть непрочитанные письма",
       },
     },

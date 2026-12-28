@@ -77,6 +77,7 @@ export interface ProjectAgent {
     | "plan_stop"
     | "limit_room"
     | "limit_refused"
+    | "payer_unanswered"
     | "hold_ended";
 }
 
@@ -175,6 +176,9 @@ export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
     // Room ended the limit: nothing was reset there.
     if (terminal.waits?.by_room) return "limit_room";
   }
+  // Silence of the client is no word that somebody else pays.
+  if (reason === "payer_changed" && !terminal.waits?.paid_elsewhere)
+    return "payer_unanswered";
   if (reason !== "move_blocked") return reason;
   if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";
   if (blockedByOverload(terminal)) return "model_overloaded";

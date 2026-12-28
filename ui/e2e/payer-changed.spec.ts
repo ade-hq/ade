@@ -4,11 +4,16 @@ import { expect, test } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   addControlCore,
+  agentTerminal,
   ago,
+  publishTerminal,
+  singleId,
   teamId,
   terminals,
   workerTerminal,
 } from "./support/control-core";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 import { shot } from "./support/core-build";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -102,3 +107,149 @@ for (const language of ["ru", "en"] as const) {
     },
   );
 }
+
+const limitTerminal = "01a254bc-f780-7002-8002-5eed000000e1";
+const silence = {
+  ru: {
+    tab: "Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
+    many: "Агенты ждут: 2",
+    card: "неизвестно, кто вошёл в аккаунт",
+    subscription: /не по подписке/,
+  },
+  en: {
+    tab: "Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
+    many: "Agents waiting: 2",
+    card: "not known who is signed in",
+    subscription: /not be on the subscription/,
+  },
+} as const;
+
+for (const width of [390, 1200] as const)
+  for (const language of ["ru", "en"] as const) {
+    const text = silence[language];
+    const copy = language === "ru" ? ru : en;
+    test(
+      `a silent client has one row for its account beside the row of a limit, ${width} ${language}`,
+      {
+        tag: "@chromium",
+        annotation: {
+          type: "why-languages",
+          description: "each language has a title and a reason of its own",
+        },
+      },
+      async ({ page }, info) => {
+        await page.setViewportSize({ width, height: 844 });
+        const [worker, single] = [workerTerminal, agentTerminal].map((id) => {
+          const source = terminals.find((terminal) => terminal.id === id)!;
+          return {
+            ...source,
+            agent: {
+              ...source.agent!,
+              state: "waiting_input",
+              session: { ...source.agent!.session, verification: "verified" },
+            },
+          } satisfies Common_Terminal;
+        }) as [Common_Terminal, Common_Terminal];
+        const silent = (tab: Common_Terminal, minutes: number) => {
+          const line = { id: "payer_unanswered:1:7", since: ago(minutes) };
+          return {
+            ...tab,
+            letters_held: line,
+            waits: { ...line, reason: "payer_changed" },
+          } satisfies Common_Terminal;
+        };
+        const limited: Common_Terminal = {
+          ...worker,
+          id: limitTerminal,
+          title: "Проверка",
+          title_user: "Проверка",
+          agent: {
+            ...worker.agent!,
+            role_id: "01a254bc-f780-7003-8003-5eed000000e2",
+            state: "at_limit",
+            state_since: ago(40),
+          },
+          waits: {
+            id: "limit_undated:1:1000",
+            reason: "limit",
+            since: ago(40),
+          },
+        };
+        const setup = nothingWaits();
+        setup.waiting.terminals = [
+          silent(worker, 50),
+          silent(single, 49),
+          limited,
+        ];
+        await page.addInitScript(
+          (chosen) => localStorage.setItem("ade.ui.language.v1", chosen),
+          language,
+        );
+        await addControlCore(page, {
+          available: true,
+          sessions: [],
+          consents: [],
+          ...setup,
+          unreadWait: "unread_wait_routing",
+          lettersHeld: true,
+        });
+        const frame = (kind: string) =>
+          shot(page, {
+            animations: "disabled",
+            path: info.outputPath(`silence-${kind}-${language}-${width}.png`),
+          });
+
+        await page.goto(`/?project=${teamId}`);
+        const card = page
+          .locator(".ov-agent-wait")
+          .filter({ hasText: text.tab });
+        await expect(
+          card.locator(".ov-row-main"),
+          "the line of the tab, in the project",
+        ).toHaveText(text.tab);
+        await frame("project");
+        await page.goto(`/?project=${singleId}`);
+        await expect(
+          page.locator(".ov-agent-waiting .ov-row-main"),
+          "the line of the tab, for the single agent",
+        ).toHaveText(text.tab);
+        await frame("single-agent");
+
+        await page.goto("/?section=overview");
+        const rows = page.locator("[data-waiting]");
+        const row = (id: string) => page.locator(`[data-waiting="${id}"]`);
+        const title = (id: string) => row(id).locator(".waiting-title");
+        const action = copy.overview.waiting.openTerminal;
+        await expect(rows, "one row for each account and reason").toHaveCount(
+          2,
+        );
+        await expect(title(workerTerminal)).toHaveText(text.many);
+        await expect(row(workerTerminal).locator(".waiting-where")).toHaveText(
+          `${copy.waiting.payerSilent("Claude Code", "Claude, основной")} · ${action}`,
+        );
+        await expect(title(limitTerminal)).toHaveText(
+          "Проверка, Платёжный шлюз",
+        );
+        await expect(row(limitTerminal).locator(".waiting-where")).toHaveText(
+          `${copy.waiting.undatedLimit.advice("Claude Code")} · ${action}`,
+        );
+        await expect(
+          page.locator(".project-now-why").filter({ hasText: text.card }),
+          "the short word of both projects",
+        ).toHaveCount(2);
+        await expect(page.locator("body")).not.toContainText(text.subscription);
+        await frame("group");
+
+        await publishTerminal(page, worker);
+        await expect(title(agentTerminal)).toHaveText("Агент, Сайт");
+        await expect(rows).toHaveCount(2);
+        await frame("one");
+
+        await publishTerminal(page, single);
+        await expect(rows, "the row goes with the answer").toHaveCount(1);
+        await expect(title(limitTerminal)).toHaveText(
+          "Проверка, Платёжный шлюз",
+        );
+      },
+    );
+  }
