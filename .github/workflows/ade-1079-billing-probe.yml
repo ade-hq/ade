@@ -1,0 +1,73 @@
+name: ADE-1079 Billing value and Check
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1079-billing]
+
+permissions:
+  contents: read
+
+env:
+  ADE_PRODUCT_HEAD: a8486ce602e63d79d55a54e4224372ffe3df6599
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+
+jobs:
+  browser:
+    name: Start and Accounts settings (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1079-billing-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the Start file and Accounts settings cases
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          out=artifacts/ade-1079
+          mkdir -p "$out"
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 --reporter=json \
+            ui/e2e/start-account.spec.ts ui/e2e/sign-in-check.spec.ts \
+            ui/e2e/accounts-search.spec.ts ui/e2e/account-skills.spec.ts > "$out/results.json" || status=$?
+          jq -r '.stats,
+            ([.. | objects | select(.title? | strings | test("^ADE-1079 |^ADE-1068 changed Codex identity")) |
+              {title, outcomes: [.tests[]?.status]}][]),
+            (.. | objects | .message? // empty)' "$out/results.json"
+          test "$status" = 0
+          jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' "$out/results.json"
+          jq -e '[.. | objects | select(.title? | strings | startswith("ADE-1068 changed Codex identity")) |
+            .tests[] | select(.status == "expected")] | length == 3' "$out/results.json"
+          jq -e '[.. | objects | select(.title? | strings | startswith("ADE-1079 ")) |
+            .tests[] | select(.status == "expected")] | length == 19' "$out/results.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1079-billing-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1079/
+            artifacts/browser/**/trace.zip
+          if-no-files-found: error
+          retention-days: 7
