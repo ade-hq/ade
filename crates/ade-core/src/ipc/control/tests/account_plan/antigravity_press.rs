@@ -295,6 +295,7 @@ async fn a_direct_press_checks_saved_extra_charges_for_claude_and_codex() {
         false,
     )
     .await;
+    let _codex_launches = fake_codex(&core);
     let codex = Account::create_codex(&mut owner, "codex").await;
     for (key, account) in [("claude", claude), ("codex", codex)] {
         let shown = read_terms(&mut owner, &account).await;

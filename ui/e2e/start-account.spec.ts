@@ -10048,7 +10048,11 @@ test(
       google_cloud: "off",
     } as const;
     const current = { ...shown, google_cloud: "on" } as const;
-    const account = { ...antigravitySubscription, payment_terms: shown };
+    const account: Common_Account = {
+      ...antigravitySubscription,
+      overage: "none",
+      payment_terms: shown,
+    };
     const refused = {
       code: "conflict",
       details: {
@@ -10070,9 +10074,10 @@ test(
       refusals: [refused, refused],
     });
     await form.pick(form.client, "Antigravity");
-    await expect(
-      page.getByText(account.label, { exact: false }).first(),
-    ).toBeVisible();
+    await form.pick(form.account, account.label);
+    await expect(form.account.locator(".dropdown-value")).toHaveText(
+      account.label,
+    );
     await form.start.click();
 
     const question = page.getByRole("dialog", { name: words.payment.changed });
