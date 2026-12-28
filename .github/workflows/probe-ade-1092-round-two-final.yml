@@ -1,7 +1,7 @@
-name: ADE-1092 round two
+name: ADE-1092 working menu frames
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-round-two-final"]
+    branches: ["DXVSI/probe-ade-1092-working-frames"]
 
 defaults:
   run:
@@ -47,19 +47,7 @@ jobs:
       matrix:
         engine: [chromium, webkit]
         suite:
-          - { name: role-tab, shard: "1/2" }
-          - { name: role-tab, shard: "2/2" }
-          - { name: start-account, shard: "1/4" }
-          - { name: start-account, shard: "2/4" }
-          - { name: start-account, shard: "3/4" }
-          - { name: start-account, shard: "4/4" }
-          - { name: handover, shard: "1/2" }
-          - { name: handover, shard: "2/2" }
-          - { name: roster-start, shard: "1/1" }
-          - { name: local-role-tab, shard: "1/1" }
-        include:
-          - engine: webkit
-            suite: { name: nightly-wait, shard: "1/1" }
+          - { name: start-account, shard: "1/1" }
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -80,7 +68,7 @@ jobs:
         run: |
           config=ui/playwright.config.ts
           file="ui/e2e/$SUITE.spec.ts"
-          extra=()
+          extra=(--grep 'ADE-1092 round two frame working menu at')
           if [[ "$SUITE" == nightly-wait ]]; then
             file=ui/e2e/start-account.spec.ts
             extra=(--grep 'ADE-913 Start goes after five seconds')
@@ -109,36 +97,4 @@ jobs:
           path: |
             browser.log
             artifacts/browser/**/*ade-1092-*.png
-          retention-days: 3
-
-  phone:
-    name: ${{ matrix.engine }} · Whole phone suite
-    needs: types
-    runs-on: ubuntu-24.04
-    timeout-minutes: 23
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - *checkout
-      - *node
-      - *bun
-      - *deps
-      - *image
-      - name: Run the whole phone suite
-        run: |
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          bun run e2e:phone "$ENGINE" 2>&1 | tee phone.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
-        if: always()
-        with:
-          name: ADE-1092-round-two-${{ matrix.engine }}-phone
-          path: phone.log
           retention-days: 3

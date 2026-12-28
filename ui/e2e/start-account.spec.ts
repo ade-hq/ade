@@ -11952,7 +11952,14 @@ for (const width of [390, 1440]) {
     page,
   }, info) => {
     await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(true);
     const view = await open(page, "ru", width, {
+      terminal: {
+        ...terminal,
+        state: "running",
+        agent: { ...terminal.agent!, state: "running" },
+      },
+      roles: [savedLegacyRole(terminal)],
       previews: byPlan,
       unplanned: true,
       resolves: true,
