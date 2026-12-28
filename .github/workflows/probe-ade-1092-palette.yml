@@ -1,0 +1,89 @@
+name: ADE-1092 palette red cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-palette-red"]
+permissions:
+  contents: read
+jobs:
+  types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &dependencies
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - run: bun run types
+
+  red:
+    name: ${{ matrix.engine }} palette
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Exercise both warnings and the clean account
+        run: |
+          status=0
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE" \
+            --grep 'ADE-1092 palette payer' --workers=2 --retries=0 --reporter=json > palette.json || status=$?
+          node --input-type=module - "$status" <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+
+          const report = JSON.parse(readFileSync("palette.json", "utf8"));
+          const cases = [];
+          function readSuite(suite) {
+            for (const spec of suite.specs ?? [])
+              for (const test of spec.tests) cases.push({ title: spec.title, results: test.results });
+            for (const child of suite.suites ?? []) readSuite(child);
+          }
+          for (const suite of report.suites) readSuite(suite);
+          let correct = 0;
+          for (const { title, results } of cases) {
+            const result = results[0];
+            const expected = results.length === 1 && (title.endsWith("with none")
+              ? result.status === "passed"
+              : result.status === "failed" && result.errors.some(
+                  (error) => error.message?.includes("The palette cannot accept a charge warning")));
+            correct += Number(expected);
+            console.log(title, result?.status, JSON.stringify(result?.errors));
+          }
+          console.log(`${correct} of 3 reached the expected result`);
+          assert.deepEqual(report.errors, []);
+          assert.equal(cases.length, 3);
+          assert.equal(correct, 3);
+          assert.equal(Number(process.argv[2]), 1);
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ${{ matrix.engine }}-palette-red
+          path: |
+            palette.json
+            artifacts/browser/
+          retention-days: 3
