@@ -966,7 +966,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
           name: "Перезапустить с новой сессией",
         });
         await expect(fresh).toBeEnabled();
-        const action = menu.locator(".role-tab-action").filter({ has: fresh });
+        const action = menu.locator(".role-tab-action").filter({
+          has: page.getByRole("button", {
+            name: "Перезапустить с новой сессией",
+          }),
+        });
         await expect(action).toContainText(account.label);
         await expect(action.getByText(warning, { exact: true })).toHaveCount(0);
       } else if (scene === "unproven") {
