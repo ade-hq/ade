@@ -156,6 +156,7 @@ pub(super) struct LimitTries {
     ended_at: i64,
     again: usize,
     until: Option<i64>,
+    retried_copy_approval: Option<String>,
 }
 
 /// When such an account is asked again, counted from the stop (accounts.md 5.3). A return takes the
@@ -192,6 +193,31 @@ impl LimitTries {
         self.trying = true;
         self.stays = false;
     }
+}
+
+pub(super) const CLAUDE_COPY_APPROVAL: &str = "claude_copy_approval";
+
+pub(super) fn copy_approval_refusal(account: &str) -> Failure {
+    error(
+        ErrorCode::NotReady,
+        "The move is waiting for permission to copy the conversation",
+        true,
+        json!({"reason": CLAUDE_COPY_APPROVAL, "account_id": account}),
+    )
+}
+
+fn waits_for_copy_approval(moved: &MoveRecord, generation: u64) -> bool {
+    moved.generation == generation
+        && moved.client == AccountClient::ClaudeCode
+        && moved.trigger == MoveTrigger::LimitPrompt
+        && moved.state == MoveState::Failed
+        && moved.failure.as_ref().is_some_and(|failure| {
+            failure
+                .details
+                .get("reason")
+                .and_then(|reason| reason.as_str())
+                == Some(CLAUDE_COPY_APPROVAL)
+        })
 }
 
 pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Option<PromptKey> {
@@ -1229,6 +1255,7 @@ impl Manager {
                 automatic: None,
                 plan_pick: Some(pick),
                 billing_shown: false,
+                copy_approved_by_press: false,
                 codex_rights: CodexRights::default(),
             };
             drop(db);
@@ -1270,7 +1297,7 @@ impl Manager {
             return;
         }
         let at = now();
-        let adapter = {
+        let (adapter, newly_approved) = {
             let store = store.lock().expect("store poisoned");
             let Ok(Some(row)) = store.terminal(&session.id) else {
                 return;
@@ -1303,18 +1330,39 @@ impl Manager {
             if adapter.binding.state != AdapterState::AtLimit || !switching {
                 return;
             }
-            adapter
+            let approved =
+                if tries.last.is_some() && adapter.binding.client == AccountClient::ClaudeCode {
+                    store
+                        .latest_account_move(&row.id)
+                        .ok()
+                        .flatten()
+                        .filter(|moved| {
+                            waits_for_copy_approval(moved, row.generation)
+                                && tries.retried_copy_approval.as_ref() != Some(&moved.move_id)
+                                && store
+                                    .allows_claude_copy(&project, &moved.to_account_id)
+                                    .unwrap_or(false)
+                        })
+                        .map(|moved| moved.move_id)
+                } else {
+                    None
+                };
+            (adapter, approved)
         };
         let Some(prompt) = prompt_key(&adapter, process, at) else {
             return;
         };
-        if !tries.due(prompt, at, service.accounts.limits.min_interval_ms)
+        if (newly_approved.is_none()
+            && !tries.due(prompt, at, service.accounts.limits.min_interval_ms))
             || prompt.may_wait && awaits_command(service, &session.id, process, &adapter, at)
         {
             return;
         }
         let limit = adapter.binding.limit.as_ref();
         let until = limit.and_then(|limit| limit.resets_at.as_deref());
+        if let Some(id) = newly_approved {
+            tries.retried_copy_approval = Some(id);
+        }
         tries.begin(prompt, until.and_then(parse_limit_timestamp));
         drop(tries);
         let shared = shared.clone();
@@ -2291,6 +2339,8 @@ impl Manager {
             store: store.clone(),
             session: session.clone(),
             record,
+            copy_approved_by_press: manual
+                .is_some_and(|(receipt, _)| managed_plan::is_person(&receipt.request.principal)),
             project: role.project_id.clone(),
             binding: resume,
             limit_until,
@@ -2404,6 +2454,7 @@ struct Run {
     store: SharedStore,
     session: Arc<Session>,
     record: MoveRecord,
+    copy_approved_by_press: bool,
     project: String,
     /// The role's verified session when the move began.
     binding: AdapterSession,
@@ -2506,7 +2557,18 @@ impl Run {
         let Some((service, store, terminal_id, generation, prompt, excluded)) = retry else {
             return;
         };
-        let current = terminal(&store.lock().expect("store poisoned"), &terminal_id);
+        let current = {
+            let guard = store.lock().expect("store poisoned");
+            if guard
+                .latest_account_move(&terminal_id)
+                .ok()
+                .flatten()
+                .is_some_and(|moved| waits_for_copy_approval(&moved, generation))
+            {
+                return;
+            }
+            terminal(&guard, &terminal_id)
+        };
         let Some(row) = current
             .ok()
             .filter(|row| row.generation == generation && row.closed_at.is_none())
@@ -2578,11 +2640,78 @@ impl Run {
             self.stop()?;
             #[cfg(test)]
             self.manager().pass_gate(&self.record.terminal_id);
+        } else if self.requires_copy_approval() {
+            let same_organization = self.same_copy_organization()?;
+            let store = self.store.lock().expect("store poisoned");
+            self.check_copy_approval(&store, same_organization.as_ref())?;
         }
         let carried = self.prepare().map_err(rollback)?;
         let generation = self.start().map_err(rollback)?;
         self.verify(generation, &carried).map_err(rollback)?;
         self.done()
+    }
+
+    fn requires_copy_approval(&self) -> bool {
+        self.record.client == AccountClient::ClaudeCode && !self.copy_approved_by_press
+    }
+
+    fn same_copy_organization(&self) -> Step<Option<crate::store::AccountRecord>> {
+        let (state, target, cwd) = {
+            let store = self.store.lock().expect("store poisoned");
+            if store
+                .allows_claude_copy(&self.project, &self.record.to_account_id)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?
+            {
+                return Ok(None);
+            }
+            let state = store
+                .claude_generation(&self.record.terminal_id, self.record.generation)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?;
+            let target = store
+                .account(&self.record.to_account_id)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?;
+            let row = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
+            (state, target, row.cwd_canonical)
+        };
+        let Some((state, target)) = state.zip(target) else {
+            return Ok(None);
+        };
+        let Some(original) = state.ownership_organization() else {
+            return Ok(None);
+        };
+        Ok(self
+            .service
+            .claude_resume_owner(&target, cwd.as_path())
+            .is_some_and(|owner| owner.organization == original)
+            .then_some(target))
+    }
+
+    fn check_copy_approval(
+        &self,
+        store: &Store,
+        same_organization: Option<&crate::store::AccountRecord>,
+    ) -> Step {
+        let id = &self.record.to_account_id;
+        if store
+            .allows_claude_copy(&self.project, id)
+            .map_err(store_failure)
+            .map_err(Exit::Failed)?
+        {
+            return Ok(());
+        }
+        if let Some(before) = same_organization
+            && store
+                .account(id)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?
+                .is_some_and(|current| same_copy_account(&self.service, &current, before))
+        {
+            return Ok(());
+        }
+        Err(Exit::Failed(copy_approval_refusal(id)))
     }
 
     fn begin_step(&self) -> Step {
@@ -2780,6 +2909,11 @@ impl Run {
         if self.record.trigger == MoveTrigger::Manual {
             self.recheck_target(false)?;
         }
+        let same_organization = if self.requires_copy_approval() {
+            self.same_copy_organization()?
+        } else {
+            None
+        };
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -2791,6 +2925,9 @@ impl Run {
         let started = Instant::now();
         {
             let db = self.store.lock().expect("store poisoned");
+            if self.requires_copy_approval() {
+                self.check_copy_approval(&db, same_organization.as_ref())?;
+            }
             if !self.by_person() {
                 managed_plan::refuse_paused(&self.service, &db, &self.project)
                     .map_err(Exit::Failed)?;
@@ -3136,6 +3273,20 @@ impl Run {
                 true,
             )
             .map_err(|cause| self.by_payer(account, Exit::Failed(cause)))?;
+        if !rollback
+            && self.record.client == AccountClient::ClaudeCode
+            && self.copy_approved_by_press
+            && let Some(process) = self
+                .session
+                .running()
+                .filter(|process| process.generation == generation)
+        {
+            process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .owner_selected_account = true;
+        }
         self.spawned = Some(generation);
         Ok(generation)
     }
@@ -3257,9 +3408,18 @@ impl Run {
         #[cfg(test)]
         self.manager()
             .pass_gate(&format!("{}/check", self.record.terminal_id));
-        let deadline = Instant::now() + self.service.accounts.moves.confirm;
+        let mut deadline = Instant::now() + self.service.accounts.moves.confirm;
         loop {
             self.begin_step()?;
+            if self.record.client == AccountClient::ClaudeCode
+                && self.waiting_for_ownership(generation)?
+            {
+                // An old-id SessionStart can arrive while Claude is still
+                // asking which account may receive the conversation.
+                deadline = Instant::now() + self.service.accounts.moves.confirm;
+                std::thread::sleep(MONITOR_INTERVAL);
+                continue;
+            }
             let adapter = self.adapter(generation)?;
             if self.resume_ready(generation, &adapter, expected)? {
                 return Ok(());
@@ -3272,6 +3432,39 @@ impl Run {
             }
             std::thread::sleep(MONITOR_INTERVAL);
         }
+    }
+
+    fn waiting_for_ownership(&self, generation: u64) -> Step<bool> {
+        {
+            let mut streams = self.session.lock_streams();
+            self.manager()
+                .render(&self.service, &self.session, &mut streams);
+        }
+        let Some(process) = self
+            .session
+            .running()
+            .filter(|process| process.generation == generation && process.ownership_waits())
+        else {
+            return Ok(false);
+        };
+        if !matches!(process.tree.try_wait(), Ok(None)) {
+            return Err(Exit::Failed(not_resumable("unverified")));
+        }
+        // The person may answer directly if the version's dialogue or the
+        // current ownership evidence cannot be confirmed.
+        // A rollback never uses the permission of the move that failed.
+        if self.record.state != MoveState::RollingBack {
+            let _ = answer_ownership(
+                &self.service,
+                &self.store,
+                &self.session,
+                &process,
+                &self.project,
+                &self.record.to_account_id,
+                self.copy_approved_by_press,
+            );
+        }
+        Ok(true)
     }
 
     fn resume_ready(&self, generation: u64, adapter: &Generation, expected: &Verify) -> Step<bool> {
@@ -3338,6 +3531,16 @@ impl Run {
         let root_alive = running
             .as_ref()
             .is_some_and(|process| matches!(process.tree.try_wait(), Ok(None)));
+        if adapter.ownership_copied_from.as_ref() == Some(&self.record.vendor_session_id)
+            && adapter.binding.session.verification == AdapterVerification::Verified
+            && adapter.binding.state != AdapterState::Ended
+            && running
+                .as_ref()
+                .is_some_and(|running| running.generation == generation)
+            && root_alive
+        {
+            return Ok(());
+        }
         still_moved(
             (running.map(|process| process.generation), root_alive),
             generation,
@@ -3632,6 +3835,124 @@ impl Run {
         );
         self.fail(failure, None);
     }
+}
+
+/// A client can wait until its first message to show the ownership question.
+pub(super) fn same_copy_account(
+    service: &Service,
+    current: &crate::store::AccountRecord,
+    before: &crate::store::AccountRecord,
+) -> bool {
+    current.account.id == before.account.id
+        && current.canonical == before.canonical
+        && current.file_id.same_object(&before.file_id)
+        && current.account.sign_in == before.account.sign_in
+        && service.require_account_home(current).is_ok()
+}
+
+pub(super) fn answer_waiting_ownership(
+    service: &Service,
+    db: &SharedStore,
+    session: &Session,
+    process: &Running,
+) -> Option<()> {
+    if session.moving().is_some() || !process.ownership_waits() {
+        return None;
+    }
+    let (id, by_person, project) = {
+        let store = db.lock().expect("store poisoned");
+        let project = store.terminal(&session.id).ok()??.project_id?;
+        let ownership = process
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned");
+        if ownership.recovery {
+            let binding = store
+                .claude_account(&session.id, process.generation)
+                .ok()??;
+            (binding.account_id, false, project)
+        } else {
+            let moved = store.latest_account_move(&session.id).ok()??;
+            if moved.state != MoveState::Done
+                || moved.client != AccountClient::ClaudeCode
+                || moved.generation.checked_add(1) != Some(process.generation)
+            {
+                return None;
+            }
+            (
+                moved.to_account_id,
+                ownership.owner_selected_account,
+                project,
+            )
+        }
+    };
+    answer_ownership(service, db, session, process, &project, &id, by_person)
+}
+
+fn answer_ownership(
+    service: &Service,
+    db: &SharedStore,
+    session: &Session,
+    process: &Running,
+    project: &str,
+    id: &str,
+    by_person: bool,
+) -> Option<()> {
+    let (target, cwd, screen) = {
+        let store = db.lock().expect("store poisoned");
+        if !by_person && !store.allows_claude_copy(project, id).ok()? {
+            return None;
+        }
+        let target = store.account(id).ok()??;
+        let row = store.terminal(&session.id).ok()??;
+        let screen = process
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned")
+            .automatic_screen()?;
+        (target, row.cwd_canonical, screen)
+    };
+    let owner = service.claude_resume_owner(&target, cwd.as_path())?;
+    if screen.login() != Some(owner.login.as_str()) {
+        return None;
+    }
+    let _lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+    let store = db.lock().expect("store poisoned");
+    let fresh = store.account(id).ok()??;
+    let row = store.terminal(&session.id).ok()??;
+    let binding = store.claude_account(&row.id, row.generation).ok()??;
+    if row.generation != process.generation
+        || binding.account_id != id
+        || fresh.canonical != target.canonical
+        || !fresh.file_id.same_object(&target.file_id)
+        || fresh.account.sign_in != target.account.sign_in
+        || service.require_account_home(&fresh).is_err()
+        || (!by_person && !store.allows_claude_copy(project, id).ok()?)
+        || session
+            .move_cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+        || service.pty.check_stopping().is_err()
+    {
+        return None;
+    }
+    let mut streams = session.lock_streams();
+    service.pty.render(service, session, &mut streams);
+    if streams.generation != process.generation {
+        return None;
+    }
+    let mut ownership = process
+        .ownership_dialog
+        .lock()
+        .expect("ownership dialog poisoned");
+    let key = ownership.copy_key(&screen)?;
+    let _written = process
+        .writer
+        .reserve_input(key.len())
+        .ok()?
+        .submit(key.to_vec())
+        .ok()?;
+    ownership.answered(key);
+    Some(())
 }
 
 fn rollback(exit: Exit) -> Exit {

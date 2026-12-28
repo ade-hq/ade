@@ -718,6 +718,14 @@ impl Screen {
         self.parser.callbacks().codex_hook_review
     }
 
+    pub(super) fn claude_ownership_dialog(&self) -> Option<super::claude_ownership::Dialog> {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let keep = rows.get().saturating_sub(24) as usize;
+        let visible = screen.rows(0, cols.get()).skip(keep).collect::<Vec<_>>();
+        super::claude_ownership::read(&visible)
+    }
+
     pub fn plain_lines(
         &mut self,
         lines: usize,

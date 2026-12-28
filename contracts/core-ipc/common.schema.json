@@ -2375,7 +2375,7 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied",
+        "lease_held", "usage_unreadable", "ownership_question", "ownership_delivery_unconfirmed", "managed_dialogue", "statusline_unavailable", "language_not_applied",
         "ended_unreported"
       ]
     },
@@ -4281,7 +4281,8 @@
       "properties": {
         "project_id": {"$ref": "#/$defs/Uuid7"},
         "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]}
+        "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]},
+        "claude_copy_accounts": {"description": "Project only. The exact account list shown for permission to copy Claude conversations, or an empty list to withdraw permission. Omit to preserve permission.", "type": "array", "items": {"$ref": "#/$defs/Uuid7"}, "uniqueItems": true}
       },
       "required": ["revision", "plan"],
       "additionalProperties": false
@@ -4362,7 +4363,17 @@
         "mode": {"enum": ["legacy", "managed", "template"]},
         "plan": {"anyOf": [{"$ref": "#/$defs/AccountPlan"}, {"type": "null"}]},
         "roles": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanRole"}},
-        "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}}
+        "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
+        "claude_copy_accounts": {
+          "type": "object",
+          "properties": {
+            "eligible": {"type": "array", "items": {"$ref": "#/$defs/Uuid7"}},
+            "approved": {"type": "array", "items": {"$ref": "#/$defs/Uuid7"}},
+            "ask": {"type": "boolean"}
+          },
+          "required": ["eligible", "approved", "ask"],
+          "additionalProperties": false
+        }
       },
       "required": ["revision", "mode", "plan", "roles", "limits"],
       "additionalProperties": false

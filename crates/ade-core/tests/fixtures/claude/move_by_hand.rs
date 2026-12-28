@@ -226,9 +226,10 @@ fn moving_with(
                         .get(&home)
                         .copied()
                         .unwrap_or("claude.ai");
-                    let status = json!({
+                    let mut status = json!({
                         "configDirectory": home, "authMethod": method, "subscriptionType": "pro",
                     });
+                    ownership_replay::add_status_owner(&home, &mut status);
                     process.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 ["mcp", "serve"] => claude_answers::answer(&process),
@@ -665,6 +666,7 @@ fn a_verified_claude_limit_prompt_moves_automatically() {
     let first = fixture.start();
     fixture.verify(&first, "startup");
     fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    fixture.approve_automatic_copy(&target);
     ok(fixture.read(
         "account.project.set",
         json!({
@@ -1778,6 +1780,7 @@ fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
     let Some(mut setup) = at_limit() else { return };
     let default_home = setup.fixture.account_home.clone();
     let hold = setup.claude.hold(&default_home, Held::Version);
+    setup.fixture.approve_automatic_copy(&setup.target);
     ok(setup.fixture.read(
         "account.project.set",
         json!({
@@ -1820,6 +1823,7 @@ fn automatic_move_names_a_key_that_shows_during_the_launch_planning() {
         let Some(mut setup) = at_limit() else { return };
         let default_home = setup.fixture.account_home.clone();
         let hold = setup.claude.hold(&default_home, Held::Version);
+        setup.fixture.approve_automatic_copy(&setup.target);
         ok(setup.fixture.read(
             "account.project.set",
             json!({
@@ -2031,6 +2035,17 @@ fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is
     assert_eq!(last.config, None);
 }
 
+impl Fixture {
+    fn approve_automatic_copy(&self, target: &Value) {
+        self.db()
+            .execute(
+                "INSERT INTO project_claude_copy_accounts (project_id, account_id) VALUES (?1, ?2)",
+                params![self.project, target.as_str().unwrap()],
+            )
+            .unwrap();
+    }
+}
+
 /// A role in a project whose accounts change by themselves, before its limit.
 fn switching() -> Option<(Fixture, Value)> {
     let (mut fixture, _) = moving(120_000)?;
@@ -2039,6 +2054,7 @@ fn switching() -> Option<(Fixture, Value)> {
     let first = fixture.start();
     fixture.verify(&first, "startup");
     fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    fixture.approve_automatic_copy(&target);
     ok(fixture.read(
         "account.project.set",
         json!({

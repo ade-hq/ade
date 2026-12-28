@@ -178,6 +178,11 @@ async fn refused(refusal: Refusal, reason: &str) {
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         let accounts = [(&pair.first, None), (&other, None), (&pair.second, None)];
         plan(&core, &pair.project, &accounts, &[], true);
+        let mut approved = vec![&pair.first, &pair.second];
+        if kind == AccountClient::ClaudeCode {
+            approved.push(&other);
+        }
+        approve_claude_copy(&core, &pair.project, &approved);
         if kind == AccountClient::ClaudeCode {
             cannot_resume(&other, &role.launch);
         }

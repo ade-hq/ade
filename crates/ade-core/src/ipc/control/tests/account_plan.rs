@@ -205,6 +205,21 @@ fn plan(
     .unwrap();
 }
 
+/// Seed the person's approval in these synthetic scenes before the event that can move the role.
+fn approve_claude_copy(core: &Core, project: &str, accounts: &[&Account]) {
+    let mut db = core.db();
+    let transaction = db.transaction().unwrap();
+    for account in accounts {
+        transaction
+            .execute(
+                "INSERT INTO project_claude_copy_accounts (project_id, account_id) VALUES (?1, ?2)",
+                params![project, account.id],
+            )
+            .unwrap();
+    }
+    transaction.commit().unwrap();
+}
+
 async fn start(owner: &mut Client, project: &str, key: &str) -> Value {
     owner
         .mutation(

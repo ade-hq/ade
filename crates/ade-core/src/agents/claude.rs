@@ -255,6 +255,8 @@ pub struct Generation {
     pub confirmation: Option<Confirmation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear_transcript_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ownership_copied_from: Option<String>,
     /// Qwen Code: the prompt whose `StopFailure` was a `billing_error` and whose HTTP status
     /// the session file has not yet confirmed (adapters.md 6.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,6 +415,7 @@ impl Generation {
             compaction_half: None,
             context_used_percent: None,
             clear_transcript_path: None,
+            ownership_copied_from: None,
             quota_prompt: None,
             success_prompt: None,
             effects: Vec::new(),
@@ -560,8 +563,28 @@ impl Generation {
     }
 
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
-        self.binding.idle_confirmed_at.is_some()
+        !self.ownership_delivery_unconfirmed()
+            && self.binding.idle_confirmed_at.is_some()
             && last_write.is_none_or(|at| self.last_input == Some(at))
+    }
+
+    pub(crate) fn ownership_copy_delivery(&self, previous: &str) -> Option<bool> {
+        (self.ownership_copied_from.as_deref() == Some(previous))
+            .then(|| !self.ownership_delivery_unconfirmed())
+    }
+
+    pub(crate) fn ownership_delivery_unconfirmed(&self) -> bool {
+        self.binding
+            .notes
+            .contains(&AdapterNote::OwnershipDeliveryUnconfirmed)
+    }
+
+    pub(crate) fn mark_ownership_delivery_unconfirmed(&mut self) {
+        if !self.ownership_delivery_unconfirmed() {
+            self.binding
+                .notes
+                .push(AdapterNote::OwnershipDeliveryUnconfirmed);
+        }
     }
 
     /// Qwen Code: notes the tab's last input at the `StopFailure` that may make the limit. The
@@ -985,6 +1008,7 @@ impl Generation {
     }
 
     pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+        self.ownership_copied_from = None;
         self.compaction_observed_at = None;
         self.compaction_reread = None;
         self.compaction_half = None;
@@ -1006,6 +1030,38 @@ impl Generation {
                 AdapterNote::HooksPending | AdapterNote::SessionPending
             )
         });
+    }
+
+    pub(crate) fn adopt_ownership_copy(
+        &mut self,
+        previous: &str,
+        report: &ReportArgs,
+        path: PathBuf,
+        at: i64,
+    ) -> bool {
+        if !self.reports_enabled
+            || report.truncated
+            || report.generation != self.generation
+            || self.binding.client != AccountClient::ClaudeCode
+            || self.binding.state == AdapterState::Ended
+            || self.binding.session_mode != AdapterSessionMode::Resume
+            || self.binding.session.verification != AdapterVerification::Verified
+            || self.binding.session.id.as_deref() != Some(previous)
+            || !self.profile.current()
+        {
+            return false;
+        }
+        let Some(id) = report.payload.get("session_id").and_then(Value::as_str) else {
+            return false;
+        };
+        self.bind(id, AdapterBoundBy::Transition, at);
+        self.clear_transcript_path = Some(path);
+        self.ownership_copied_from = Some(previous.into());
+        self.last_status = None;
+        self.binding.limit = None;
+        self.binding.last_error = None;
+        self.state(AdapterState::Running, at);
+        true
     }
 
     pub(super) fn unverify(&mut self, at: i64) {

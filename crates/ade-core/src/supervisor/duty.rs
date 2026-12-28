@@ -2197,6 +2197,7 @@ enum Proof {
     Same,
     /// Nothing yet.
     Pending,
+    OwnershipQuestion,
     /// Another session, or a later conflicting report.
     Other,
 }
@@ -2207,7 +2208,7 @@ fn proof(
     episode: &Episode,
     target: u64,
 ) -> Result<Option<(bool, Proof)>> {
-    let (ended, session, fresh) = {
+    let (ended, session, copied_from, fresh) = {
         let guard = store.lock().expect("store poisoned");
         if service.pty.check_stopping().is_err() {
             return Ok(None);
@@ -2215,9 +2216,10 @@ fn proof(
         let ended = guard
             .generation(&episode.terminal_id, target)?
             .is_none_or(|generation| generation.ended_at.is_some());
-        let session = guard
+        let (session, copied_from) = guard
             .claude_generation(&episode.terminal_id, target)?
-            .map(|adapter| adapter.binding.session);
+            .map(|adapter| (Some(adapter.binding.session), adapter.ownership_copied_from))
+            .unwrap_or_default();
         let fresh = guard
             .handovers_of(&episode.role_id)?
             .into_iter()
@@ -2227,8 +2229,15 @@ fn proof(
                     && episode.op_id.as_deref() == Some(row.op_id.as_str())
                     && row.terminal_id == episode.terminal_id
             });
-        (ended, session, fresh)
+        (ended, session, copied_from, fresh)
     };
+    if !ended
+        && service
+            .pty
+            .waits_for_ownership(&episode.terminal_id, target)
+    {
+        return Ok(Some((false, Proof::OwnershipQuestion)));
+    }
     let expected = episode.session.as_ref();
     let same = |session: &crate::wire::agents::AdapterSession| {
         if let Some(row) = &fresh {
@@ -2238,7 +2247,9 @@ fn proof(
                     || row.request.from.session_id != session.id);
         }
         expected.is_some_and(|(client, id)| {
-            session.client == *client && session.id.as_deref() == Some(id.as_str())
+            session.client == *client
+                && (session.id.as_deref() == Some(id.as_str())
+                    || (*client == AccountClient::ClaudeCode && copied_from.as_ref() == Some(id)))
         })
     };
     let proof = match session {
@@ -2285,6 +2296,7 @@ fn verify(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -
         return Ok(());
     }
     match proof {
+        Proof::OwnershipQuestion => Ok(()),
         Proof::Pending if episode.due_at.is_none_or(|due| due > at) => Ok(()),
         Proof::Same => {
             let mut guard = store.lock().expect("store poisoned");
@@ -2427,6 +2439,7 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     };
     match proof {
+        Proof::OwnershipQuestion => Ok(()),
         Proof::Other => identity_failed(service, store, &episode, target, at),
         proof if episode.due_at.is_some_and(|due| due <= at) => {
             let mut guard = store.lock().expect("store poisoned");

@@ -401,6 +401,10 @@ export type Wire = {
         past_sessions?: {
           plan_account_id: Common_Uuid7 | null;
           sessions: Terminals_PastSession[];
+          ownership_copy?: {
+            session: Common_PastSessionRef;
+            last_message_at: Common_Timestamp;
+          };
         };
         terminals: Common_Terminal[];
         adoption?: {
@@ -2242,6 +2246,14 @@ export type Terminals_PastSession = {
   can_move_to_plan: boolean;
 };
 
+export type Common_PastSessionRef = {
+  client: Common_AccountClient;
+  session_id: Common_AdapterVendorSessionId;
+  account_id: Common_Uuid7 | null;
+};
+
+export type Common_Timestamp = string;
+
 export type Common_AdapterVendorSessionId = string;
 
 export type Terminals_create_args = {
@@ -2435,8 +2447,6 @@ export type Agents_managed_turn_view = {
   mail: boolean;
 };
 
-export type Common_Timestamp = string;
-
 export type Common_dialogue_read_args = {
   terminal_id: Common_Uuid7;
   before?: Common_Seq;
@@ -2628,12 +2638,18 @@ export type Common_account_plan_result = {
   plan: Common_AccountPlan | null;
   roles: Common_AccountPlanRole[];
   limits: Common_AccountPlanLimits[];
+  claude_copy_accounts?: {
+    eligible: Common_Uuid7[];
+    approved: Common_Uuid7[];
+    ask: boolean;
+  };
 };
 
 export type Common_account_plan_set_args = {
   project_id?: Common_Uuid7;
   revision: number;
   plan: Common_AccountPlan | null;
+  claude_copy_accounts?: Common_Uuid7[];
 };
 
 export type Common_account_plan_preview_args =
@@ -4782,12 +4798,6 @@ export type Common_WorktreeChange = {
   omitted:
     "key_name" | "outside" | "repository" | "folder" | "unreadable" | null;
   count: number | null;
-};
-
-export type Common_PastSessionRef = {
-  client: Common_AccountClient;
-  session_id: Common_AdapterVendorSessionId;
-  account_id: Common_Uuid7 | null;
 };
 
 export type Terminals_Cwd =
@@ -7280,6 +7290,8 @@ export type Common_AdapterNote =
   | "resume_failed"
   | "lease_held"
   | "usage_unreadable"
+  | "ownership_question"
+  | "ownership_delivery_unconfirmed"
   | "managed_dialogue"
   | "statusline_unavailable"
   | "language_not_applied"

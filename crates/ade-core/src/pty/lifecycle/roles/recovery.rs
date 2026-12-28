@@ -145,6 +145,9 @@ impl Attempt {
         else {
             return other;
         };
+        if *other_reason == super::super::moves::CLAUDE_COPY_APPROVAL {
+            return other;
+        }
         match self {
             Self::Wait {
                 reason: "account_held",
@@ -2102,6 +2105,17 @@ impl Manager {
                 }
                 Ok(Carried::Started(result)) => Ok(result),
                 Err(cause)
+                    if cause.details.get("reason").and_then(|value| value.as_str())
+                        == Some(super::super::moves::CLAUDE_COPY_APPROVAL) =>
+                {
+                    return Ok(Some(Attempt::Wait {
+                        reason: super::super::moves::CLAUDE_COPY_APPROVAL,
+                        until: None,
+                        evidence: false,
+                        account: Some(account.account.id),
+                    }));
+                }
+                Err(cause)
                     if cause.code == ErrorCode::MoveNotSupported
                         || cause.code == ErrorCode::NotResumable =>
                 {
@@ -2207,6 +2221,29 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
     ) -> Result<Result<Carried>> {
         use super::super::{handovers, managed_plan, moves};
+        let same_organization = if exact.binding.client == AccountClient::ClaudeCode {
+            let target = {
+                let db = store.lock().expect("store poisoned");
+                let id = &pick.selected.account_id;
+                if db
+                    .allows_claude_copy(&exact.project.id, id)
+                    .map_err(store_failure)?
+                {
+                    None
+                } else {
+                    db.account(id).map_err(store_failure)?
+                }
+            };
+            target.filter(|target| {
+                adapter.ownership_organization().is_some_and(|original| {
+                    service
+                        .claude_resume_owner(target, exact.location.cwd.as_path())
+                        .is_some_and(|owner| owner.organization == original)
+                })
+            })
+        } else {
+            None
+        };
         let operations = self.project_role_operations(&exact.project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &exact.project.id)?;
@@ -2230,6 +2267,16 @@ impl Manager {
                 Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
                 checked => checked?,
             };
+            if exact.binding.client == AccountClient::ClaudeCode
+                && !db
+                    .allows_claude_copy(&exact.project.id, &target.account.id)
+                    .map_err(store_failure)?
+                && !same_organization
+                    .as_ref()
+                    .is_some_and(|proved| moves::same_copy_account(service, &target, proved))
+            {
+                return Ok(Err(moves::copy_approval_refusal(&target.account.id)));
+            }
             if exact.binding.client == AccountClient::Codex {
                 let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
                     return Ok(Err(not_resumable("missing_account")));

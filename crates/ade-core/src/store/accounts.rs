@@ -933,6 +933,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+
+    pub(crate) fn revoke_claude_copy_account(&self, id: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "DELETE FROM project_claude_copy_accounts WHERE account_id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
 }
 
 pub(super) fn replace_project_accounts(
@@ -954,7 +962,14 @@ pub(super) fn replace_project_accounts(
         connection,
         project,
         settings.allowed.iter().map(|entry| (entry, None, None)),
-    )
+    )?;
+    connection.execute(
+        "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1 AND account_id NOT IN (
+           SELECT account_id FROM project_accounts WHERE project_id = ?1
+         )",
+        [project],
+    )?;
+    Ok(())
 }
 
 pub(super) fn set_terminal_accounts(

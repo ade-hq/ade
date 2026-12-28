@@ -207,6 +207,7 @@ async fn an_agent_at_its_limit_goes_on_with_the_other_account_and_is_told_to() {
         let core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         let reset = in_an_hour();
         play(&mut role, scene, reset).await;
@@ -243,6 +244,7 @@ async fn a_dialogue_at_its_limit_goes_on_with_the_other_account_when_its_own_win
         let core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let Some(dialogue) = Dialogue::install(&core).await else {
             return;
         };
@@ -569,6 +571,7 @@ async fn a_message_that_waits_at_the_limit_follows_the_line_to_the_other_account
     let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
@@ -601,6 +604,7 @@ async fn a_held_message_puts_an_agent_that_a_person_stopped_back_under_the_plan(
     role = starts_again(&core, &mut owner, &pair, role, &dialogue).await;
     pair.second.reading(&core, 10, now() + 60 * MINUTE);
     let accounts = [(&pair.first, None), (&pair.second, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     plan(&core, &pair.project, &accounts, &[], true);
     tokio::time::sleep(LONG_ENOUGH).await;
     stays_where_it_is_now(&core, &role, &dialogue);
@@ -626,6 +630,7 @@ async fn a_moved_agent_is_asked_for_its_wait_while_another_role_still_starts() {
     let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     play(&mut role, "menu_open", in_an_hour()).await;
     let next = last_launch(&core);
@@ -679,6 +684,7 @@ async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut first = worker(&core, &mut owner, &pair, "first").await;
     let mut second = worker(&core, &mut owner, &pair, "second").await;
     let reset = in_an_hour();
@@ -725,6 +731,7 @@ async fn a_stopped_agent_waits_for_no_client() {
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     let reset = in_an_hour();
     vendor.says(20, reset);
@@ -753,6 +760,7 @@ async fn an_agent_stays_where_its_person_has_acted_or_nothing_proves_its_limit()
     let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut roles = Vec::new();
     for key in ["esc", "row", "cancelled", "draft", "earlier", "moved"] {
         roles.push(worker(&core, &mut owner, &pair, key).await);
@@ -793,6 +801,7 @@ async fn an_agent_is_moved_from_its_limit_only_while_the_project_moves_its_agent
     let pair = Pair::claude(&core, &mut owner, false).await;
     let accounts = [(&pair.first, None), (&pair.second, None)];
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     plan(&core, &pair.project, &accounts, &[], false);
     let reset = in_an_hour();
     play(&mut role, "menu_open", reset).await;
@@ -837,6 +846,7 @@ async fn all_connected_subscriptions_applies_to_an_agent_already_working() {
     let args = json!({
         "project_id":pair.project,
         "revision":ok(&current)["revision"],
+        "claude_copy_accounts": [pair.first.id, pair.second.id],
         "plan":{"accounts":"all", "auto_move":true, "allowed":[], "overflow":[]},
     });
     ok(&editor.req("account.plan.set", args).await);
@@ -1046,6 +1056,7 @@ async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client()
         let packs = pack_git(&core, true);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let other =
             Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
         other.catalogue(&["gpt-6.2-sol"]);
@@ -1195,6 +1206,7 @@ async fn an_account_whose_client_was_silent_takes_the_agent_once_it_answers() {
         let client = ClaudeCode::install(&mut core);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         client.silent.store(true, Ordering::Release);
         pair.second.reading_at(&core, 20, in_an_hour(), now() - age);
@@ -1245,6 +1257,7 @@ async fn an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once() {
     let client = ClaudeCode::install(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     client.silent.store(true, Ordering::Release);
     (pair.second).reading_at(&core, 20, in_an_hour(), now() - 10 * MINUTE);
@@ -1272,6 +1285,7 @@ async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_
     let claude = AccountClient::ClaudeCode;
     let third = Account::register(&core, &mut owner, "third", claude, false).await;
     let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second, &third]);
     plan(&core, &pair.project, &accounts, &[], true);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     client.silent.store(true, Ordering::Release);
@@ -1306,6 +1320,7 @@ async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_s
     let claude = AccountClient::ClaudeCode;
     let third = Account::register(&core, &mut owner, "third", claude, false).await;
     let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second, &third]);
     plan(&core, &pair.project, &accounts, &[], true);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     *client.mute.lock().unwrap() = Some(third.home.clone());
@@ -1378,6 +1393,7 @@ async fn a_move_from_a_limit_waits_for_a_command_and_names_one_that_it_cut() {
         let client = ClaudeCode::install(&mut core);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         stops(&core, &mut role, "turn", |_| {
             client.runs.store(true, Ordering::Release);
@@ -1407,6 +1423,7 @@ async fn an_agent_moved_at_a_ceiling_is_told_of_its_command_only_when_that_was_c
         let core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         let mut tasks = vec![
             json!({"id": "b1", "type": "shell", "status": "running", "command": "gh run watch"}),
@@ -1505,6 +1522,7 @@ async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
     let mut core = looks_often("reading_min_interval_ms = 1\n");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     let calls = target_status(&mut core, &pair.second, None);
     play(&mut role, "menu_open", in_an_hour()).await;

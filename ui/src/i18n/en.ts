@@ -2117,6 +2117,17 @@ export const en = {
         `${role} cannot continue: the provider's model is overloaded right now. ${appName} will try again ${at(until)}.`,
       moveStartAgain: (role: string) => `${role}: start the agent again`,
       moveTo: "Account",
+      moveClaudeCopy: (account: string) =>
+        `Claude will copy this conversation to ${account}. Its whole history and the files Claude has read will be visible there.`,
+      moveCopyApproval: (account: string) =>
+        `The move is waiting for you: allow ${account} to receive this conversation`,
+      copyQuestion:
+        "Claude needs your answer about continuing this conversation.",
+      copyDeliveryUnconfirmed:
+        "Check whether Claude received the message in the copied conversation.",
+      continueOwnershipCopy: "Continue this conversation",
+      ownershipCopyLastMessage: (time: string) =>
+        `Last message ${moment(time)}`,
       moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
       /** ADE-665: the core refused to say; “Retry” stands beside it. */
@@ -2912,6 +2923,7 @@ export const en = {
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
+      copyApproval: "Claude conversation moves",
       strictness: "Strictness",
       notDone: "Not done",
       merges: "Ready to merge",
@@ -2928,6 +2940,8 @@ export const en = {
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
       moves: () => "Could not read the blocked account moves.",
+      copyApproval: (project: string) =>
+        `Could not read the account choice for “${project}”.`,
       strictness: (project: string) =>
         `Could not read the strictness of “${project}”.`,
       notDone: (project: string) =>
@@ -6565,6 +6579,10 @@ export const en = {
         `Now the project uses at most ${percentOf(percent)} of every account.`,
       toAll: "Switch to all subscriptions",
       toChosen: "Choose accounts",
+      claudeCopyAsk: (accounts: readonly string[]) =>
+        `When moving between accounts, Claude copies the conversation. Its whole history and the files Claude has read will be visible on the new account. Allow this for ${namedAccounts(accounts)}?`,
+      claudeCopyAllow: "Allow",
+      claudeCopyDecline: "Don't allow",
       toAllNote:
         "After the switch adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",
       /** The accounts that adehq does not pick by itself, each sort with its own reason. */

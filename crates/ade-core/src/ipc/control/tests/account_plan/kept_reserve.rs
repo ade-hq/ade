@@ -236,6 +236,11 @@ async fn a_stopped_agent_gets_one_try_when_the_reserve_ends() {
         let mut core = core();
         let mut owner = core.owner().await;
         let agent = Agent::idle(&core, &mut owner).await;
+        approve_claude_copy(
+            &core,
+            &agent.pair.project,
+            &[&agent.pair.first, &agent.pair.second],
+        );
         let before = agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
         if restarts {
             drop(owner);
@@ -357,6 +362,11 @@ async fn an_end_that_keeps_moving_brings_a_try_every_quarter_of_an_hour() {
     let core = core();
     let mut owner = core.owner().await;
     let agent = Agent::idle(&core, &mut owner).await;
+    approve_claude_copy(
+        &core,
+        &agent.pair.project,
+        &[&agent.pair.first, &agent.pair.second],
+    );
     let second = &agent.pair.second;
     let before = agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
     for tries in 1..=3 {
@@ -405,6 +415,11 @@ async fn an_account_still_unread_after_its_reserve_is_tried_again_a_quarter_of_a
     let core = core();
     let mut owner = core.owner().await;
     let agent = Agent::idle(&core, &mut owner).await;
+    approve_claude_copy(
+        &core,
+        &agent.pair.project,
+        &[&agent.pair.first, &agent.pair.second],
+    );
     let (project, second) = (&agent.pair.project, &agent.pair.second);
     let _lead = core
         .launch(&mut owner, project, &second.id, "lead", "lead")
@@ -475,6 +490,7 @@ async fn an_account_of_another_client_is_no_way_on_for_the_client_a_person_chose
         let mut peer = verified_claude(&core, terminal, &launch, false).await;
         idle(&core, &mut peer, terminal, &launch).await;
         let (project, second) = (&mixed.claude.project, &mixed.claude.second);
+        approve_claude_copy(&core, project, &[&mixed.claude.first, second]);
         let until = now() + 2 * HOUR;
         if claude_waits {
             nearly_used(&core, second, 94, until);
@@ -867,6 +883,11 @@ async fn new_numbers_within_the_hour_start_the_agent_there() {
     let core = core();
     let mut owner = core.owner().await;
     let agent = Agent::idle(&core, &mut owner).await;
+    approve_claude_copy(
+        &core,
+        &agent.pair.project,
+        &[&agent.pair.first, &agent.pair.second],
+    );
     let second = &agent.pair.second;
     agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
     let from = now();
@@ -927,6 +948,11 @@ async fn a_look_that_is_cut_does_not_lose_the_wait() {
     let mut core = core();
     let mut owner = core.owner().await;
     let agent = Agent::idle(&core, &mut owner).await;
+    approve_claude_copy(
+        &core,
+        &agent.pair.project,
+        &[&agent.pair.first, &agent.pair.second],
+    );
     let second = &agent.pair.second;
     agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
     let from = now();
@@ -981,6 +1007,11 @@ async fn a_late_look_that_is_cut_is_not_taken_for_the_last_one() {
     let mut core = core();
     let mut owner = core.owner().await;
     let agent = Agent::idle(&core, &mut owner).await;
+    approve_claude_copy(
+        &core,
+        &agent.pair.project,
+        &[&agent.pair.first, &agent.pair.second],
+    );
     let second = &agent.pair.second;
     agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
     let from = now();

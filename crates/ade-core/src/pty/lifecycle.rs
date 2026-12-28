@@ -66,8 +66,8 @@ use crate::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
         agents::{
-            AdapterNote, AdapterVerification, DialogueUpdated, LaunchResult, SandboxMode,
-            StopOutcome, StopResult,
+            AccountClient, AdapterNote, AdapterSessionMode, AdapterVerification, DialogueUpdated,
+            LaunchResult, SandboxMode, StopOutcome, StopResult,
         },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
@@ -584,6 +584,22 @@ impl Manager {
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
+        let claude_resume = role.as_ref().filter(|plan| {
+            plan.generation.binding.client == AccountClient::ClaudeCode
+                && plan.generation.binding.session_mode == AdapterSessionMode::Resume
+        });
+        let ownership_dialog = super::claude_ownership::Ownership::for_launch(
+            claude_resume.and_then(|plan| {
+                plan.spec.args.windows(2).find_map(|pair| {
+                    (pair[0] == "--")
+                        .then(|| pair[1].to_str())
+                        .flatten()
+                        .map(str::to_owned)
+                })
+            }),
+            recovery.is_some(),
+        );
+        let claude_resume = claude_resume.is_some();
         // homes.md 3.3: a Codex role's launch records its native process N.
         let codex_account = role
             .as_ref()
@@ -1125,6 +1141,8 @@ impl Manager {
             resize: Mutex::new(()),
             resize_unsettled: false.into(),
             agent,
+            claude_resume,
+            ownership_dialog: Mutex::new(ownership_dialog),
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             hand_session: (role.is_none() && sign_in_account.is_none()).then(Default::default),
@@ -2283,6 +2301,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             let session = session.clone();
             let process = process.clone();
             let result = tokio::task::spawn_blocking(move || {
+                let _ = moves::answer_waiting_ownership(&service, &store, &session, &process);
                 let Some(_fence) = session.lifecycle.try_lock().ok() else {
                     return Some((
                         exit,
@@ -2550,6 +2569,19 @@ fn update_adapter(
     if let Some(refusal) = limit {
         adapter.refused_at_limit(refusal, now());
     }
+    let ownership_waiting = process.ownership_waits();
+    if ownership_waiting
+        && !matches!(
+            process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .delivery,
+            super::claude_ownership::Delivery::None
+        )
+    {
+        adapter.mark_ownership_delivery_unconfirmed();
+    }
     // It is put to work now, whatever pays for it.
     adapter.brought_back &= !process.person_wrote();
     adapter.binding.usage = store
@@ -2588,6 +2620,8 @@ fn update_adapter(
                 taken.is_some_and(|at| launch.message_taken(process.generation, at));
             if adapter.profile.current()
                 && adapter.binding.session.verification == AdapterVerification::Verified
+                && !ownership_waiting
+                && !adapter.ownership_delivery_unconfirmed()
             {
                 confirmed = confirmed
                     || turn_started.is_some_and(|at| {

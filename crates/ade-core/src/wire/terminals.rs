@@ -597,6 +597,14 @@ pub struct PastQuery {
 pub struct PastSessions {
     pub plan_account_id: Option<Uuid7>,
     pub sessions: Vec<PastSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ownership_copy: Option<OwnershipCopySession>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnershipCopySession {
+    pub session: super::agents::PastSessionRef,
+    pub last_message_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

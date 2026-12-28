@@ -32,7 +32,7 @@ use crate::{
 };
 
 const STATUS_BYTES: usize = 64 * 1024;
-const FRESH_MS: i64 = 10 * 60 * 1000;
+pub(super) const FRESH_MS: i64 = 10 * 60 * 1000;
 
 /// What a check of the sign-in follows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,7 +89,35 @@ struct Status {
     auth_method: Method,
     login_expires_at: Option<Expiry>,
     email: Option<String>,
+    org_id: Option<serde_json::Value>,
     subscription_type: Option<String>,
+}
+
+/// The selected Claude subscription's owner, from a status answer in its canonical home.
+/// This stays in memory, outside the stored sign-in and the wire.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ClaudeOwner {
+    pub(crate) login: String,
+    pub(crate) organization: uuid::Uuid,
+}
+
+impl Status {
+    fn owner(&self, state: SignInState) -> Option<ClaudeOwner> {
+        if state != SignInState::SignedIn || self.auth_method != Method::Subscription {
+            return None;
+        }
+        let login = self.email.as_ref().filter(|email| {
+            email.len() <= 254
+                && !email.chars().any(char::is_whitespace)
+                && email.split_once('@').is_some_and(|(name, domain)| {
+                    !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+                })
+        })?;
+        Some(ClaudeOwner {
+            login: login.clone(),
+            organization: uuid::Uuid::parse_str(self.org_id.as_ref()?.as_str()?).ok()?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,9 +199,23 @@ impl Service {
         let Some(store) = self.store_handle() else {
             return;
         };
-        let row = match get(&store.lock().expect("store poisoned"), id) {
-            Ok(row) => row,
-            Err(_) => return,
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            let Ok(row) = get(&store, id) else {
+                return;
+            };
+            if row.account.client == AccountClient::ClaudeCode
+                && after == After::SignIn
+                && self
+                    .accounts
+                    .proofs
+                    .note_copy_owner(&store, &row, at, None)
+                    .is_err()
+            {
+                self.trace("account.claude_copy_consent_revoke_failed");
+                return;
+            }
+            row
         };
         if !reads(row.account.client) {
             return;
@@ -638,6 +680,33 @@ impl Service {
         turn: Turn,
         until: Instant,
     ) -> Option<AccountSignIn> {
+        self.claude_status_with_owner(row, show_who, cwd, turn, until)
+            .map(|(sign_in, _)| sign_in)
+    }
+
+    /// A live ownership question in the same working directory as the resumed client.
+    pub(crate) fn claude_resume_owner(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+    ) -> Option<ClaudeOwner> {
+        if row.account.client != AccountClient::ClaudeCode {
+            return None;
+        }
+        let turn = self.claude_turn(row)?;
+        let until = Instant::now() + self.accounts.vendor_timeout;
+        self.claude_status_with_owner(row, false, Some(cwd), turn, until)?
+            .1
+    }
+
+    fn claude_status_with_owner(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        cwd: Option<&Path>,
+        turn: Turn,
+        until: Instant,
+    ) -> Option<(AccountSignIn, Option<ClaudeOwner>)> {
         let (at, mark) = (now(), self.sign_in_mark(row));
         let output = match self.claude_status_command(row, cwd) {
             None => None,
@@ -658,11 +727,48 @@ impl Service {
                 }
             }
         };
-        let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
-        if let Some(live) = &told {
+        let mut told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
+        if let Some((live, owner)) = &mut told {
+            let broke = live.state == SignInState::SignedOut
+                || (live.state == SignInState::SignedIn
+                    && live.method.as_deref().is_some_and(|method| {
+                        method != Method::None.name() && method != Method::Subscription.name()
+                    }));
+            if (broke || owner.is_some())
+                && self.note_claude_copy_login(row, at, owner.as_ref()) != Some(true)
+            {
+                *owner = None;
+            }
             self.client_told(row, live, Some(mark));
         }
-        Some(told.unwrap_or_else(|| unknown(at)))
+        Some(told.unwrap_or_else(|| (unknown(at), None)))
+    }
+
+    fn note_claude_copy_login(
+        &self,
+        observed: &AccountRecord,
+        at: i64,
+        owner: Option<&ClaudeOwner>,
+    ) -> Option<bool> {
+        let handle = self.store_handle()?;
+        let store = handle.lock().expect("store poisoned");
+        let current = get(&store, &observed.account.id).ok()?;
+        if current.canonical != observed.canonical
+            || !current.file_id.same_object(&observed.file_id)
+            || current
+                .account
+                .sign_in
+                .checked_at
+                .as_deref()
+                .and_then(parse_limit_timestamp)
+                .is_some_and(|checked| checked > at)
+        {
+            return None;
+        }
+        self.accounts
+            .proofs
+            .note_copy_owner(&store, &current, at, owner)
+            .ok()
     }
 
     /// Remembers the answer, and for Claude Code how the sign-in looked before the question. The
@@ -718,20 +824,20 @@ impl Service {
         at: i64,
         show_who: bool,
         output: &Output,
-    ) -> Option<AccountSignIn> {
+    ) -> Option<(AccountSignIn, Option<ClaudeOwner>)> {
         self.check_account_home(row).ok()?;
         let code = output.code?;
         let status: Status = serde_json::from_slice(&output.bytes).ok()?;
         let reported = self
             .platform
             .paths
-            .canonicalize(Path::new(&status.config_directory?))
+            .canonicalize(Path::new(status.config_directory.as_deref()?))
             .ok();
         if reported.as_ref() != Some(&row.canonical) {
             self.trace("account.claude_config_directory_mismatch");
             return None;
         }
-        let expiry = match status.login_expires_at {
+        let expiry = match status.login_expires_at.as_ref() {
             Some(expiry) => Some(expiry.millis()?),
             None => None,
         };
@@ -741,17 +847,21 @@ impl Service {
             1 => SignInState::SignedOut,
             _ => return None,
         };
-        Some(AccountSignIn {
-            state,
-            source: SignInSource::VendorStatus,
-            method: Some(status.auth_method.name().into()),
-            identity: status.email.filter(|value| show_who && value.len() <= 254),
-            plan: status
-                .subscription_type
-                .filter(|value| show_who && value.len() <= 64),
-            expires_at: expiry.map(timestamp),
-            checked_at: Some(timestamp(at)),
-        })
+        let owner = status.owner(state);
+        Some((
+            AccountSignIn {
+                state,
+                source: SignInSource::VendorStatus,
+                method: Some(status.auth_method.name().into()),
+                identity: status.email.filter(|value| show_who && value.len() <= 254),
+                plan: status
+                    .subscription_type
+                    .filter(|value| show_who && value.len() <= 64),
+                expires_at: expiry.map(timestamp),
+                checked_at: Some(timestamp(at)),
+            },
+            owner,
+        ))
     }
 
     pub(crate) fn sign_in_account(&self, store: &Store, id: &str) -> Result<AccountRecord> {
