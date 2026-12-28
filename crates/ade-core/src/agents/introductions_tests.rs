@@ -55,7 +55,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
     (
         "tasks/clock_claims.rs",
-        "5f3167214682722a8920d2773879b6733bc96312c0008ab20742a989c9b5dac2",
+        "11092bb6034c423597e1fc1aeba05c5da9d261cbcc2f4eefe02b59757cd60981",
     ),
     (
         "wire/accounts.rs",
