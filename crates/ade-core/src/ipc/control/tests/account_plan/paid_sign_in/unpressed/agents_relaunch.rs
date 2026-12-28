@@ -289,3 +289,62 @@ async fn a_consent_with_nothing_to_pay_lets_no_agents_start_past_a_used_up_limit
 async fn in_a_plan_a_consent_lets_no_agents_start_past_a_used_up_limit() {
     past_the_limit(Asks::Relaunch, Consent::InAPlan).await;
 }
+
+/// Event: the limit is used up between the last check of an agent's start and the end of the old agent.
+/// The start is refused all the same, and the role stands with its session for the person's press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_refused_after_the_stop_leaves_the_session_to_the_persons_press() {
+    for planned in [true, false] {
+        let (mut case, mut pm, worker) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+        if !planned {
+            leave_the_plan(&mut case, Road::InNoPlanResumed).await;
+        }
+        let id = worker.terminal()["id"].as_str().unwrap();
+        let gate = case.core.service().pty.park_restart_of(id);
+        let named = json!({"session":"resume", "client":"claude_code", "account_id":case.own.id});
+        let asked = worker.relaunch(&mut pm, 1, named);
+        let meanwhile = async {
+            let parks = gate.clone();
+            let parked = tokio::task::spawn_blocking(move || parks.parks_within(BOUND)).await;
+            case.own.reading(&case.core, 100, now() + HOUR);
+            gate.open();
+            parked.unwrap()
+        };
+        let (refused, parked) = tokio::join!(asked, meanwhile);
+        println!("ADE1108 refused after the stop, a plan {planned}: {refused}");
+        assert!(parked, "the old agent was not stopped: {refused}");
+        let error = &refused["error"];
+        assert_eq!(error["admitted"], true, "{refused}");
+        assert_eq!(
+            error["details"]["reason"], "vendor_limit_reached",
+            "{refused}"
+        );
+        assert_eq!(error["details"]["account_id"], case.own.id, "{refused}");
+        case.nobody_launched();
+
+        let list = json!({"project_id":case.project});
+        let roles = case.owner.req("role.list", list).await;
+        let roles = ok(&roles)["roles"].as_array().unwrap();
+        let role = (roles.iter()).find(|role| role["id"] == worker.started["role"]["id"]);
+        let role = role.expect("the role is gone");
+        assert_eq!(role["control"]["set"], "worker", "{role}");
+        assert_eq!(role["session"]["id"], worker.launch.session, "{role}");
+
+        // The person gets the usual question, and their yes brings the same session back.
+        let press = json!({"session":"resume"});
+        let question = worker.relaunch(&mut case.owner, 1, press).await;
+        let offer = &question["error"]["details"]["confirm_full_limit"];
+        assert!(offer["read_at"].is_string(), "{question}");
+        case.nobody_launched();
+        let mut yes = json!({"session":"resume", "expect_account_id":case.own.id,
+            "confirm_full_limit":{"read_at":offer["read_at"]}});
+        if offer["may_charge_extra"] == true {
+            yes["confirm_full_limit"]["confirm_extra_charge"] = json!(true);
+        }
+        let back = worker.relaunch(&mut case.owner, 1, yes).await;
+        println!("ADE1108 the person's yes after it, a plan {planned}: {back}");
+        assert_account(ok(&back), &case.own);
+        assert_resume(&case.launched(), &case.own, &worker.launch);
+        case.nobody_launched();
+    }
+}
