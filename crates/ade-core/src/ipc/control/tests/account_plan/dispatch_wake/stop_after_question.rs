@@ -119,6 +119,24 @@ impl Scene {
         });
     }
 
+    /// The turn of the agent that has been stopped ended at its limit at this time.
+    fn stopped_at(&self, at: i64) {
+        under_lock(&self.core, || {
+            let changed = self.core.db().execute(
+                "UPDATE generations
+                 SET launch = json_set(launch, '$.adapter.turn.end.at', ?2,
+                                       '$.adapter.binding.session.bound_at', ?3)
+                 WHERE terminal_id = ?1 AND json_type(launch, '$.adapter.turn.end') = 'object'",
+                params![
+                    self.worker["terminal"]["id"].as_str().unwrap(),
+                    at,
+                    timestamp(at - 1000)
+                ],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        });
+    }
+
     /// The yes is refused and the stopped agent is still there, so the person can be asked again.
     fn asks_again(&self, answer: &Value) {
         self.nothing_starts(answer);
@@ -502,8 +520,9 @@ async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agen
             .then_some(())
     })
     .await;
-    after(now()).await;
-    answered(&scene.core, &scene.account, 100, Some(past), now());
+    // The stop and the answer stand more than a minute back, so Codex may be asked again.
+    scene.stopped_at(past - 60_000);
+    answered(&scene.core, &scene.account, 100, Some(past), past - 10_000);
     let asked = scene.program.questions();
     let press = scene.args(Road::Resume);
     let answer = scene.press(&press).await;
