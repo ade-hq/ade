@@ -87,13 +87,19 @@ impl Retry {
         vendor.without_window_end.store(true, Ordering::SeqCst);
         service.notifications.test_capture(&service);
         let worker = limited_worker(&core, &mut owner, &pair, "worker").await;
-        allow(&mut owner, &worker, "ade", &["reboot", "reset"], 0).await;
+        let revision = allow(&mut owner, &worker, "ade", &["reboot", "reset"], 0).await;
         let original_session = worker.launch.session;
-        let mut stopped = vec![json!({"role":{"id":worker.id},"terminal":worker.terminal})];
+        let mut stopped = vec![json!({
+            "role":{"id":worker.id,"recovery":{"revision":revision}},
+            "terminal":worker.terminal
+        })];
         if two_workers {
             let worker = limited_worker(&core, &mut owner, &pair, "second").await;
-            allow(&mut owner, &worker, "ade", &["reboot", "reset"], 0).await;
-            stopped.push(json!({"role":{"id":worker.id},"terminal":worker.terminal}));
+            let revision = allow(&mut owner, &worker, "ade", &["reboot", "reset"], 0).await;
+            stopped.push(json!({
+                "role":{"id":worker.id,"recovery":{"revision":revision}},
+                "terminal":worker.terminal
+            }));
         }
         let timed = stops_for_account(&core, &pair.first);
         assert_eq!(timed.len(), stopped.len());
@@ -420,7 +426,8 @@ async fn set_reset_recovery(owner: &mut Client, worker: &Value, reboot: bool, re
         .req(
             "role.recovery.set",
             json!({"role_id":worker["role"]["id"], "on_reboot":reboot, "on_reset":reset,
-                "on_crash":false, "authority":"ade", "expect_revision":0}),
+                "on_crash":false, "authority":"ade",
+                "expect_revision":worker["role"]["recovery"]["revision"]}),
         )
         .await);
 }
@@ -512,8 +519,14 @@ async fn unanswered_undated_charges_are_asked_again_at_the_half_hour() {
     );
     let next = scene.first_look + HALF_HOUR;
     scene.no_question_before(next - 1).await;
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
     fs::remove_file(answer).unwrap();
+    let before_retry = scene.quota_questions.load(Ordering::SeqCst);
     scene.start_at(next).await;
+    assert!(
+        scene.quota_questions.load(Ordering::SeqCst) > before_retry,
+        "the charge question was asked again at the due slot"
+    );
     assert_eq!(scene.core.service().notifications.test_shown().len(), 1);
 }
 
@@ -839,7 +852,8 @@ async fn turning_off_reset_recovery_during_a_lost_cut_starts_neither_program() {
                 .req(
                     "role.recovery.set",
                     json!({"role_id":worker["role"]["id"], "on_reboot":false, "on_reset":false,
-                        "on_crash":false, "authority":"ade", "expect_revision":1}),
+                        "on_crash":false, "authority":"ade",
+                        "expect_revision":worker["role"]["recovery"]["revision"]}),
                 )
                 .await,
         )

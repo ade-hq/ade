@@ -25,6 +25,19 @@ async fn resume_on_the_shown_account(
             .owner
             .mutation("agent.relaunch", args, Uuid::now_v7())
             .await;
+    } else if let Some(read_at) =
+        response["error"]["details"]["confirm_full_limit"]["read_at"].as_str()
+    {
+        let details = &response["error"]["details"];
+        assert_eq!(details["reason"], "vendor_limit_reached", "{response}");
+        assert_eq!(details["account_id"], account.id, "{response}");
+        assert_ne!(details["confirm_full_limit"]["may_charge_extra"], true);
+        assert!(launches.try_recv().is_err(), "the offer started the agent");
+        args["confirm_full_limit"] = json!({"read_at":read_at,"confirm_extra_charge":false});
+        response = team
+            .owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await;
     }
     (ok(&response).clone(), launches.recv_timeout(BOUND).unwrap())
 }
@@ -113,7 +126,8 @@ async fn the_limit_tab_names_the_active_wait_and_only_a_proved_reset() {
             .assignment(&worker, "Leave a letter at the limit")
             .await;
         ok(&dispatch(&mut team.owner, assignment).await);
-        let (waiting, launch) = team.resume(&worker, &launches).await;
+        let (waiting, launch) =
+            resume_on_the_shown_account(&mut team, &worker, &account, &launches).await;
         assert_eq!(launch.args.last(), Some(&first.session));
         assert_one_letter(&core, &waiting);
 

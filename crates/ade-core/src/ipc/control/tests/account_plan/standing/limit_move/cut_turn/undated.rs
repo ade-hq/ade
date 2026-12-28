@@ -112,14 +112,13 @@ async fn an_undated_cut_still_requires_a_proved_payer_at_thirty_minutes() {
     let before = payer_reads.load(Ordering::Acquire);
     age_undated_stop(&core, &pair, &role, 30);
 
+    // The undated handover only checks other programs. A second Claude account uses the ordinary move.
     assert_refusal(
         &core,
         &role,
-        &pair,
-        &target,
         &packs,
         &launches,
-        "billing_route_unknown",
+        &[(&target.id, "billing_route_unknown")],
     )
     .await;
     assert!(payer_reads.load(Ordering::Acquire) > before);
@@ -140,7 +139,7 @@ async fn an_undated_cut_still_refuses_extra_charges_at_thirty_minutes() {
             .await);
         stop_without_date(&core, &mut role, "extra-charges").await;
         age_undated_stop(&core, &pair, &role, 30);
-        assert_refusal(&core, &role, &pair, &target, &packs, &launches, "metered").await;
+        assert_refusal(&core, &role, &packs, &launches, &[(&target.id, "metered")]).await;
     }
 }
 

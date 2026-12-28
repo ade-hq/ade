@@ -132,17 +132,22 @@ async fn refused(
     (reset, reason): (i64, &str),
 ) {
     play(role, "menu_open", reset).await;
-    assert_refusal(core, role, pair, target, packs, launches, reason).await;
+    assert_refusal(
+        core,
+        role,
+        packs,
+        launches,
+        &[(&target.id, reason), (&pair.second.id, "reading_full")],
+    )
+    .await;
 }
 
 async fn assert_refusal(
     core: &Core,
     role: &Role,
-    pair: &Pair,
-    target: &Account,
     packs: &AtomicUsize,
     launches: &mpsc::Receiver<Launch>,
-    reason: &str,
+    expected: &[(&str, &str)],
 ) {
     let skipped = wait("the reason why nothing moved", || {
         Some(blocks(core, role).pop()?.0)
@@ -152,15 +157,14 @@ async fn assert_refusal(
         .as_array()
         .unwrap()
         .iter()
-        .map(|skip| (&skip["account_id"], &skip["reason"]))
+        .map(|skip| {
+            (
+                skip["account_id"].as_str().unwrap(),
+                skip["reason"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(
-        choices,
-        [
-            (&json!(target.id), &json!(reason)),
-            (&json!(pair.second.id), &json!("reading_full")),
-        ]
-    );
+    assert_eq!(choices, expected);
     assert_eq!(block_signal(core, role), "claude_cut_turn_handover");
     tokio::time::sleep(LONG_ENOUGH).await;
     stays_where_it_is(core, role);
@@ -787,11 +791,12 @@ async fn codex_that_fails_its_preflight_leaves_the_cut_turn_in_claude() {
     assert_refusal(
         &core,
         &role,
-        &pair,
-        &target,
         &packs,
         &launches,
-        "unavailable",
+        &[
+            (&target.id, "unavailable"),
+            (&pair.second.id, "reading_full"),
+        ],
     )
     .await;
 }
@@ -849,7 +854,14 @@ async fn a_cut_turn_requires_codex_to_confirm_that_it_has_no_credits() {
         "the charge answer expired after the plan chose Codex"
     );
     // The double supplies room and a ChatGPT sign-in, and leaves the credits field absent.
-    assert_refusal(&core, &role, &pair, &target, &packs, &launches, "metered").await;
+    assert_refusal(
+        &core,
+        &role,
+        &packs,
+        &launches,
+        &[(&target.id, "metered"), (&pair.second.id, "reading_full")],
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -936,11 +948,12 @@ async fn a_key_or_unverified_codex_payer_cannot_take_a_cut_turn() {
         assert_refusal(
             &core,
             &role,
-            &pair,
-            &target,
             &packs,
             &launches,
-            "billing_route_unknown",
+            &[
+                (&target.id, "billing_route_unknown"),
+                (&pair.second.id, "reading_full"),
+            ],
         )
         .await;
         assert!(
