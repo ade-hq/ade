@@ -10029,7 +10029,13 @@ test(
       name: view.role.confirmYes(view.role.newSession),
     });
     await answerIsLate(page);
-    await expect(confirm).toBeDisabled();
+    await expect(
+      question.getByRole("button", {
+        name: ru.core.launchAccount.checkingCharges,
+        exact: true,
+      }),
+    ).toBeDisabled();
+    await expect(confirm).toHaveCount(0);
     expect(await view.relaunches()).toEqual([]);
     await releaseAnswers(page);
     await expect(
