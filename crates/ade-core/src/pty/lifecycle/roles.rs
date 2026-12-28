@@ -145,9 +145,38 @@ struct StartAttempt {
 }
 
 struct CodexHistory {
-    account: String,
+    home: CodexHistoryHome,
     session: String,
     cwd: PathBuf,
+}
+
+enum CodexHistoryHome {
+    Account(String),
+    Plain(PathBuf),
+}
+
+impl CodexHistory {
+    fn payer(
+        &self,
+        service: &Service,
+        account: &crate::store::AccountRecord,
+    ) -> Option<PaidElsewhere> {
+        let same_home = match &self.home {
+            CodexHistoryHome::Account(id) => id == &account.account.id,
+            CodexHistoryHome::Plain(home) => {
+                crate::accounts::plain_home(&account.account)
+                    && service
+                        .platform
+                        .paths
+                        .canonicalize(home)
+                        .is_ok_and(|home| home == account.canonical)
+            }
+        };
+        if !same_home {
+            return None;
+        }
+        super::moves::paid_elsewhere(service, account, Some(&self.session), &self.cwd)
+    }
 }
 
 impl StartAttempt {
@@ -157,11 +186,9 @@ impl StartAttempt {
         store: &SharedStore,
         cause: Failure,
     ) -> Failure {
-        let conversation = self.codex_history.map(|history| {
-            move |_: &Store, id: &str| {
-                (history.account == id).then_some((history.session, history.cwd))
-            }
-        });
+        let conversation = self
+            .codex_history
+            .map(|history| move |_: &Store, _: &str| Some(history));
         finish_limit_offer(service, store, cause, conversation)
     }
 
@@ -2462,7 +2489,7 @@ impl Manager {
                     .map(|source| source.account_id.as_str())
                     .or_else(|| args.resume_past.as_ref()?.account_id.as_deref())?;
                 Some(CodexHistory {
-                    account: account.to_owned(),
+                    home: CodexHistoryHome::Account(account.to_owned()),
                     session: binding.id.clone()?,
                     cwd: location.cwd.as_path().to_owned(),
                 })
@@ -2595,6 +2622,7 @@ impl Manager {
         let mut first = First::default();
         let mut attempt = StartAttempt::default();
         loop {
+            attempt.codex_history = None;
             let rejected = attempt.excluded.len();
             let mut seen = None;
             let result = self.relaunch_role_with(
@@ -2622,7 +2650,7 @@ impl Manager {
                     let cause = self.refused_after_question(store, &mut first, seen, cause);
                     if !changed_while_asked(&cause) {
                         let cause = if cause.code == ErrorCode::NoAccount {
-                            attempt.first_refusal.unwrap_or(cause)
+                            attempt.first_refusal.take().unwrap_or(cause)
                         } else {
                             cause
                         };
@@ -2630,18 +2658,27 @@ impl Manager {
                             .accounts
                             .unknown_limits
                             .issue(service, store, receipt, args, cause);
+                        let history = attempt.codex_history.take();
                         let conversation = (args.session == AdapterSessionMode::Resume
                             && args
                                 .client
                                 .is_none_or(|client| client == AccountClient::Codex))
-                        .then_some(|db: &Store, account: &str| {
+                        .then_some(move |db: &Store, account: &str| {
+                            if history.is_some() {
+                                return history;
+                            }
                             let role = live_role(db, &args.role_id).ok()?;
-                            codex_role_conversation(
+                            let (session, cwd) = codex_role_conversation(
                                 db,
                                 &role,
                                 account,
                                 Some(args.expect_generation),
-                            )
+                            )?;
+                            Some(CodexHistory {
+                                home: CodexHistoryHome::Account(account.to_owned()),
+                                session,
+                                cwd,
+                            })
                         });
                         return Err(finish_limit_offer(service, store, cause, conversation));
                     }
@@ -2927,6 +2964,7 @@ impl Manager {
         let mut pristine_account = None;
         let mut moved_to = None;
         let mut restore_limit = None;
+        let mut codex_home = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -3011,8 +3049,18 @@ impl Manager {
                         if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
                             return Err(refusal);
                         }
-                        moved_to = Some(target);
+                        moved_to = Some(target.clone());
                     }
+                    if binding.client == AccountClient::Codex {
+                        codex_home = Some(CodexHistoryHome::Account(target));
+                    }
+                } else if binding.client == AccountClient::Codex {
+                    codex_home = Some(CodexHistoryHome::Plain(plain_resume_home(
+                        service,
+                        &store,
+                        &row,
+                        binding.client,
+                    )?));
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
@@ -3171,6 +3219,13 @@ impl Manager {
                 gates
             };
         let mut mail_prompt = None;
+        attempt.codex_history = codex_home
+            .zip(resume.as_ref().and_then(|binding| binding.id.clone()))
+            .map(|(home, session)| CodexHistory {
+                home,
+                session,
+                cwd: location.cwd.as_path().to_owned(),
+            });
         let mut launch = plan_launch(
             service,
             role,
@@ -4914,19 +4969,7 @@ fn plan_launch(
         resume_registration(service, &store, source.as_deref(), binding.client)?;
         if source.is_none() {
             check_plain_resume_session(service, &store, binding)?;
-            let home = store
-                .claude_generation(&row.id, row.generation)
-                .map_err(store_failure)?
-                .map_or_else(
-                    || {
-                        service
-                            .platform
-                            .paths
-                            .home()
-                            .join(binding.client.plain_home())
-                    },
-                    |generation| generation.home,
-                );
+            let home = plain_resume_home(service, &store, &row, binding.client)?;
             check_plain_resume_home(service, &store, binding.client, &home)?;
         }
     }
@@ -5729,7 +5772,7 @@ fn finish_limit_offer(
     service: &Service,
     store: &SharedStore,
     mut refusal: Failure,
-    conversation: Option<impl FnOnce(&Store, &str) -> Option<(String, PathBuf)>>,
+    conversation: Option<impl FnOnce(&Store, &str) -> Option<CodexHistory>>,
 ) -> Failure {
     let Some(conversation) = conversation else {
         return refusal;
@@ -5755,8 +5798,8 @@ fn finish_limit_offer(
             .filter(|row| row.account.client == AccountClient::Codex)
             .and_then(|account| Some((account, conversation(&store, id)?)))
     };
-    if let Some((account, (session, cwd))) = history
-        && let Some(payer) = super::moves::paid_elsewhere(service, &account, Some(&session), &cwd)
+    if let Some((account, history)) = history
+        && let Some(payer) = history.payer(service, &account)
         && let Some(offer) = refusal
             .details
             .get_mut(offer)
@@ -5824,6 +5867,21 @@ fn check_plain_resume_home(
     } else {
         Err(not_resumable("missing"))
     }
+}
+
+fn plain_resume_home(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+    client: AccountClient,
+) -> Result<PathBuf> {
+    Ok(store
+        .claude_generation(&row.id, row.generation)
+        .map_err(store_failure)?
+        .map_or_else(
+            || service.platform.paths.home().join(client.plain_home()),
+            |generation| generation.home,
+        ))
 }
 
 fn check_plain_resume_session(

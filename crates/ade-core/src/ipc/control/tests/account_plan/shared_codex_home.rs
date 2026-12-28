@@ -846,9 +846,7 @@ async fn codex_resume_offer_after_adopting_or_before_first_turn(
             stopped_session(&core, &mut owner, &launches, &account, &project).await;
         args.as_object_mut().unwrap().remove("by_plan");
         args["account_id"] = json!(account.id);
-        let resumed = owner
-            .mutation("agent.relaunch", args, Uuid::now_v7())
-            .await;
+        let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
         let resumed = ok(&resumed);
         let launch = launches.recv_timeout(BOUND).unwrap();
         assert_eq!(launch.session, session);
@@ -901,9 +899,7 @@ async fn codex_resume_offer_after_adopting_or_before_first_turn(
         "{read}"
     );
     args["session"] = json!("resume");
-    let response = owner
-        .mutation("agent.relaunch", args, Uuid::now_v7())
-        .await;
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     let details = &response["error"]["details"];
     assert_eq!(response["error"]["admitted"], false, "{response}");
     assert_eq!(details["account_id"], account.id, "{response}");
@@ -913,7 +909,10 @@ async fn codex_resume_offer_after_adopting_or_before_first_turn(
         "confirm_unknown_limit"
     };
     assert!(details[offer].is_object(), "expected {offer}: {response}");
-    assert!(launches.try_recv().is_err(), "the offer must not launch Codex");
+    assert!(
+        launches.try_recv().is_err(),
+        "the offer must not launch Codex"
+    );
     if provider == "openai" {
         assert!(details[offer].get("paid_elsewhere").is_none(), "{response}");
     } else {

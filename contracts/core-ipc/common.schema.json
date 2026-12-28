@@ -1348,7 +1348,7 @@
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "client": { "$ref": "#/$defs/AccountClient" },
                   "account_id": { "$ref": "#/$defs/Uuid7" },
-                  "resets_at": { "$ref": "#/$defs/Timestamp" },
+                  "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
                   "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
                   "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" }
                 }
