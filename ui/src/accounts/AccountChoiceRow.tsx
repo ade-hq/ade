@@ -28,6 +28,7 @@ import {
   programChargeLine,
   signedInByToken,
 } from "./extra-charges";
+import { isCodexApiKey } from "./paid-billing";
 import {
   limitLeavesOut,
   notCounted,
@@ -250,6 +251,7 @@ export function AccountChoiceRow(props: {
   const chargeExclusion = () => {
     if (!subscription()) return words.key;
     if (props.now || signedOut()) return null;
+    if (isCodexApiKey(account())) return strings.accounts.kind.api_key;
     if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;
     if (props.automatic) {
       const { reason, charge_note } = props.automatic;

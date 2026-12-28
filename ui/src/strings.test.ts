@@ -5,6 +5,28 @@ import { catalogs, systemLanguage } from "./strings";
 
 const strings = catalogs.ru;
 
+test("the role's API-key status names the affected account", () => {
+  const ru = catalogs.ru.accounts.plan;
+  const en = catalogs.en.accounts.plan;
+  expect(ru.blocked("Разработчик 2", ru.apiKeyOnAccount("Willow"))).toBe(
+    "Разработчик 2: на «Willow» ключ API, оплата по использованию",
+  );
+  expect(en.blocked("Developer 2", en.apiKeyOnAccount("Willow"))).toBe(
+    "Developer 2: “Willow” uses an API key, pay per use",
+  );
+});
+
+test("the role's sign-in status names the account to sign in to", () => {
+  const ru = catalogs.ru.accounts.plan;
+  const en = catalogs.en.accounts.plan;
+  expect(ru.blocked("Разработчик 2", ru.signInToAccount("Willow"))).toBe(
+    "Разработчик 2: нужно войти в «Willow»",
+  );
+  expect(en.blocked("Developer 2", en.signInToAccount("Willow"))).toBe(
+    "Developer 2: sign in to “Willow”",
+  );
+});
+
 const at = (days: number, hours: number, minutes: number) => {
   const date = new Date(2026, 11, 8, 12, 0);
   date.setDate(date.getDate() - days);

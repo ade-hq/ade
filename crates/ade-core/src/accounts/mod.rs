@@ -902,12 +902,7 @@ impl Service {
             {
                 return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
             }
-            if answer == crate::wire::accounts::CodexTopUp::DontKnow
-                && row.charges.person(&row.account) == AccountOverage::None
-            {
-                row.set_person_overage(AccountOverage::Unknown);
-            }
-            row.charges.codex_top_up = Some(answer);
+            row.charges.set_codex_top_up(&row.account, answer);
         }
         if row.account.client == AccountClient::Antigravity
             && row.account.kind == AccountKind::Subscription

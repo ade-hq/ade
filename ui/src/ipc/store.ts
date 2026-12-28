@@ -162,9 +162,11 @@ export function createCoreStore(
   const topics = [...scope.topics];
   const projectId = scope.project_id;
   let cursor: Cursor | undefined;
+  let planPreviewRevision = 0;
   let current: Subscription | undefined;
 
   function load(snapshot: Snapshot) {
+    planPreviewRevision += 1;
     setCore(snapshot.core);
     setMachineLoad(snapshot.machine_load);
     setProjects(snapshot.projects ?? []);
@@ -190,6 +192,24 @@ export function createCoreStore(
   }
 
   function apply(event: Wire["subscriptionEvent"]) {
+    // Advance before signal updates can send a preview. Account changes can
+    // affect every project, including ones that hold the account in reserve.
+    const name = event.name ?? "";
+    if (
+      name.startsWith("account.") ||
+      name.startsWith("terminal.") ||
+      name.startsWith("role.") ||
+      name === "project.added" ||
+      name === "project.updated" ||
+      name === "project.removed" ||
+      name === "usage.changed" ||
+      (event.name === "operation.updated" &&
+        ["account.plan.set", "pick.hold.set", "pick.hold.lift"].includes(
+          event.data.operation.op,
+        ))
+    )
+      planPreviewRevision += 1;
+
     switch (event.name) {
       case "core.updated":
         setCore(event.data);
@@ -506,6 +526,7 @@ export function createCoreStore(
       client.onEvent((event) => {
         if (!("sub" in event) || subscription.sub !== event.sub) return;
         if (event.name === "events.lagged") {
+          planPreviewRevision += 1;
           subscription.sub = undefined;
           cursor = event.data.cursor;
           void subscribe(subscription, cursor);
@@ -538,6 +559,7 @@ export function createCoreStore(
     terminals,
     operations,
     accounts,
+    planPreviewRevision: () => planPreviewRevision,
     creations,
     /**
      * The creations `project.list` names, merged with what events already

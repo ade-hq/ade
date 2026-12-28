@@ -487,10 +487,10 @@ export function SavedRoleStart(props: {
       model().trim() || props.role.model,
     );
   const costId = createUniqueId();
-  const cost = useChargeNotice(
-    costId,
-    legacyCostAccount,
-    () => legacyWords()?.cost,
+  const cost = useChargeNotice(costId, legacyCostAccount, () =>
+    !props.role.local && !charged() && !full() && !stopped()
+      ? legacyWords()?.cost
+      : undefined,
   );
   const legacyCost = cost.visible;
   const legacyCheck = () => {

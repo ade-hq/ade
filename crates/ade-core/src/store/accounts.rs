@@ -13,7 +13,7 @@ use super::{
 use crate::{
     accounts::{
         ProfileRoleChoice,
-        extra_usage::{Evidence, Observation, ProgramAnswer},
+        extra_usage::{Evidence, Observation, ProgramAnswer, chatgpt_sign_in},
     },
     supervisor::timestamp,
     usage::forecast,
@@ -537,6 +537,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         if row.profile_retired
             || row.account.sign_in == sign_in
+                && !(row.charges.codex_scope_broken() && chatgpt_sign_in(&sign_in))
             || !self.account_can_observe(&row.account.id)?
         {
             return Ok(false);
@@ -552,6 +553,36 @@ impl Store {
         row.account.sign_in = sign_in;
         row.touch(at);
         put(&self.connection, row)?;
+        Ok(true)
+    }
+
+    pub(crate) fn retire_codex_charge_scope(
+        &self,
+        row: &mut AccountRecord,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        let mut charges = row.charges.clone();
+        charges.break_codex_scope(&row.account);
+        if charges == row.charges
+            || row.profile_retired
+            || !self.account_can_observe(&row.account.id)?
+        {
+            return Ok(false);
+        }
+        self.connection.execute(
+            "UPDATE accounts SET updated_at = MAX(updated_at, ?2), codex_top_up = NULL,
+                extra_charge_contradicted = ?3, extra_charge_evidence = ?4 WHERE id = ?1",
+            params![
+                row.account.id,
+                at,
+                charges.contradicted,
+                to_json(&charges.evidence)?
+            ],
+        )?;
+        row.charges = charges;
+        row.touch(at);
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
         Ok(true)
     }
 

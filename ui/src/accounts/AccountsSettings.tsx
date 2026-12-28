@@ -727,7 +727,9 @@ function AccountItem(props: {
   );
   // ADE-946: asked once the account is connected. Any other press here passes it by.
   const [checkingCharges, setCheckingCharges] = createSignal(false);
-  const canCheckCharges = () => askedAccounts([account()]).length > 0;
+  const canCheckCharges = () =>
+    activeSignIn(account().sign_in.state) &&
+    askedAccounts([account()]).length > 0;
   const showChargeDetails = () =>
     details() &&
     canCheckCharges() &&

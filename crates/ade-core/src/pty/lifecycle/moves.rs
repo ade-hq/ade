@@ -405,13 +405,22 @@ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
 }
 
 fn skip_for(
+    service: &Service,
     store: &Store,
     account_id: String,
     error: &Failure,
     billing: &mut MoveBilling,
 ) -> AccountMoveSkip {
+    let why = (error.code == ErrorCode::MeteredTarget)
+        .then(|| managed_plan::move_skip_billing(service, store, &account_id))
+        .flatten();
     let reason = match error.code {
-        ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
+        ErrorCode::MeteredTarget
+            if no_plan_pays(error)
+                || matches!(why, Some(MoveSkipBilling::Key(AccountClient::Codex))) =>
+        {
+            MoveSkipReason::BillingRouteUnknown
+        }
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
         ErrorCode::MoveNotSupported
             if error
@@ -441,9 +450,7 @@ fn skip_for(
         .filter(|_| reason == MoveSkipReason::AccountHeld)
         .and_then(|until| until.as_str().map(str::to_owned));
     billing.remove(&account_id);
-    if error.code == ErrorCode::MeteredTarget
-        && let Some(reason) = managed_plan::move_skip_billing(store, &account_id)
-    {
+    if let Some(reason) = why {
         billing.insert(account_id.clone(), reason);
     }
     AccountMoveSkip {
@@ -1058,7 +1065,7 @@ impl Manager {
                     let db = store.lock().expect("store poisoned");
                     refused.insert(
                         candidate.clone(),
-                        skip_for(&db, candidate.clone(), cause, &mut billing_reasons),
+                        skip_for(service, &db, candidate.clone(), cause, &mut billing_reasons),
                     );
                 }
                 excluded.insert(candidate.clone());
@@ -1119,7 +1126,7 @@ impl Manager {
                     let db = store.lock().expect("store poisoned");
                     refused.insert(
                         candidate.clone(),
-                        skip_for(&db, candidate.clone(), cause, &mut billing_reasons),
+                        skip_for(service, &db, candidate.clone(), cause, &mut billing_reasons),
                     );
                     excluded.insert(candidate.clone());
                 }
@@ -1664,7 +1671,7 @@ impl Manager {
                         skipped: &mut Vec<AccountMoveSkip>,
                         billing: &mut MoveBilling| {
             let store = store.lock().expect("store poisoned");
-            let one = skip_for(&store, id, error, billing);
+            let one = skip_for(service, &store, id, error, billing);
             silent |= matches!(
                 crate::accounts::moves::unanswered(&store, &one, Some(error)),
                 Ok(true)

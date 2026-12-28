@@ -4,6 +4,15 @@ type BillingAccount = Pick<Common_Account, "client" | "kind"> & {
   sign_in: Pick<Common_Account["sign_in"], "state" | "method">;
 };
 
+/** An API key explicitly reported by Codex. Other paid routes can lack a plan too. */
+export function isCodexApiKey(account: BillingAccount): boolean {
+  return (
+    account.client === "codex" &&
+    account.sign_in.state === "signed_in" &&
+    account.sign_in.method === "apiKey"
+  );
+}
+
 /** What the record says about billing by use. Subscription overage is separate. */
 export function paidBilling(
   account: BillingAccount,

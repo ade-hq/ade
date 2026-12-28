@@ -264,14 +264,23 @@ export function AccountPlanEditor(props: {
     () => (dirty() && !nobody() ? planOf(choice(), accounts()) : undefined),
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
-  const moveRole = () =>
-    saved() && !legacy() && choice().autoMove
-      ? agents().find(({ roleId }) => roleId)?.roleId
-      : undefined;
+  const moveRoles = createMemo(
+    () =>
+      saved() && !legacy() && choice().autoMove
+        ? [
+            ...new Set(
+              agents().flatMap(({ roleId }) => (roleId ? [roleId] : [])),
+            ),
+          ]
+        : [],
+    { equals: sameStamp },
+  );
+  const otherMoveRoles = createMemo(() => moveRoles().slice(1));
   const preview = usePlanPreview({
-    actions: () => (sent() || moveRole() ? props.actions : null),
+    actions: () => (sent() || moveRoles()[0] ? props.actions : null),
     projectId,
-    roleId: () => moveRole() ?? saved()?.roles[0]?.id,
+    roleId: () => moveRoles()[0] ?? saved()?.roles[0]?.id,
+    otherRoles: otherMoveRoles,
     plan: sent,
     version: () => [
       saved(),
@@ -685,10 +694,13 @@ export function AccountPlanEditor(props: {
   };
   const checkCharges = () =>
     automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
-  const moveCheck = () =>
-    choice().autoMove && !paused()
-      ? moveChargeCheck(preview.result(), accounts())
-      : undefined;
+  const moveCheck = () => {
+    if (!choice().autoMove || paused()) return undefined;
+    return (
+      moveChargeCheck(preview.result(), accounts()) ??
+      moveChargeCheck(preview.otherResult(), accounts())
+    );
+  };
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     if (paused()) return null;

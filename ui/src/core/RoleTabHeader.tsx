@@ -1195,8 +1195,25 @@ export function RoleTabHeader(props: {
     accountId: string;
     generation: number;
   }>();
+  const signedOutOnMove = (account: Common_Account) => {
+    const block = props.terminal.account_move_blocked;
+    if (
+      !block?.skipped.some(
+        ({ account_id, reason }) =>
+          account_id === account.id && reason === "signed_out",
+      )
+    )
+      return false;
+    const { state, checked_at } = account.sign_in;
+    return (
+      state !== "signed_in" ||
+      !checked_at ||
+      Date.parse(checked_at) <= Date.parse(block.created_at)
+    );
+  };
   const moveNotice = () => {
-    if (props.sandbox || !accountPlan.enabled()) return undefined;
+    if (props.sandbox || props.startOnly || !accountPlan.enabled())
+      return undefined;
     const current = readingAccount();
     if (!current) return undefined;
     const remaining = limitUnread()
@@ -1224,17 +1241,16 @@ export function RoleTabHeader(props: {
       return undefined;
     }
 
-    const block = props.terminal.account_move_blocked;
-    const check = moveChargeCheck(
-      preview ?? (block?.from_account_id === current.id ? block : undefined),
-      listed.length ? listed : accounts(),
+    const candidates = (listed.length ? listed : accounts()).filter(
+      (account) => !signedOutOnMove(account),
     );
+    const check = moveChargeCheck(preview, candidates);
     if (check)
       return { checkAccountId: check.accountId, line: `${near} ${check.line}` };
 
     for (const { account_id, remaining_percent } of preview?.skipped ?? []) {
       if (remaining_percent === undefined) continue;
-      const account = listed.find(({ id }) => id === account_id);
+      const account = candidates.find(({ id }) => id === account_id);
       if (
         !account ||
         account.overage !== "possible" ||
@@ -2386,7 +2402,11 @@ export function RoleTabHeader(props: {
   const checkStartCharges = () => {
     if (!startCost() || !props.controls.accounts()) return undefined;
     const account = sessionCostAccount(startSession());
-    return account && canCheckUnknownCharges(account) ? account.id : undefined;
+    return account &&
+      moveNotice()?.checkAccountId !== account.id &&
+      canCheckUnknownCharges(account)
+      ? account.id
+      : undefined;
   };
   const [checkingCharges, setCheckingCharges] = createSignal<string>();
   let chargesOpener: HTMLButtonElement | undefined;
@@ -2396,7 +2416,7 @@ export function RoleTabHeader(props: {
   };
   const checkChargesAction = () => (
     <>
-      <Show when={!moveNotice() ? checkStartCharges() : undefined}>
+      <Show when={checkStartCharges()}>
         {(id) => (
           <button
             type="button"
@@ -3906,6 +3926,7 @@ export function RoleTabHeader(props: {
           editHref={planHref()}
           nextSaid={nextSaid() || moveNotice()?.continues}
           chargeBlockSaid={Boolean(moveNotice())}
+          signedOutOnMove={signedOutOnMove}
           showBlocked={
             !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
@@ -3965,7 +3986,12 @@ export function RoleTabHeader(props: {
               {noticeSkips(props.terminal).map(
                 ({ account_id, reason, until }) => (
                   <li>
-                    {accountLabel(account_id)} · {moveSkipText(reason, until)}
+                    {accountLabel(account_id)} ·{" "}
+                    {moveSkipText(
+                      reason,
+                      until,
+                      accounts().find((account) => account.id === account_id),
+                    )}
                   </li>
                 ),
               )}

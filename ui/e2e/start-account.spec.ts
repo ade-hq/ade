@@ -178,6 +178,7 @@ type Setup = FixtureBuild & {
   models?: Record<string, Result<"account.model_options">>;
   automaticPlan?: Preview;
   usageLimits?: Result<"usage.limits">;
+  afterAccountPreview?: { account: Common_Account; reply: Preview };
 };
 
 function bridge(setup: Setup) {
@@ -229,6 +230,8 @@ function bridge(setup: Setup) {
   const changes: { op: string; args: unknown }[] = [];
   const chargeReads: unknown[] = [];
   const previewed: unknown[] = [];
+  let releaseRolePreview: (() => void) | undefined;
+  let accountPreviewChanged = false;
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -388,6 +391,20 @@ function bridge(setup: Setup) {
           return result(setup.automaticPlan);
         const name = () => result(previews[session ?? "new"]);
         const { role_id } = args as { role_id?: string };
+        const afterAccount = setup.afterAccountPreview;
+        if (
+          afterAccount &&
+          role_id &&
+          !session &&
+          !("plan" in (args as object))
+        ) {
+          if (accountPreviewChanged) return result(afterAccount.reply);
+          if (!releaseRolePreview) {
+            const oldReply = previews.new;
+            releaseRolePreview = () => result(oldReply);
+            return;
+          }
+        }
         const ofRole = setup.byRole?.[role_id ?? ""];
         if (ofRole) return result(ofRole);
         const { client } = args as { client?: Common_AccountClient };
@@ -557,6 +574,25 @@ function bridge(setup: Setup) {
     ADE_CHANGES: () => changes,
     ADE_CHARGE_READS: () => chargeReads,
     ADE_PREVIEWED: () => previewed,
+    ...(setup.afterAccountPreview
+      ? {
+          ADE_CHANGE_PREVIEW_ACCOUNT: () => {
+            const { account } = setup.afterAccountPreview!;
+            accountPreviewChanged = true;
+            setup.accounts = setup.accounts.map((row) =>
+              row.id === account.id ? account : row,
+            );
+            send({
+              t: "evt",
+              sub: 1,
+              ev: ++events,
+              name: "account.updated",
+              data: { account },
+            });
+          },
+          ADE_RELEASE_ROLE_PREVIEW: () => releaseRolePreview?.(),
+        }
+      : {}),
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
     },
@@ -639,6 +675,7 @@ async function open(
         | "terminal"
         | "automaticPlan"
         | "usageLimits"
+        | "afterAccountPreview"
       >
     >,
   /** A tab of the project, or the common «Агенты». */
@@ -10904,5 +10941,401 @@ test(
     await expect
       .poll(view.relaunches)
       .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+  },
+);
+
+const liveChargeSizes = [
+  ["ru", 390],
+  ["ru", 1440],
+  ["en", 390],
+] as const;
+const liveChargeEngines = {
+  annotation: {
+    type: "why-engines",
+    description:
+      "Desktop and phone must show the same account state and usable charge controls.",
+  },
+};
+
+function liveChargeTerminal(
+  active: Common_Account,
+  state: "running" | "exited" = "running",
+): Common_Terminal {
+  const source = terminals[0]!;
+  return {
+    ...source,
+    state,
+    generation: 2,
+    accounts: [
+      { client: "codex", account_id: active.id, resolved_by: "explicit" },
+    ],
+    agent: {
+      ...source.agent!,
+      client: "codex",
+      model: "gpt-5.6",
+      state: "waiting_input",
+      limit: null,
+      session: {
+        ...source.agent!.session,
+        client: "codex",
+        id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb485",
+        verification: "verified",
+        resumable: true,
+      },
+    },
+  };
+}
+
+function liveChargeRefusal(
+  terminal: Common_Terminal,
+  from: Common_Account,
+  target: Common_Account,
+  reason: "billing_route_unknown" | "signed_out",
+): Common_Terminal {
+  return {
+    ...terminal,
+    account_move_blocked: {
+      block_id: "01a254bc-f780-7011-8011-5eed00000476",
+      terminal_id: terminal.id,
+      role_id: terminal.agent!.role_id,
+      client: "codex",
+      from_account_id: from.id,
+      evidence: {
+        signal: "codex_usage_limit_exceeded",
+        detail: "Limit reached",
+        reading: null,
+      },
+      skipped: [{ account_id: target.id, reason }],
+      created_at: new Date().toISOString(),
+    },
+  };
+}
+
+for (const [language, width] of liveChargeSizes) {
+  const words = catalogs[language];
+
+  test(
+    `ADE-1068 changed Codex identity retires the displayed answer (${language} ${width})`,
+    liveChargeEngines,
+    async ({ page }, info) => {
+      await addLateAnswers(page);
+      const { active, spare } = moveCheckReviewScene();
+      const checkedAt = new Date().toISOString();
+      const known: Common_Account = {
+        ...spare,
+        overage: "none",
+        sign_in: { ...spare.sign_in, identity: "First Codex sign-in" },
+        extra_charges: {
+          source: "codex_credits",
+          checked_at: checkedAt,
+          last_known: {
+            source: "codex_credits",
+            checked_at: checkedAt,
+            overage: "none",
+          },
+        },
+      };
+      await open(page, language, width, {
+        accounts: [active, known],
+        planOf: [active, known],
+        previews: {
+          new: preview(known, "start"),
+          resume: preview(known, "resume"),
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      const row = page.locator(`#account-${spare.id}`);
+      await row
+        .getByRole("button", { name: words.accounts.details(spare.label) })
+        .click();
+      const old = row.getByText(
+        words.accounts.extraCharges.checked(checkedAt),
+        {
+          exact: true,
+        },
+      );
+      await expect(old).toBeVisible();
+
+      await publishEvent(page, "account.updated", 10, {
+        account: {
+          ...spare,
+          sign_in: { ...spare.sign_in, identity: "Second Codex sign-in" },
+        } satisfies Common_Account,
+      });
+      await expect(
+        row.getByText(
+          `${words.accounts.kind.subscription}, ${words.accounts.overage.unknown}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(old).toHaveCount(0);
+      const check = row.getByRole("button", {
+        name: words.accounts.extraCharges.check,
+        exact: true,
+      });
+      await expect(check).toBeVisible();
+      await check.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-retired.png`),
+      });
+
+      await holdAnswers(page, "account.read_limits");
+      await check.click();
+      await answerIsLate(page);
+      await expect(
+        page
+          .getByRole("dialog")
+          .getByText(words.core.launchAccount.checkingCharges, {
+            exact: true,
+          }),
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-checking.png`),
+      });
+      await releaseAnswers(page);
+    },
+  );
+
+  test(
+    `ADE-1068 named Codex key has its own label and no Check (${language} ${width})`,
+    liveChargeEngines,
+    async ({ page }, info) => {
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const key: Common_Account = {
+        ...spare,
+        sign_in: { ...spare.sign_in, method: "apiKey" },
+      };
+      const terminal = liveChargeRefusal(
+        liveChargeTerminal(active),
+        active,
+        key,
+        "billing_route_unknown",
+      );
+      await open(page, language, width, {
+        accounts: [active, key],
+        planOf: [active, key],
+        previews: { new: blocked, resume: blocked },
+        terminal,
+      });
+      const header = page.locator(".role-tab-header");
+      await expect(
+        header.getByRole("listitem").filter({ hasText: key.label }),
+      ).toHaveText(`${key.label} · ${words.accounts.kind.api_key}`);
+      await expect(
+        header.getByRole("button", {
+          name: words.accounts.extraCharges.check,
+          exact: true,
+        }),
+      ).toHaveCount(0);
+      const status = header.locator(".account-plan-status");
+      await expect(
+        status.getByText(words.accounts.plan.current, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        status.getByText(words.accounts.plan.checking, { exact: true }),
+      ).toHaveCount(0);
+      const blockedStatus = status.getByRole("status");
+      await expect(
+        blockedStatus.filter({
+          hasText: words.accounts.plan.apiKeyOnAccount(key.label),
+        }),
+        "The API-key status must name the blocked account",
+      ).toBeVisible();
+      await expect(blockedStatus.filter({ hasText: active.label })).toHaveCount(
+        0,
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-key.png`),
+      });
+
+      await page.goto("/?section=settings&settings=accounts");
+      const row = page.locator(`#account-${key.id}`);
+      await row
+        .getByRole("button", { name: words.accounts.details(key.label) })
+        .click();
+      await expect(
+        row.getByText(words.accounts.kind.api_key, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        row.getByRole("button", {
+          name: words.accounts.extraCharges.check,
+          exact: true,
+        }),
+      ).toHaveCount(0);
+    },
+  );
+
+  test(
+    `ADE-1068 live sign-out supersedes an older charge-only move preview (${language} ${width})`,
+    liveChargeEngines,
+    async ({ page }, info) => {
+      await addLateAnswers(page);
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const terminal = liveChargeTerminal(active);
+      await open(page, language, width, {
+        accounts: [active, spare],
+        planOf: [active, spare],
+        previews: { new: blocked, resume: blocked },
+        terminal,
+      });
+      const header = page.locator(".role-tab-header");
+      const check = header.getByRole("button", {
+        name: words.accounts.extraCharges.check,
+        exact: true,
+      });
+      await expect(check).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-move-check.png`),
+      });
+      await publishEvent(page, "terminal.updated", 10, {
+        terminal: liveChargeRefusal(terminal, active, spare, "signed_out"),
+      });
+      await expect(
+        header.getByRole("listitem").filter({ hasText: spare.label }),
+      ).toHaveText(
+        `${spare.label} · ${words.terminal.role.moveSkipped.signed_out}`,
+      );
+      await expect(check).toHaveCount(0);
+      const status = header.locator(".account-plan-status");
+      await expect(
+        status
+          .getByRole("status")
+          .filter({ hasText: words.accounts.plan.metered }),
+        "A live sign-out must replace the metered status",
+      ).toHaveCount(0);
+      const signIn = status.getByRole("link", {
+        name: words.accounts.plan.signIn,
+        exact: true,
+      });
+      await expect(signIn).toHaveAttribute(
+        "href",
+        new RegExp(`#account-${spare.id}$`),
+      );
+      await expect(
+        status.getByRole("status").filter({
+          hasText: words.accounts.plan.signInToAccount(spare.label),
+        }),
+        "The sign-in status must name the blocked account",
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-signed-out.png`),
+      });
+    },
+  );
+}
+
+for (const same of [true, false]) {
+  test(
+    `ADE-1068 a stopped tab's Start and move notices ${same ? "share one Check" : "keep separate Checks for separate accounts"}`,
+    liveChargeEngines,
+    async ({ page }) => {
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const start = same ? spare : { ...spare, id: chosen.id, label: "Alder" };
+      const listed = same ? [active, spare] : [active, spare, start];
+      await open(
+        page,
+        "en",
+        390,
+        {
+          accounts: listed,
+          planOf: listed,
+          previews: { new: blocked, resume: preview(start, "resume") },
+          terminal: liveChargeTerminal(active, "exited"),
+        },
+        "terminals",
+        false,
+      );
+      const header = page.locator(".role-tab-header");
+      await expect(
+        header.getByText(en.core.launchAccount.overageUnknown(start.label), {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        header.getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        header.getByRole("button", {
+          name: en.accounts.extraCharges.check,
+          exact: true,
+        }),
+      ).toHaveCount(same ? 1 : 2);
+    },
+  );
+}
+
+test(
+  "ADE-1068 an account event requires a fresh preview for the second reader",
+  liveChargeEngines,
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const terminal = liveChargeTerminal(active);
+    const known: Common_Account = { ...spare, overage: "none" };
+    const oldPreview = {
+      ...preview(known, "resume"),
+      active: blocked.active,
+      auto_move: true,
+    };
+    await open(page, "en", 1200, {
+      accounts: [active, known],
+      planOf: [active, known],
+      previews: { new: oldPreview, resume: oldPreview },
+      terminal,
+      afterAccountPreview: { account: spare, reply: blocked },
+    });
+    type PreviewBridge = {
+      ADE_PREVIEWED: () => Args<"account.plan.preview">[];
+      ADE_CHANGE_PREVIEW_ACCOUNT: () => void;
+      ADE_RELEASE_ROLE_PREVIEW: () => void;
+    };
+    const asked = () =>
+      page.evaluate(
+        ({ project, role }) =>
+          (window as unknown as PreviewBridge)
+            .ADE_PREVIEWED()
+            .filter(
+              (args) =>
+                args.project_id === project &&
+                args.role_id === role &&
+                !("session" in args) &&
+                !("plan" in args),
+            ).length,
+        { project: teamProject.id, role: terminal.agent!.role_id },
+      );
+    await expect.poll(asked).toBe(1);
+
+    await page.evaluate(() =>
+      (window as unknown as PreviewBridge).ADE_CHANGE_PREVIEW_ACCOUNT(),
+    );
+    const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+    await tab(en.projectTabs.tabs.settings).click();
+    await expect
+      .poll(asked, {
+        message:
+          "An account update requires a fresh preview for the second reader",
+      })
+      .toBeGreaterThanOrEqual(2);
+    const named = en.core.launchAccount.moveChecksProgram(spare.label, "90%");
+    const planLine = page.locator("#project-account-plan").getByText(named, {
+      exact: true,
+    });
+    await expect(planLine).toBeVisible();
+
+    await page.evaluate(() =>
+      (window as unknown as PreviewBridge).ADE_RELEASE_ROLE_PREVIEW(),
+    );
+    await expect(planLine).toBeVisible();
+    await tab(en.projectTabs.tabs.terminals).click();
+    await expect(
+      page
+        .locator(".role-tab-header")
+        .getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${named}`,
+          { exact: true },
+        ),
+    ).toBeVisible();
   },
 );

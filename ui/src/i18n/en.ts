@@ -6779,6 +6779,9 @@ export const en = {
       unavailable: "Account unavailable",
       removed: "Account removed",
       signedOut: "Sign-in required",
+      signInToAccount: (account: string) => `sign in to “${account}”`,
+      apiKeyOnAccount: (account: string) =>
+        `“${account}” uses an API key, pay per use`,
       signIn: "Sign in",
       metered: "Subscription required",
       spent: "Project limit or account limit reached",

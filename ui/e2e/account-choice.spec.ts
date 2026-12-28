@@ -101,6 +101,7 @@ type Setup = FixtureBuild & {
   features: string[];
   automaticRefusals?: Record<string, string | null>;
   cataloguePending?: string;
+  moveCheck?: { from: string; to: string };
 };
 
 function bridge(setup: Setup) {
@@ -407,6 +408,11 @@ function bridge(setup: Setup) {
           (one) => one.agent?.role_id === role_id,
         );
         const bound = terminal?.accounts?.[0];
+        const moveCheck = setup.moveCheck;
+        const check =
+          moveCheck && bound?.account_id === moveCheck.from
+            ? { account_id: moveCheck.to, remaining_percent: 90 }
+            : undefined;
         const reply = (limits: Read["limits"]) =>
           result({
             outcome: null,
@@ -425,6 +431,7 @@ function bridge(setup: Setup) {
             limits,
             auto_move: true,
             skipped: [],
+            ...(check ? { charge_check: check } : {}),
           });
         if (plan && setup.holdPreviews) return void previews.push(reply);
         if (!plan && seen.roleQuestions !== undefined) {
@@ -597,6 +604,7 @@ interface Scene {
   unread?: Setup["unread"];
   automaticRefusals?: Setup["automaticRefusals"];
   cataloguePending?: string;
+  moveCheck?: Setup["moveCheck"];
   size?: { width: number; height: number };
 }
 
@@ -767,6 +775,7 @@ async function prepare(page: Page, scene: Scene) {
     ...(scene.cataloguePending
       ? { cataloguePending: scene.cataloguePending }
       : {}),
+    ...(scene.moveCheck ? { moveCheck: scene.moveCheck } : {}),
     features: [
       "agents",
       "accounts",
@@ -2026,3 +2035,70 @@ test("@chromium a list that adehq reads again by itself shows no error beside th
     ).toHaveCount(0);
   }
 });
+
+const chargePlanEngines = {
+  annotation: {
+    type: "why-engines",
+    description:
+      "The project plan shows the same charge controls and warnings on desktop and phone.",
+  },
+};
+
+test(
+  "ADE-1068 two readers share one in-flight preview of the same project and role",
+  chargePlanEngines,
+  async ({ page }) => {
+    const other = { ...key, id: accountId(6), label: "Второй ключ" };
+    const block = await open(page, {
+      plan: list([row(work)], { auto_move: true }),
+      accounts: [work, studio, key, other],
+      working: [key, other],
+      holdQuestions: true,
+    });
+    const questions = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_CHOICE_SEEN: { roleQuestions: number } })
+            .ADE_CHOICE_SEEN.roleQuestions,
+      );
+    await expect.poll(questions).toBe(1);
+    await mode(block, words.all).check();
+    await expect(
+      block.getByText(ru.accounts.plan.checking, { exact: true }),
+    ).toBeVisible();
+    await expect.poll(questions).toBe(2);
+    const warning = block.locator(".account-choice-warning");
+    await event(page, "question-answer");
+    await expect(warning).toHaveCount(0);
+    await event(page, "question-answer");
+    await expect(warning).toContainText(words.movesAll(["Разработка", "ПМ"]));
+  },
+);
+
+test(
+  "ADE-1068 a later role supplies the shared Check in Project Settings",
+  chargePlanEngines,
+  async ({ page }) => {
+    const spare = subscription(6, "Willow", "codex", "unknown");
+    const block = await open(page, {
+      plan: list([row(work), row(studio), row(spare)], { auto_move: true }),
+      accounts: [work, studio, spare],
+      working: [work, studio],
+      moveCheck: { from: studio.id, to: spare.id },
+    });
+    await expect(
+      block.getByText(
+        ru.core.launchAccount.moveChecksProgram(spare.label, "90 %"),
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible();
+    await expect(
+      block.getByRole("button", {
+        name: ru.accounts.extraCharges.check,
+        exact: true,
+      }),
+    ).toHaveCount(1);
+  },
+);
