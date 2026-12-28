@@ -848,12 +848,19 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
         .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
         .await;
     assert_eq!(refused["error"]["code"], "not_resumable", "{refused}");
-    assert_eq!(refused["error"]["details"]["reason"], "missing", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "missing",
+        "{refused}"
+    );
     assert!(launches.try_recv().is_err());
 
     fs::rename(&hidden, &rollout).unwrap();
     let preview = picker.req("account.resolve", resolve).await;
-    assert_eq!(ok(&preview)["binding"]["account_id"], account.id, "{preview}");
+    assert_eq!(
+        ok(&preview)["binding"]["account_id"],
+        account.id,
+        "{preview}"
+    );
     let reset = now() + FIVE_HOURS;
     account.reading(&core, 100, reset);
     fs::write(
