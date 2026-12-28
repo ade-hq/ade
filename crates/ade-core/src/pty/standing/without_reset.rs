@@ -20,15 +20,24 @@ pub(super) fn look(
     let (accounts, due, moves) = {
         let store = store.lock().expect("store poisoned");
         let mut waiting = BTreeMap::<_, Vec<_>>::new();
+        let mut held_accounts = BTreeSet::new();
+        let mut accounts = BTreeSet::new();
         for wait in store.undated_limit_waits()? {
+            held_accounts.insert(wait.account.clone());
+            if let Some(tab) = store.terminal(&wait.terminal)?
+                && undated_move::waits_with_reset_off(&store, &tab, &wait)?
+            {
+                // Keep the account's saved slot and suppress ordinary quota reads too.
+                accounts.insert(wait.account);
+                continue;
+            }
             waiting.entry(wait.account.clone()).or_default().push(wait);
         }
         for account in store.undated_limit_accounts()? {
-            if !waiting.contains_key(&account) {
+            if !held_accounts.contains(&account) {
                 store.clear_undated_limit_account(&account)?;
             }
         }
-        let mut accounts = BTreeSet::new();
         let mut due = Vec::new();
         let mut moves = Vec::new();
         for (account, waits) in waiting {

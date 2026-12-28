@@ -3,9 +3,10 @@
 // the agent: without these words it stands there for no reason that anyone can read.
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type { Common_Terminal, Common_Waits } from "../ipc/wire.generated";
 import { catalogs, language, setLanguage, strings } from "../strings";
 import { stopWords } from "../team/stop";
+import { undatedTabLine } from "../waiting/agent-wait";
 import {
   moveBlockedText,
   moveNoticeText,
@@ -97,6 +98,42 @@ test("only an active undated limit describes the cut reset as unknown", () => {
   expect(moveBlockedText({ ...tab, waits: undefined })).toBe(
     role.moveBlocked("Worker"),
   );
+});
+
+test("an ended Claude cut with reset recovery off names the reason and held letters", () => {
+  const wait: Common_Waits = {
+    id: "limit_undated:1:42",
+    reason: "limit",
+    since: next,
+    obstacle: "off",
+  };
+  const previous = language();
+  try {
+    setLanguage("en");
+    flush();
+    const en =
+      "It is unknown when the Claude Code limit resets. adehq will not start the agent: restart after a limit reset is off in the role's settings.";
+    expect(undatedTabLine(wait, "claude_code", true)).toBe(
+      `${en} Letters are waiting; start the agent yourself.`,
+    );
+    expect(undatedTabLine(wait, "claude_code", false)).toBe(
+      `${en} Start the agent yourself.`,
+    );
+
+    setLanguage("ru");
+    flush();
+    const ru =
+      "Когда сбросится лимит Claude Code, неизвестно. adehq не запустит агента сам: перезапуск после сброса лимита выключен в настройках роли.";
+    expect(undatedTabLine(wait, "claude_code", true)).toBe(
+      `${ru} Письма ждут, запустите агента сами.`,
+    );
+    expect(undatedTabLine(wait, "claude_code", false)).toBe(
+      `${ru} Запустите агента сами.`,
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
 });
 
 test("the Overview line gives the time of a pending Claude retry in both languages", () => {

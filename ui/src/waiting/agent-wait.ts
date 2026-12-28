@@ -29,9 +29,16 @@ const noLimitReader = (wait: Common_Waits) =>
 export function undatedTabLine(
   wait: Common_Waits,
   client: Common_AccountClient,
+  letters = false,
 ) {
   const text = strings.waiting.undatedLimit;
   const program = strings.accounts.clients[client];
+  if (wait.obstacle === "off")
+    return text.tabRecoveryOff(
+      program,
+      strings.waiting.restartObstacle.off,
+      letters,
+    );
   return noLimitReader(wait)
     ? text.tabWithoutReader(program)
     : text.tab(program);
@@ -99,8 +106,11 @@ const keptLetter = (wait: Common_Waits) =>
 export function waitReason(
   wait: Common_Waits,
   client?: Common_AccountClient,
+  letters = false,
 ): string | undefined {
   if (undatedLimitWait(wait)) {
+    if (wait.obstacle === "off")
+      return undatedTabLine(wait, client ?? "codex", letters);
     const program = strings.accounts.clients[client ?? "codex"];
     return noLimitReader(wait)
       ? strings.waiting.undatedLimit.adviceWithoutReader(program)
@@ -116,7 +126,11 @@ export function waitReason(
 /** The title where no small line stands under it: a kept letter says why there too. */
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   if (undatedLimitWait(wait))
-    return undatedTabLine(wait, terminal.agent?.client ?? "codex");
+    return undatedTabLine(
+      wait,
+      terminal.agent?.client ?? "codex",
+      (terminal.unread_mail_count ?? 0) > 0,
+    );
   const title = waitTitle(terminal, wait);
   return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
 }

@@ -1367,7 +1367,11 @@ export function RoleTabHeader(props: {
       return {
         line: reset
           ? `${text.limitLine(currentAccountLabel(), reset)} ${strings.waiting.undatedLimit.lettersWaiting}`
-          : undatedTabLine(wait, props.terminal.agent?.client ?? "codex"),
+          : undatedTabLine(
+              wait,
+              props.terminal.agent?.client ?? "codex",
+              (props.terminal.unread_mail_count ?? 0) > 0,
+            ),
         restore: false,
         limit: true,
         describes: false,

@@ -2987,6 +2987,8 @@ export const en = {
         `It is unknown when the ${program} limit resets. Letters are waiting, and adehq keeps checking.`,
       tabWithoutReader: (program: string) =>
         `It is unknown when the ${program} limit resets. Letters are waiting; go on yourself.`,
+      tabRecoveryOff: (program: string, reason: string, letters: boolean) =>
+        `It is unknown when the ${program} limit resets. adehq will not start the agent: ${reason}. ${letters ? "Letters are waiting; start the agent yourself." : "Start the agent yourself."}`,
       sender: (program: string, reset?: string | null) =>
         reset
           ? `The letter is waiting: the agent is at its ${program} limit. It ${accountLimitReset(reset, Date.now())}.`

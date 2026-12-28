@@ -404,7 +404,11 @@ export function AgentRow(
             // Where the title says it, no reason under it says it again.
             refusedAgain(props.wait)
               ? undefined
-              : waitReason(props.wait, props.terminal.agent?.client),
+              : waitReason(
+                  props.wait,
+                  props.terminal.agent?.client,
+                  (props.terminal.unread_mail_count ?? 0) > 0,
+                ),
           ]}
           wide={Boolean(props.wait.paid_elsewhere)}
           at={props.wait.since}

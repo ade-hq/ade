@@ -111,7 +111,8 @@ pub struct Waits {
     pub id: String,
     pub reason: WaitReason,
     pub since: Timestamp,
-    /// Why adehq did not restart the role by itself: with `limit_reset` in a terminal only.
+    /// Why adehq did not restart the role by itself: with `limit_reset`, or an ended undated cut
+    /// whose reset recovery is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obstacle: Option<RestartObstacle>,
     /// What pays for the work there in place of the plan, or hides who pays, where adehq did not let

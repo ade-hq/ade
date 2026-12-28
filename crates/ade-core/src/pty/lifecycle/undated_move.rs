@@ -49,6 +49,22 @@ pub(super) struct Source {
     pub(super) running: bool,
 }
 
+pub(in crate::pty) fn waits_with_reset_off(
+    db: &Store,
+    tab: &TerminalRecord,
+    wait: &UndatedLimitWait,
+) -> std::result::Result<bool, StoreError> {
+    Ok(matches!(tab.state, State::Exited | State::Lost)
+        && tab.generation == wait.generation
+        && db.ended_undated_cut_with_recovery_off(
+            &tab.id,
+            tab.generation,
+            wait.since,
+            &wait.role,
+        )?
+        && db.recovery_mark(&tab.id, tab.generation)?.stop.is_none())
+}
+
 pub(in crate::pty) fn may_check(
     db: &Store,
     wait: &UndatedLimitWait,
@@ -60,6 +76,7 @@ pub(in crate::pty) fn may_check(
         || !db.moves_by_itself(&wait.project)?
         || db.recovery_mark(&tab.id, tab.generation)?.stop.is_some()
         || db.return_stop(&tab.id, tab.generation)?.is_some()
+        || waits_with_reset_off(db, &tab, wait)?
     {
         return Ok(false);
     }
@@ -69,14 +86,15 @@ pub(in crate::pty) fn may_check(
     else {
         return Ok(true);
     };
-    // The claim is retryable when the failed preflight left the original generation untouched.
+    // An already-ended source stays eligible if the failed move started neither program.
     Ok(row.request.cut_rollback_settled
         && row.to_generation.is_none()
         && row.request.cut_restored_generation.is_none()
         && tab.generation == row.from_generation
-        && db
-            .claude_generation(&tab.id, tab.generation)?
-            .is_some_and(|source| !source.stopped_by_plan()))
+        && (row.request.undated_cut_from_ended
+            || db
+                .claude_generation(&tab.id, tab.generation)?
+                .is_some_and(|source| !source.stopped_by_plan())))
 }
 
 /// Keep the exact stop, account and generation through selection, the preflight and the stop.
@@ -139,6 +157,9 @@ pub(super) fn stands(
         None if !expected.running && matches!(tab.state, State::Exited | State::Lost) => {
             original.ended_at_undated_cut == Some(limit.since)
                 && db
+                    .limit_reset_recovery_on(&original.binding.role_id)
+                    .map_err(store_failure)?
+                && db
                     .generation(&tab.id, tab.generation)
                     .map_err(store_failure)?
                     .is_some_and(|row| row.ended_at.is_some() && row.survivors == Survivors::None)
@@ -164,6 +185,10 @@ pub(super) fn before_stop(
         || !db
             .moves_by_itself(tab.project_id.as_deref().ok_or_else(internal)?)
             .map_err(store_failure)?
+        || (row.request.undated_cut_from_ended
+            && !db
+                .limit_reset_recovery_on(&row.role_id)
+                .map_err(store_failure)?)
         || db
             .recovery_mark(&tab.id, tab.generation)
             .map_err(store_failure)?

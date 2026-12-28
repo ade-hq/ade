@@ -11,7 +11,7 @@ use crate::{
         limits,
     },
     claude::CarriedLimit,
-    wire::agents::{AccountClient, AdapterState},
+    wire::agents::{AccountClient, AdapterState, RecoveryCause},
 };
 
 pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
@@ -52,6 +52,26 @@ impl AccountRecord {
 }
 
 impl Store {
+    pub(crate) fn limit_reset_recovery_on(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .recovery_policy(role)?
+            .is_some_and(|policy| policy.switch(RecoveryCause::Reset)))
+    }
+
+    /// Only an ended Claude generation whose own turn was cut needs this consent.
+    pub(crate) fn ended_undated_cut_with_recovery_off(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+        role: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(!self.limit_reset_recovery_on(role)?
+            && self
+                .claude_generation(terminal, generation)?
+                .is_some_and(|source| source.ended_at_undated_cut == Some(since)))
+    }
+
     pub(crate) fn undated_limit(
         &self,
         terminal: &str,

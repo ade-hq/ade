@@ -67,6 +67,9 @@ pub struct HandoverRequestRecord {
     pub(crate) cut_limit: Option<Millis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) undated_cut: Option<crate::accounts::extra_usage::UndatedStop>,
+    /// The handover took over an already-ended process at an undated stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) undated_cut_from_ended: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cut_rollback_settled: bool,
     /// The exact generation brought back without a prompt after the failed handover.
@@ -117,6 +120,7 @@ impl HandoverRequestRecord {
             account_from: None,
             cut_limit: None,
             undated_cut: None,
+            undated_cut_from_ended: false,
             cut_rollback_settled: false,
             cut_restored_generation: None,
             cut_reset_attempted: false,

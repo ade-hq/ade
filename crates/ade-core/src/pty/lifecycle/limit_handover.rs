@@ -85,6 +85,7 @@ pub(super) fn record_cut(
             let account = &args.pick.selected.account_id;
             if let ManagedSource::Undated(expected) = args.source {
                 row.request.undated_cut = Some(expected.stop);
+                row.request.undated_cut_from_ended = !expected.running;
             } else {
                 row.request.cut_limit = Some(
                     reset(source)
@@ -480,6 +481,14 @@ fn resume_source(
                 ErrorCode::Conflict,
                 "The new program may still be running",
             ));
+        }
+        // The project order lock keeps this setting fixed through the rollback launch.
+        if handover.request.undated_cut_from_ended
+            && !db
+                .limit_reset_recovery_on(&handover.role_id)
+                .map_err(store_failure)?
+        {
+            return Ok(None);
         }
         let role = live_role(&db, &record.role_id)?;
         let project = role_project_record(&db, &project_id)?;

@@ -316,7 +316,9 @@ export function createWaiting(source: ProjectsSource) {
         Common_Terminal & { undatedLimitCount?: number }
       >();
       for (const tab of list.rows) {
-        const account = undatedLimitWait(tab.waits)
+        const group =
+          undatedLimitWait(tab.waits) && tab.waits?.obstacle !== "off";
+        const account = group
           ? tab.accounts?.find(({ client }) => client === tab.agent?.client)
               ?.account_id
           : undefined;
@@ -325,12 +327,7 @@ export function createWaiting(source: ProjectsSource) {
         if (earlier?.undatedLimitCount !== undefined) {
           earlier.undatedLimitCount += 1;
         } else {
-          grouped.set(
-            key,
-            undatedLimitWait(tab.waits)
-              ? { ...tab, undatedLimitCount: 1 }
-              : tab,
-          );
+          grouped.set(key, group ? { ...tab, undatedLimitCount: 1 } : tab);
         }
       }
       return { ...list, rows: [...grouped.values()] };

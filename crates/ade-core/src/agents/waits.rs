@@ -214,9 +214,19 @@ pub(crate) fn read_with_mail(
         return Ok(wait.map(Reading::from));
     }
     if let Some((account, limit)) = store.undated_limit(tab.id, tab.generation)? {
+        let reset_off = matches!(tab.state, State::Exited | State::Lost)
+            && tab.generation == limit.generation
+            && !limit.by_person
+            && store.ended_undated_cut_with_recovery_off(
+                tab.id,
+                tab.generation,
+                limit.since,
+                &tab.binding.role_id,
+            )?;
         // Keep the ordinary rule for when a limit calls for a person, including Claude's
         // idle confirmation and the time a project gives its own move.
-        let immediate = wait.is_some()
+        let immediate = !reset_off
+            && wait.is_some()
             && if let Some(project) = tab.project {
                 store.agent_mode(project)? == Some(AdapterAgentMode::Single)
                     || tab.binding.notes.contains(&AdapterNote::ManagedDialogue)
@@ -229,7 +239,7 @@ pub(crate) fn read_with_mail(
             } else {
                 false
             };
-        if immediate || store.undated_limit_handed_off(&account)? {
+        if reset_off || immediate || store.undated_limit_handed_off(&account)? {
             let has_reader = store
                 .account(&account)?
                 .is_some_and(|record| record.reads_undated_limits());
@@ -242,7 +252,7 @@ pub(crate) fn read_with_mail(
                     ),
                     reason: WaitReason::Limit,
                     since: timestamp(limit.since),
-                    obstacle: None,
+                    obstacle: reset_off.then_some(RestartObstacle::Off),
                     paid_elsewhere: None,
                     by_room: false,
                 },

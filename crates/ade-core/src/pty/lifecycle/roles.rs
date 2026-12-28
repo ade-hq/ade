@@ -3931,6 +3931,15 @@ impl Manager {
             if service.window_close_pending() {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
+            if handover
+                .as_ref()
+                .is_some_and(|row| row.request.undated_cut_from_ended)
+                && !store
+                    .limit_reset_recovery_on(&role.id)
+                    .map_err(store_failure)?
+            {
+                return Err(super::handovers::stale());
+            }
             super::limit_handover::check_reset_spawn(
                 service,
                 &store,

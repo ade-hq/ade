@@ -170,6 +170,8 @@ Give a single agent, PM, lead or agent in managed dialogue its usual limit notic
 
 When a person submits a message in the terminal or dialogue of a running agent at an undated stop, ask the bound account at once if it has a reader. As at a person's start, reuse a recent question asked after that stop. Only a complete answer that shows room lifts the mail hold. The person's message uses the ordinary input path, and the quota question begins no turn of its own.
 
+When a Claude Code process ended at an undated cut and restart after a limit reset is off for its role, keep its saved wait, show the reason on its tab, and skip automatic starts, quota questions and wait notices for that agent while the setting is off.
+
 An agent that a person stopped at its limit, or whose window they closed, and that was resumed without a message is shown the same way and has the same button, but adehq does no more: no line, no restart, no move to another account, and no episode when it ends with the core. That lasts until its next turn; one that the client begins by itself and that fails at the same limit does not end it. In a dialogue the person's message is held until the reset (adapters.md 13.6), so there it ends as soon as such a message waits. The person's stop is `recovery_marks.stop_reason` or the end `closed`, as for a qualifying stop above. A move to another account ends the agent as `closed` too, on the account it leaves and, when it goes back, on the other one. That is nobody's stop, and the core knows it by the move that ran then (`account_moves`). A relaunch is one, also on another account.
 
 ### Dialogue: one line

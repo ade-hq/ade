@@ -2971,6 +2971,8 @@ export const ru: typeof en = {
         `Когда сбросится лимит ${program}, неизвестно. Письма ждут, adehq проверяет сам.`,
       tabWithoutReader: (program: string) =>
         `Когда сбросится лимит ${program}, неизвестно. Письма ждут, продолжите сами.`,
+      tabRecoveryOff: (program: string, reason: string, letters: boolean) =>
+        `Когда сбросится лимит ${program}, неизвестно. adehq не запустит агента сам: ${reason}. ${letters ? "Письма ждут, запустите агента сами." : "Запустите агента сами."}`,
       sender: (program: string, reset?: string | null) =>
         reset
           ? `Письмо ждёт: агент на лимите ${program}, ${accountLimitReset(reset, Date.now())}.`
