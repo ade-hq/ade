@@ -1352,6 +1352,57 @@ mod qwen_tests {
         }
     }
 
+    /// Two used-up windows, asked for at 8 and at 10, with different resets. The later question
+    /// decides, whenever the window of the earlier one was seen and whichever answer comes first.
+    #[test]
+    fn of_two_used_up_windows_the_later_question_stays_in_either_order() {
+        for (client, source) in [
+            (AccountClient::Codex, LimitSource::CodexAppServer),
+            (AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl),
+            (AccountClient::Antigravity, LimitSource::AgyUsage),
+            (AccountClient::OpenCode2, LimitSource::OpenCode2Console),
+        ] {
+            let full = |reset: i64, at| {
+                let window = AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(Number::from(100)),
+                    resets_at: Some(timestamp(reset)),
+                    window_minutes: None,
+                    reached: true,
+                };
+                Policy::default().reading(source, vec![window], true, at)
+            };
+            let (sooner, later) = (AT + 3_600_000, AT + 7_200_000);
+            for (earlier_reset, later_reset) in [(sooner, later), (later, sooner)] {
+                for seen in [AT + 9, AT + 10, AT + 12] {
+                    for first in [true, false] {
+                        let mut fx = account_fixture(client);
+                        let stays = full(later_reset, AT + 11);
+                        let mut answers = [
+                            (full(earlier_reset, seen), AT + 8),
+                            (stays.clone(), AT + 10),
+                        ];
+                        if !first {
+                            answers.reverse();
+                        }
+                        for ((answer, asked), at) in answers.into_iter().zip([AT + 14, AT + 15]) {
+                            fx.store
+                                .save_limit_answer(&mut fx.row, answer, None, asked, at)
+                                .unwrap();
+                        }
+                        let id = fx.row.account.id.clone();
+                        assert_eq!(
+                            fx.store.account(&id).unwrap().unwrap().account.limits,
+                            Some(stays),
+                            "{client:?}: the earlier question replaced the later one, its window seen at {seen}, until {earlier_reset}, first {first}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn codex_room_asked_before_the_stop_does_not_replace_it() {
         keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);

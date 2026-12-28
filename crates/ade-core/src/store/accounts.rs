@@ -486,9 +486,11 @@ impl Store {
                     && full.is_none()
                     && parse_limit_timestamp(&stored.read_at)
                         .is_some_and(|seen| seen >= incoming && seen <= at);
-                // The same in the other order of arrival: a used-up window is late only if it was
-                // seen before the question of the stored answer began.
+                // The same in the other order of arrival: a used-up window is late after an answer
+                // without one only if it was seen before the question of that answer began. Of two
+                // used-up ones, the question that began later decides.
                 let incoming = full
+                    .filter(|_| !used_up(stored))
                     .and_then(|full| parse_limit_timestamp(&full.read_at))
                     .unwrap_or(incoming);
                 overlaps
