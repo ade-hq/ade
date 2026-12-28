@@ -524,3 +524,71 @@ async fn recovery_after_a_core_restart_waits_for_repair_of_the_refused_linked_ke
     .await;
     assert_no_launch(&core);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repairing_a_key_updates_a_lost_tab_in_a_window_after_core_restart() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    let at = session.fails(&core, "authentication_failed").await;
+    drop(owner);
+    drop(session.peer);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    let tab_id = &session.started["terminal"]["id"];
+    let listed = owner.req("terminal.list", json!({})).await;
+    let lost = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| &tab["id"] == tab_id)
+        .unwrap();
+    assert_eq!(lost["state"], "lost");
+    assert_eq!(lost["key_sign_in_refusal"]["account_id"], pair.first.id);
+
+    ok(&owner
+        .req("events.subscribe", json!({"topics":["terminals"]}))
+        .await);
+    repaired(&core, &pair.first, Some(at + 1), None);
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    service
+        .pty
+        .owned_key_repaired(&service, &mut handle.lock().unwrap(), &pair.first.id);
+
+    let update = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let event = owner.read().await;
+            let tab = &event["data"]["terminal"];
+            if event["name"] == "terminal.updated" && &tab["id"] == tab_id {
+                return tab.clone();
+            }
+        }
+    })
+    .await
+    .expect("the open window hears that the lost tab's key was repaired");
+    assert_eq!(update["state"], "lost");
+    assert!(update["key_sign_in_refusal"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_key_refusal_fields_require_both_agents_and_accounts() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    session.fails(&core, "authentication_failed").await;
+    assert!(session.tab(&mut owner).await["key_sign_in_refusal"].is_object());
+
+    for features in [&["agents"][..], &["accounts"][..]] {
+        let (mut limited, _) = core.hello(core.owner_pid, None, features).await;
+        let tab = session.tab(&mut limited).await;
+        assert!(
+            tab["key_sign_in_refusal"].is_null(),
+            "the account reference needs both features"
+        );
+        assert!(tab["key_route_refusal"].is_null());
+    }
+}
