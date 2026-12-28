@@ -6751,7 +6751,9 @@ for (const [width, overage] of [
         await expect(accountLine).toContainText(account.label);
         if (overage === "possible")
           await expect(cost).toHaveText(
-            view.words.overagePossible(account.label),
+            width === 390
+              ? view.words.narrowOveragePossible
+              : view.words.overagePossible(account.label),
           );
         expect(
           await stoppedButtonBox(output),
@@ -6816,6 +6818,7 @@ for (const [width, overage] of [
       const { output, start, accountLine, cost } = stoppedCardActions(page);
       if (width === 1200) {
         await expect(page.locator(".role-view-dialogue")).toBeVisible();
+        await expect(page.locator(".stopped-role[data-narrow]")).toBeVisible();
         expect((await stoppedButtonBox(start)).y).toBe(
           (await stoppedButtonBox(output)).y,
         );
@@ -6881,7 +6884,7 @@ test(
         resolvedLaunch(account, "client_default"),
       );
       await releaseAnswers(page);
-      await expect(cost).toHaveText(view.words.overagePossible(account.label));
+      await expect(cost).toHaveText(view.words.narrowOveragePossible);
       expect(
         (await drawer.boundingBox())?.y,
         "The open output stays under the finger",
@@ -6915,7 +6918,7 @@ test(
       resolvedLaunch(account, "client_default"),
     );
     await releaseAnswers(page);
-    await expect(cost).toHaveText(view.words.overagePossible(account.label));
+    await expect(cost).toHaveText(view.words.narrowOveragePossible);
     await expect(start).toBeEnabled();
     await expect(start).toBeFocused();
     expect(await start.boundingBox()).toEqual(box);
@@ -6957,7 +6960,7 @@ test(
     );
     await releaseAnswers(page);
     await expect(stoppedCardActions(page).cost).toHaveText(
-      view.words.overagePossible(account.label),
+      view.words.narrowOveragePossible,
     );
     await page.keyboard.press("Control+K");
     await palette.getByRole("combobox").fill(label);
@@ -7248,6 +7251,105 @@ test(
   },
 );
 
+for (const change of ["wording only", "account charges"] as const) {
+  test(
+    `ADE-1092 changing card width during Start with ${change}`,
+    {
+      annotation: [
+        stoppedCardChargeCoverage,
+        {
+          type: "why-widths",
+          description:
+            "The same press starts on a narrow card and ends when its wording is wide.",
+        },
+      ],
+    },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        overage: "possible",
+      };
+      const terminal = legacyStopped(false);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: {
+            new: preview(account, "start"),
+            resume: preview(account, "resume"),
+          },
+          accounts: [account],
+          planOf: [account],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start, cost, accountLine } = stoppedCardActions(page);
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveText(view.words.narrowOveragePossible);
+      await expect(start).toHaveAccessibleDescription(
+        new RegExp(account.label),
+      );
+      await expect(start).toHaveAccessibleDescription(
+        new RegExp(view.words.narrowOveragePossible),
+      );
+      await expect(start).toBeEnabled();
+      const point = await stoppedButtonBox(start);
+      expect(
+        await start.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          point,
+        ),
+        "The pointer must land on Start",
+      ).toBe(true);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      try {
+        // End the visual hold as the window turns. The button's consent
+        // snapshot still belongs to this pointerdown.
+        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        await page.setViewportSize({ width: 1920, height: 960 });
+        await expect(
+          page.locator(".stopped-role:not([data-narrow])"),
+        ).toBeVisible();
+        if (change === "account charges") {
+          await publishEvent(page, "account.updated", 800, {
+            account: { ...account, overage: "unknown" },
+          });
+        }
+        await expect(cost).toHaveText(
+          change === "wording only"
+            ? view.words.overagePossible(account.label)
+            : view.words.overageUnknown(account.label),
+        );
+        // Deliver the click to the original button even though the browser
+        // may drop a click whose target moved across the viewport.
+        await start.dispatchEvent("click", { detail: 1 });
+      } finally {
+        await page.mouse.move(0, 0);
+        await page.mouse.up();
+      }
+
+      if (change === "account charges") {
+        expect(
+          await view.relaunches(),
+          "Changed charges cannot authorize Start",
+        ).toEqual([]);
+        await start.click();
+      }
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+      await settled(page);
+      expect(await view.relaunches()).toHaveLength(1);
+    },
+  );
+}
+
 test(
   "ADE-1092 a plan cost change during the press requires a new Start press",
   { annotation: stoppedCardChargeCoverage },
@@ -7296,7 +7398,7 @@ test(
       await view.relaunches(),
       "The old cost cannot authorize Start",
     ).toEqual([]);
-    await expect(cost).toHaveText(view.words.overagePossible(account.label));
+    await expect(cost).toHaveText(view.words.narrowOveragePossible);
     await start.click();
     await expect
       .poll(view.relaunches)
@@ -7416,7 +7518,7 @@ for (const change of [
         await expect(cost).toHaveText(
           resume
             ? ru.waiting.payer.unknown(savedCodexPayer)
-            : view.words.overagePossible(next.label),
+            : view.words.narrowOveragePossible,
         );
         await expect(start).toBeEnabled();
       } finally {
@@ -7531,7 +7633,7 @@ for (const scene of [
         await expect(
           cost,
           "The new cost is visible while the pointer is still down",
-        ).toHaveText(view.words.overagePossible(account.label));
+        ).toHaveText(view.words.narrowOveragePossible);
         if (scene === "the selected header remounts") {
           await start.scrollIntoViewIfNeeded();
           const next = await stoppedButtonBox(start);
