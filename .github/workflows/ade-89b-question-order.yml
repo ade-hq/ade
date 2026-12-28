@@ -32,7 +32,9 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
       - &assets
-        run: mkdir -p ui/dist
+        run: |
+          mkdir -p ui/dist
+          printf '%s\n' '<!doctype html><title>Core probe</title>' > ui/dist/index.html
       - run: cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
 
   compile-loopback:
