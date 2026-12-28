@@ -6671,6 +6671,7 @@ async function stoppedCardWithAccount(
   account: Common_Account,
   initiallyStopped: boolean,
   answer: "held" | "error" = "held",
+  language: Language = "ru",
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
@@ -6687,7 +6688,7 @@ async function stoppedCardWithAccount(
   };
   const view = await open(
     page,
-    "ru",
+    language,
     width,
     {
       previews: byPlan,
@@ -6708,6 +6709,60 @@ async function stoppedCardWithAccount(
   }
   if (answer === "held") await answerIsLate(page);
   return view;
+}
+
+for (const [language, width] of [
+  ["ru", 390],
+  ["ru", 1200],
+  ["en", 390],
+] as const) {
+  for (const state of ["checking", "cost-known", "payer-unknown"] as const) {
+    test(`ADE-1092 frame ${language} ${width} ${state}`, async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        label:
+          language === "ru"
+            ? "Рабочая подписка Codex"
+            : "Codex work subscription",
+        overage: "possible",
+      };
+      const view = await stoppedCardWithAccount(
+        page,
+        width,
+        account,
+        true,
+        state === "payer-unknown" ? "error" : "held",
+        language,
+      );
+      const card = page.locator(".role-view-terminal .stopped-role");
+      const start = card.getByRole("button", {
+        name: view.role.start,
+        exact: true,
+      });
+      const cost = card.locator(".role-launch-cost");
+      if (state === "cost-known") {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+        await expect(cost).toHaveText(
+          view.words.overagePossible(account.label),
+        );
+      } else if (state === "payer-unknown") {
+        await expect(cost).toHaveText(view.words.maybePaidStart);
+      }
+      if (state === "checking") await expect(start).toBeDisabled();
+      else await expect(start).toBeEnabled();
+      await expect(start).toBeInViewport({ ratio: 1 });
+      if (state !== "checking") await expect(cost).toBeInViewport({ ratio: 1 });
+      await shot(page, {
+        path: `artifacts/ade-1092/${language}-${width}-${state}.png`,
+        animations: "disabled",
+      });
+    });
+  }
 }
 
 for (const [width, overage] of [
