@@ -9692,6 +9692,7 @@ test(
   "ADE-1079 a newer sign-in clears the live sign-out status",
   chargeReasonEngines,
   async ({ page }) => {
+    await addLateAnswers(page);
     const { active, spare, blocked } = moveCheckReviewScene();
     const terminal = liveChargeRefusal(
       liveChargeTerminal(active),
