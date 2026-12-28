@@ -1489,6 +1489,61 @@ fn a_recorded_result_with_a_529_is_an_overload_of_its_turns_model() {
     }
 }
 
+#[test]
+fn the_first_model_only_stop_writes_one_line_without_conversation_text() {
+    const LINE: &str = "Claude Code reported a model-only usage limit";
+    const CONVERSATION: &str = "Sample conversation to keep out of the log";
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let subscriber = crate::log::subscriber(tracing::level_filters::LevelFilter::INFO, move || {
+        writer.try_clone().unwrap()
+    });
+    let rejection = |kind: &str| {
+        json!({"type": "rate_limit_event", "session_id": id(9), "rate_limit_info": {
+            "status": "rejected", "rateLimitType": kind, "isUsingOverage": false
+        }})
+    };
+    let refusal = |turn: Uuid| {
+        json!({"type": "result", "subtype": "success", "is_error": true,
+            "api_error": LIMIT_REACHED, "session_id": id(9), "user_message_uuid": turn,
+            "result": CONVERSATION
+        })
+    };
+    let read_log = || std::fs::read_to_string(log.path()).unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        runtime.action(&submit(id(1), CONVERSATION)).unwrap();
+        runtime.tick(None, false).unwrap();
+        assert_eq!(output.try_recv().unwrap()["uuid"], id(1).to_string());
+        runtime.frame(&rejection("five_hour")).unwrap();
+        runtime.frame(&refusal(id(1))).unwrap();
+        runtime.tick(None, false).unwrap();
+        assert!(!read_log().contains(LINE));
+
+        runtime.action(&submit(id(2), CONVERSATION)).unwrap();
+        runtime.tick(None, false).unwrap();
+        assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
+        let report = rejection("seven_day_opus");
+        runtime.frame(&report).unwrap();
+        assert!(
+            !read_log().contains(LINE),
+            "Claude has not finished its turn yet"
+        );
+        let stop = refusal(id(2));
+        runtime.frame(&stop).unwrap();
+        runtime.frame(&report).unwrap();
+        runtime.frame(&stop).unwrap();
+        runtime.tick(None, false).unwrap();
+    });
+    let recorded = read_log();
+    assert_eq!(
+        recorded.lines().filter(|line| line.ends_with(LINE)).count(),
+        1
+    );
+    assert!(!recorded.contains(CONVERSATION));
+}
+
 /// A refusal while the window is open holds nothing back.
 #[test]
 fn the_persons_messages_wait_at_a_limit_and_adehqs_own_line_does_not() {
