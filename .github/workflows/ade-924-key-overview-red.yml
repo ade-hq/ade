@@ -1,0 +1,92 @@
+name: ADE-924 linked key Overview red cases
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-overview-red]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    name: Account wait core red cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and core dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Require three intended failures with the account wait absent
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          pattern='ipc::control::tests::account_plan::key_sign_in::overview::'
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            "$pattern" --test-threads 1 --nocapture 2>&1 | tee "$output"; then
+            exit 1
+          fi
+          grep -F 'test result: FAILED. 0 passed; 3 failed' "$output"
+          for name in one_key_notifies_once_across_agents_retries_and_core_restart \
+            the_key_wait_keeps_a_letter_queued_and_yields_to_questions_and_permissions \
+            a_codex_unauthorized_record_waits_only_on_the_linked_key_route; do
+            grep -Fx "    ${pattern}$name" "$output"
+          done
+          test "$(grep -cF 'right: "key_sign_in"' "$output")" -eq 3
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Overview red case (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked web dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Require the selected Overview case to fail at the missing card label
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          if bash scripts/browser-e2e.sh waiting.spec.ts --project "$ENGINE" --workers 1 \
+            --grep 'two agents with a refused key share one account row in the Overview' \
+            2>&1 | tee "$output"; then
+            exit 1
+          fi
+          grep -F 'Running 1 test' "$output"
+          grep -F '1 failed' "$output"
+          grep -F 'Expected substring: "ключ API отклонён"' "$output"
