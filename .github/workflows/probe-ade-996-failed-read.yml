@@ -12,49 +12,6 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  compile:
-    name: "compile, ${{ matrix.arm }}, ${{ matrix.os }}"
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-        arm: [closed]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: The tree of the arm
-        run: |
-          cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
-          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}"
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: |
-          bun install --frozen-lockfile
-          bun run build
-      - if: runner.os == 'Linux'
-        run: |
-          bun run types
-          bun run lint
-          node scripts/check-policy.mjs
-          node scripts/check-public.mjs
-      - if: runner.os == 'Linux'
-        run: cargo fmt --all --check
-      - run: rustup component add clippy
-      - run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
   arms:
     name: "check, ${{ matrix.arm }}, ${{ matrix.os }}"
     if: github.repository == 'ade-hq/ade'
@@ -162,7 +119,7 @@ jobs:
           retention-days: 7
   lists:
     name: "${{ matrix.list }}, ${{ matrix.os }}"
-    needs: [letter, arms]
+    needs: letter
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
@@ -240,6 +197,13 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: The compile of this list alone
+        run: |
+          case "${{ matrix.list }}" in
+            core-native) cargo test --locked -p ade-core --no-run --features sandbox ;;
+            core-loopback*) cargo test --locked -p ade-core --no-run --features test-loopback,sandbox ;;
+            *) cargo test --locked -p ade-core --no-run --features test-loopback,sandbox --lib --test claude_adapter ;;
+          esac
       - name: The cases by their names
         run: |
           code=0
