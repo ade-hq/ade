@@ -100,8 +100,9 @@
   min-inline-size: 0;
 }
 
-/* Enable Dialogue describes the account its own press uses. */
-.dialogue-stopped-notes .stopped-role-note[data-note="cost"] {
+/* Both controls describe the same visible line while the charges agree. */
+.dialogue-stopped-notes[data-shared-charge]
+  .stopped-role-note[data-note="cost"] {
   display: none;
 }
 

@@ -6,9 +6,10 @@ import { accountCostHint } from "./launch-account";
 export function LaunchCostLine(props: {
   account: Common_Account | undefined;
   id: string;
+  named?: boolean;
 }) {
   const hint = (account: Common_Account) =>
-    accountCostHint(account, "narrow-card");
+    accountCostHint(account, props.named ? "named" : "narrow-card");
   return (
     <Show when={props.account}>
       {(account) => (
