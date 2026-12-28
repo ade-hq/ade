@@ -1182,7 +1182,7 @@ article.project-page:has(> .project-head[data-compact]) {
 
   button.primary:not(
       :disabled,
-      :where(.roster-start [aria-disabled="true"])
+      :where(:is(.roster-start, .role-tab-action) [aria-disabled="true"])
     ):hover {
     background: var(--accent-gradient);
     filter: brightness(1.1);

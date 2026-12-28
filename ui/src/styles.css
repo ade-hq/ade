@@ -186,12 +186,16 @@ button {
     transform var(--press);
 }
 
-button:not(:disabled, :where(.roster-start [aria-disabled="true"])):active {
+button:not(
+    :disabled,
+    :where(:is(.roster-start, .role-tab-action) [aria-disabled="true"])
+  ):active {
   transform: scale(0.98);
 }
 
 button:disabled,
-.roster-start button[aria-disabled="true"] {
+.roster-start button[aria-disabled="true"],
+.role-tab-action > button.primary[aria-disabled="true"] {
   background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
   color: var(--text-muted);
   cursor: not-allowed;
@@ -1110,7 +1114,10 @@ select {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  button:not(:disabled, :where(.roster-start [aria-disabled="true"])):hover {
+  button:not(
+      :disabled,
+      :where(:is(.roster-start, .role-tab-action) [aria-disabled="true"])
+    ):hover {
     background: color-mix(in srgb, var(--text) 7%, var(--surface));
   }
 
@@ -1124,7 +1131,7 @@ select {
 
   button.quiet:not(
       :disabled,
-      :where(.roster-start [aria-disabled="true"])
+      :where(:is(.roster-start, .role-tab-action) [aria-disabled="true"])
     ):hover,
   .row-toggle:not(:disabled):hover,
   .segmented button:not([aria-pressed="true"]):hover {
