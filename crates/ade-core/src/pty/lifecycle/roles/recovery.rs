@@ -1607,6 +1607,7 @@ impl Manager {
                 _ if handed_off || (older && recorded_reset.is_some()) => {
                     return replace(wait("limit", limit_due, limit_due.is_some()));
                 }
+                _ if unresolved => return replace(wait("reading", None, false)),
                 _ => {
                     let reason = if account.account.client == AccountClient::Antigravity {
                         ANTIGRAVITY_PROOF
@@ -1618,6 +1619,9 @@ impl Manager {
             }
         }
         if unresolved || (verdict != LimitVerdict::Full && older && !by_time) {
+            if unresolved && !handed_off && recorded_reset.is_none() {
+                return replace(wait("reading", None, false));
+            }
             return replace(wait("limit", limit_due, limit_due.is_some()));
         }
         // Every blocker counts: the latest known reset among the full
