@@ -1,0 +1,217 @@
+name: ADE-1092 final plan, layout and phone proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-final"]
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Page types · ${{ matrix.arm }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [fixed, plan-before, dialogue-before]
+    env:
+      ARM: ${{ matrix.arm }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &dependencies
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - &prepare
+        name: Prepare the checked tree
+        run: bash scripts/ci/probe-ade-1092-complete.sh prepare
+      - name: Check the product and case types
+        run: bun run types
+
+  plan:
+    name: ${{ matrix.engine }} · plan status · ${{ matrix.arm }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        arm: [fixed, plan-before, dialogue-before]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      ARM: ${{ matrix.arm }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - *prepare
+      - &build
+        name: Build the page
+        run: bun run build
+      - &image
+        name: Pull pinned Playwright image
+        id: browser-image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the late plan cases or the named control
+        run: bash scripts/ci/probe-ade-1092-complete.sh run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-plan-${{ matrix.engine }}-${{ matrix.arm }}
+          path: |
+            plan.log
+            artifacts/browser/
+          retention-days: 3
+
+  regressions:
+    name: ${{ matrix.engine }} · deadline, account update, width and accessible reasons
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - *build
+      - *image
+      - name: Run the two ADE-913 cases and both stopped Start width cases
+        run: |
+          config=ui/playwright.config.ts
+          if [[ "$ENGINE" == webkit ]]; then
+            # The two ADE-913 cases currently carry both browser tags.
+            # Only this named probe takes the Chromium exclusion off.
+            config=ui/playwright.ade-1092.config.ts
+            cat > "$config" <<'EOF'
+          import config from "./playwright.config";
+
+          export default {
+            ...config,
+            projects: config.projects?.map((project) =>
+              project.name === "webkit" ? { ...project, grepInvert: [] } : project,
+            ),
+          };
+          EOF
+          fi
+          ADE_PLAYWRIGHT_CONFIG="$config" bash scripts/browser-e2e.sh \
+            ui/e2e/start-account.spec.ts --project="$ENGINE" \
+            --grep 'ADE-1092 changing card width during Start|ADE-913 (Start goes after five seconds|a live account update refreshes)' \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee regressions.log
+          grep -Eq '(^|[^0-9])4 passed' regressions.log
+      - name: Check other RoleAction descriptions
+        if: ${{ !cancelled() && steps.browser-image.outcome == 'success' }}
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/role-tab.spec.ts --project="$ENGINE" \
+            --grep 'Restart says why it waits, and runs in the same menu|Start after the limit.s reset says what still holds it' \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee reasons.log
+          grep -Eq '(^|[^0-9])2 passed' reasons.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-regressions-${{ matrix.engine }}
+          path: |
+            regressions.log
+            reasons.log
+            artifacts/browser/
+          retention-days: 3
+
+  layout:
+    name: webkit · Whole role-form-layout and low-window
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - *build
+      - *image
+      - name: Run all role-form-layout cases
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/role-form-layout.spec.ts --project=webkit \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee role-form-layout.log
+          grep -Eq '(^|[^0-9])6 passed' role-form-layout.log
+      - name: Run all low-window cases
+        if: ${{ !cancelled() && steps.browser-image.outcome == 'success' }}
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/low-window.spec.ts --project=webkit \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee low-window.log
+          grep -Eq '(^|[^0-9])6 passed' low-window.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-webkit-layout
+          path: |
+            role-form-layout.log
+            low-window.log
+            artifacts/browser/
+          retention-days: 3
+
+  phone:
+    name: ${{ matrix.engine }} · Whole phone suite
+    needs: types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - *image
+      - name: Run the whole phone suite
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$ENGINE" 2>&1 | tee phone.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ${{ matrix.engine }}-phone
+          path: |
+            phone.log
+            artifacts/phone/
+          retention-days: 3
