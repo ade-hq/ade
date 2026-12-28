@@ -239,6 +239,10 @@ fn terminal_view_repair_line(
     )
 }
 
+#[cfg(test)]
+#[path = "failed_start/terminal_repair_tests.rs"]
+mod terminal_repair_tests;
+
 /// The page is in the window: from here a failure is no failed start.
 pub fn opened() {
     OPENED.store(true, Ordering::Release);
