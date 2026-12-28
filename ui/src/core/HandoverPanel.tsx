@@ -229,13 +229,15 @@ export function HandoverPanel(props: {
     planMode() === "none" &&
     sameClient() &&
     picked() === undefined;
-  const account = () =>
+  const press = createPress();
+  const readAccount = () =>
     planned()
       ? picked() ||
         shownAccount(launch.preview(), picked() === "") ||
         (sameClient() ? (props.currentAccount() ?? "") : "")
       : (followsOwnAccount() ? props.currentAccount() : listed()) ||
         (sole()?.id ?? "");
+  const account = press.hold(readAccount);
   /**
    * The account the estimate is asked for. It says whether the session can go on, and the plan's
    * account follows from that, so for the same client it is the session's own one until a pick.
@@ -253,7 +255,6 @@ export function HandoverPanel(props: {
   const [ownerNote, setOwnerNote] = fields.ownerNote;
   const [showing, setShowing] = createSignal(false);
   let showButton: HTMLButtonElement | undefined;
-  const press = createPress();
 
   const chooseClient = (next: Common_AccountClient) => {
     if (next === client()) return;
@@ -673,11 +674,12 @@ export function HandoverPanel(props: {
       ? strings.accounts.plan.paused
       : line({ ...shown, choice: null });
   });
-  const accountMoves = () =>
-    sameClient() &&
-    Boolean(account()) &&
-    Boolean(props.currentAccount()) &&
-    account() !== props.currentAccount();
+  const readAccountMoves = () => {
+    const selected = readAccount();
+    const current = props.currentAccount();
+    return sameClient() && !!selected && !!current && selected !== current;
+  };
+  const accountMoves = press.hold(readAccountMoves);
   const modelChanged = () => sameClient() && model() !== chosenModel();
   const contextLines = (): string[] => {
     if (fresh()) return [];
@@ -869,6 +871,11 @@ export function HandoverPanel(props: {
   const fallbackCostId = createUniqueId();
   const send = () => {
     if (submitWhy()) return;
+    if (
+      !local() &&
+      (readAccount() !== account() || readAccountMoves() !== accountMoves())
+    )
+      return;
     // A pause that came during the press is drawn after it.
     if (!local() && isPaused(launch.preview()) && !isPaused(shownLaunch()))
       return;

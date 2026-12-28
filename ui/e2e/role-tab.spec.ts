@@ -4418,6 +4418,101 @@ test.describe("account move", () => {
     );
   }
 
+  test(
+    "Replace ignores a press across a change of payer",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The held pointer must not replace the agent in either engine.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [
+          { ...subscription, overage: "possible" },
+          { ...second, overage: "possible" },
+        ],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form.getByRole("radio", { name: "Дождаться паузы" }).check();
+      const cost = form.locator(".role-launch-cost");
+      await expect(cost).toContainText(subscription.label);
+      const replace = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
+      });
+      await expect(replace).toBeEnabled();
+      await replace.scrollIntoViewIfNeeded();
+      const button = await replace.boundingBox();
+      if (!button) throw new Error("Replace has no pointer target");
+      await page.mouse.move(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.mouse.down();
+      try {
+        await page.evaluate(
+          async (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+            for (let frame = 0; frame < 3; frame++)
+              await new Promise((done) => requestAnimationFrame(done));
+          },
+          {
+            ...running,
+            accounts: [
+              {
+                client: "claude_code",
+                account_id: second.id,
+                resolved_by: "role",
+              },
+            ],
+          } satisfies Common_Terminal,
+        );
+      } finally {
+        await page.mouse.up();
+      }
+      expect(
+        await sentTimes(page, "agent.relaunch"),
+        "An account change during the press sends no replacement",
+      ).toBe(0);
+      await expect(cost).toContainText(second.label);
+      await replace.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([expect.objectContaining({ expect_account_id: second.id })]);
+    },
+  );
+
   for (const width of [390, 1440]) {
     // What no width changes runs at one width.
     if (width === 390)
