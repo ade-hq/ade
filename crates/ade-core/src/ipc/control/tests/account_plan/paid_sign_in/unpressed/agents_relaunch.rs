@@ -1,0 +1,148 @@
+//! An agent asks to start an idle worker again: a PM makes it the lead, which a person approves, or
+//! sends it on. Neither is a yes to money: at a limit nothing starts, and the worker stays as it is.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    Promotion,
+    Relaunch,
+}
+
+/// What stands against the approved start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    /// adehq knows it before the start.
+    UsedUp,
+    /// The account can be asked, and no answer says anything of it.
+    Unknown,
+    /// Only the question who pays, right before the start, brings it.
+    UsedUpSince,
+}
+
+async fn a_refused_start_leaves_the_worker_as_it_is(asks: Asks, limit: Limit) {
+    let (mut case, mut pm, worker) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+    let create = json!({"project_id":case.project, "kind":"routine",
+        "title":"Coordinate the next task"});
+    let created = pm.mutation("task.create", create, Uuid::now_v7()).await;
+    let task = ok(&created)["task"]["id"].clone();
+    let op_id = Uuid::now_v7();
+    let mut request = if asks == Asks::Promotion {
+        let args = json!({"project_id":case.project, "role":{"key":"worker"},
+            "control":{"set":"lead"}, "task":{"task_id":task, "purpose":"lead"}});
+        let asked = pm.mutation("agent.start", args.clone(), op_id).await;
+        assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+        let approval = &asked["error"]["details"]["approval_id"];
+        let yes = json!({"approval_id":approval, "decision":"approve"});
+        ok(&case.owner.req("control.approval.decide", yes).await);
+        json!({"op":"agent.start", "approval":{"approval_id":approval}, "args":args})
+    } else {
+        let named = json!({"session":"resume", "client":"claude_code", "account_id":case.own.id});
+        json!({"op":"agent.relaunch", "args":worker.args(1, named)})
+    };
+
+    let mut reason = "vendor_limit_reached";
+    match limit {
+        Limit::UsedUp => case.own.reading(&case.core, 100, now() + HOUR),
+        Limit::Unknown => {
+            reason = "vendor_limit_unknown";
+            let handle = store(&case.core);
+            let _held = handle.lock().unwrap();
+            let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+            case.core.db().execute(forget, [&case.own.id]).unwrap();
+        }
+        Limit::UsedUpSince => {
+            // The answer from before no longer proves who is signed in, and its room still counts.
+            case.core.service().accounts.proofs.age(2 * MINUTE);
+            (case.own).reading_at(&case.core, 20, now() + HOUR, now() - 2 * MINUTE);
+            *case.answer.lock().unwrap() = Some(USED_UP);
+        }
+    }
+    let questions = asked_limits(&case.own);
+    pm.id += 1;
+    request["t"] = json!("req");
+    request["id"] = json!(pm.id);
+    request["op_id"] = json!(op_id);
+    pm.send(&request).await;
+    let refused = pm.read().await;
+    println!("ADE1108 {asks:?} by an agent, {limit:?}: {refused}");
+    let learned = asked_limits(&case.own) > questions;
+    assert_eq!(learned, limit == Limit::UsedUpSince, "{limit:?}");
+
+    // Nobody has started and the worker still runs. The agent that asked is told why.
+    assert_eq!(refused["ok"], false, "{limit:?} started: {refused}");
+    case.nobody_launched();
+    assert!(
+        terminal_generation(&case.core, worker.terminal(), 1).is_some(),
+        "the old agent is gone, {asks:?}, {limit:?}: {refused}"
+    );
+    assert_eq!(refused["error"]["details"]["reason"], reason, "{refused}");
+    let list = json!({"project_id":case.project});
+    let roles = case.owner.req("role.list", list).await;
+    let roles = ok(&roles)["roles"].as_array().unwrap();
+    let role = (roles.iter()).find(|role| role["id"] == worker.started["role"]["id"]);
+    assert_eq!(role.unwrap()["control"]["set"], "worker", "{limit:?}");
+    let get = json!({"task":{"task_id":task}});
+    let kept = case.owner.req("task.get", get).await;
+    let assignments = ok(&kept)["task"]["assignments"].as_array().unwrap();
+    assert!(
+        assignments.iter().all(|row| row["purpose"] != "lead"),
+        "{limit:?} handed the task over: {kept}"
+    );
+
+    // The person's own press gets the usual question, and the worker still runs.
+    let press = worker.args(1, json!({"session":"resume"}));
+    let press = (case.owner)
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    println!("ADE1108 the person's press after it, {limit:?}: {press}");
+    let question = if limit == Limit::Unknown {
+        "confirm_unknown_limit"
+    } else {
+        "confirm_full_limit"
+    };
+    assert!(press["error"]["details"][question].is_object(), "{press}");
+    case.nobody_launched();
+    assert!(terminal_generation(&case.core, worker.terminal(), 1).is_some());
+}
+
+const ASKS: [Asks; 2] = [Asks::Promotion, Asks::Relaunch];
+
+/// adehq knows of the used-up limit before the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_an_agent_at_a_used_up_limit_leaves_the_worker_as_it_is() {
+    for asks in ASKS {
+        a_refused_start_leaves_the_worker_as_it_is(asks, Limit::UsedUp).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_an_agent_at_an_unknown_limit_leaves_the_worker_as_it_is() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody can ask the account there, and such an unknown limit holds no start of an agent.
+        return;
+    }
+    for asks in ASKS {
+        a_refused_start_leaves_the_worker_as_it_is(asks, Limit::Unknown).await;
+    }
+}
+
+/// Event: a person approves, and by then the last answer is two minutes old. The client is asked who
+/// pays and says that the limit is used up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_promotion_that_learns_of_the_used_up_limit_leaves_the_worker_as_it_is() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody asks for the limits there.
+        return;
+    }
+    a_refused_start_leaves_the_worker_as_it_is(Asks::Promotion, Limit::UsedUpSince).await;
+}
+
+/// The same where an agent sends the worker on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relaunch_that_learns_of_the_used_up_limit_leaves_the_worker_as_it_is() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody asks for the limits there.
+        return;
+    }
+    a_refused_start_leaves_the_worker_as_it_is(Asks::Relaunch, Limit::UsedUpSince).await;
+}

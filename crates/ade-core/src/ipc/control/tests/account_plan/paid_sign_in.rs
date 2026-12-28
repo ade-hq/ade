@@ -302,6 +302,9 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
 const OLD_NUMBERS: &str = "old numbers";
 
+/// The client names the plan, whose five hours are used up by now.
+const USED_UP: &str = "used up";
+
 /// The client does not say who is signed in until the case has another answer.
 const HELD: &str = "held";
 
@@ -366,7 +369,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     });
                     let method = of_this.as_deref().unwrap_or(method);
                     let method = match method {
-                        ORGANISATION => "claude.ai",
+                        ORGANISATION | USED_UP => "claude.ai",
                         NOBODY => "none",
                         method => method,
                     };
@@ -395,7 +398,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         &ctx,
                         claude_answers::Limits {
                             given: now() - age,
-                            five_hour: (20, now() + HOUR),
+                            five_hour: (if told == Some(USED_UP) { 100 } else { 20 }, now() + HOUR),
                             seven_day: None,
                         },
                     ),
