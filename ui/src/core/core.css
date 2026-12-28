@@ -1772,6 +1772,15 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   text-underline-offset: 0.2em;
 }
 
+.single-agent-field:has(> .start-account) {
+  scroll-margin-block-start: var(--space-3);
+}
+
+.start-account [data-choose-account-focus]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* ADE-183: «Запустить» with its icon, as the project header's. */
 .role-tab-lead > .role-tab-action > button,
 .stopped-role .role-tab-action > button {

@@ -15,12 +15,17 @@ type NoticeContext = {
   notices: () => Notices;
   update: (row: string, account?: string) => void;
 };
+type LinkedChargeNotice = {
+  line: string | undefined;
+  sharedId?: string;
+  differentAccounts?: boolean;
+};
 type ChargeNoticeLink = {
   link: (
     account: Common_Account | undefined,
     line: string | undefined,
-  ) => { line: string | undefined; sharedId?: string };
-  onShared: (shared: boolean) => void;
+  ) => LinkedChargeNotice;
+  onLink: (notice: LinkedChargeNotice | undefined) => void;
 };
 const NoticeScope = createContext<NoticeContext | ChargeNoticeLink | null>(
   null,
@@ -59,8 +64,8 @@ export function useChargeNotice(
   if (!scope) return { visible: line, descriptionId: own };
   if ("link" in scope) {
     const note = createMemo(() => scope.link(account(), line()));
-    createEffect(() => Boolean(note().sharedId), scope.onShared);
-    onCleanup(() => scope.onShared(false));
+    createEffect(note, scope.onLink);
+    onCleanup(() => scope.onLink(undefined));
     return {
       visible: () => note().line,
       descriptionId: () => note().sharedId ?? own(),

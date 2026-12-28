@@ -1600,27 +1600,37 @@ export function ProjectTerminals(props: {
     tab.agent.session.resumable;
   const dialogueOwnsStoppedNotes = () =>
     !terminalShown() && dialogueShown() && canEnableDialogue(terminal());
-  const [sharedDialogueCharge, setSharedDialogueCharge] = createSignal(false);
+  const [dialogueCharge, setDialogueCharge] = createSignal<{
+    sharedId?: string;
+    differentAccounts?: boolean;
+  }>();
+  const namedDialogueCharge = () => dialogueCharge()?.differentAccounts;
   const dialogueChargeHint = () =>
     accountCostHint(
       dialogueCostAccount(),
-      dialogueOwnsStoppedNotes() ? "named" : "narrow-card",
+      namedDialogueCharge() ? "named" : "narrow-card",
     );
   const linkDialogueCharge = (
     account: Common_Account | undefined,
     line: string | undefined,
   ) => {
-    if (!dialogueOwnsStoppedNotes() || !account || !line) return { line };
-    const named =
-      line === accountCostHint(account, "narrow-card")
-        ? accountCostHint(account, "named")
-        : line;
+    if (!dialogueShown() || !canEnableDialogue(terminal()) || !account)
+      return { line };
+    const other = dialogueCostAccount();
+    const differentAccounts = other !== undefined && other.id !== account.id;
     return {
-      line: named,
+      line:
+        differentAccounts && line === accountCostHint(account, "narrow-card")
+          ? accountCostHint(account, "named")
+          : line,
       sharedId:
-        account.id === dialogueAccountId() && named === dialogueChargeHint()
+        dialogueOwnsStoppedNotes() &&
+        line &&
+        other?.id === account.id &&
+        line === accountCostHint(other, "narrow-card")
           ? dialogueCostId
           : undefined,
+      differentAccounts,
     };
   };
   const backToTerminal = () =>
@@ -1956,7 +1966,7 @@ export function ProjectTerminals(props: {
         return (
           <LinkedChargeNoticeScope
             link={linkDialogueCharge}
-            onShared={setSharedDialogueCharge}
+            onLink={setDialogueCharge}
           >
             <RoleTabHeader
               terminal={terminal()?.id === id ? terminal()! : activeAtMount}
@@ -2643,7 +2653,7 @@ export function ProjectTerminals(props: {
                     <LaunchCostLine
                       account={dialogueCostAccount()}
                       id={dialogueCostId}
-                      named={dialogueOwnsStoppedNotes()}
+                      named={namedDialogueCharge()}
                     />
                   </Show>
                 </DialoguePane>
@@ -2652,7 +2662,9 @@ export function ProjectTerminals(props: {
                 <Show when={canEnableDialogue(current())}>
                   <div
                     class="stopped-role-notes dialogue-stopped-notes"
-                    data-shared-charge={sharedDialogueCharge() || undefined}
+                    data-shared-charge={
+                      Boolean(dialogueCharge()?.sharedId) || undefined
+                    }
                     ref={setDialogueNotes}
                   />
                 </Show>
