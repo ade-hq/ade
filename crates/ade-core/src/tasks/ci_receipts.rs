@@ -1134,13 +1134,25 @@ pub(crate) fn prepare_wait(
 impl Reader {
     pub(crate) fn closing_read<'a>(
         &self,
-        mut tasks: impl Iterator<Item = &'a serde_json::Value>,
+        tasks: impl Iterator<Item = &'a serde_json::Value>,
     ) -> Option<ClosingRead> {
-        self.poll_git.closing(|project, head| {
-            tasks.any(|task| {
-                task["project_id"].as_str() == Some(project) && task["head"].as_str() == Some(head)
-            })
-        })
+        self.closing_read_observed(tasks, |_, _| {})
+    }
+
+    pub(crate) fn closing_read_observed<'a>(
+        &self,
+        mut tasks: impl Iterator<Item = &'a serde_json::Value>,
+        observe: impl FnOnce(Option<(&str, &str)>, bool),
+    ) -> Option<ClosingRead> {
+        self.poll_git.closing(
+            |project, head| {
+                tasks.any(|task| {
+                    task["project_id"].as_str() == Some(project)
+                        && task["head"].as_str() == Some(head)
+                })
+            },
+            observe,
+        )
     }
 
     pub(crate) fn stop(&self) {

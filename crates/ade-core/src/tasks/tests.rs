@@ -2932,9 +2932,25 @@ fn verify_ci_after_rebase(stacked: bool) {
             store
                 .apply(&[Change::MutateTask(&task, &mutation)])
                 .unwrap();
-            core.service
-                .ci_receipts
-                .closing_read(std::iter::once(&json!(task.summary)))
+            let summary = json!(task.summary);
+            core.service.ci_receipts.closing_read_observed(
+                std::iter::once(&summary),
+                |running, closing_read| {
+                    let task_head = summary["head"].as_str().unwrap_or("<none>");
+                    let (git_project, git_head) = running.unwrap_or(("<none>", "<none>"));
+                    let same_project = running.is_some()
+                        && summary["project_id"].as_str() == Some(git_project);
+                    let state = match running {
+                        None => "idle",
+                        Some(_) if !same_project => "other_project",
+                        Some(_) if git_head == task_head => "same_head",
+                        Some(_) => "different_head",
+                    };
+                    println!(
+                        "ADE-1015 CLOSE state={state} task_head={task_head} git_head={git_head} closing_read={closing_read} original={original} rebased={rebased}"
+                    );
+                },
+            )
         };
         if let Some(read) = closing_read {
             read.wait();

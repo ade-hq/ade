@@ -110,14 +110,29 @@ impl InFlight {
         }
     }
 
-    pub(super) fn closing(&self, matches: impl FnOnce(&str, &str) -> bool) -> Option<ClosingRead> {
+    pub(super) fn closing(
+        &self,
+        matches: impl FnOnce(&str, &str) -> bool,
+        observe: impl FnOnce(Option<(&str, &str)>, bool),
+    ) -> Option<ClosingRead> {
         let command = self.0.lock().expect("CI Git command poisoned").clone();
-        command
+        let read = command
+            .as_ref()
             .filter(|command| matches(&command.target.project, &command.target.head))
             .map(|command| ClosingRead {
-                command,
+                command: Arc::clone(command),
                 deadline: Instant::now() + CLOSE_WAIT,
-            })
+            });
+        observe(
+            command.as_ref().map(|command| {
+                (
+                    command.target.project.as_str(),
+                    command.target.head.as_str(),
+                )
+            }),
+            read.is_some(),
+        );
+        read
     }
 }
 
