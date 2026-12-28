@@ -16,7 +16,13 @@ import {
   updateAccount,
   type ControlSetup,
 } from "./support/control-core";
-import { addLateAnswers, answerWith, sentTimes } from "./support/late-answer";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  releaseAnswers,
+  sentTimes,
+} from "./support/late-answer";
 
 const words = ru.core.launchAccount;
 const roster = ru.team.roster.live;
@@ -66,12 +72,16 @@ function stoppedWorker(): Common_Terminal {
   };
 }
 
-async function setup(page: Page, options: Partial<ControlSetup> = {}) {
+async function setup(
+  page: Page,
+  options: Partial<ControlSetup> = {},
+  hold?: string,
+) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
-  await addLateAnswers(page);
+  await addLateAnswers(page, hold);
   await addControlCore(page, {
     available: true,
     approvals: [],
@@ -392,6 +402,135 @@ test.describe("ADE-1121 cost disclosure", () => {
       form.getByRole("button", { name: ru.handover.submit, exact: true }),
       subscription,
       "agent.relaunch",
+    );
+  });
+
+  for (const single of [false, true]) {
+    const surface = single ? "Saved single agent" : "Saved team role";
+    test(`${surface} discloses changed charges on its plan account`, async ({
+      page,
+    }) => {
+      const role = roles[single ? 2 : 0]!;
+      const waiting = {
+        ...role,
+        model: null,
+        terminal_id: null,
+        state: "never_started" as const,
+        control: { ...role.control!, launch: null },
+      };
+      await setup(page, {
+        roles: [waiting],
+        planPreviews: { [waiting.id]: plan(subscription) },
+      });
+      await page.goto(
+        `/?project=${single ? singleId : teamId}&tab=${single ? "overview" : "agents"}`,
+      );
+      const card = page
+        .locator(
+          single
+            ? ".single-agent-idle"
+            : `.agent-row-waiting[data-role-key="${waiting.key}"]`,
+        )
+        .locator(".saved-role-start");
+      await expect(card).toContainText(subscription.label);
+      await expectChargeDisclosure(
+        card,
+        card.getByRole("button", {
+          name: roster.start(waiting.title),
+          exact: true,
+        }),
+        subscription,
+        "agent.start",
+      );
+    });
+  }
+
+  for (const single of [false, true]) {
+    const surface = single ? "Single-agent" : "Role";
+    test(`${surface} form discloses changed charges when starting by the plan`, async ({
+      page,
+    }) => {
+      const role = roles[single ? 2 : 0]!;
+      const planOp = "account.plan.preview";
+      await setup(
+        page,
+        {
+          roles: [{ ...role, state: "ended", terminal_id: null }],
+          planPreviews: { [role.id]: plan(subscription) },
+        },
+        planOp,
+      );
+      await page.goto(
+        `/?project=${single ? singleId : teamId}&tab=${single ? "overview" : "agents"}`,
+      );
+      const form = single
+        ? page.locator(".single-agent-start:visible")
+        : page.getByRole("form", { name: ru.team.roleForm.title });
+      if (single) {
+        await page
+          .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+          .click();
+      } else {
+        await page
+          .getByRole("button", { name: ru.team.roster.add, exact: true })
+          .click();
+        await form
+          .getByRole("radio", {
+            name: ru.team.roleForm.areas.design,
+            exact: true,
+          })
+          .check();
+      }
+      await answerIsLate(page);
+      await answerWith(page, planOp, plan(subscription));
+      await releaseAnswers(page);
+      await expect(form.getByText(/Opus 5\.5/i).first()).toBeVisible();
+      await expectChargeDisclosure(
+        form,
+        single
+          ? form.locator('button[type="submit"]')
+          : form.getByRole("button", { name: roster.startShort, exact: true }),
+        subscription,
+        "agent.start",
+      );
+    });
+  }
+
+  test("Single-agent overview adoption discloses changed charges on the live account", async ({
+    page,
+  }) => {
+    const adoption = {
+      client: subscription.client,
+      account_id: subscription.id,
+      session_id: "49a74f00-4a17-442e-b4ca-d660142e17d2",
+    };
+    const source: Common_Terminal = {
+      ...terminals[1]!,
+      agent: undefined,
+      hand_session: adoption,
+    };
+    await setup(page, { terminals: [source] });
+    await page.goto(`/?project=${singleId}&tab=overview`);
+    await answerWith(page, "terminal.list", {
+      terminals: [source],
+      adoption,
+    } satisfies Result<"terminal.list">);
+    const card = page.locator(".single-agent-idle");
+    await card
+      .getByRole("button", { name: ru.terminal.single.adopt, exact: true })
+      .click();
+    const form = card.locator("form.core-form");
+    const confirmation = form.locator('input[name="confirm_stop"]');
+    await confirmation.check();
+    await expect(confirmation).toBeChecked();
+    await expectChargeDisclosure(
+      form,
+      form.getByRole("button", {
+        name: ru.terminal.single.adopt,
+        exact: true,
+      }),
+      subscription,
+      "agent.start",
     );
   });
 });
