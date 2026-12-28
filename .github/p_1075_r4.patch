@@ -1,0 +1,162 @@
+diff --git a/ui/src/accounts/AccountPlanStatus.tsx b/ui/src/accounts/AccountPlanStatus.tsx
+index 8e6579856f37481a0d3d26d0b2bcb16d4e3ef7ae..d2c87dd9cf22984b7fda99e8b81782aa5141243f 100644
+--- a/ui/src/accounts/AccountPlanStatus.tsx
++++ b/ui/src/accounts/AccountPlanStatus.tsx
+@@ -554,7 +554,10 @@ export function usePlanRead(input: PlanInput) {
+     mode: PlanMode;
+     result?: Result<"account.plan.get">;
+     error?: CoreError;
++    /** Whether no newer read has been asked for. */
++    latest: () => boolean;
+   }>();
++  let asks = 0;
+   const current = () => {
+     const last = read();
+     return last?.scope === scope() ? last : undefined;
+@@ -564,6 +567,8 @@ export function usePlanRead(input: PlanInput) {
+     const asked = untrack(scope);
+     const [actions, project] = asked;
+     if (!project || !actions?.planAvailable()) return;
++    const ask = asks;
++    const latest = () => ask === asks;
+     const connection = untrack(() => input.version?.());
+     const wanted = () =>
+       active &&
+@@ -576,6 +581,7 @@ export function usePlanRead(input: PlanInput) {
+         scope: asked,
+         mode: saved.mode === "managed" ? "managed" : "none",
+         result: saved,
++        latest,
+       });
+     } catch (error) {
+       if (wanted() && !notConnected(error))
+@@ -584,6 +590,7 @@ export function usePlanRead(input: PlanInput) {
+           mode: "unknown",
+           result: untrack(current)?.result,
+           error: error instanceof CoreError ? error : undefined,
++          latest,
+         });
+     }
+   });
+@@ -602,6 +609,7 @@ export function usePlanRead(input: PlanInput) {
+   );
+   createEffect(inputs, ([[actions, project]]) => {
+     if (!project || !actions) setRead(undefined);
++    asks += 1;
+     pacer.poke();
+   });
+   onCleanup(() => {
+diff --git a/ui/src/accounts/gates.ts b/ui/src/accounts/gates.ts
+index 0c8259c766e240e8091c6f04dd5c50b62233dedb..de65205afa0cf2558409627750df5231c2a29c56 100644
+--- a/ui/src/accounts/gates.ts
++++ b/ui/src/accounts/gates.ts
+@@ -221,7 +221,9 @@ export type StopFacts = {
+  * What the person has to do where nothing else starts the agent that adehq
+  * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
+  * holds the account now comes first, since the start is refused there; the
+- * recorded stop speaks where nothing newer is known of its bound.
++ * recorded stop speaks where nothing newer is known of its bound. While a bound
++ * is not read or its use is unknown, no line says when to start: that bound may
++ * refuse the start too.
+  * Null where `roleGateLine` has the words.
+  */
+ export function ownStartLine(facts: StopFacts): OwnStart | null {
+@@ -244,24 +246,33 @@ export function ownStartLine(facts: StopFacts): OwnStart | null {
+   const over = room || lifted || passed(stop.resets_at, now);
+   if (!over && !present.some((bound) => bound.kind === kind))
+     present.push({ kind, limit, resetsAt: stop.resets_at });
++  // A sign-out takes the numbers away, so an unknown bound is not the reason then.
++  const unknown = signedOut
++    ? undefined
++    : facts.gates.find((gate) => gate.gate?.state === "unknown");
++  const planUnknown =
++    !signedOut &&
++    facts.plan.some(
++      (one) =>
++        bounds[one.kind] &&
++        one.limit_percent !== null &&
++        one.gate.state === "unknown",
++    );
++  const unsure = !facts.known || !!unknown || planUnknown;
++  const stopped = { line: text.boundStopped[kind](limit), signIn: false };
+   const holding = longest(present);
+-  if (holding) return boundHolds(holding);
++  if (holding) {
++    const own = boundHolds(holding);
++    // A bound to change comes before any start, and its change is read anew.
++    return unsure && !own.change ? stopped : own;
++  }
+   if (full) return { line: null, signIn: false };
+-  // A sign-out takes the numbers away, so an unknown bound is not the reason then.
+-  const unknown = facts.gates.find((gate) => gate.gate?.state === "unknown");
+-  if (unknown && !signedOut)
++  if (unknown)
+     return {
+       line: gateLine(unknown.kind, unknown.limit, unknown.gate, unknown.never),
+       signIn: false,
+     };
+-  const planUnknown = facts.plan.some(
+-    (one) =>
+-      bounds[one.kind] &&
+-      one.limit_percent !== null &&
+-      one.gate.state === "unknown",
+-  );
+-  if (!facts.known || (planUnknown && !signedOut))
+-    return { line: text.boundStopped[kind](limit), signIn: false };
++  if (unsure) return stopped;
+   const words = lifted
+     ? text.boundLifted
+     : room
+diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
+index 01438fc55472a7b21011beafee2916e059775503..d7b889565d1016c709063459198a2b10c676aef9 100644
+--- a/ui/src/core/RoleTabHeader.tsx
++++ b/ui/src/core/RoleTabHeader.tsx
+@@ -897,6 +897,7 @@ export function RoleTabHeader(props: {
+   // reading or the project's settings change, and at a shown reset time
+   // (accounts.md 4.4).
+   const [shareAsked, setShareAsked] = createSignal(0);
++  let shareReads = 0;
+   const projectShare = createMemo(async () => {
+     const actions = props.controls.accounts();
+     const project = props.terminal.project_id;
+@@ -906,6 +907,7 @@ export function RoleTabHeader(props: {
+     const account = liveAccount();
+     clock();
+     shareAsked();
++    const read = ++shareReads;
+     const revision = actions.projectRevision(project);
+     try {
+       const { settings, shares } = await actions.getProject(project);
+@@ -913,7 +915,8 @@ export function RoleTabHeader(props: {
+       const limit = gate && settings.limit_share_percent;
+       return { limit, gate, account, revision, failed: undefined };
+     } catch (error) {
+-      return { account, revision, failed: { error } };
++      const latest = () => read === shareReads;
++      return { account, revision, failed: { error, latest } };
+     }
+   });
+   // ADE-531: whether the core would move this session by itself (accounts.md
+@@ -1014,14 +1017,19 @@ export function RoleTabHeader(props: {
+   );
+   const refusedForGood = ({ error }: { error?: unknown }) =>
+     error instanceof CoreError && error.payload.retryable === false;
+-  /** One more read after each failed answer; a slow one is left to come. */
++  /**
++   * One more read after each failed answer; a slow one is left to come, and so is one that a
++   * change has started since.
++   */
+   const readAfter = (
+-    failed: () => { error?: unknown } | undefined,
++    failed: () => { error?: unknown; latest: () => boolean } | undefined,
+     readAgain: () => void,
+   ) =>
+     createEffect(failed, (failure) => {
+       if (!failure || refusedForGood(failure)) return;
+-      const timer = setTimeout(readAgain, PLAN_RETRY_MS);
++      const timer = setTimeout(() => {
++        if (failure.latest()) readAgain();
++      }, PLAN_RETRY_MS);
+       return () => clearTimeout(timer);
+     });
+   readAfter(planFailed, accountPlan.readAgain);
