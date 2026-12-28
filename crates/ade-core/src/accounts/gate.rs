@@ -771,7 +771,14 @@ pub(crate) fn start_refusal(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    Ok(checks(store, row, project, at, fresh_ms)?
+    let checks = checks(store, row, project, at, fresh_ms)?;
+    #[cfg(test)]
+    crate::probe_1108::reading(
+        "gate.strict",
+        row,
+        format_args!("judged_at={at} checks={checks:?}"),
+    );
+    Ok(checks
         .into_iter()
         .find_map(|check| check.refusal(&row.account.id)))
 }
@@ -1012,10 +1019,29 @@ pub(crate) fn unanswered_stop(
         row.reads_undated_limits() || row.keeps_undated_limit() && charges
     };
     if !counts {
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "gate.stop_waived",
+            row,
+            format_args!(
+                "judged_at={at} gates={} charges={charges}",
+                crate::probe_1108::gate(gates)
+            ),
+        );
         return Ok(None);
     }
-    Ok(standing_stop(service, store, row, at)?
-        .filter(|stop| !agent || charges || stop.stop.resets_at.is_some()))
+    let stop = standing_stop(service, store, row, at)?
+        .filter(|stop| !agent || charges || stop.stop.resets_at.is_some());
+    #[cfg(test)]
+    crate::probe_1108::reading(
+        "gate.unanswered_stop",
+        row,
+        format_args!(
+            "judged_at={at} gates={} charges={charges} stop={stop:?}",
+            crate::probe_1108::gate(gates)
+        ),
+    );
+    Ok(stop)
 }
 
 /// The stop after which the account is asked once. A start without a person waits for the answer also
@@ -1077,6 +1103,14 @@ fn standing_stop(
     // Only an answer with room ends the stops before it.
     let room_at = answered_at.filter(|_| shows_room(i64::MIN));
     let stop = store.newest_limit_stop(id, room_at, at)?;
+    #[cfg(test)]
+    crate::probe_1108::reading(
+        "gate.standing_stop",
+        row,
+        format_args!(
+            "judged_at={at} evidence_at={answered_at:?} room_at={room_at:?} compared_stop={stop:?}"
+        ),
+    );
     let numbers_at = answered_at.filter(|_| {
         reading.is_some_and(|reading| {
             !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
@@ -1365,6 +1399,15 @@ pub(crate) fn asked_refusal(
     }
     let unread = service.never_numbered(store, row, at, gates)?;
     let checks = asked_checks(service, store, row, (project, None), at, unread, gates)?;
+    #[cfg(test)]
+    crate::probe_1108::reading(
+        "gate.asked_refusal",
+        row,
+        format_args!(
+            "judged_at={at} gates={} unread={unread} checks={checks:?}",
+            crate::probe_1108::gate(gates)
+        ),
+    );
     let offer = can_offer_unknown_limit(service, row, &checks, gates)
         && refuse_held(store, &row.account.id).is_ok();
     Ok(checks
@@ -1727,7 +1770,22 @@ impl Service {
         if let Some(row) = row {
             self.keep_word_on_charges(row, now());
         }
-        let _ = self.read_limits_for_press_after(id, Some(since), None);
+        #[cfg(test)]
+        if crate::probe_1108::account(id) {
+            crate::probe_1108::event(
+                "restore.question",
+                format_args!("account={id} stop_since={since}"),
+            );
+        }
+        let answer = self.read_limits_for_press_after(id, Some(since), None);
+        #[cfg(test)]
+        if crate::probe_1108::account(id) {
+            crate::probe_1108::event(
+                "restore.question_returned",
+                format_args!("account={id} stop_since={since} fresh_at={answer:?}"),
+            );
+        }
+        drop(answer);
     }
 
     /// Refuse a start on an account whose ceiling or project share is reached
@@ -1828,6 +1886,15 @@ impl Service {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
                 .map_err(store_error)?;
+                #[cfg(test)]
+                crate::probe_1108::reading(
+                    "gate.preflight",
+                    &row,
+                    format_args!(
+                        "judged_at={at} gates={} prior={asked} asked_after_stop={asked_after_stop} fresh_at={fresh_read_at:?} checks={checks:?}",
+                        crate::probe_1108::gate(gates)
+                    ),
+                );
                 let offer = can_offer_unknown_limit(self, &row, &checks, gates);
                 let Some(check) = checks.iter().find(|check| check.reason().is_some()) else {
                     check_stale_unknown_press(self, &store, &row, project, gates)?;

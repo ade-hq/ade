@@ -501,6 +501,14 @@ impl Store {
             _ => false,
         };
         if late {
+            #[cfg(test)]
+            crate::probe_1108::reading(
+                "store.late_answer",
+                row,
+                format_args!(
+                    "asked_at={asked_at:?} incoming_evidence_at={evidence_at:?} failure={failure:?}"
+                ),
+            );
             return match program.flatten() {
                 Some(observation) => self.save_charge_observation(row, observation, at),
                 None => Ok(false),
@@ -583,6 +591,14 @@ impl Store {
         }
         row.account.limits = reading;
         row.limit_failure = failure.map(|why| (why, at));
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "store.answer_saved",
+            row,
+            format_args!(
+                "reading_asked_at={asked_at:?} failed_asked_at={failed_asked_at:?} saved_at={at}"
+            ),
+        );
         row.charges.evidence = evidence;
         row.charges.contradicted = contradicted;
         row.charges

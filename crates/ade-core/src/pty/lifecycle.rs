@@ -1063,6 +1063,22 @@ impl Manager {
             }
         };
         #[cfg(test)]
+        if let Some(account) = role
+            .as_ref()
+            .and_then(|plan| plan.recorded["account_id"].as_str())
+            .filter(|id| crate::probe_1108::account(id))
+        {
+            crate::probe_1108::event(
+                "launch.spawned",
+                format_args!(
+                    "terminal={} account={account} generation={} pid={} inner_pid={inner_pid:?}",
+                    row.id,
+                    row.generation,
+                    child.tree.identity().pid
+                ),
+            );
+        }
+        #[cfg(test)]
         if let Some(lease) = super::tests_hook::server_for_record(row.project_id.as_deref()) {
             server = Some(lease);
         }

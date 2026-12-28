@@ -1,6 +1,7 @@
 //! adehq takes an agent to an account where another one has stopped at the limit since the room was
 //! asked for. That room is over: the account is asked, and without an answer nothing starts there.
 use super::*;
+use crate::probe_1108 as probe;
 
 /// Several looks at the tab and at the gates.
 const LONG_ENOUGH: Duration = Duration::from_millis(1_500);
@@ -19,6 +20,16 @@ async fn stops_after_room(
     (started, launch): (Value, Launch),
 ) -> Role {
     let asked_at = now();
+    if probe::account(&account.id) {
+        probe::event(
+            "case.seed_room",
+            format_args!(
+                "account={} asked_at={asked_at} used=20 reset={}",
+                account.id,
+                asked_at + FIVE_HOURS
+            ),
+        );
+    }
     five_hour(core, account, (20, asked_at + FIVE_HOURS), asked_at);
     wait("the clock moves on", || (now() > asked_at).then_some(())).await;
     Role::reaches_its_limit(core, &started, launch).await
@@ -26,12 +37,42 @@ async fn stops_after_room(
 
 /// `refused` comes, or an agent begins. Nothing begins for a while after that either.
 async fn starts_nothing(core: &Core, mut look: impl FnMut(), refused: impl Fn() -> bool) {
+    // Observe the receive already made by each assertion.
+    struct ObservedLaunches<'a> {
+        receiver: &'a mpsc::Receiver<Launch>,
+        trace: bool,
+    }
+    impl ObservedLaunches<'_> {
+        fn try_recv(&self) -> Result<Launch, mpsc::TryRecvError> {
+            self.receiver.try_recv().inspect(|launch| {
+                if self.trace {
+                    probe::event(
+                        "case.unexpected_queue_record",
+                        format_args!("pid={}", launch.pid),
+                    );
+                }
+            })
+        }
+    }
+    struct ObservedCore<'a> {
+        launches: ObservedLaunches<'a>,
+    }
+    let trace = probe::fixture(core.root.path());
+    let core = ObservedCore {
+        launches: ObservedLaunches {
+            receiver: &core.launches,
+            trace,
+        },
+    };
     let until = Instant::now() + BOUND;
     while !refused() {
         look();
         assert!(core.launches.try_recv().is_err(), "started on old room");
         assert!(Instant::now() < until, "adehq did not come to this start");
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if trace {
+        probe::event("case.question_seen", format_args!("enter_final_wait=true"));
     }
     for _ in 0..5 {
         look();
@@ -138,13 +179,36 @@ async fn a_recovery_on_its_own_account_sees_the_stop_of_another_agent() {
         return;
     }
     let (mut core, vendor, mut owner, pair, role, other) = before_a_restart(false).await;
+    probe::arm(
+        core.root.path(),
+        [
+            (&pair.first.id, &pair.first.home),
+            (&pair.second.id, &pair.second.home),
+        ],
+    );
+    probe::event(
+        "case.roles",
+        format_args!(
+            "worker_role={} worker_terminal={} worker_pid={} beside_role={} beside_terminal={} beside_pid={} first={} second={} generation=1",
+            role.id,
+            role.terminal["id"],
+            role.launch.pid,
+            other.0["role"]["id"],
+            other.0["terminal"]["id"],
+            other.1.pid,
+            pair.first.id,
+            pair.second.id
+        ),
+    );
     let _other = stops_after_room(&core, &pair.first, other).await;
     let asked = vendor.asked_of(&pair.first);
+    probe::event("case.restart", format_args!("questions_before={asked}"));
     drop(owner);
     core.restart();
     owner = core.owner().await;
     starts_nothing(&core, || {}, || vendor.asked_of(&pair.first) > asked).await;
 
+    probe::event("case.allow_answer", format_args!("used=20"));
     vendor.says(20, now() + FIVE_HOURS);
     assert_resume(&last_launch(&core), &pair.first, &role.launch);
     drop(owner);

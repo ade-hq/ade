@@ -4128,6 +4128,7 @@ impl Manager {
 
     /// `receipt: None` is a launch inside a move, which has no request of its
     /// own: its admission is the move's.
+    #[cfg_attr(test, track_caller)]
     pub(super) fn launch_role(
         &self,
         service: &Arc<Service>,
@@ -4176,6 +4177,27 @@ impl Manager {
             told,
             held_dispatch_for_reset,
         } = launch;
+        #[cfg(test)]
+        let traced_account = plan.recorded["account_id"]
+            .as_str()
+            .filter(|id| crate::probe_1108::account(id))
+            .map(str::to_owned);
+        #[cfg(test)]
+        let caller = std::panic::Location::caller();
+        #[cfg(test)]
+        if let Some(id) = &traced_account {
+            crate::probe_1108::event(
+                "launch.enter",
+                format_args!(
+                    "caller={caller} role={} terminal={} account={id} generation={} gates={} gated={gated} recovery={}",
+                    role.id,
+                    row.id,
+                    row.generation,
+                    crate::probe_1108::gate(account_check.gates),
+                    recovery.is_some()
+                ),
+            );
+        }
         pty_size(row.size)?;
         let task = task_start
             .as_ref()
@@ -4264,7 +4286,21 @@ impl Manager {
                     (&role.project_id, row.project_id.as_deref()),
                     recovery.as_ref(),
                     replaces_running,
-                )?;
+                );
+                #[cfg(test)]
+                crate::probe_1108::reading(
+                    "launch.final_gate",
+                    &record,
+                    format_args!(
+                        "caller={caller} role={} terminal={} generation={} gates={} result={:?}",
+                        role.id,
+                        row.id,
+                        row.generation,
+                        crate::probe_1108::gate(account_check.gates),
+                        confirmed.as_ref().map_err(|error| &error.code)
+                    ),
+                );
+                let confirmed = confirmed?;
                 if confirmed.is_some() {
                     plan.generation.vendor_quota_confirmed_at = confirmed;
                 }
@@ -4625,6 +4661,16 @@ impl Manager {
                         return Ok(result);
                     }
                 }
+            }
+            #[cfg(test)]
+            if let Some(id) = &traced_account {
+                crate::probe_1108::event(
+                    "launch.admitted",
+                    format_args!(
+                        "caller={caller} role={} terminal={} account={id} generation={}",
+                        role.id, row.id, row.generation
+                    ),
+                );
             }
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);

@@ -635,7 +635,23 @@ fn waiting_limit(
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
-        match service.start_limit_at_restore(&account, now()) {
+        let verdict = service.start_limit_at_restore(&account, now());
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "restore.room",
+            &account,
+            format_args!(
+                "role={} terminal={} stopped_generation={} saved_reset={:?} verdict={verdict:?}",
+                entry.role_id,
+                entry.terminal_id,
+                entry.generation,
+                entry
+                    .limit
+                    .as_ref()
+                    .and_then(|limit| limit.resets_at.as_deref())
+            ),
+        );
+        match verdict {
             (LimitVerdict::Room, _) => return Ok(None),
             (LimitVerdict::Full, reset) => return Ok(Some(reset.map(timestamp))),
             _ => {}

@@ -1,0 +1,75 @@
+name: ADE-1108 same-account recovery launch identity
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1108-launch-identity"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies and provide the embedded index
+        shell: bash
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+      - run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+
+  trace:
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies and provide the embedded index
+        shell: bash
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+      - name: Run the exact case five times
+        shell: bash
+        env:
+          CASE: ipc::control::tests::account_plan::standing::stop_beside::a_recovery_on_its_own_account_sees_the_stop_of_another_agent
+        run: |
+          mkdir -p logs
+          git rev-parse HEAD > logs/head.txt
+          failed=0
+          for attempt in 1 2 3 4 5; do
+            echo "::group::Attempt $attempt"
+            log="logs/attempt-$attempt.log"
+            status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$CASE" --exact --show-output 2>&1 | tee "$log" || status=$?
+            if ! grep -qx 'running 1 test' "$log"; then
+              echo "The requested case did not run"
+              failed=1
+            fi
+            printf 'attempt=%s exit=%s\n' "$attempt" "$status" | tee -a logs/attempts.txt
+            if (( status != 0 )); then
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1108-launch-identity
+          path: logs/
+          retention-days: 7

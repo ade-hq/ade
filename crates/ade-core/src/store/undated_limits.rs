@@ -181,6 +181,15 @@ impl Store {
                 continue;
             };
             let stop = self.limit_stop(&terminal, &limit)?;
+            #[cfg(test)]
+            if crate::probe_1108::account(account) {
+                crate::probe_1108::event(
+                    "store.stop_candidate",
+                    format_args!(
+                        "account={account} room_at={room_at:?} scan_from={from} stop={stop:?}"
+                    ),
+                );
+            }
             if limit.resets_at.or(stop.resets_at).is_none()
                 && at - self.limit_began_at(&terminal, &stop)?
                     > undated_stop_ms(state.binding.client)

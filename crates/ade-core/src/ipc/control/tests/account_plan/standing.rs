@@ -81,6 +81,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
     let double = vendor.clone();
     let registrations = claude_answers::Registrations::default();
     let trace = core.service().platform.trace.clone();
+    let probe_root = core.root.path().to_owned();
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
@@ -96,6 +97,18 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     let asked = double.asked.lock().unwrap().len();
                     double.status_after.lock().unwrap().push(asked);
                     let method = double.method.lock().unwrap().unwrap_or("claude.ai");
+                    if let Some(id) = home.and_then(|home| {
+                        crate::probe_1108::vendor_account(std::path::Path::new(home))
+                    }) {
+                        crate::probe_1108::event(
+                            "fake.auth_status",
+                            format_args!(
+                                "account={id} pid={} replies={}",
+                                ctx.pid(),
+                                method != "silent"
+                            ),
+                        );
+                    }
                     if method == "silent" {
                         return;
                     }
@@ -110,6 +123,13 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
+                    let probe_account = crate::probe_1108::vendor_account(&folder);
+                    if let Some(id) = probe_account {
+                        crate::probe_1108::event(
+                            "fake.usage_question",
+                            format_args!("account={id} pid={}", ctx.pid()),
+                        );
+                    }
                     {
                         let mut asked = double.asked.lock().unwrap();
                         let label = folder.file_name().and_then(OsStr::to_str).unwrap_or("");
@@ -132,6 +152,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         return;
                     }
                     let Some((used, reset)) = *double.five_hour.lock().unwrap() else {
+                        if let Some(id) = probe_account {
+                            crate::probe_1108::event(
+                                "fake.usage_answer",
+                                format_args!("account={id} pid={} reply=unreadable", ctx.pid()),
+                            );
+                        }
                         ctx.write_out(b"unreadable\n").unwrap();
                         return;
                     };
@@ -144,6 +170,16 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         seven_day: *double.seven_day.lock().unwrap(),
                         ..limits
                     };
+                    if let Some(id) = probe_account {
+                        crate::probe_1108::event(
+                            "fake.usage_answer",
+                            format_args!(
+                                "account={id} pid={} sample_at={} used={used} reset={reset}",
+                                ctx.pid(),
+                                limits.given
+                            ),
+                        );
+                    }
                     if double.undated.load(Ordering::SeqCst) {
                         claude_answers::reply(&ctx, &request, limits.told().0);
                         return;
@@ -166,6 +202,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         .unwrap()[1]
                         .clone();
                     let input_bytes = Arc::new(AtomicUsize::new(0));
+                    if crate::probe_1108::fixture(&probe_root) {
+                        crate::probe_1108::event(
+                            "fake.launch_enqueue",
+                            format_args!("pid={}", ctx.pid()),
+                        );
+                    }
                     send.send(Launch {
                         pid: ctx.pid(),
                         env: ctx.environment().clone(),

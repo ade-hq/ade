@@ -59,11 +59,33 @@ fn room_predates_stop(
         return Ok(false);
     };
     if gate::unanswered_stop(service, store, account, now(), Gates::StrictHandover)?.is_some_and(
-        |stop| !stop.is_of(terminal) && !service.undated_room_since(account, stop.since()),
+        |stop| {
+            let another = !stop.is_of(terminal);
+            let older = another && !service.undated_room_since(account, stop.since());
+            #[cfg(test)]
+            crate::probe_1108::reading(
+                "recovery.compare_other_stop",
+                account,
+                format_args!(
+                    "role={} terminal={terminal} generation={generation} another={another} stop={stop:?} older={older}",
+                    episode.role_id
+                ),
+            );
+            older
+        },
     ) {
         return Ok(true);
     }
     let mark = store.recovery_mark(terminal, generation)?;
+    #[cfg(test)]
+    crate::probe_1108::reading(
+        "recovery.own_stop_mark",
+        account,
+        format_args!(
+            "role={} terminal={terminal} generation={generation} at_limit={} reset={:?}",
+            episode.role_id, mark.at_limit, mark.resets_at
+        ),
+    );
     if !mark.at_limit
         || !store
             .claude_account(terminal, generation)?
@@ -89,6 +111,15 @@ fn room_predates_stop(
     let Some(evidence) = store.limit_evidence_at(&account.account.id, reading)? else {
         return Ok(false);
     };
+    #[cfg(test)]
+    crate::probe_1108::reading(
+        "recovery.compare_own_stop",
+        account,
+        format_args!(
+            "role={} terminal={terminal} generation={generation} turn_end={ended:?} since={since:?} evidence_at={evidence}",
+            episode.role_id
+        ),
+    );
     if account.account.client == AccountClient::ClaudeCode
         && (mark.resets_at.is_some_and(|reset| reset <= evidence)
             || since.is_some_and(|since| {
@@ -601,6 +632,23 @@ impl Heard {
                 Waiting::before_question(&store.lock().expect("store poisoned"), episode, id, share)
             })
         };
+        #[cfg(test)]
+        {
+            let (id, kind) = match &question {
+                Question::Limits(id) => (id.as_str(), "limits"),
+                Question::Charges(look) => (look.account_id(), "charges"),
+                Question::Route(route) => (route.account.account.id.as_str(), "payer_route"),
+            };
+            if crate::probe_1108::account(id) {
+                crate::probe_1108::event(
+                    "recovery.question",
+                    format_args!(
+                        "kind={kind} role={} terminal={} generation={} account={id}",
+                        episode.role_id, episode.terminal_id, episode.current_generation
+                    ),
+                );
+            }
+        }
         match question {
             Question::Limits(account) => {
                 self.limits = true;
@@ -827,6 +875,20 @@ impl Admission {
             LimitVerdict::Unknown => self.undated && service.undated_room(&account),
             LimitVerdict::Full => false,
         };
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "recovery.admission_room",
+            &account,
+            format_args!(
+                "role={} terminal={} generation={} purpose={:?} by_time={} undated={} verdict={verdict:?} room={room}",
+                self.episode.role_id,
+                self.episode.terminal_id,
+                self.episode.current_generation,
+                self.purpose,
+                self.by_time,
+                self.undated
+            ),
+        );
         if !room {
             return Err(refused("reading"));
         }
@@ -1557,6 +1619,15 @@ impl Manager {
                 && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
             {
                 heard.open = Some(Question::Limits(source.clone()));
+                #[cfg(test)]
+                crate::probe_1108::reading(
+                    "recovery.request_charge_evidence",
+                    &account,
+                    format_args!(
+                        "role={} terminal={} generation={}",
+                        episode.role_id, episode.terminal_id, episode.current_generation
+                    ),
+                );
                 return Ok(Attempt::busy(source));
             }
         }
@@ -1642,6 +1713,15 @@ impl Manager {
                 room_predates_stop(service, &db, episode, &account).map_err(store_failure)?,
             )
         };
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "recovery.preflight_room",
+            &account,
+            format_args!(
+                "role={} terminal={} generation={} older={older} unresolved={unresolved} due={due:?} handed_off={handed_off} unknown={unknown} undated_answer={told} already_asked={}",
+                episode.role_id, episode.terminal_id, episode.current_generation, heard.limits
+            ),
+        );
         if !told
             && due.is_none()
             && !heard.limits
@@ -1684,6 +1764,15 @@ impl Manager {
             .resets_at
             .filter(|reset| *reset > now());
         let verdict = service.start_verdict(&account);
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "recovery.judged_room",
+            &account,
+            format_args!(
+                "role={} terminal={} generation={} verdict={verdict:?} by_time={by_time} recorded_reset={recorded_reset:?}",
+                episode.role_id, episode.terminal_id, episode.current_generation
+            ),
+        );
         let limit_due = due.or(recorded_reset);
         let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {

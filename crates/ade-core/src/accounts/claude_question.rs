@@ -528,8 +528,15 @@ impl Service {
 
     /// The same by an answer that came after `since`.
     pub(crate) fn undated_room_since(&self, row: &AccountRecord, since: i64) -> bool {
-        (self.accounts.answers.read(row, |named| named.at)).is_some_and(|at| at > since)
-            && self.undated_room(row)
+        let answered_at = self.accounts.answers.read(row, |named| named.at);
+        let room = answered_at.is_some_and(|at| at > since) && self.undated_room(row);
+        #[cfg(test)]
+        crate::probe_1108::reading(
+            "recovery.undated_room_since",
+            row,
+            format_args!("undated_answer_at={answered_at:?} stop_since={since} room={room}"),
+        );
+        room
     }
 
     /// Whether an answer of the last minute proves the sign-in.
@@ -710,6 +717,15 @@ impl Service {
                 repeats || reading.floor_until.is_some()
             };
             if recent {
+                #[cfg(test)]
+                crate::probe_1108::reading(
+                    "reader.reused",
+                    &row,
+                    format_args!(
+                        "stop_since={:?} last_read_or_failure={asked:?} repeats={repeats}",
+                        reading.after_stop
+                    ),
+                );
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {
