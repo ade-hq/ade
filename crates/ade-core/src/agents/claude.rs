@@ -626,14 +626,14 @@ impl Generation {
         if hook && (!idle || report.truncated) {
             self.binding.idle_confirmed_at = None;
         }
+        if hook && self.binding.client == AccountClient::ClaudeCode {
+            self.answered_after_limit(report, at);
+        }
         if hook && event != Some("Notification") {
             self.limit_stop = None;
             if event != Some("StopFailure") {
                 self.limit_refusal = None;
             }
-        }
-        if hook && self.binding.client == AccountClient::ClaudeCode {
-            self.answered_after_limit(report, at);
         }
         // Before the truncated reports are dropped: a long last message cuts
         // a `Stop` down to its name, and the turn is over all the same.

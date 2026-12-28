@@ -696,7 +696,7 @@ impl Manager {
         if state.binding.session.verification == AdapterVerification::Unverified {
             return Ok(ClaudeReport::Admitted);
         }
-        if state.stop_of_another_prompt(report) {
+        if state.stop_of_limited_turn(report) {
             return Ok(ClaudeReport::DisplayOnly);
         }
         let before = state.clone();

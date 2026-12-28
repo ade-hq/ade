@@ -83,6 +83,9 @@ impl LimitStop {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TurnAfterLimit {
     prompt: Option<String>,
+    /// The earlier prompt whose StopFailure reported the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undated: Option<super::CarriedLimit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -106,7 +109,7 @@ impl Generation {
     }
 
     /// A named Stop from the turn the limit cut must not end the next turn.
-    pub(crate) fn stop_of_another_prompt(&self, report: &ReportArgs) -> bool {
+    pub(crate) fn stop_of_limited_turn(&self, report: &ReportArgs) -> bool {
         report.source == AdapterReportSource::ClaudeHook
             && report.event.as_deref() == Some("Stop")
             && !report.truncated
@@ -125,9 +128,10 @@ impl Generation {
             && self
                 .turn_after_limit
                 .as_ref()
-                .and_then(|turn| turn.prompt.as_deref())
-                .zip(report.payload.get("prompt_id").and_then(Value::as_str))
-                .is_some_and(|(current, reported)| current != reported)
+                .and_then(|turn| turn.cut_prompt.as_deref())
+                .is_some_and(|cut| {
+                    report.payload.get("prompt_id").and_then(Value::as_str) == Some(cut)
+                })
     }
 
     /// The limit of the session is over once the model has answered a turn that began after it. The
@@ -178,9 +182,17 @@ impl Generation {
                         .as_ref()
                         .and_then(|turn| turn.undated.clone())
                 };
+                let cut_prompt = if self.binding.state == AdapterState::AtLimit {
+                    self.limit_stop.as_ref().map(|stop| stop.prompt.clone())
+                } else {
+                    self.turn_after_limit
+                        .as_ref()
+                        .and_then(|turn| turn.cut_prompt.clone())
+                };
                 let prompt = prompt.map(str::to_owned);
                 self.turn_after_limit = Some(TurnAfterLimit {
                     prompt,
+                    cut_prompt,
                     undated,
                     stopped_without_proof: false,
                 });
