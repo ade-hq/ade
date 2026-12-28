@@ -449,7 +449,7 @@ for (const language of ["ru", "en"] as const) {
   for (const { name, client, refusal, ...words } of linkedBalanceCopy) {
     test(`${name} has its own billing words in ${language}`, async ({
       page,
-    }) => {
+    }, testInfo) => {
       const accountId = client === "codex" ? keyAccount : mainAccount;
       const fixture = accounts.find(({ id }) => id === accountId)!;
       const linked: Common_Account = {
@@ -510,6 +510,18 @@ for (const language of ["ru", "en"] as const) {
           ? "https://platform.openai.com/settings/organization/billing/overview"
           : "https://platform.claude.com/spending/billing",
       );
+      for (const width of [390, 1024, 1200, 1440]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await expect(
+          header.getByText(words[language], { exact: true }),
+        ).toBeVisible();
+        await shot(page, {
+          path: testInfo.outputPath(`key-balance-${language}-${width}.png`),
+        });
+      }
     });
   }
 
