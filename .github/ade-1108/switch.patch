@@ -1,0 +1,222 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 2b5875bcc..91a43383e 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -1044,6 +1044,11 @@ fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
+ /// before that question counts as it was then, and nothing stands in for it.
+ fn may_cost_at_restore(service: &Service, row: &AccountRecord, at: i64) -> bool {
+     match service.word_still_holds(row, at) {
++        // The arm of the probe: a person's "none" stands in for a word that no longer holds.
++        Some(false) if super::restore_proof::off("fallback") => {
++            row.charges.contradicted
++                || row.charges.person(&row.account) != crate::wire::accounts::AccountOverage::None
++        }
+         Some(holds) => !holds,
+         None => may_cost_without_a_yes(service, row),
+     }
+diff --git a/crates/ade-core/src/accounts/restore_proof.rs b/crates/ade-core/src/accounts/restore_proof.rs
+index dd46e8e00..42d298ada 100644
+--- a/crates/ade-core/src/accounts/restore_proof.rs
++++ b/crates/ade-core/src/accounts/restore_proof.rs
+@@ -44,8 +44,13 @@ struct SaidOff {
+     given_for: Option<(Mark, ProgramFile)>,
+ }
+ 
++/// The arm of the probe: this one condition is not looked at.
++pub(super) fn off(condition: &str) -> bool {
++    std::env::var("ADE1108_OFF").is_ok_and(|off| off == condition)
++}
++
+ fn person_says_possible(row: &AccountRecord) -> bool {
+-    row.charges.person(&row.account) == AccountOverage::Possible
++    !off("person") && row.charges.person(&row.account) == AccountOverage::Possible
+ }
+ 
+ fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observation> {
+@@ -53,7 +58,7 @@ fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observati
+     if account.payer() != Payer::Plan
+         || account.sign_in.state != SignInState::SignedIn
+         || account.sign_in.method.as_deref() != Some("claude.ai")
+-        || row.charges.contradicted
++        || row.charges.contradicted && !off("contradiction")
+         || person_says_possible(row)
+     {
+         return None;
+@@ -79,9 +84,9 @@ impl Service {
+         let said_off = said_off(self, &row, at).map(|word| SaidOff {
+             word,
+             given_for: ProgramFile::installed(&self.platform)
+-                .filter(|program| program.unchanged_since(word.at))
++                .filter(|program| off("newer-files") || program.unchanged_since(word.at))
+                 .map(|program| (self.sign_in_mark(&row), program))
+-                .filter(|(mark, _)| mark.unchanged_since(word.at)),
++                .filter(|(mark, _)| off("newer-files") || mark.unchanged_since(word.at)),
+             row: row.clone(),
+         });
+         let mut proofs = self
+@@ -122,8 +127,8 @@ impl Service {
+             && stored.at > asked.before.at
+         {
+             let counts = stored.fresh(at, fresh_ms)
+-                && !row.charges.contradicted
+-                && !person_says_possible(row);
++                && (off("newer") || !row.charges.contradicted)
++                && (off("person-then") || !person_says_possible(row));
+             return (!counts).then_some(false);
+         }
+         let Some(SaidOff {
+@@ -136,21 +141,22 @@ impl Service {
+         };
+         let same_word = stored.is_some_and(|stored| {
+             // Unreadable answers and other reasons take the word away as well, and are no silence.
+-            let silent = row.limit_failure.is_some_and(|(why, _)| {
+-                matches!(
+-                    why,
+-                    UsageNoneWhy::ClaudeNoAnswer | UsageNoneWhy::ClaudeProbeFailed
+-                )
+-            });
++            let silent = off("reason")
++                || row.limit_failure.is_some_and(|(why, _)| {
++                    matches!(
++                        why,
++                        UsageNoneWhy::ClaudeNoAnswer | UsageNoneWhy::ClaudeProbeFailed
++                    )
++                });
+             let failed = row.limit_failure != then.limit_failure;
+             stored.without_confirmation() == word.without_confirmation()
+                 && (silent || stored == *word && !failed)
+         });
+         Some(
+             same_word
+-                && word.fresh(at, fresh_ms)
+-                && !row.charges.contradicted
+-                && !person_says_possible(row)
++                && (off("age") || word.fresh(at, fresh_ms))
++                && (off("contradiction") || !row.charges.contradicted)
++                && (off("person-then") || !person_says_possible(row))
+                 && row.account.kind == then.account.kind
+                 && row.account.payer() == Payer::Plan
+                 && row.file_id == then.file_id
+@@ -159,8 +165,9 @@ impl Service {
+                     .is_some_and(|scope| Some(scope) == SignInScope::of(&then.account.sign_in))
+                 && self.accounts.proofs.denied(row).is_none()
+                 && given_for.as_ref().is_some_and(|(mark, program)| {
+-                    mark.is_still(&self.sign_in_mark(row))
+-                        && ProgramFile::installed(&self.platform).as_ref() == Some(program)
++                    (off("sign-in") || mark.is_still(&self.sign_in_mark(row)))
++                        && (off("version")
++                            || ProgramFile::installed(&self.platform).as_ref() == Some(program))
+                 }),
+         )
+     }
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
+index 198a8bbb5..46641eff9 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
+@@ -21,6 +21,15 @@ enum Reply {
+ 
+ const SILENT: [Reply; 2] = [Reply::EndsAtOnce, Reply::Hangs];
+ 
++/// The arm of the probe: which silence comes first, so that each is seen to fall.
++fn silent() -> [Reply; 2] {
++    let [first, second] = SILENT;
++    if std::env::var("ADE1108_FIRST").is_ok_and(|first| first == "hangs") {
++        return [second, first];
++    }
++    [first, second]
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ enum Change {
+     Nothing,
+@@ -330,7 +339,7 @@ async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question()
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         let opened = opens(reply, Change::Nothing).await;
+         opened.is_back();
+         // The store has what the failure has left of the word, as for every other start.
+@@ -347,7 +356,7 @@ async fn a_word_too_old_at_the_decision_brings_nobody_back() {
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         for change in [Change::Old, Change::GrowsOld] {
+             opens(reply, change).await.is_down("an old word");
+         }
+@@ -359,7 +368,7 @@ async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         for change in [
+             Change::SignInBefore,
+             Change::SignInMeanwhile,
+@@ -377,7 +386,7 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         opens(reply, Change::Contradicted)
+             .await
+             .is_down("a contradicted word");
+@@ -393,7 +402,7 @@ async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         for change in [Change::PossibleBefore, Change::PossibleMeanwhile] {
+             let opened = opens(reply, change).await;
+             assert_eq!(opened.account["overage"], "possible", "{}", opened.account);
+@@ -409,7 +418,7 @@ async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         for change in [Change::GrowsOld, Change::SignInMeanwhile] {
+             opens_where(reply, change, "none")
+                 .await
+@@ -426,7 +435,7 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         opens_where(reply, Change::NoWord, "none").await.is_back();
+     }
+ }
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index 307f42034..895a2e67b 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -918,6 +918,23 @@ impl Manager {
+                         managed_runtime = Some(runtime);
+                         return Ok(child);
+                     }
++                    // The arm "again": a second program of the same agent begins and never speaks up.
++                    if std::env::var("ADE1108_OFF").is_ok_and(|off| off == "again")
++                        && (spec.args.iter()).any(|arg| arg == "resume" || arg == "--resume")
++                    {
++                        let mut second = spec.clone();
++                        second.args = vec!["--version".into()];
++                        let ring = super::output::Ring::new(64 * 1024);
++                        let begun = service
++                            .platform
++                            .pty
++                            .spawn(&second, size, Arc::new(Sink(ring)));
++                        println!(
++                            "ADE1108 a second start of {}: {}",
++                            second.tag,
++                            begun.is_ok()
++                        );
++                    }
+                     service
+                         .platform
+                         .pty
