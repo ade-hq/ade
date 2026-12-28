@@ -1,4 +1,4 @@
-name: ADE-1015 Forced Windows folder rename
+name: ADE-1015 Forced Windows folder rename control
 on:
   push:
     branches: [DXVSI/probe-ade-1015-windows-forced-close]
@@ -13,7 +13,7 @@ defaults:
 jobs:
   compile:
     if: github.repository == 'ade-hq/ade'
-    name: Windows Clippy with both test arms
+    name: Windows Clippy with the wait removed
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -32,13 +32,11 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Compile the case with the wait
-        run: bash scripts/ci/ade-1015-forced-rename.sh with-wait compile
       - name: Compile the same case with only the wait removed
         run: bash scripts/ci/ade-1015-forced-rename.sh without-wait compile
   rounds:
     needs: compile
-    name: Windows forced rename, ten rounds per arm
+    name: Windows forced rename, ten control rounds
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -62,10 +60,7 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Ten rounds with the wait
-        run: bash scripts/ci/ade-1015-forced-rename.sh with-wait run
       - name: Ten rounds with the wait removed
-        if: ${{ !cancelled() }}
         run: bash scripts/ci/ade-1015-forced-rename.sh without-wait run
       - name: Upload raw case logs
         if: ${{ !cancelled() }}

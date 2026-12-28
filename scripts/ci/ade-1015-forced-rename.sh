@@ -43,7 +43,7 @@ for round in {1..10}; do
   else
     [[ "$result" == 101 ]]
     [[ "$(grep -c 'panicked at ' "$log")" == 1 ]]
-    grep -F "panicked at $source_file:$rename_line:" "$log"
+    sed 's#\\#/#g' "$log" | grep -F "panicked at $source_file:$rename_line:"
     grep -F 'Os { code: 32,' "$log"
     grep -F "test $task_test ... FAILED" "$log"
     if grep -Fq 'ADE-1015 FORCE waiting' "$log"; then
