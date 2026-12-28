@@ -1,0 +1,92 @@
+name: ADE-1069 Windows first recovery look
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-first-look]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  recovery:
+    name: Windows first recovery look (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: base
+            revision: 25e8413e8d01b08898827edfdbb0622339e39b5a
+          - arm: a2
+            revision: 0dac5a0c32b15f4d78e4b7d8cd52ba1a6873fdf2
+    steps:
+      - name: Keep line endings
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: carrier
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+          path: source
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun on Windows
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Add trace and compile the loopback build
+        run: |
+          set -euo pipefail
+          node ../carrier/scripts/ci/ade-1069-first-look.mjs
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+      - name: Measure ten original cases without retries
+        run: |
+          set -uo pipefail
+          name=ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          result=0
+          for round in {1..10}; do
+            echo "First recovery look round $round of 10"
+            log="ade-1069-first-look-$round.log"
+            status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              "$name" -- --exact --nocapture 2>&1 | tee "$log" || status=$?
+            if [[ "$status" == 0 ]] && grep -F 'test result: ok. 1 passed; 0 failed;' "$log"; then
+              continue
+            fi
+            if ! grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"; then
+              echo "::error::The exact case did not complete in round $round"
+            fi
+            result=1
+          done
+          exit "$result"
+      - name: Upload round logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-first-look-${{ matrix.arm }}
+          path: source/ade-1069-first-look-*.log
+          if-no-files-found: ignore
+          retention-days: 7
