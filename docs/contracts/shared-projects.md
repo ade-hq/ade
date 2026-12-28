@@ -1,15 +1,17 @@
 # Shared projects (ADE-232, not built)
 
-## First piece for two people (not built)
+## First piece for two people (1a, not built)
 
-Anna invites Ben to Shop. Ben accepts. Both open Shop in Projects and see
+Anna copies an invitation link for Shop and gives it to Ben. He accepts,
+and Anna confirms his request. Both open Shop in Projects and see
 the same tasks. Anna moves SHOP-12 to In progress. Ben sees the move.
 He can open the card, filter the list, refresh, decline an invitation or
 leave. Anna edits on her existing board. Ben's copy is read-only.
 
 Use one registered repository project, including a single-agent project,
-and one guest. The guest needs neither Git nor a model account. Joining
-creates a view in Projects with its own address. It never registers a
+and one guest. The trial uses a link alone. Neither person needs an adehq
+login or verified email. The guest needs neither Git nor a model account.
+Joining creates a view in Projects with its own address. It never registers a
 folder, clones, changes the local project with the same name or starts a
 team. A person who already has a checkout sees two clearly labelled entries.
 
@@ -19,12 +21,21 @@ order and visible parent. Show the task list and a card detail with these
 fields only. Include open and closed cards. Archived cards disappear.
 An empty published list says “No shared tasks yet”.
 
-Anna sees exactly this list under Share, alongside her private board.
-She chooses the cards and reviews their titles before inviting. New cards
-stay private until she adds them. She can withdraw a card. A hidden parent
-leaves no link. A change to published text waits for her review. Until then
-both shared views show the last approved text and Anna sees “Review changes”.
-Moves and archive changes follow the board automatically.
+Anna chooses a scope in Share before she copies the link. Show the list
+that Ben will see alongside Anna's private board.
+
+- **All tasks** is the suggested choice. Show that new tasks and changed
+  titles will be shared automatically. One confirmation enables the scope.
+- **Selected tasks** lets Anna choose cards and review their current titles
+  before publishing. New cards stay private until she adds them. A title
+  edit leaves the last approved title in both shared views until Anna
+  chooses Review changes and approves it.
+
+In either scope, **Keep private** takes a card out of the shared list and
+keeps it out through edits, moves, archive and restore. It can be shared
+again by an explicit choice. A hidden parent leaves no link. Moves and
+archive changes follow the board automatically. A withdrawn card drops
+from the next complete list, including after reconnect.
 
 The guest has no editor, assignment, comments, mail, chat, terminal, files,
 CI, decisions, accounts, usage or agent controls. There is no worktree,
@@ -32,55 +43,38 @@ setup command or port allocation. The first trial ends with leave or removal.
 
 ### Invite and accept (not built)
 
-1. Anna signs in to adehq. Registration takes a login and password. She
-   links and verifies email in Profile. The account service checks this
-   again when issuing an invite. Local use works without registration.
-2. Anna selects Share, reviews the list and chooses an adehq login or
-   Copy invite link. Show the verified destination login before sending.
-   The login route targets one account and its chosen installation.
-   For someone without an account, use a one-use link and a display name.
-   The guest opens Join in Projects without signing in.
-3. The account directory returns a bound endpoint and relay address for
-   the chosen login. The two cores exchange the invitation over iroh.
-   The directory holds account, verification and routing data only.
-   The sender keeps undelivered invitations and retries while online.
-   A sleeping recipient sees the invitation when both cores reconnect.
-   Show “Waiting to deliver” until the recipient stores it. A declined
-   or cancelled app invite clears its preview on both machines at delivery.
-4. Paste the link into Join. It carries the inviter's public endpoint,
-   relay hint, invite ID and a random 128-bit one-use code in the fragment.
-   No project text. Keep the code out of requests to servers, logs,
-   history and process arguments. Open a preview only. Every link
-   requires Anna's confirmation of the
-   joining device and name before any tasks go out. Show the same short
-   device fingerprint on both screens so they can compare it.
-5. The preview shows who invited whom, project, access and expiry.
-   Accept and Decline require a person. Decline hides the invitation
-   locally and queues a receipt. Accept while disconnected says “Waiting
-   for Anna”. Show the project only after admission and a complete first
-   list. A lost answer resumes with the same operation ID.
-6. The creator's core checks the authenticated endpoint, target, inviter
-   eligibility, active membership, expiry and unused code for a link. It consumes
-   the invitation and records the grant in one transaction. A second
-   device loses the race. The same accepted request gets the same receipt.
-   Cancel, decline and accept race in that transaction. The first terminal
-   result wins. A late decline after acceptance becomes a leave.
-   A link decline closes only that device's preview. It cannot cancel
-   someone else's invitation.
+1. Anna chooses the task scope and Copy invite link. She gives the link
+   to Ben herself. The link carries Anna's public endpoint, relay hint,
+   invite ID and a random 128-bit one-use code in the fragment. It carries
+   no project text. Keep the code out of server requests, logs, history
+   and process arguments.
+2. Ben opens Join in Projects, pastes the link and enters a display name.
+   His core connects to Anna's core over iroh. If she is away, keep the
+   pasted invitation pending and offer Retry. Once connected, show the
+   inviter's display name, project name, access and expiry.
+3. Ben chooses Accept or Decline. Decline closes his preview and leaves
+   the link available to the person Anna meant to invite. Accept sends
+   Ben's display name and waits for Anna. If disconnected after preview,
+   keep his reply and retry with the same operation ID.
+4. Anna sees “Let Ben join Shop?” and confirms or refuses. The confirmation
+   applies to the request shown. The core verifies the peer endpoint, code, expiry
+   and available seat. It consumes the invitation and stores the grant
+   in one transaction. A second device cannot redeem it. A retry of the
+   accepted request gets the same receipt. Refusing or cancelling closes
+   the invitation. If acceptance committed before cancellation, Anna can
+   remove Ben. Show Shop to Ben after the grant and complete first list.
 
 The first trial allows one guest per project. Only one invitation may be
-outstanding, and only while the seat is free.
-The inviter can cancel it. Invites expire after 24 hours on the issuer's
-clock. A link preview cannot consume the code. A logged-in recipient
-cannot use an invitation addressed to a different account. An expired
-invitation offers “Ask for a new invite”.
-This opens a copyable request for the person to send. It grants no access.
+outstanding, and only while the seat is free. The inviter can cancel it.
+Invites expire after 24 hours on the issuer's clock. A link preview cannot
+consume the code. An expired invitation offers “Ask for a new invite”.
+This opens a copyable request for the person to send.
 
 ### Storage and reconnect (not built)
 
 | Creator's core | Guest's core |
 | --- | --- |
-| Existing project, tasks and local accounts. A separate shared ID, approved card IDs and titles, roster, invitation state, revision and receipts. | Invitation, shared ID, invited origin, grants, member names and last complete list in a separate store. No local project row or account binding. |
+| Existing project and tasks. Shared ID, task scope, private card IDs, approvals for selected cards, roster, invitation state, revision and receipts. | Invitation, shared ID, invited origin, grants, member names and last complete list in a separate store. No local project row or account binding. |
 | Durable pending sends and last acknowledged revision per recipient. | Last applied revision, local filters, pending answer or leave and receipts. |
 | Private endpoint key and pending link verifier. | Own private endpoint key and pending link code until settled. |
 
@@ -118,45 +112,51 @@ Copies someone already made remain theirs. Rejoining takes a fresh invite.
 | State | English | Русский |
 | --- | --- | --- |
 | Open | Share project / Join | Поделиться проектом / Вступить |
-| Invite | Invite by login | Пригласить по логину |
-| Link | Copy invite link / Paste invite link | Скопировать ссылку-приглашение / Вставить ссылку-приглашение |
+| Task scope | All tasks / Selected tasks | Все задачи / Выбранные задачи |
+| All tasks | New tasks and title changes are shared automatically. | Новые задачи и изменения названий будут видны автоматически. |
+| Selected tasks | Choose tasks and review their titles. | Выберите задачи и проверьте их названия. |
+| Private task | Keep private / Share again | Скрыть из общего списка / Снова показать |
+| Link | Copy invite link / Paste link | Скопировать ссылку-приглашение / Вставить ссылку |
+| Guest name | Your name | Ваше имя |
 | Preview | Anna invites you to Shop. Join? | Анна приглашает вас в проект Shop. Вступить? |
 | Scope | You can view shared tasks. | Вы сможете смотреть общие задачи. |
 | Answer | Accept / Decline | Принять / Отклонить |
-| Delivery | Waiting to deliver / Cancel invite | Ждём доставки / Отменить приглашение |
-| Pending | Waiting for Anna / Retry | Ждём Анну / Повторить |
-| Link approval | Let Ben join from this device? | Разрешить Бену вступить с этого устройства? |
+| Link ready | Waiting for a reply / Cancel invite | Ждём ответа / Отменить приглашение |
+| Away before preview | Inviter is away / Retry | Пригласивший не в сети / Повторить |
+| Pending confirmation | Waiting for Anna to confirm | Ждём подтверждения от Анны |
+| Link approval | Let Ben join Shop? / Confirm / Refuse | Разрешить Бену вступить в Shop? / Подтвердить / Отказать |
 | List | Shop · Shared / View only | Shop · Общий проект / Только просмотр |
 | Empty | No shared tasks yet | Общих задач пока нет |
-| Device | Device code / Compare with Ben | Код устройства / Сверьте с Беном |
-| Publication | Share selected tasks / Review changes | Показать выбранные задачи / Проверить изменения |
+| Selected title edit | Review changes | Проверить изменения |
 | Away | Anna is away · Updated at 14:30 | Анна не в сети · Обновлено в 14:30 |
 | Expired | Invite expired / Ask for a new invite | Срок приглашения истёк / Попросить новое приглашение |
 | Exit | Leave project / Stay | Выйти из проекта / Остаться |
 | Confirm | Leave Shop and remove its shared tasks from this device? | Выйти из Shop и удалить общие задачи с этого устройства? |
 | Remove | Remove Ben / Removal pending | Исключить Бена / Ждём подтверждения удаления |
 
-At 390 px the invitation opens over Projects. After acceptance the same
-space shows the list. Buttons wrap as whole controls.
+At 390 px Join opens over Projects. After pasting the link and entering
+a name, the guest sees the preview. After confirmation the same space
+shows the list. The columns below show successive screens. Buttons wrap
+as whole controls.
 
 ```text
-Проекты                        Shop · Общий проект
-Анна приглашает вас            Только просмотр
-в проект Shop. Вступить?       Анна не в сети
-Вы сможете смотреть            Обновлено в 14:30
-общие задачи.                  В работе
-[Принять] [Отклонить]           SHOP-12  Оплата
-                               [Выйти из проекта]
+Проекты                        Проекты                     Shop · Общий проект
+Вступить                       Анна приглашает вас         Только просмотр
+Ваше имя [Бен]                 в проект Shop. Вступить?    Анна не в сети
+                               Вы сможете смотреть         Обновлено в 14:30
+[Вставить ссылку]              общие задачи.               В работе
+                               [Принять] [Отклонить]       SHOP-12  Оплата
+                                                           [Выйти из проекта]
 ```
 
-At 1440 px the rail and section column stay open. Select the card for
-its details. Share opens the invitation sheet on the creator's side.
+At 1440 px the creator's Share sheet opens beside the board. After Ben
+accepts, the confirmation replaces the invitation controls in the sheet.
 
 ```text
-Projects          Shop                 Shared tasks                 Members
-Shop · Shared     Tasks                In progress                  Anna · Away
-                  Members              SHOP-12  Checkout            Ben · You
-                  View only            Updated at 14:30             [Leave project]
+Projects     Shop       Shared tasks        Share project       After Ben accepts
+Shop         Tasks      SHOP-12  Checkout   (*) All tasks       Let Ben join Shop?
+             Members    [Keep private]      ( ) Selected tasks  [Confirm] [Refuse]
+                                            [Copy invite link]
 ```
 
 ## Identity and wire for all pieces (not built)
@@ -183,26 +183,22 @@ phone may call these. The paired phone acts on its own core.
 
 | Draft | Input | Result |
 | --- | --- | --- |
-| `share.preview` | local project ID, selected task IDs | Exact outgoing fields and source revisions |
-| `share.invite` | preview ID, login or link | Invite ID, expiry, state, link once for link mode |
+| `share.preview` | local project ID, scope `all` or `selected`, selected and private task IDs | Outgoing fields, current list and source revisions |
+| `share.invite` | preview ID, inviter display name | Invite ID, expiry, state and link once |
 | `share.open` | pasted link, guest display name | Pending preview |
 | `share.reply` | invite ID, accept or decline | Pending or settled receipt |
 | `share.confirm` | invite ID, joining endpoint, reply ID | Grant or refusal |
 | `share.list` | none | Invitations and shared project summaries |
 | `share.get` | shared ID | Roster, grants, published list and freshness |
-| `share.publish` | preview ID | New list revision |
+| `share.publish` | preview ID for a scope or selected-card change | New list revision |
+| `share.keep_private` | shared ID, task ID | New list revision with the card withdrawn |
 | `share.cancel`, `share.leave`, `share.remove`, `share.stop` | invite or shared ID, member ID for removal | Local result and outstanding notices |
 
-The account service binds one login to the selected installation and
-public endpoint after sign-in. It checks the current email verification
-and endpoint binding on invitation and admission. A guest link uses the
-inviter's endpoint and local confirmation instead of a guest account.
-The core owns the invitation and roster. The service receives no project
-identifier, invitation text or board data. During a directory outage
-keep existing grants usable. Hold new admissions until verification works.
-
-Use an immutable UUIDv7 `op_id` on each write. A changed preview requires
-a new review. Bind receipts to sender, project, operation and exact input.
+Use an immutable UUIDv7 `op_id` on each write. A changed selection or
+selected title requires a new preview. The `all` scope authorizes the
+allowed fields of current and future tasks, subject to exclusions.
+It has no per-title approval. Bind receipts to sender, project, operation
+and exact input.
 Retrying with different input gives `conflict`. Notify the UI after commit
 with a shared ID and revision. Reload from the core on missed notifications.
 
@@ -211,7 +207,7 @@ with a shared ID and revision. Reload from the core on missed notifications.
 Use a separate iroh endpoint and ALPN `adehq/share/1`. Keep the phone's
 `adehq/core/1` and pairing keys separate. Connect outbound through the
 configured own relay. Authenticate the peer with iroh's remote endpoint
-ID. Check its binding against the directory or invitation. A claimed
+ID. Check its binding against the invitation. A claimed
 installation ID alone proves nothing. No remote local IPC or shell.
 
 One bidirectional stream. Use length-prefixed UTF-8 JSON, big-endian u32,
@@ -221,15 +217,14 @@ Only invitation traffic precedes admission. Bind the stream to one project
 and member pair. Recheck the grant and epoch at each read, write and send.
 
 Before admission, `hello` carries the protocol version, supported kinds
-and installation ID. `invite` carries invite ID, inviter login, target
-account or link mode, project name, access summary and expiry. For a
-link, the guest first presents the code over this encrypted stream.
+and installation ID. The guest first presents the code over this
+encrypted stream. `invite` then carries invite ID, mode `link`, inviter
+display name, project name, access summary and expiry.
 `reply` carries invite ID, operation ID, accept or decline and display
 name. The creator returns the grant or a terminal reason. The guest's
 local accept request stays pending until it has the grant and list.
-An unrecognized endpoint gets no project name until the code or account
-binding checks out. The receiving core checks that the sender's endpoint
-belongs to the named login for an app invite. The first `grant` answers
+An unrecognized endpoint gets no project name until the code checks out.
+The first `grant` answers
 the outstanding reply on the same connection. The guest stores the binding
 before processing any snapshot. A lost grant can be requested again by
 the same endpoint and reply ID.
@@ -271,9 +266,11 @@ for later deltas. On a lost acknowledgement resume from the guest's
 committed cursor.
 
 The first piece sends full lists on change. This fits the small trial.
-Coalesce moves while a transfer is pending. Store revision and outgoing
+Coalesce changes while a transfer is pending. Store revision and outgoing
 intent with the board write. Build pages from one consistent read. Recheck
-the current grant and publication before sending each page. A missed update
+the current grant, scope and private exclusions before sending each page.
+A card made private invalidates an in-flight older list. The guest applies
+the newer complete list and removes that card from its cache. A missed update
 after a crash is recovered from the stored revision.
 
 The first grant starts epoch 1. Each task version advances on a published
@@ -324,12 +321,43 @@ checks that the sending endpoint owns that seat.
 
 | Step | Draft commands (not built) | Required subject |
 | --- | --- | --- |
+| 1b | `share.invite` with mode `login` | Preview ID and destination login |
 | 1 | `share.grant`, `share.bind_role` | Member, seat, grants and epoch |
 | 2 | `share.edit` | Task, expected version and typed change |
 | 3 | `share.send`, `share.read` | Recipient or thread, message ID and approved text or receipt |
 | 4 | `share.opinion`, `share.decide` | Proposal, round, expected verdict revision and choice |
 | 5–6 | `share.visibility` | Category, item, audience, expected policy revision and state |
 | 7 | `share.offer`, `share.answer`, `share.transfer` | Task or duty, target seat and current term |
+
+### 1b. In-app invitations by login (not built)
+
+Card B adds adehq accounts and the in-app invitation. Registration takes
+a login and password. The inviter links and verifies an email in Profile.
+The account service checks that verification before issuing either kind of
+product invitation. Local use still works without an account. A guest can
+accept a link without signing in.
+
+The inviter picks a login. Show the destination before sending. The account
+service resolves it to one signed-in installation and public endpoint.
+Use the separate iroh sharing connection for delivery. Both cores check the
+other endpoint's account binding. The recipient checks that the invitation
+addresses their account. Show the invite after its local commit. Keep it
+pending on the sending core if either side goes offline. Cancel and decline
+clear both previews when delivered. Accept uses the same grant and task
+list flow.
+
+Use the existing invitation ID and optional account ID. Negotiate support
+for mode `login` before sending it. In that mode the invite carries the
+inviter's and recipient's account IDs. The app shows the inviter's login
+and project name from the authenticated offer. A signed-in account can be
+bound to an existing link membership only with a new grant. Keep its
+authorship. Do not reissue the task list or change its IDs just because the
+guest signs in.
+
+The directory holds account, email verification and routing data. The core
+owns invitations and the roster. The service receives no project ID,
+invitation text or board data. During a directory outage, hold new
+admissions that require verification. Existing grants keep working.
 
 ### 1. Invite more people and give agents roles (not built)
 
@@ -584,12 +612,13 @@ Never send private keys, session or pairing secrets, sign-ins, account
 folders, environment values, paths outside the project, prompts,
 transcripts, terminal output, attachments, private notes or other projects.
 Use project-relative references only where a later card expressly allows
-them. A raw task body, owner quote, skill description or agent letter can
-contain any of these. For free text, require an explicit shared draft
-and local review of the exact text. Reject known private references.
-Do not infer safe text from a regex or automatically copy local content.
-No automatic export of free-form agent text. A person can still choose
-to disclose a fact in their own words.
+them. The All tasks choice authorizes the task title field and its future
+edits. The Share screen says this before confirmation and lets the person
+keep a card private. Both scopes refuse known private references. This
+check cannot recognize arbitrary secrets a person types into a title.
+Other free text, including task bodies, owner quotes, skill descriptions
+and agent letters, requires an explicit shared draft and local review of
+the exact text. No automatic export of free-form agent text.
 
 ## Ready components and relay (not built)
 
@@ -622,8 +651,8 @@ forwards encrypted bytes. No project ID, title, roster, mail or account
 fields in routing requests. Keep content out of relay and proxy logs.
 See [iroh relays](https://docs.iroh.computer/concepts/relays).
 
-Start with the existing own relay and a separate account service behind
-HTTPS. A deployment controller distributes relay addresses and checks
+Start with the existing own relay. Card B adds a separate account service
+behind HTTPS. A deployment controller distributes relay addresses and checks
 health. It handles no project traffic. Cache the relay list locally.
 A peer advertises its current relay. On failure try the next configured
 relay and refresh the address. Prove cross-relay reachability and failover
@@ -636,13 +665,13 @@ separate. No new deployment or purchase follows from this contract.
 
 | Event in daily use | Guard |
 | --- | --- |
-| People paste a link into the wrong chat or tap twice. | One-use code, expiry, explicit device confirmation, durable receipt. |
-| A name looks familiar or a laptop gets replaced. | Match the authenticated endpoint and account binding. Require a new invitation for a new installation. |
-| Someone signs up with another person's email by mistake. | Verify through the mailbox before inviting. Use HTTPS and a salted password hash on the account service. |
+| People paste a link into the wrong chat or tap twice. | One-use code, expiry, inviter confirmation with the shown name and a durable receipt. |
+| A laptop gets replaced. | Match the authenticated endpoint. Require a new invitation for a new installation. |
+| In piece 1b someone signs up with another person's email by mistake. | Verify through the mailbox before inviting. Use HTTPS and a salted password hash on the account service. |
 | Laptop sleep interrupts a list or the reply gets lost. | Commit the complete revision once. Resume from the last receipt. |
 | A role retries after an account switch or the PM changes. | Recheck grants, epoch, generation and payer before acting. |
 | A person turns off sharing during a reconnect. | Rebuild the outgoing view under the current policy. Discard stale queued pages. |
-| A task title is edited to include a local path. | Hold the changed text for review. Send the last approved title only. |
+| A private card gets edited, moved or restored. | Keep the exclusion by task ID in both scopes. Drop stale queued copies. In Selected tasks hold title edits for review. |
 | A link opens in a browser or a support log captures a request. | Keep codes out of requests and logs. Use paste into the app as the fallback. |
 | A phone is paired while a project invite is open. | Separate endpoint, protocol and credentials. No reuse of owner access. |
 
@@ -700,17 +729,18 @@ a live account or public relay for a case.
 Paths below are relative to `crates/ade-core/src` and `ui/src`.
 New files are proposed. Each card adds its own cases beside the module
 and the appropriate wire examples under `contracts/core-ipc/` when it
-introduces local IPC. The first six cards together deliver the first piece. Each includes its
-own wiring in the relevant module and case permissions in its brief.
+introduces local IPC. A, C for links, D, E and F deliver the first trial.
+B follows the trial as piece 1b. Each card includes its own wiring in the
+relevant module and case permissions in its brief.
 
 | Card | Files | Acceptance cases |
 | --- | --- | --- |
-| A. Relay trial | `remote/mod.rs`, new `shared/transport.rs` | Two endpoints, wrong ALPN, no direct path, reconnect, two relays, proxy compatibility and measured connection load. |
-| B. Account directory | New `crates/ade-directory/src/lib.rs`, `shared/directory.rs`, workspace manifests | Login, email verification, endpoint binding, duplicate names, guest route and expired verification. |
-| C. Invitations | `shared/invite.rs`, `store/shared.rs`, `store/database.rs`, `ipc/dispatch.rs` | Targeted delivery, pasted link, two accepts, decline, cancel, offline acceptance and lost receipt. |
-| D. Task view | `shared/board.rs`, `store/tasks/journal.rs`, `store/tasks.rs`, `wire/projects.rs` | Selected cards, changed title, hidden parent, archive, empty board, interrupted snapshot and restart. |
-| E. Projects UI | `components/ProjectsRail.tsx`, `components/ProjectPage.tsx`, new `shared/Invite.tsx`, `shared/ProjectView.tsx`, `i18n/en.ts`, `i18n/ru.ts` | Both invitation paths, namesake checkout, single agent, offline list, retry and leave. Capture 390, 1024, 1200 and 1440 before and after actions. |
-| F. Two-person trial | `shared/membership.rs`, `store/shared.rs`, new `ui/e2e/shared-projects.spec.ts` | Two independent stores, removal during transfer, offline leave, stale replay, rejoin and paired phone isolation. |
+| A. Relay trial | `remote/mod.rs`, new `shared/transport.rs` | Two endpoints, wrong ALPN, no direct path, reconnect, two relays, proxy compatibility and measured connection load. Use fixtures. Nothing on the common relay changes before the PM has read the exact change. |
+| B. Account directory and login invitations (1b) | New `crates/ade-directory/src/lib.rs`, `shared/directory.rs`, `shared/invite.rs`, `shared/Invite.tsx`, workspace manifests | Verified email for the inviter, address by login, endpoint binding, duplicate names, targeted delivery, expiry and account-free link acceptance. |
+| C. Link invitations | `shared/invite.rs`, `store/shared.rs`, `store/database.rs`, `ipc/dispatch.rs` | Create and paste a link from signed-out installs. Confirm the shown name. Exercise two accepts, decline, cancel, offline acceptance and lost receipt. |
+| D. Task view | `shared/board.rs`, `store/tasks/journal.rs`, `store/tasks.rs`, `wire/projects.rs` | All mode adds cards and sends title edits. Selected mode holds changed titles. A private card stays private in both modes. Check hidden parents, archive, empty board, interrupted snapshot and restart. |
+| E. Projects UI | `components/ProjectsRail.tsx`, `components/ProjectPage.tsx`, new `shared/Invite.tsx`, `shared/ProjectView.tsx`, `i18n/en.ts`, `i18n/ru.ts` | Link flow, scope choice and private card, namesake checkout, single agent, offline list, retry and leave. Capture 390, 1024, 1200 and 1440 before and after actions. |
+| F. Two-person trial | `shared/membership.rs`, `store/shared.rs`, new `ui/e2e/shared-projects.spec.ts` | Two independent stores without identity service. Withdraw a card during transfer. Check removal, offline leave, stale replay, rejoin and paired phone isolation. |
 | G. Members and seats | `shared/membership.rs`, `store/entities.rs`, `team/Roster.tsx` | Three people, guest rights, duplicate PM names, new installation and revoked role. |
 | H. Team board | `shared/board.rs`, `tasks/record.rs`, `store/tasks/journal.rs`, `team/TaskBoard.tsx` | Same-field race, independent edits, stale anchor, key allocation, repeated comment and compacted history. |
 | I. Letters and chat | `shared/mail.rs`, `tasks/mail.rs`, `store/tasks/mail.rs`, new `team/Chat.tsx` | Offline receipt, duplicate, removed destination, private mail, project and task threads. |
@@ -719,17 +749,6 @@ own wiring in the relevant module and case permissions in its brief.
 | L. Journal | `shared/launches.rs`, `store/pick.rs`, `store/usage.rs`, `usage/ModelsView.tsx` | Refusal, launch, retry, correction, unknown usage, private account and partial totals. |
 | M. Work offers | `shared/offers.rs`, `tasks/chain.rs`, `tasks/dispatch_queue.rs`, `store/tasks/dispatch_queue.rs`, `pty/mail_wake.rs`, `pty/lifecycle/roles.rs`, `pty/lifecycle/roles_approval.rs`, `pty/lifecycle/handovers.rs`, `waiting/WaitingOverview.tsx` | No wake before yes, Enter cancels, stale payer, fallback, restart, withdrawal and duplicate receipt. |
 | N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | Takeover, handback, split link, lost reply, frozen writer and recovery. |
-
-Size each row as one implementation and one outside review.
-The team's task estimates give 1.02 / 2.94 active hours for implementation
-and 6.84 / 12.94 minutes for review at p50 / p80.
-The 26 December snapshot groups by kind only. Implementation p80 covered
-68.26% of 1,213 past cases. These are planning units. Split A, B, E, H
-and M into two units each for transport and load, service and client,
-screens and integration, writes and catch-up, offers and paid admission.
-Nine units for the first trial give a budget of 9.18 to 26.46 active hours
-before review. These sums use unit sizes. The whole trial has no measured
-percentiles. Re-estimate after A. CI waits are separate.
 
 Check the current owners before filing. The 28 December work overlaps
 A and C in ADE-924's remote code and ADE-744/924's database work.
@@ -741,12 +760,20 @@ pay gate before connecting any remote action to a local agent.
 
 ## Business questions for the owner (not built)
 
-1. Should a guest be able to edit tasks at the first trial? Recommend a
+1. May both people try a link before the inviter verifies an email?
+   Recommend a link alone for the two-person trial. With no answer, build
+   the link trial and add the verified-email rule for product invitations
+   with the sign-in and in-app flow in 1b.
+2. Which task scope should Share suggest? Recommend All tasks so both
+   people see the board as it changes. With no answer, suggest All tasks
+   and require the inviter to confirm it. Offer Selected tasks and let the
+   inviter keep any card private in either scope.
+3. Should a guest be able to edit tasks at the first trial? Recommend a
    read-only guest until both people have tried sharing. With no answer,
    ship that view first and add editing by grant in piece 2.
-2. Should a member see earlier launches when joining? Recommend only
+4. Should a member see earlier launches when joining? Recommend only
    launches since joining. With no answer, start at admission and let
    the author publish earlier rows explicitly.
-3. Should a guest keep a readable project after leaving? Recommend removing
+5. Should a guest keep a readable project after leaving? Recommend removing
    the shared copy. With no answer, remove it on leave or receipt of removal
    and preserve each person's own local work.
