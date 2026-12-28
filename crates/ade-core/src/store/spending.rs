@@ -373,13 +373,23 @@ pub(crate) struct ResponseCharge<'a> {
     pub(crate) at: Millis,
 }
 
-/// Use the usage ledger's record identity and the booking's attribution.
+/// The first charge uses the reservation's attribution. A later count for the
+/// same response can raise that charge even after its original hold is gone.
 /// The caller settles the hold and advances the cursor in this transaction.
 pub(crate) fn book_charge(
     tx: &Transaction<'_>,
     line: Line<'_>,
     charge: &ResponseCharge<'_>,
 ) -> Result<(), StoreError> {
+    let amount = sqlite_integer(charge.amount_minor)?;
+    let existing = tx.execute(
+        "UPDATE spending_charges SET amount_minor = MAX(amount_minor, ?4)
+         WHERE client = ?1 AND session_id = ?2 AND record_id = ?3",
+        params![charge.client, charge.session_id, charge.record_id, amount],
+    )?;
+    if existing != 0 {
+        return Ok(());
+    }
     let inserted = tx.execute(
         "INSERT INTO spending_charges
          (client, session_id, record_id, account_id, project_id, task_id, amount_minor, charged_at)
@@ -390,7 +400,7 @@ pub(crate) fn book_charge(
             charge.client,
             charge.session_id,
             charge.record_id,
-            sqlite_integer(charge.amount_minor)?,
+            amount,
             charge.at,
             line.terminal_id,
             line.generation,
