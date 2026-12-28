@@ -43,6 +43,8 @@ struct Vendor {
     stays: AtomicBool,
     /// How often a client that stayed was given a second line.
     listed: AtomicUsize,
+    /// A fixture can crash its client by writing the exit command.
+    crash_on_exit: AtomicBool,
     /// The client has been updated since the accounts were added.
     updated: AtomicBool,
     /// Who the client says is signed in. Without it, the plan.
@@ -173,6 +175,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     while let Ok(event) = ctx.next_event(true, BOUND) {
                         match event {
                             Event::Input(bytes) => {
+                                if double.crash_on_exit.load(Ordering::SeqCst)
+                                    && bytes.trim_ascii() == b"exit"
+                                {
+                                    ctx.exit(1);
+                                    return;
+                                }
                                 input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
                             }
                             Event::Tick | Event::Resize(_) => {}

@@ -330,9 +330,14 @@ impl Service {
     }
 
     /// Share the reader's interval and report whether the question reached the program.
-    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> (bool, Option<i64>) {
+    pub(crate) fn read_recovery_charge_limits(
+        &self,
+        id: &str,
+        waiting: Option<super::recovery_payer::Waiting>,
+    ) -> (bool, Option<i64>) {
         let sent = Arc::new(AtomicBool::new(false));
         let mut read = LimitRead {
+            waiting,
             charge_question: Some(Arc::clone(&sent)),
             ..LimitRead::default()
         };

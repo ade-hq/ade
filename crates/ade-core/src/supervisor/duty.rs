@@ -22,7 +22,9 @@ use super::{
     recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch},
 };
 use crate::{
-    accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
+    accounts::{
+        claude_usage, departure, extra_usage::RecoveryWait, gate, limits, recovery_payer::Waiting,
+    },
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words, successor_charge_words, unreadable_conversation},
     pick::CAPACITY_BLOCK_MS,
@@ -1444,10 +1446,14 @@ pub(crate) struct ChargeLook {
 }
 
 impl ChargeLook {
-    pub(crate) fn ask(&mut self) {
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account.account.id
+    }
+
+    pub(crate) fn ask(&mut self, waiting: Option<Waiting>) {
         let (sent, floor) = self
             .service
-            .read_recovery_charge_limits(&self.account.account.id);
+            .read_recovery_charge_limits(self.account_id(), waiting);
         self.finished = Some((now(), sent, floor));
     }
 
