@@ -849,8 +849,17 @@ async fn a_silent_antigravity_dispatch_by_the_person_ends_after_ten_checks() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent() {
+    cross_project_dispatch(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_dispatch_in_another_project_starts_when_antigravity_answers() {
+    cross_project_dispatch(false).await;
+}
+
+async fn cross_project_dispatch(silent: bool) {
     use super::{
-        failed_answers::agy,
+        failed_answers::{agy, agy_usage},
         unseen_payer::{has_a_session, the_person_starts},
     };
 
@@ -914,19 +923,27 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
 
     let (asked, question) = mpsc::channel();
     let (release, kept) = mpsc::channel();
-    let kept = Mutex::new(Some(kept));
+    let first_question = Mutex::new(Some((asked, kept)));
+    let (started_agy, agy_starts) = mpsc::channel();
     core.machine.register_program(
         core.root.path().join("bin/agy"),
         Arc::new(move |ctx: ProcCtx, args| match args.as_slice() {
             [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
             [usage, format] if usage == "usage" && format == "--json" => {
-                if let Some(kept) = kept.lock().unwrap().take() {
+                if let Some((asked, kept)) = first_question.lock().unwrap().take() {
                     asked.send(()).unwrap();
-                    let _ = kept.recv_timeout(2 * BOUND);
+                    if silent && kept.recv_timeout(2 * BOUND).is_err() {
+                        return;
+                    }
                 }
-                ctx.exit(1);
+                ctx.write_out(&agy_usage()).unwrap();
             }
-            _ => panic!("unexpected Antigravity launch: {args:?}"),
+            _ => {
+                let _ = started_agy.send(ctx.pid());
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
         }),
     );
     let first_dispatch = dispatch(&mut lead, first_task).await;
@@ -959,12 +976,17 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
     })
     .await;
     if started.is_err() {
-        eprintln!("Second queue entry before releasing Antigravity: {last_queue}");
+        eprintln!("Second queue entry while observing Antigravity (silent={silent}): {last_queue}");
     }
-    release.send(()).unwrap();
+    if silent {
+        release.send(()).unwrap();
+    }
 
-    let (detail, launch) = started
-        .expect("the other project's queued task did not start while Antigravity was silent");
+    let (detail, launch) = started.expect(if silent {
+        "the other project's queued task did not start while Antigravity was silent"
+    } else {
+        "the other project's queued task did not start when Antigravity answered"
+    });
     assert_ne!(launch.pid, idle_launch.pid);
     assert_eq!(launch.session, idle_launch.session);
     assert!(launch.args.last().unwrap().contains(BRIEF));
@@ -979,6 +1001,11 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
         detail["queued_dispatches"][0]["assignment_id"]
     );
     assert!(codex_launches.try_recv().is_err());
+    if !silent {
+        agy_starts
+            .recv_timeout(BOUND)
+            .expect("the first project's task did not start after Antigravity answered");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
