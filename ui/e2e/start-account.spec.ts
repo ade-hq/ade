@@ -7657,6 +7657,14 @@ for (const client of ["codex", "claude_code"] as const) {
         await publishEvent(page, "account.updated", 800, { account: changed });
         await settled(page);
         if (doubleClick) {
+          await yes.focus();
+          await cancel.evaluate((button) => {
+            button.addEventListener(
+              "focus",
+              () => button.setAttribute("data-renewed-focus", "true"),
+              { once: true },
+            );
+          });
           await yes.scrollIntoViewIfNeeded();
           const box = (await yes.boundingBox())!;
           const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -7684,11 +7692,14 @@ for (const client of ["codex", "claude_code"] as const) {
         await expect(
           question.getByText(newCost, { exact: true }),
         ).toBeVisible();
-        await expect(cancel).toBeFocused();
         if (doubleClick) {
+          // The second pointer press can blur Cancel by hitting the disabled Yes.
+          await expect(cancel).toHaveAttribute("data-renewed-focus", "true");
           await expect(yes).toBeDisabled();
           await page.clock.runFor(500);
           await page.clock.resume();
+        } else {
+          await expect(cancel).toBeFocused();
         }
         await yes.click();
         await expect.poll(view.relaunches).toMatchObject([
