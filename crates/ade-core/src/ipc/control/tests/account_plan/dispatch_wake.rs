@@ -131,6 +131,40 @@ impl Team {
         assert!(launches.try_recv().is_err(), "confirmation started twice");
         (resumed, launch)
     }
+
+    async fn resume_with_unknown_limit_confirmation(
+        &mut self,
+        role: &Value,
+        account: &Account,
+        launches: &mpsc::Receiver<Launch>,
+    ) -> (Value, Launch) {
+        let mut args = stop(role);
+        args["session"] = json!("resume");
+        let refused = self
+            .owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        let details = &refused["error"]["details"];
+        assert_eq!(refused["error"]["admitted"], false, "{refused}");
+        assert_eq!(details["reason"], "vendor_limit_unknown", "{refused}");
+        assert_eq!(details["account_id"], account.id, "{refused}");
+        let offer = &details["confirm_unknown_limit"];
+        assert!(offer["offer_id"].is_string(), "{refused}");
+        assert_eq!(offer["may_charge_extra"], true, "{refused}");
+        assert!(launches.try_recv().is_err(), "started before confirmation");
+
+        args["confirm_unknown_limit"] =
+            json!({"offer_id":offer["offer_id"],"confirm_extra_charge":true});
+        args["expect_account_id"] = details["account_id"].clone();
+        let resumed = self
+            .owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await;
+        let resumed = ok(&resumed).clone();
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        assert!(launches.try_recv().is_err(), "confirmation started twice");
+        (resumed, launch)
+    }
 }
 
 async fn dispatch(client: &mut Client, args: Value) -> Value {
@@ -1511,7 +1545,9 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
     assert!(ok(&given)["assignment_id"].is_string(), "{given}");
     assert!(launches.try_recv().is_err());
 
-    let (_, launch) = team.resume(&worker, &launches).await;
+    let (_, launch) = team
+        .resume_with_full_limit_confirmation(&worker, &account, &launches)
+        .await;
     assert_eq!(launch.session, first.session);
     assert_eq!(
         launch.args.last(),
@@ -1549,7 +1585,9 @@ async fn codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_roo
     let args = team.assignment(&worker, "Deliver after the limit").await;
     assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
 
-    let (waiting, launch) = team.resume(&worker, &launches).await;
+    let (waiting, launch) = team
+        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
+        .await;
     assert_eq!(
         launch.args.last(),
         Some(&first.session),
@@ -1927,7 +1965,9 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
     let args = team.assignment(&worker, "Hold after the full answer").await;
     ok(&dispatch(&mut team.owner, args).await);
     let before = questions.load(Ordering::SeqCst);
-    let (waiting, launched) = team.resume(&worker, &launches).await;
+    let (waiting, launched) = team
+        .resume_with_full_limit_confirmation(&worker, &account, &launches)
+        .await;
     assert_eq!(
         launched.args.last(),
         Some(&first.session),
@@ -1958,7 +1998,9 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
     assert_eq!(watched["tabs"][0]["limit"]["resets_at"], dispatch["at"]);
     assert_one_letter(&core, &waiting);
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
-    let (waiting_again, launched_again) = team.resume(&waiting, &launches).await;
+    let (waiting_again, launched_again) = team
+        .resume_with_full_limit_confirmation(&waiting, &account, &launches)
+        .await;
     assert_eq!(launched_again.args.last(), Some(&first.session));
     assert_eq!(
         waiting_again["unread_dispatch_after_reset"]["at"],
@@ -2021,7 +2063,9 @@ async fn a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply() {
         .await;
     ok(&dispatch(&mut team.owner, assignment).await);
     let before = questions.load(Ordering::SeqCst);
-    let (waiting, launched) = team.resume(&worker, &launches).await;
+    let (waiting, launched) = team
+        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
+        .await;
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
     assert_eq!(
         launched.args.last(),
@@ -2046,7 +2090,9 @@ async fn codex_does_not_hold_mail_after_a_later_successful_turn() {
     let (account, worker, first) = team.codex(&core, &launches).await;
     fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
     codex_reaches_limit(&core, &account, &worker, &first).await;
-    let (waiting, resume) = team.resume(&worker, &launches).await;
+    let (waiting, resume) = team
+        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
+        .await;
     assert_eq!(resume.args.last(), Some(&first.session));
     assert_eq!(
         adapter(&core, &waiting["terminal"]).unwrap()["binding"]["state"],
@@ -2196,7 +2242,9 @@ async fn an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds() {
         .assignment(&worker, "Leave work for the unconfirmed start")
         .await;
     ok(&dispatch(&mut team.owner, args).await);
-    let (resumed, _) = team.resume(&worker, &launches).await;
+    let (resumed, _) = team
+        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
+        .await;
     let terminal = resumed["terminal"]["id"].as_str().unwrap();
     let generation = resumed["terminal"]["generation"].as_u64().unwrap();
     let shared = core.service().store_handle().unwrap();

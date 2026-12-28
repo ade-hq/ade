@@ -133,6 +133,23 @@ async fn stop_worker(owner: &mut Client, worker: &Role) {
     assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
 }
 
+/// The person resumes at the used-up limit and says yes to the question about it.
+async fn resume_at_the_full_limit(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
+    let mut args = json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
+        "grace_ms":0, "session":"resume"});
+    let refused = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    assert_eq!(details["account_id"], pair.first.id, "{refused}");
+    let offer = &details["confirm_full_limit"];
+    assert!(offer["read_at"].is_string(), "{refused}");
+    args["confirm_full_limit"] = json!({"read_at":offer["read_at"], "confirm_extra_charge":true});
+    args["expect_account_id"] = details["account_id"].clone();
+    owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
+}
+
 async fn worker_wait(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
     let result = owner
         .req("terminal.list", json!({"project_id":pair.project}))
@@ -218,14 +235,7 @@ async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
     assert_eq!(service.notifications.test_shown().len(), 1);
     stop_worker(&mut owner, &worker).await;
     let pressed = now();
-    let resumed = owner
-        .mutation(
-            "agent.relaunch",
-            json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
-                "grace_ms":0, "session":"resume"}),
-            Uuid::now_v7(),
-        )
-        .await;
+    let resumed = resume_at_the_full_limit(&mut owner, &pair, &worker).await;
     worker.terminal = ok(&resumed)["terminal"].clone();
     assert_eq!(worker.terminal["generation"], 2);
     let launch = last_launch(&core);
@@ -276,14 +286,7 @@ async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
 
         stop_worker(&mut owner, &worker).await;
         let pressed = now();
-        let resumed = owner
-            .mutation(
-                "agent.relaunch",
-                json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
-                    "grace_ms":0, "session":"resume"}),
-                Uuid::now_v7(),
-            )
-            .await;
+        let resumed = resume_at_the_full_limit(&mut owner, &pair, &worker).await;
         worker.terminal = ok(&resumed)["terminal"].clone();
         let launch = last_launch(&core);
         let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
