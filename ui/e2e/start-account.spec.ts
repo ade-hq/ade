@@ -10447,7 +10447,10 @@ test(
       }),
     ).toBeVisible();
     await card.getByRole("button", { name: text.check, exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: text.title });
+    const dialog = page.getByRole("dialog", {
+      name: text.titleForAccount(agy.label),
+      exact: true,
+    });
     await expect(dialog.getByRole("group", { name: agy.label })).toBeVisible();
   },
 );
@@ -10497,7 +10500,10 @@ test(
           reading: null,
         });
         await check.click();
-        const dialog = page.getByRole("dialog", { name: text.title });
+        const dialog = page.getByRole("dialog", {
+          name: text.titleForAccount(agy.label),
+          exact: true,
+        });
         await expect(dialog).not.toContainText(
           catalogs[language].accounts.choice.unseen("Antigravity"),
         );

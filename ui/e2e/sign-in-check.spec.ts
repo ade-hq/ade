@@ -1455,7 +1455,7 @@ test(
             exact: true,
           });
           const dialog = page.getByRole("dialog", {
-            name: words.extraCharges.title,
+            name: words.extraCharges.titleForAccount(label),
             exact: true,
           });
           const unsure = dialog.getByRole("radio", {
