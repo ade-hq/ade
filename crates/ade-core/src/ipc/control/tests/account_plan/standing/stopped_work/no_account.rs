@@ -10,9 +10,11 @@ const HOUR: i64 = 60 * MINUTE;
 
 /// A core that looks at its recoveries twenty times a second, and a worker with its turn over.
 async fn team() -> (Core, Client, Pair, Worker) {
+    let config = forced_antigravity_look()
+        .then(|| RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n"));
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        RECOVERY,
+        config.as_deref().unwrap_or(RECOVERY),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let mut owner = core.owner().await;
@@ -368,13 +370,28 @@ async fn limit_updates_for(window: &mut Client, terminal: &Value) -> Vec<Value> 
     }
 }
 
+fn forced_antigravity_look() -> bool {
+    std::env::var_os("ADE_PROBE_FORCE_ANTIGRAVITY_LOOK").is_some()
+}
+
+fn look_before_antigravity_tab(core: &Core, label: &str) {
+    if forced_antigravity_look() {
+        crate::supervisor::duty::tick(&core.service());
+        eprintln!("ADE-1085 forced recovery look: {label}");
+    }
+}
+
 async fn waiting_to_recover() -> (Core, Client, Pair, Worker) {
     let (core, mut owner, pair, worker) = team().await;
     recovers(&core, &mut owner, &worker, true).await;
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     check_gates(&core, &pair.project);
-    waits_for(&core, "limit").await;
+    if forced_antigravity_look() {
+        looks_until_it_waits_for(&core, "limit").await;
+    } else {
+        waits_for(&core, "limit").await;
+    }
     (core, owner, pair, worker)
 }
 
@@ -393,6 +410,7 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
     );
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+    look_before_antigravity_tab(&core, "source marked possibly paid");
     let role = worker.started["role"]["id"].as_str().unwrap();
     let shared = store(&core);
     let proof_wait = wait("the open proof wait on the Antigravity successor", || {
@@ -415,6 +433,7 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
 
     let overage = json!({"account_id": successor.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+    look_before_antigravity_tab(&core, "successor marked possibly paid");
     wait(
         "the proof wait ends when the successor can cost extra",
         || {
@@ -449,6 +468,7 @@ async fn the_limit_tab_stays_stopped_without_a_model_on_its_only_antigravity_suc
     );
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+    look_before_antigravity_tab(&core, "source marked possibly paid");
     let role = worker.started["role"]["id"].as_str().unwrap();
     let shared = store(&core);
     wait("recovery ends without a usable Antigravity model", || {
