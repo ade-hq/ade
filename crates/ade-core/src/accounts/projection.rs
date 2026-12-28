@@ -499,7 +499,7 @@ impl Service {
             return false;
         };
         let client = AccountClient::Codex;
-        self.codex_start_program(&base.env)
+        self.codex_check_program(&base.env)
             .and_then(|program| {
                 if !probe {
                     let paths = self.platform.paths.as_ref();

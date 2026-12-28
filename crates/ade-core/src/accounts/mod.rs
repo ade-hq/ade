@@ -177,15 +177,15 @@ struct Home {
 }
 
 impl Service {
-    /// The program a Codex role launch takes, including the person's launcher preference.
-    pub(crate) fn codex_start_program(&self, env: &Environment) -> Option<PathBuf> {
+    /// The selected launcher, or the program found by account detection.
+    fn codex_check_program(&self, env: &Environment) -> Option<PathBuf> {
         self.preferred_codex_launcher()
-            .or_else(|| crate::clients::start::find(&self.platform, AccountClient::Codex, env).ok())
+            .or_else(|| detection::program(&self.platform, AccountClient::Codex, env))
     }
 
     fn client_version_program(&self, client: AccountClient, env: &Environment) -> Option<PathBuf> {
         match client {
-            AccountClient::Codex => self.codex_start_program(env),
+            AccountClient::Codex => self.codex_check_program(env),
             _ => detection::program(&self.platform, client, env),
         }
     }
@@ -499,7 +499,7 @@ impl Service {
                 .map_err(|cause| platform_error(&cause, "account.resolve"))?;
             let installed = match args.client {
                 AccountClient::OpenCode2 => true,
-                AccountClient::Codex => self.codex_start_program(&env.env).is_some(),
+                AccountClient::Codex => self.codex_check_program(&env.env).is_some(),
                 _ => detection::program(&self.platform, args.client, &env.env).is_some(),
             };
             if !installed {

@@ -404,7 +404,7 @@ struct Binary {
 
 impl Binary {
     fn resolve(service: &Service, env: &Environment) -> Local<Self> {
-        let path = service.codex_start_program(env).ok_or(Why::Unsupported)?;
+        let path = service.codex_check_program(env).ok_or(Why::Unsupported)?;
         let paths = &service.platform.paths;
         let file = paths.file_id(&path).map_err(|_| Why::Unsupported)?;
         let meta = fs::metadata(&path).map_err(|_| Why::Unsupported)?;
