@@ -228,6 +228,14 @@ export function createLegacyResolution(input: {
     const args = input.request();
     if (!actions || !key || !args || retry || hasOrder) return;
     let active = true;
+    console.info(
+      "PAYER_TRACE",
+      JSON.stringify({
+        event: "legacy resolve",
+        session: input.session(),
+        args,
+      }),
+    );
     void actions.resolve(args).then(
       (resolution) => {
         if (active)

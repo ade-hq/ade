@@ -10749,6 +10749,10 @@ test(
   "89b payer freshness: stable terminal updates leave the open menu's account reads alone",
   { annotation: payerEngines },
   async ({ page }) => {
+    page.on("console", (message) => {
+      if (message.text().startsWith("PAYER_TRACE"))
+        console.info(message.text());
+    });
     await addLateAnswers(page, "account.resolve");
     const terminal: Common_Terminal = {
       ...legacyStopped(true),
@@ -10854,6 +10858,10 @@ test(
   "89b payer freshness: a newer pending plan request takes precedence over a recent answer",
   { annotation: payerEngines },
   async ({ page }) => {
+    page.on("console", (message) => {
+      if (message.text().startsWith("PAYER_TRACE"))
+        console.info(message.text());
+    });
     await page.clock.install();
     await addLateAnswers(page);
     const account = legacyIncluded;
@@ -10876,6 +10884,7 @@ test(
     });
     await answerIsLate(page);
     const asked = await sentTimes(page, op);
+    console.info("PAYER_TRACE before palette", asked);
     await askCodexRestartFromPalette(page);
     const question = page.getByRole("group", {
       name: view.role.confirmRunning,

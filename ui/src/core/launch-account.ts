@@ -120,9 +120,36 @@ export function createLaunchPreview(input: {
   );
   let asked:
     { stamp: ReturnType<typeof request>; pending: boolean } | undefined;
+  let previousStamp: ReturnType<typeof request> | undefined;
   createEffect(request, (stamp) => {
     const [actions, key] = stamp;
     if (!actions || !key) return;
+    const names = [
+      "actions",
+      "args",
+      "connection",
+      "refresh",
+      "list",
+      "projectRevision",
+      "generation",
+      "state",
+      "verification",
+      "error",
+      "menuOpen",
+    ];
+    console.info(
+      "PAYER_TRACE",
+      JSON.stringify({
+        event: "preview",
+        args: JSON.parse(key),
+        changed: previousStamp
+          ? names.filter((_, i) => stamp[i] !== previousStamp?.[i])
+          : ["initial"],
+        refresh: stamp[3],
+        menu: stamp[10],
+      }),
+    );
+    previousStamp = stamp;
     // An earlier lookup of this press failed, and this one may name the account after all.
     setAnswer((held) =>
       held?.key === key && !held.preview ? undefined : held,
@@ -164,6 +191,16 @@ export function createLaunchPreview(input: {
       const [actions, key] = stamp;
       if (!actions || !key) return;
       const previous = own();
+      console.info(
+        "PAYER_TRACE",
+        JSON.stringify({
+          event: "checkFresh",
+          args: JSON.parse(key),
+          current: asked?.stamp === stamp,
+          pending: asked?.pending,
+          age: previous && performance.now() - previous.receivedAt,
+        }),
+      );
       if (asked?.stamp === stamp && !asked.pending) {
         if (previous && performance.now() - previous.receivedAt < maxAge)
           return;

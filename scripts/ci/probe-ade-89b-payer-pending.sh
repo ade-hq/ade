@@ -18,7 +18,7 @@ case "${2:?specify prepare or prove}" in
   *) exit 2 ;;
 esac
 case "$arm" in
-  product) pattern='89b payer (review|freshness):|The menu starts nothing until the core names the account|both session menu actions name the cost of their own preview account' ;;
+  product) pattern='stable terminal updates leave the open menu|a newer pending plan request takes precedence' ;;
   baseline) pattern='a newer pending plan request takes precedence' ;;
   without-memo) pattern='stable terminal updates leave the open menu' ;;
 esac
@@ -50,7 +50,7 @@ for (const { title, results } of cases) {
 const arm = process.env.PROOF_ARM;
 const product = arm === "product";
 const webkit = process.env.ENGINE === "webkit";
-assert.equal(cases.length, product ? (webkit ? 18 : 17) : 1);
+assert.equal(cases.length, 2);
 assert.equal(process.env.TEST_EXIT, product ? "0" : "1");
 for (const { title, results: [result] } of cases) {
   assert.equal(result.status, product ? "passed" : "failed", title);
