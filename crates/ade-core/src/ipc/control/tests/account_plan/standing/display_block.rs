@@ -17,12 +17,25 @@ fn blocked(core: &Core, account: &Account) -> bool {
         .unwrap()
 }
 
+fn cache_claude_version(core: &Core, expected: &str) {
+    // The display deadline is shorter than the shutdown allowance for a cold version lookup.
+    assert_eq!(
+        core.service()
+            .installed_client_version(AccountClient::ClaudeCode)
+            .as_deref(),
+        Some(expected)
+    );
+}
+
 async fn model_call_during_display_read(late: bool) -> (Core, Arc<Vendor>, Pair) {
     let timeout = if late { 1_000 } else { 10_000 };
     let (core, vendor, mut owner, pair) = with_pair(looks_often(&format!(
         "vendor_command_timeout_ms = {timeout}\n"
     )))
     .await;
+    if late {
+        cache_claude_version(&core, "2.1.318");
+    }
     five_hour(&core, &pair.first, (20, now() + HOUR), now() - 6 * MINUTE);
     let asked = vendor.asked_of(&pair.first);
     vendor.silent.store(true, Ordering::SeqCst);
@@ -95,6 +108,7 @@ async fn a_late_display_model_call_keeps_its_block_after_eviction_and_restart() 
         "updated Claude executable",
     )
     .unwrap();
+    cache_claude_version(&core, "2.1.358");
     vendor.says(30, now() + HOUR);
     watch(&mut owner, &[&pair.first.id]).await;
     wait("the newly installed version is asked for limits", || {
