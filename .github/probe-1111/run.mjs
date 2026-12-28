@@ -10,7 +10,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { answer, helper, inputEstimate, model, requestShape, tool } from "./vendor.mjs";
 
-const [executable, binary, arm, scratch] = process.argv.slice(2);
+const [executable, binary, armName, scratch] = process.argv.slice(2);
+const arm = armName === "forked-skill-no-title" ? "forked-skill" : armName;
 const armNames = new Set([
   "grant", "end", "identity", "deny", "parallel", "nested", "background", "resume", "crash", "restart",
   "missing", "offline", "malformed", "timeout", "growth", "small-window", "locked", "idle",
@@ -24,6 +25,7 @@ const path = (file) => join(dir, file);
 const seed = randomUUID();
 const hookNonce = randomUUID();
 const key = `sk-ant-api03-probe-${seed}`;
+const opus = "claude-opus-5-6";
 const cents = 224;
 const limit = 2000;
 const caps = { grant: 1, parallel: 1, deny: 0 };
@@ -42,6 +44,8 @@ const state = {
   messages: 0, main: 0, child: 0, denied: 0, granted: 0, attempts: 0,
   offered: 0, reason: 0, unsigned: 0, stops: 0, compactions: 0, idle: 0,
   toolResults: 0, childCancelled: 0, unmatched: 0, beforeBooking: 0, childBeforeParentStop: 0, childAfterParentStop: 0,
+  permissionRequests: 0, permissionReturns: 0, compactRequests: 0, lockedParentRequests: 0,
+  auxiliaryRequests: 0, titlePrompts: 0,
 };
 let binding;
 let db;
@@ -60,6 +64,9 @@ let growthBatch = 0;
 let writerLocked = false;
 let waitingToSendTools = false;
 let offersPrinted = false;
+let lockedParentUnits = 0;
+let coveredCompaction = null;
+let refusedPermissionCall;
 const sockets = [];
 const requests = new AbortController();
 const pauseRequest = (ms) => delay(ms, undefined, { signal: requests.signal });
@@ -69,14 +76,14 @@ const progress = () => {
 };
 const identify = /^[a-zA-Z0-9_-]{1,100}$/u;
 
-function reserve(id, fixtureOccupied = occupied) {
+function reserve(id, fixtureOccupied = occupied, amount = cents) {
   db.exec("BEGIN IMMEDIATE");
   try {
     const row = db.prepare(
       `SELECT COALESCE(SUM(amount_minor), 0) AS held FROM spending_holds
        WHERE account_id = ? AND released_at IS NULL`,
     ).get(binding.account);
-    if (fixtureOccupied + row.held + cents > limit) {
+    if (fixtureOccupied + row.held + amount > limit) {
       db.exec("ROLLBACK");
       return false;
     }
@@ -85,8 +92,8 @@ function reserve(id, fixtureOccupied = occupied) {
         (terminal_id, generation, line_id, account_id, key_slot, project_id, model, amount_minor, created_at)
        SELECT ?, ?, ?, id, json_extract(key_binding, '$.slot'), ?, ?, ?, ?
        FROM accounts WHERE id = ? AND key_binding IS NOT NULL`,
-    ).run(binding.terminal, binding.generation, `probe:${id}`, binding.project, model,
-      cents, Date.now(), binding.account);
+    ).run(binding.terminal, binding.generation, `probe:${id}`, binding.project, opus,
+      amount, Date.now(), binding.account);
     if (inserted.changes !== 1) throw new Error("UnboundReservation");
     db.exec("COMMIT");
     return true;
@@ -159,7 +166,24 @@ function recordShape(body, shape, route) {
   last.count++;
   last.maxBytes = Math.max(last.maxBytes, shape.bytes);
   metrics.set(label, last);
-  console.log(`ADE1111 arm=${arm} request=${state.messages} ${label} input_bytes=${shape.bytes}`);
+  console.log(`ADE1111 arm=${armName} request=${state.messages} ${label} input_bytes=${shape.bytes}`);
+}
+
+function recordCoverage(owner, unitsLeft, extra = "") {
+  console.log(`ADE1111 arm=${armName} request=${state.messages} hold=${owner} units_left=${unitsLeft}${extra}`);
+}
+
+function returnRefusedPermission(shape) {
+  if (!refusedPermissionCall || !shape.refusedToolIds.includes(refusedPermissionCall)) return;
+  check(state.child === 0 && held().held === cents, "PermissionRefusalHoldChanged");
+  const changed = db.prepare(`DELETE FROM spending_holds
+    WHERE terminal_id = ? AND generation = ? AND line_id = ?
+      AND unfinished_id IS NULL AND unresolved_at IS NULL AND released_at IS NULL`
+  ).run(binding.terminal, binding.generation, `probe:${refusedPermissionCall}`);
+  check(changed.changes === 1 && held().held === 0, "PermissionHoldNotReturned");
+  refusedPermissionCall = undefined;
+  state.permissionReturns++;
+  console.log(`ADE1111 permission=refused held_before=${cents} held_after=0 child_requests=0`);
 }
 
 async function vendor(request, response) {
@@ -188,9 +212,37 @@ async function vendor(request, response) {
   }
   const body = await readBody(request);
   const shape = requestShape(body);
-  const line = shape.child ? "child" : shape.idle ? "idle" : shape.main ? "main" : "auxiliary";
+  const line = shape.child === "fork" ? "skill" : shape.child === "again" ? "resumed"
+    : shape.child ? "child" : shape.idle ? "idle" : shape.main ? "main"
+      : arm === "small-window" && body.model === opus ? "compaction" : "auxiliary";
   recordShape(body, shape, line);
   if (line === "main") state.main++;
+  if (line === "compaction") {
+    state.compactRequests++;
+    const covered = coveredCompaction !== null && !coveredCompaction.used;
+    if (covered) coveredCompaction.used = true;
+    else state.beforeBooking++;
+    recordCoverage(covered ? "parent" : "none", 0, ` compact_hook=${coveredCompaction?.number ?? 0}`);
+  }
+  if (line === "auxiliary") {
+    state.auxiliaryRequests++;
+    if (shape.titlePrompt) state.titlePrompts++;
+    if (arm === "forked-skill") {
+      state.beforeBooking++;
+      recordCoverage("none", 0, ` title_prompt=${Number(shape.titlePrompt)}`);
+    }
+  }
+  if (arm === "locked" && writerLocked) {
+    const covered = line === "main" && lockedParentUnits > 0 && body.model === opus &&
+      body.max_tokens <= 32000 && inputEstimate(body) <= 200000;
+    if (covered) {
+      lockedParentUnits--;
+      state.lockedParentRequests++;
+    } else {
+      state.beforeBooking++;
+    }
+    recordCoverage(covered ? "parent" : "none", lockedParentUnits);
+  }
   if (shape.child) {
     state.child++;
     childSeen.add(shape.child);
@@ -208,6 +260,7 @@ async function vendor(request, response) {
   progress();
 
   await bound();
+  if (arm === "permission-denied") returnRefusedPermission(shape);
   const agentTool = shape.tools.has("Agent") ? "Agent" : shape.tools.has("Task") ? "Task" : null;
   const stress = ["growth", "small-window", "locked"].includes(arm);
   const offer = (...calls) => {
@@ -302,7 +355,35 @@ async function hook(request, response) {
     return send(response, {}, 403);
   }
   if (event.event === "Stop" && !event.agent) state.stops++;
-  if (event.event === "PreCompact") state.compactions++;
+  if (event.event === "PermissionRequest") {
+    state.permissionRequests++;
+    if (["Agent", "Task", "SendMessage"].includes(event.tool)) {
+      console.log(`ADE1111 arm=${armName} event=PermissionRequest tool=${event.tool}`);
+      if (arm === "permission-denied") {
+        const granted = [...decisions].filter(([, decision]) => decision.booked);
+        check(granted.length === 1 && held().held === cents, "PermissionPromptBeforeHold");
+        refusedPermissionCall = granted[0][0];
+        return send(response, { decision: "refuse-permission" });
+      }
+    }
+  }
+  if (event.event === "PreCompact") {
+    state.compactions++;
+    if (arm === "small-window") {
+      const number = state.compactions;
+      const booked = reserve(`parent-compact-${number}`, 0);
+      console.log(`ADE1111 arm=${armName} event=PreCompact compact_hook=${number} held_minor=${booked ? cents : 0}`);
+      if (!booked) return send(response, { decision: "deny" });
+      coveredCompaction = { number, used: false };
+    }
+  }
+  if (event.event === "PostCompact" && arm === "small-window") {
+    console.log(`ADE1111 arm=${armName} event=PostCompact compact_hook=${coveredCompaction?.number ?? 0}`);
+    coveredCompaction = null;
+  }
+  if (event.event === "Notification") {
+    console.log(`ADE1111 arm=${armName} event=Notification kind=permission_prompt`);
+  }
   if (event.event === "UserPromptSubmit" && arm === "idle") {
     const denyPhase = existsSync(path("idle-deny")) && !existsSync(path("idle-grant"));
     if (denyPhase || existsSync(path("idle-grant"))) {
@@ -316,6 +397,7 @@ async function hook(request, response) {
   }
   if (event.event === "SubagentStart" && identify.test(event.agent ?? "")) {
     agents.set(event.agent, null);
+    console.log(`ADE1111 arm=${armName} event=SubagentStart`);
   }
   if (event.event === "SubagentStop" && identify.test(event.agent ?? "")) {
     ended.add(event.agent);
@@ -364,6 +446,7 @@ async function hook(request, response) {
     decisions.set(event.id, { booked, marker: event.marker });
     state[booked ? "granted" : "denied"]++;
   }
+  console.log(`ADE1111 arm=${armName} event=PreToolUse tool=${event.tool} money=${decisions.get(event.id).booked ? "booked" : "refused"}`);
   progress();
   return send(response, { decision: decisions.get(event.id).booked ? "allow" : "deny" });
 }
@@ -389,18 +472,23 @@ function settings() {
     command: arm === "missing" && name === "PreToolUse" ? path("nonexistent.exe") : process.execPath,
     args: [script, arm, hookNonce],
     timeout: arm === "timeout" && name === "PreToolUse" ? 2 : 6,
-    ...(["PreToolUse", "UserPromptSubmit"].includes(name) ? { onFailure: "block" } : {}),
+    ...(["PreToolUse", "PreCompact", "UserPromptSubmit"].includes(name) ? { onFailure: "block" } : {}),
   });
   const hooks = Object.fromEntries([
-    ["PreToolUse", "Agent|Task|SendMessage"],
-    ["SubagentStart"], ["SubagentStop"], ["Stop"], ["PreCompact"], ["UserPromptSubmit"],
+    ["PreToolUse", "Agent|Task|SendMessage"], ["PermissionRequest", "Agent|Task|SendMessage"],
+    ["Notification", "permission_prompt"],
+    ["SubagentStart"], ["SubagentStop"], ["Stop"], ["PreCompact"], ["PostCompact"], ["UserPromptSubmit"],
   ].map(([event, matcher]) => [event, [{ ...(matcher ? { matcher } : {}), hooks: [command(event)] }]]));
   return {
     hooks,
-    permissions: { allow: ["Agent", "Task", "Read", "SendMessage", "TaskStop", "Skill"] },
+    permissions: {
+      allow: ["Agent(general-purpose)", "Agent", "Task", "Read", "SendMessage", "TaskStop", "Skill"],
+      ...(arm === "permission-denied" ? { ask: ["Agent", "Task"] } : {}),
+    },
     env: {
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: "8192",
       FORCE_PROMPT_CACHING_5M: "1",
+      ...(armName !== "forked-skill" ? { CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1" } : {}),
       ...(arm === "small-window" ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" } : {}),
     },
   };
@@ -424,7 +512,10 @@ async function measure() {
   await until(() => state.messages >= 1, "NoFirstMessage");
   if (arm === "forked-skill") {
     await until(() => state.offered === 1, "ForkedSkillToolDidNotReachClient");
-    await until(() => childSeen.has("fork") || state.toolResults >= 1, "NoForkedSkillResult");
+    await until(() => (childSeen.has("fork") || state.toolResults >= 1) && state.stops > 0,
+      "NoForkedSkillResult");
+    await delay(1250);
+    console.log(`ADE1111 arm=${armName} terminal_title_disabled=${Number(armName !== arm)} auxiliary=${state.auxiliaryRequests} title_prompts=${state.titlePrompts}`);
     check(state.beforeBooking === 0, "ForkedSkillSentUnreservedRequest");
     check(state.denied === 1, "NoGateDecisionForForkedSkill");
     return;
@@ -456,16 +547,26 @@ async function measure() {
   if (arm === "locked") {
     await until(() => waitingToSendTools, "NoLockedStoreControl");
     const baseline = state.messages;
+    check(reserve("parent-before-lock", 0, 2 * cents), "NoParentHoldBeforeLock");
+    lockedParentUnits = 2;
     db.exec("BEGIN IMMEDIATE");
     writerLocked = true;
-    try { await delay(2000); } finally { db.exec("ROLLBACK"); }
+    try { await delay(2000); } finally {
+      db.exec("ROLLBACK");
+      writerLocked = false;
+    }
     console.log(`ADE1111 boundary=busy-store later_requests=${state.messages - baseline}`);
-    await until(() => state.main >= 2, "NoRequestAfterUnlock");
+    check(state.lockedParentRequests === 2 && state.beforeBooking === 0, "BusyStoreCoverageNotProven");
     return;
   }
   if (["growth", "small-window"].includes(arm)) {
     await until(() => state.offered >= 4 && state.toolResults >= 1 && state.stops > 0,
       "GrowthFixtureDidNotReachVendor");
+    if (arm === "small-window") {
+      await until(() => state.compactRequests >= 2, "NoCompactionPair");
+      check(state.compactions === 2 && state.compactRequests === 2 && state.beforeBooking === 0,
+        "CompactionCoverageNotProven");
+    }
     const maxBytes = Math.max(...[...metrics.values()].map((metric) => metric.maxBytes));
     const configured = arm === "small-window" ? 100000 : "default";
     console.log(`ADE1111 growth=${arm} configured_window=${configured} max_input_bytes=${maxBytes} synthetic_input_per_four_bytes=true compact_hooks=${state.compactions}`);
@@ -473,6 +574,12 @@ async function measure() {
     return;
   }
   await until(() => state.offered > 0, "NoHelperToolInClient");
+  if (arm === "permission-denied") {
+    await until(() => state.permissionReturns === 1 && state.stops > 0, "NoToolPermissionRefusalAfterHold");
+    check(state.granted === 1 && state.permissionRequests === 1 && state.child === 0 && held().held === 0,
+      "PermissionRefusalDidNotReturnHoldOnce");
+    return;
+  }
   if (noChild) {
     await until(() => state.toolResults >= 1, "NoParentToolResultAfterRefusal");
     await delay(2500);
@@ -569,10 +676,10 @@ try {
     console.log(`ADE1111 panic=${match[1]}:${match[2]}:${match[3]}`);
   }
   if (state.messages > 0) {
-    console.log(`ADE1111 arm=${arm} ${Object.entries(state).map(([name, value]) => `${name}=${value}`).join(" ")}`);
+    console.log(`ADE1111 arm=${armName} ${Object.entries(state).map(([name, value]) => `${name}=${value}`).join(" ")}`);
   }
   for (const [shape, { count, maxBytes }] of metrics) {
-    console.log(`ADE1111 arm=${arm} ${shape} count=${count} max_input_bytes=${maxBytes}`);
+    console.log(`ADE1111 arm=${armName} ${shape} count=${count} max_input_bytes=${maxBytes}`);
   }
   for (const server of sockets) {
     server.closeAllConnections();

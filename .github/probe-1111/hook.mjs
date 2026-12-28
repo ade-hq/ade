@@ -34,11 +34,15 @@ try {
   const result = await reply.json();
   if (result.decision === "allow") {
     console.log("{}");
+  } else if (result.decision === "refuse-permission" && event === "PermissionRequest") {
+    console.log(JSON.stringify({ hookSpecificOutput: {
+      hookEventName: event, decision: { behavior: "deny", message: "Fixture operator refused this tool." },
+    } }));
   } else if (result.decision === "deny" && event === "PreToolUse") {
     console.log(JSON.stringify({ hookSpecificOutput: {
       hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason,
     } }));
-  } else if (result.decision === "deny" && event === "UserPromptSubmit") {
+  } else if (result.decision === "deny" && ["PreCompact", "UserPromptSubmit"].includes(event)) {
     console.log(JSON.stringify({ decision: "block", reason }));
   } else {
     throw new Error("InvalidHookReply");
@@ -47,5 +51,5 @@ try {
   // The synchronous hook fails closed. The client also has onFailure: block
   // for failures that prevent this script from running at all.
   console.error(reason);
-  process.exitCode = ["PreToolUse", "UserPromptSubmit"].includes(event) ? 2 : 1;
+  process.exitCode = ["PreToolUse", "PreCompact", "UserPromptSubmit"].includes(event) ? 2 : 1;
 }

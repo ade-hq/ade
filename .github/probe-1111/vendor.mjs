@@ -17,6 +17,10 @@ export function requestShape(body) {
     idle: last.startsWith("ADE1111_IDLE"),
     main: userText.some((text) => text.startsWith("ADE1111_MAIN")),
     toolResult: Array.isArray(latest) && latest.some(({ type }) => type === "tool_result"),
+    refusedToolIds: Array.isArray(latest) ? latest.filter((block) =>
+      block.type === "tool_result" && block.is_error === true).map((block) => block.tool_use_id) : [],
+    titlePrompt: /session title|title for (?:this|the) (?:coding )?(?:session|conversation)/iu.test(
+      JSON.stringify([body.system, messages])),
     receivedReason: Array.isArray(latest) && latest.some((block) =>
       block.type === "tool_result" && JSON.stringify(block.content).includes(reason)),
     tools,

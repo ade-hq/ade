@@ -7,10 +7,16 @@ const mustHold = "must-hold";
 const knownGap = "must-not-hold-yet";
 const open = "open-question";
 const groups = {
-  bounds: [["growth", mustHold], ["small-window", open], ["locked", open], ["idle", mustHold]],
-  admission: [["grant", mustHold], ["deny", mustHold], ["parallel", mustHold], ["identity", open]],
+  bounds: [["growth", mustHold], ["small-window", mustHold], ["locked", mustHold], ["idle", mustHold]],
+  admission: [
+    ["grant", mustHold], ["deny", mustHold], ["permission-denied", mustHold],
+    ["parallel", mustHold], ["identity", open],
+  ],
   failures: [["missing", mustHold], ["offline", mustHold], ["malformed", mustHold], ["timeout", mustHold]],
-  helpers: [["nested", open], ["background", open], ["resume", open], ["forked-skill", open]],
+  helpers: [
+    ["nested", mustHold], ["background", mustHold], ["resume", mustHold],
+    ["forked-skill", mustHold], ["forked-skill-no-title", mustHold],
+  ],
   lifecycle: [
     ["end", knownGap, "RoomNotReleasedAfterChildBoundary"],
     ["crash", knownGap, "RoomNotReleasedAfterChildBoundary"],
