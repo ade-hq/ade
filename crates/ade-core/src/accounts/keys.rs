@@ -35,6 +35,8 @@ use crate::{
 
 const RETIRING_KEY: &str = "retiring_previous_key";
 const RETIRING_KEY_LOCKED: &str = "retiring_previous_key_store_locked";
+// In hosted run 52201280715 the first Claude request with the new key arrived at about 65 s.
+const PREVIOUS_KEY_NOTICE_MS: i64 = 70_000;
 
 pub(super) fn require_idle_key(store: &Store, id: &str) -> Result<()> {
     let terminals = store.account_live_terminals(id).map_err(store_error)?;
@@ -629,7 +631,7 @@ impl Service {
         let terminals = self.pty.terminals_on_owned_key(&row);
         if !terminals.is_empty() {
             key.previous_key_use = Some(PreviousKeyUse {
-                until: timestamp(at + super::billing_route::OWNED_KEY_REFRESH_MS),
+                until: timestamp(at + PREVIOUS_KEY_NOTICE_MS),
                 terminals,
             });
         }

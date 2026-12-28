@@ -147,7 +147,7 @@ test("replacement warns only while a previous key generation is running", async 
   await expect(message).toHaveCount(0);
 
   const until = () =>
-    page.evaluate(() => new Date(Date.now() + 60_000).toISOString());
+    page.evaluate(() => new Date(Date.now() + 70_000).toISOString());
   const previous_key_use = {
     until: await until(),
     terminals: [{ terminal_id: running.id, generation: running.generation }],
@@ -195,7 +195,9 @@ test("replacement warns only while a previous key generation is running", async 
     },
   });
   await expect(message).toBeVisible();
-  await page.clock.fastForward(60_001);
+  await page.clock.fastForward(65_000);
+  await expect(message).toBeVisible();
+  await page.clock.fastForward(5_001);
   await expect(message).toHaveCount(0);
 });
 
