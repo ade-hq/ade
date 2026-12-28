@@ -1,0 +1,128 @@
+name: ADE-1122 owner question probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1122-red]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  BASE: 999f2661ae0b42a3b52ebe58ac41100247113bf7
+  CASE_HEAD: bfce2724008d483e664b6aed48b1ee32de617a9e
+  CASE_NAME: ipc::control::tests::account_plan::open_wait::the_pm_asks_the_owner_in_a_turn_begun_by_team_mail
+
+jobs:
+  comparison:
+    name: ${{ matrix.name }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Old text (Linux)
+            os: ubuntu-24.04
+            arm: red
+          - name: New text ten times (Linux)
+            os: ubuntu-24.04
+            arm: head
+          - name: New text ten times (Windows)
+            os: windows-2025
+            arm: head
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.arm == 'red' && env.BASE || env.CASE_HEAD }}
+          persist-credentials: false
+      - name: Add only the case files to the old product
+        if: matrix.arm == 'red'
+        run: |
+          git fetch --depth=1 origin "$CASE_HEAD"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          suite=crates/ade-core/src/ipc/control/tests/account_plan
+          git restore --source="$CASE_HEAD" --staged --worktree -- \
+            "$suite/open_wait.rs" "$suite/previous_team_introductions.json"
+          printf '%s\n' "$suite/open_wait.rs" "$suite/previous_team_introductions.json" \
+            > "$RUNNER_TEMP/ade-1122-expected-files"
+          git diff --name-only "$BASE" | diff -u "$RUNNER_TEMP/ade-1122-expected-files" -
+      - name: Verify the product head
+        if: matrix.arm == 'head'
+        run: test "$(git rev-parse HEAD)" = "$CASE_HEAD"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux build dependencies and Bun
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Windows Bun and set test temp
+        if: runner.os == 'Windows'
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Install dependencies and build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check the test types first
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Verify the old text fails at the launch assertion
+        if: matrix.arm == 'red'
+        run: |
+          mkdir -p out
+          log=out/ade-1122-red.log
+          cargo_status=0
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox \
+            "$CASE_NAME" -- --exact --nocapture > "$log" 2>&1 || cargo_status=$?
+          cat "$log"
+          test "$cargo_status" -eq 101
+          grep -F "test $CASE_NAME ... FAILED" "$log"
+          grep -F 'panicked at crates/ade-core/src/ipc/control/tests/account_plan/open_wait.rs:690:5:' "$log"
+          grep -Fx 'the actual PM launch must explain how to ask the owner after team mail' "$log"
+          grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"
+      - name: Require ten actual passes on the new text
+        if: matrix.arm == 'head'
+        run: |
+          mkdir -p out
+          for round in {1..10}; do
+            log="out/ade-1122-${round}.log"
+            echo "ADE-1122 $RUNNER_OS round $round of 10"
+            cargo_status=0
+            cargo test --locked -p ade-core --lib --features test-loopback,sandbox \
+              "$CASE_NAME" -- --exact --nocapture > "$log" 2>&1 || cargo_status=$?
+            cat "$log"
+            test "$cargo_status" -eq 0
+            grep -F "test $CASE_NAME ... ok" "$log"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+            if grep -Eq '^test result: .*finished in 0\.00s' "$log"; then
+              echo "NOT RUN: the named case reported 0.00 s in round $round"
+              exit 1
+            fi
+          done
+          echo "ADE-1122 $RUNNER_OS: 10 actual passes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1122-${{ matrix.arm }}-${{ runner.os }}
+          path: out/
+          if-no-files-found: ignore
