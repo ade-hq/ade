@@ -1,0 +1,148 @@
+name: ADE-1069 A2 review repaired core
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-a2-review-core]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: ${{ matrix.platform }} Clippy (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 40
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode:
+          - native
+          - loopback
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Check the cases without running them
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ "$PROBE_MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          cargo clippy --locked -p ade-core --lib --tests --features "$features" -- -D warnings
+  cases:
+    needs: compile
+    name: ${{ matrix.platform }} core (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 76
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode:
+          - native
+          - loopback
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run every target of this core build
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: |
+          set -uo pipefail
+          features=sandbox
+          if [[ "$PROBE_MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          cargo metadata --locked --no-deps --format-version 1 > ade-1069-targets.json || exit "$?"
+          log="ade-1069-core-$PROBE_MODE.log"
+          if cargo test --locked -p ade-core --no-fail-fast --features "$features" 2>&1 | tee "$log"; then
+            status=0
+          else
+            pipeline=("${PIPESTATUS[@]}")
+            status=${pipeline[0]}
+            if [[ ${pipeline[1]} != 0 ]]; then exit "${pipeline[1]}"; fi
+          fi
+          node scripts/ci/ade-1069-core-results.mjs "$log" "$status" "$features"
+      - name: Upload proof logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-a2-review-${{ matrix.platform }}-${{ matrix.mode }}
+          path: |
+            ade-1069-*.log
+            ade-1069-targets.json
+          if-no-files-found: ignore
+          retention-days: 7
