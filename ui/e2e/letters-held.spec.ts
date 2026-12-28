@@ -262,6 +262,51 @@ for (const language of ["ru", "en"] as const) {
       },
     );
   }
+  for (const kind of ["nobody", "expired"] as const) {
+    test(
+      `the line still leads to the sign-in after the client has said nothing, ${kind} ${language}`,
+      {
+        tag: "@chromium",
+        annotation: {
+          type: "why-languages",
+          description: "each language has lines and buttons of its own",
+        },
+      },
+      async ({ page }) => {
+        const account = accounts[1]!;
+        const { line, button, tab } = await open(
+          page,
+          held[kind],
+          [language, 390],
+          true,
+          account,
+        );
+        await expect(button(text.signIn), "the scene").toBeVisible();
+        // The core goes on saying it through a silence. After a long one it counts anew.
+        const later = {
+          ...held[kind],
+          id: `payer_unanswered:1:9:${kind}`,
+          since: ago(1),
+        };
+        await publishTerminal(page, { ...tab, letters_held: later });
+        await expect(line, "the scene: the later line").toHaveAttribute(
+          "data-letters-held",
+          later.id,
+        );
+        await expect(line.locator("p")).toHaveText(text[kind]);
+        await expect(
+          button(text.signIn),
+          "the way to the sign-in after the silence",
+        ).toBeVisible();
+        await expect(button(text.goOn)).toHaveCount(0);
+        await button(text.signIn).click();
+        await expect(
+          page.locator(`#account-${account.id}`),
+          "the account in the settings",
+        ).toBeFocused();
+      },
+    );
+  }
   for (const kind of ["key", "settings", "token", "silent"] as const) {
     test(
       `the line offers to go on and to stop, ${kind} ${language}`,

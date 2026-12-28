@@ -153,7 +153,8 @@ async fn a_press_at_the_silence_does_not_answer_for_nobody() {
 /// Events: the client says nothing, then that nobody is signed in or that the sign-in has expired, and
 /// then nothing again, all about one sign-in. A press at the first line lets nothing through any more,
 /// and the tab goes on saying what the client has said. Once another sign-in is in the folder its
-/// silence is another one, and the old press is none for it either.
+/// silence is another one, and the old press is none for it either. On macOS adehq does not see that
+/// sign-in, so there the tab says the same until the client answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silence_after_a_sign_out_brings_no_older_line_back() {
     for (method, why) in OVER {
@@ -186,7 +187,9 @@ async fn a_silence_after_a_sign_out_brings_no_older_line_back() {
         says_next(&core, &vendor, Some("silent")).await;
         let next = line_of(&core, &role).await;
         assert!(next["id"].is_string(), "{method}: held without a line");
-        assert_eq!(next["signed_out"], Value::Null, "{method}: {next}");
+        let unseen = ade_platform::host_os() == ade_platform::HostOs::Macos;
+        let says = if unseen { json!(why) } else { Value::Null };
+        assert_eq!(next["signed_out"], says, "{method}: {next}");
         assert_ne!(next["id"], first["id"], "{method}: one id for two silences");
         let answer = press(&core, &role, &first).await;
         assert_eq!(
@@ -194,6 +197,42 @@ async fn a_silence_after_a_sign_out_brings_no_older_line_back() {
             "{method}: a press for the silence before: {answer}"
         );
         comes_after_a_sign_in(scene, &role, &mut open).await;
+    }
+}
+
+/// Events: nobody is signed in any more or the sign-in has expired, and then the client says nothing. The
+/// person signs in in a terminal outside adehq and does nothing in adehq. The next question, 65 s after
+/// the last one, takes the line away, and the letter comes once. That holds as well where adehq does not
+/// see the new sign-in, as on macOS: here the folder then looks as it did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_outside_adehq_ends_the_line_at_the_next_question_also_after_a_silence() {
+    for (method, why) in OVER {
+        for seen in [true, false] {
+            let what = format!("{method}, seen: {seen}");
+            let (core, vendor, mut owner, pair) = fixture().await;
+            let role = at_rest(&core, &mut owner, &pair).await;
+            let scene = (&core, &*vendor, &pair);
+            let (mut open, line) = without_a_sign_in(scene, &role, method).await;
+            assert_eq!(line["signed_out"], why, "{what}: the scene: {line}");
+            says_next(&core, &vendor, Some("silent")).await;
+            let line = held(&core, &role).await;
+            assert_eq!(line["signed_out"], why, "{what}: after the silence: {line}");
+            assert!(still_open(&core, &role), "{what}: the wait ended");
+
+            if seen {
+                signs_in_anew(&pair, "{ }");
+            }
+            answers(&vendor, None);
+            later(&core, 66_000);
+            comes_once(
+                scene,
+                &role,
+                &mut open,
+                &format!("a sign-in outside, {what}"),
+            )
+            .await;
+            assert_eq!(held(&core, &role).await, Value::Null, "{what}: the line");
+        }
     }
 }
 
@@ -263,17 +302,24 @@ async fn a_word_for_the_silence_is_none_for_nobody() {
     }
 }
 
-/// Somebody signs in, and the letter that waited comes, once: the next wait of the agent, open before
-/// adehq has noted that, gets nothing.
-async fn comes_after_a_sign_in(
-    (core, vendor, pair): (&Core, &Vendor, &Pair),
-    role: &Role,
-    open: &mut Client,
-) {
+/// Somebody signs in, and the letter that waited comes, once.
+async fn comes_after_a_sign_in(scene: (&Core, &Vendor, &Pair), role: &Role, open: &mut Client) {
+    let (core, vendor, pair) = scene;
     signs_in_anew(pair, "{ }");
     answers(vendor, None);
     later(core, 2 * MINUTE);
-    let answer = in_time(open, "the letter after the sign-in").await;
+    comes_once(scene, role, open, "the sign-in").await;
+}
+
+/// The letter that waited comes, once: the next wait of the agent, open before adehq has noted that,
+/// gets nothing.
+async fn comes_once(
+    (core, _, _): (&Core, &Vendor, &Pair),
+    role: &Role,
+    open: &mut Client,
+    after: &str,
+) {
+    let answer = in_time(open, &format!("the letter after {after}")).await;
     let messages = ok(&answer)["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "{answer}");
     let _next = waits(core, role, 60_000).await;
