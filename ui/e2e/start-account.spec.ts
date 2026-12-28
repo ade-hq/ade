@@ -3526,9 +3526,16 @@ for (const width of [390, 1440]) {
       // The client's own default is another model than the plan's.
       const listed = (of: Common_Account) =>
         modelsOf(of, { id: "gpt-5.5" }, { id: "gpt-5.6" });
+      const withoutCatalogue = codex("Codex 4", 4);
+      await addLateAnswers(page);
       const view = await open(page, "ru", width, {
         previews: byPlan,
-        models: { [own.id]: listed(own), [planned.id]: listed(planned) },
+        accounts: [own, planned, chosen, withoutCatalogue],
+        models: {
+          [own.id]: listed(own),
+          [planned.id]: listed(planned),
+          [chosen.id]: modelsOf(chosen, { id: "gpt-5.6" }),
+        },
       });
       await view.openMenu();
       await view.menu
@@ -3556,11 +3563,27 @@ for (const width of [390, 1440]) {
         path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
       });
 
-      // On an account picked by name, the same-client launch keeps its saved pair.
+      // A named account supplies its own default for a new handover.
       await account.click();
       await page.getByRole("option", { name: chosen.label }).click();
       await expect(line).toHaveCount(0);
       await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
+      await account.click();
+      await page
+        .getByRole("option", { name: planned.label, exact: true })
+        .click();
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.5"));
+
+      const catalogues = await receivedTimes(page, "account.model_options");
+      await account.click();
+      await page
+        .getByRole("option", { name: withoutCatalogue.label, exact: true })
+        .click();
+      await expect
+        .poll(() => receivedTimes(page, "account.model_options"))
+        .toBeGreaterThan(catalogues);
+      await expect(model).toHaveText(words.modelPicker.default);
+
       await account.click();
       await page
         .getByRole("option", { name: view.words.byPlan(planned.label) })
