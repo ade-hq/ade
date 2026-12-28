@@ -1,0 +1,102 @@
+name: ADE-1135 selected Codex catalogue
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1135-codex-list-a]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: ${{ matrix.os }} Clippy (${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [baseline, candidate, path-version]
+    steps:
+      - &line-endings
+        name: Keep line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux
+        name: Install Bun and the Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows
+        name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &assets
+        name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Prepare and compile this arm
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          bash scripts/ci/ade-1135-probe.sh prepare "$ARM"
+          cargo clippy --locked -p ade-core --lib --tests --features test-loopback,sandbox -- -D warnings
+
+  cases:
+    name: ${{ matrix.os }} catalogue cases
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - *line-endings
+      - *checkout
+      - *node
+      - *linux
+      - *windows
+      - *assets
+      - name: Use a short temporary directory for Windows fixtures
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Keep Linux test files in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Baseline, candidate and PATH version control
+        run: |
+          result=0
+          for arm in baseline candidate path-version; do
+            bash scripts/ci/ade-1135-probe.sh cases "$arm" || result=1
+          done
+          exit "$result"
+      - name: Save the raw case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1135-cases-${{ matrix.os }}
+          path: probe-logs/*.log
