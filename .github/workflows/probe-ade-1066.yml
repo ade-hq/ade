@@ -1,9 +1,9 @@
-name: ADE-1066 five controls, none and prints
+name: ADE-1066 what macOS shows
 
 # On the probe branch only, never merged.
 on:
   push:
-    branches: ["DXVSI/probe-ade-1066-mends-five"]
+    branches: ["DXVSI/probe-ade-1066-mends-print"]
 
 permissions:
   contents: read
@@ -22,10 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: none, os: ubuntu-24.04 }
-          - { part: none, os: windows-2025 }
-          - { part: red-five, os: ubuntu-24.04 }
-          - { part: prints, os: ubuntu-24.04 }
+          - { part: prints, os: macos-15 }
     defaults:
       run:
         shell: bash
