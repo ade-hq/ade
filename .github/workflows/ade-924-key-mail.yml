@@ -1,0 +1,90 @@
+name: ADE-924 refused-key mail
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-mail]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and refused-key cases (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy with all core test targets
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the refused-key cases
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          cases=(ipc::control::tests::account_plan::key_sign_in::)
+          expected=13
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # This platform does not offer managed dialogue.
+            cases+=(--skip announced_mail::)
+            expected=9
+          fi
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            "${cases[@]}" --nocapture >"$output" 2>&1 || status=$?
+          cat "$output"
+          if [[ "$status" != 0 ]]; then
+            grep -F 'the core was not ready in 10s' "$output" || :
+            exit "$status"
+          fi
+          grep -F "test result: ok. $expected passed; 0 failed" "$output"
+      - name: Prove the first-request case on the earlier product code
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.clippy.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse HEAD^^)
+          test "$base" = c755d5a838b9a2122d75d48c2969a5cbaa1cc993
+          # This parent contains the new test on the product code from 19febd9eb.
+          git restore --source="$base" -- \
+            crates/ade-core/src/pty/key_sign_in.rs crates/ade-core/src/store/tasks/mail.rs
+          output=$(mktemp)
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            ipc::control::tests::account_plan::key_sign_in::announced_mail::replacing_the_key_reannounces_a_letter_the_failed_turn_never_took \
+            --exact --nocapture >"$output" 2>&1 || status=$?
+          cat "$output"
+          test "$status" = 101
+          grep -Fx 'running 1 test' "$output"
+          grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
+          grep -Fx 'waiting for the same dialogue to announce the returned letter' "$output"
