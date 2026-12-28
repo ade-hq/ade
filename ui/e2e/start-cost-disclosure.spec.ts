@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { ru } from "../src/i18n/ru";
+import { shot } from "./support/core-build";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_Account,
@@ -26,6 +27,7 @@ import {
   sentTimes,
 } from "./support/late-answer";
 
+const frameWidth = Number(process.env.ADE_1121_FRAME_WIDTH);
 const words = ru.core.launchAccount;
 const roster = ru.team.roster.live;
 const subscription = { ...accounts[0]!, overage: "none" as const };
@@ -96,7 +98,10 @@ async function setup(
   options: Partial<ControlSetup> = {},
   hold?: string,
 ) {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({
+    width: frameWidth || 390,
+    height: frameWidth ? 1000 : 844,
+  });
   await page.addInitScript(() =>
     localStorage.setItem("ade.ui.language.v1", "ru"),
   );
@@ -183,6 +188,41 @@ function wording(
     .or(scope.getByText(named, { exact: true }));
 }
 
+async function disclosureFrame(line: Locator, state: string) {
+  if (!frameWidth) return;
+  const page = line.page();
+  const scroll = await line.evaluateHandle((element) => {
+    const positions = [];
+    for (
+      let parent = element.parentElement;
+      parent;
+      parent = parent.parentElement
+    ) {
+      positions.push({ parent, x: parent.scrollLeft, y: parent.scrollTop });
+    }
+    return positions;
+  });
+  try {
+    await line.scrollIntoViewIfNeeded();
+    await expect(line).toBeInViewport();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await shot(page, {
+      path: test.info().outputPath(`ru-${frameWidth}-${state}.png`),
+    });
+  } finally {
+    await scroll.evaluate((positions) => {
+      for (const { parent, x, y } of positions) parent.scrollTo(x, y);
+    });
+    await scroll.dispose();
+  }
+}
+
+async function openDialogue(page: Page) {
+  await expect(page.locator(".terminal-head")).toBeVisible();
+  if (!(await page.locator(".role-view-dialogue:visible").isVisible()))
+    await page.locator(".terminal-head .role-tab-dialog").click();
+}
+
 async function expectChargeDisclosure(
   scope: Locator,
   button: Locator,
@@ -228,6 +268,7 @@ async function expectChargeDisclosure(
         await button.boundingBox(),
         "the cost line leaves Start in its original position",
       ).toEqual(buttonBox);
+      await disclosureFrame(wording(scope, account.label, overage), overage);
     });
   }
 
@@ -278,7 +319,7 @@ function costDisclosure() {
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
     );
-    await page.locator(".terminal-head .role-tab-dialog").click();
+    await openDialogue(page);
     const dialogue = page.locator(".role-view-dialogue:visible");
     const button = dialogue.getByRole("button", {
       name: ru.terminal.dialogue.composer.enable,
@@ -302,6 +343,10 @@ function costDisclosure() {
         "The unknown cost line is visible beside Enable Dialogue",
       )
       .toBeVisible();
+    await disclosureFrame(
+      wording(dialogue, subscription.label, "unknown"),
+      "unknown",
+    );
     await updateAccount(page, {
       ...subscription,
       overage: "possible",
@@ -311,6 +356,10 @@ function costDisclosure() {
       wording(dialogue, subscription.label, "possible"),
       "The possible cost line is visible beside Enable Dialogue",
     ).toBeVisible();
+    await disclosureFrame(
+      wording(dialogue, subscription.label, "possible"),
+      "possible",
+    );
 
     await button.scrollIntoViewIfNeeded();
     await rendered(page);
@@ -370,7 +419,7 @@ function costDisclosure() {
       await page.goto(
         `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
       );
-      await page.locator(".terminal-head .role-tab-dialog").click();
+      await openDialogue(page);
       const dialogue = page.locator(".role-view-dialogue:visible");
       const button = dialogue.getByRole("button", {
         name: ru.terminal.dialogue.composer.enable,
@@ -391,6 +440,10 @@ function costDisclosure() {
         }),
       ).toBeVisible();
       await expect(wording(dialogue, paid.label, "possible")).toBeVisible();
+      await disclosureFrame(
+        wording(dialogue, paid.label, "possible"),
+        "account-changed",
+      );
       await expect(wording(dialogue, initial.label, "unknown")).toHaveCount(0);
       expect(await requests()).toMatchObject([
         {
@@ -430,7 +483,7 @@ function costDisclosure() {
       await page.goto(
         `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
       );
-      await page.locator(".terminal-head .role-tab-dialog").click();
+      await openDialogue(page);
       const dialogue = page.locator(".role-view-dialogue:visible");
       const button = dialogue.getByRole("button", {
         name: ru.terminal.dialogue.composer.enable,
@@ -443,6 +496,7 @@ function costDisclosure() {
       if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
       await expect(noAccount).toBeVisible();
+      await disclosureFrame(noAccount, "no-account");
       await expect(button).toBeDisabled();
 
       if (planned) {
@@ -981,6 +1035,10 @@ function costDisclosure() {
         "The unknown default-account cost line is visible beside Start",
       )
       .toBeVisible();
+    await disclosureFrame(
+      wording(form, subscription.label, "unknown"),
+      "unknown",
+    );
     await updateAccount(page, {
       ...subscription,
       overage: "possible",
@@ -990,6 +1048,10 @@ function costDisclosure() {
       wording(form, subscription.label, "possible"),
       "The possible default-account cost line is visible beside Start",
     ).toBeVisible();
+    await disclosureFrame(
+      wording(form, subscription.label, "possible"),
+      "possible",
+    );
 
     const before = await sentTimes(page, "agent.start");
     await button.scrollIntoViewIfNeeded();
