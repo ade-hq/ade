@@ -1333,8 +1333,37 @@ for (const language of ["en", "ru"] as const) {
         name: text.effort,
         exact: true,
       });
-      if (literalDraft) await expect(effortField).toHaveCount(0);
-      else await choose(form, text.effort, text.savedEffort);
+      if (literalDraft) {
+        await effortField.click();
+        const levels = form
+          .getByRole("listbox", { name: text.effort })
+          .getByRole("option");
+        await expect(levels).toHaveText(
+          language === "en"
+            ? [
+                "Default",
+                "Low",
+                "Medium",
+                "High",
+                "Extra high",
+                "Maximum",
+                "Ultra",
+              ]
+            : [
+                "По умолчанию",
+                "Низкое",
+                "Среднее",
+                "Высокое",
+                "Очень высокое",
+                "Максимальное",
+                "Ultra",
+              ],
+        );
+        await expect(levels.first()).toHaveAttribute("aria-selected", "true");
+        for (const level of await levels.all())
+          await expect(level).toBeEnabled();
+        await effortField.press("Escape");
+      } else await choose(form, text.effort, text.savedEffort);
       const freshSession = form.getByRole("radio", { name: text.fresh });
       await freshSession.check();
       const noteField = form.getByRole("textbox", { name: text.note });
@@ -1474,6 +1503,7 @@ for (const language of ["en", "ru"] as const) {
       await expect(accountField).toContainText(freshLabel);
       await expect(modelField).toHaveValue(model);
       if (literalDraft) {
+        // The new profile needs sign-in. No effort was saved for this draft.
         await expect(effortField).toHaveCount(0);
       } else {
         await expect(effortField).toContainText(text.savedEffort);
@@ -1827,7 +1857,32 @@ async function expectQwenGuidance(
     await expect(configured).toBeVisible();
     expect(backend.catalogueReads()).toBe(reads + 3);
     await expect(model).toHaveValue(unlistedModel);
-    await expect(effortField).toHaveCount(0);
+    await effortField.click();
+    const levels = form
+      .getByRole("listbox", { name: text.effort })
+      .getByRole("option");
+    await expect(levels).toHaveText(
+      language === "en"
+        ? [
+            localized.defaultEffort,
+            "Low",
+            "Medium",
+            "High",
+            "Extra high",
+            "Maximum",
+          ]
+        : [
+            localized.defaultEffort,
+            "Низкое",
+            "Среднее",
+            "Высокое",
+            "Очень высокое",
+            "Максимальное",
+          ],
+    );
+    await expect(levels.first()).toHaveAttribute("aria-selected", "true");
+    for (const level of await levels.all()) await expect(level).toBeEnabled();
+    await effortField.press("Escape");
     await expect(session).toBeChecked();
     await expect(noteField).toHaveValue(note);
   }

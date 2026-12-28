@@ -1548,6 +1548,10 @@ impl Service {
                 })?)
             }
             Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
+            Request::UsageLimitsWatch(call) => {
+                self.watch_visible_limits(connection, &call.args)?;
+                object(json!({}))
+            }
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
             Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
             Request::LocalModelsGet(_) => object(self.local_models.view()),

@@ -1040,6 +1040,13 @@ export type Wire = {
       result: Common_usage_limits_result;
       idempotent: false;
     };
+    "usage.limits.watch": {
+      args: {
+        account_ids: Common_Uuid7[];
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "usage.spend": {
       args: Common_usage_spend_args;
       result: Common_usage_spend_result;
@@ -3135,6 +3142,7 @@ export type Common_usage_limits_args = {
 };
 
 export type Common_usage_limits_result = {
+  visible_refresh?: boolean;
   as_of: Common_Timestamp;
   fresh_ms: number;
   next_change_at: Common_Timestamp | null;
@@ -4273,6 +4281,7 @@ export type Events_subscription_event =
   | Events_control_approval_updated
   | Events_control_session_updated
   | Events_usage_changed
+  | Events_usage_limits_updated
   | Events_task_updated
   | Events_sprint_changed
   | Events_sprint_membership_changed
@@ -5657,6 +5666,7 @@ export type Common_UsageLimitsAccount = {
   sign_in: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
   home?: "missing" | "not_a_directory" | "changed";
   place?: "allowed" | "bound" | "saved" | "used" | "other";
+  renewal?: Common_LimitRenewal;
   reading: Common_UsageLimitsReading;
   qwen_console_why?: Common_UsageNoneWhy;
   ceiling?: Common_UsageLimitShare;
@@ -7085,6 +7095,13 @@ export type Events_usage_changed = Envelope_sub_event_base & {
   data?: Common_usage_changed_data;
 };
 
+export type Events_usage_limits_updated = Envelope_sub_event_base & {
+  name: "usage.limits.updated";
+  data: {
+    account_id: Common_Uuid7;
+  };
+};
+
 export type Events_task_updated = Envelope_sub_event_base & {
   name?: "task.updated";
   data?: Common_task_updated_data;
@@ -7517,6 +7534,8 @@ export type Common_RoleRecovery = {
   } | null;
   restarted_at?: Common_Timestamp;
   waiting_account_id?: Common_Uuid7;
+  waiting_reset_account_id?: Common_Uuid7;
+  waiting_reset_at?: Common_Timestamp;
 };
 
 export type Common_AdapterHandoverKind = "other_client" | "fresh_session";
@@ -7888,6 +7907,19 @@ export type Common_AccountProjectionPause = {
   pause_id: Common_Uuid7;
   targets: Common_AccountPausedTarget[];
 };
+
+export type Common_LimitRenewal =
+  | {
+      state: "reading";
+    }
+  | {
+      state: "working";
+    }
+  | {
+      state: "failed";
+      since: Common_Timestamp;
+      why: Common_UsageNoneWhy;
+    };
 
 export type Common_UsageLimitsReading =
   | {

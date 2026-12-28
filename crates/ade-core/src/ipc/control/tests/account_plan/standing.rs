@@ -8,6 +8,7 @@ use super::{
 mod beside;
 mod brought_back;
 mod charge_recovery;
+mod display_block;
 mod extra_usage;
 mod failback;
 mod goes_on;
@@ -38,6 +39,8 @@ pub(super) struct Vendor {
     asked: Mutex<Vec<PathBuf>>,
     /// It is asked and says nothing until this ends.
     silent: AtomicBool,
+    /// The quota command attempts a model call instead of answering.
+    model_call: AtomicBool,
     /// The weekly window, without which it gives the other one alone.
     seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
@@ -126,6 +129,11 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                             return;
                         }
+                    }
+                    if double.model_call.load(Ordering::SeqCst) {
+                        ctx.write_out(b"{\"type\":\"system\",\"subtype\":\"api_retry\"}\n")
+                            .unwrap();
+                        return;
                     }
                     let charges = double.extra_usage.lock().unwrap().get(&folder).copied();
                     if let Some(enabled) = charges {

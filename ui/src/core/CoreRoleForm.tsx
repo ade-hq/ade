@@ -1,3 +1,4 @@
+import { createStartLimits } from "../usage/start-limits";
 import {
   Show,
   createEffect,
@@ -78,6 +79,7 @@ import {
   chargedHint,
   planItem,
   planPick,
+  planModelName,
   shownAccount,
   unnamedReason,
   usesAccountLaunchOrder,
@@ -431,6 +433,17 @@ export function CoreRoleForm(props: {
     version: () =>
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
   });
+  const [accountListOpen, setAccountListOpen] = createSignal(false);
+  const quotaAccountId = () =>
+    selectedAccount() || launch.preview()?.next?.account_id;
+  const visibleQuota = createStartLimits(
+    () => (!local() && !resume() ? props.controls.projectId() : null),
+    () =>
+      accountListOpen()
+        ? accounts().map(({ id }) => id)
+        : [quotaAccountId() ?? ""],
+  );
+  const describedAccounts = () => accounts().map(visibleQuota.account);
   const googleCloudWarning = press.hold(() => {
     if (local()) return;
     const id = resume()
@@ -842,7 +855,7 @@ export function CoreRoleForm(props: {
                   describeSelectedOption={(id) =>
                     !id ||
                     describeAccountLimit(
-                      pickedAccount(),
+                      pickedAccount(describedAccounts()),
                       { client: client(), model: named.model() },
                       limitNow(),
                     )
@@ -873,22 +886,27 @@ export function CoreRoleForm(props: {
                           ? undefined
                           : previewAccountHint(
                               launch.preview(),
-                              accounts(),
+                              describedAccounts(),
                               limitNow(),
                             ),
                       ),
                       disabled: !!charged(),
                     },
                     ...accountOptions(
-                      accounts(),
+                      describedAccounts(),
                       planGivesClient(),
                       { client: client(), model: named.model() },
                       limitNow(),
                     ),
                     ...goneOption(unoffered()),
                   ]}
+                  onOpen={() => setAccountListOpen(true)}
+                  onClose={() => setAccountListOpen(false)}
                   onChange={(id) => setAccount(accountChoice(accounts(), id))}
                 />
+                <Show when={visibleQuota.note(quotaAccountId())}>
+                  {(line) => <small class="handover-why">{line()}</small>}
+                </Show>
                 <Show when={unoffered()?.why}>
                   {(why) => (
                     <small id={goneAccountId} class="handover-why">
@@ -935,6 +953,19 @@ export function CoreRoleForm(props: {
                 effort={named.effort()}
                 disabled={busy()}
                 planned={byPlan() && !modelAsked()?.asked}
+                plan={
+                  byPlan() && !modelAsked()?.asked
+                    ? {
+                        name: planModelName(
+                          launch.currentPreview()?.next,
+                          options.options()?.models,
+                          planAccount(),
+                        ),
+                      }
+                    : resume() || planMode() === "loading"
+                      ? {}
+                      : undefined
+                }
                 typedHint={
                   modelAsked()?.asked
                     ? strings.modelPicker.identifierForm

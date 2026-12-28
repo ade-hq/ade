@@ -16,7 +16,12 @@ type SuccessorCharges = NonNullable<RecoveryLast["successor_charges"]>;
 export type ComesBack =
   | { kind: "starting" }
   /** The core tries again by itself; `at` is null once that time has come. */
-  | { kind: "waiting"; at: string | null; reason: string | null }
+  | {
+      kind: "waiting";
+      at: string | null;
+      reason: string | null;
+      resetAccount?: string;
+    }
   /** No try succeeds before somebody has acted; `account` names whose sign-in. */
   | { kind: "held"; reason: string; account?: string }
   | {
@@ -43,7 +48,7 @@ const personActs = new Set([
 
 let accountLabel: (id: string) => string | undefined = () => undefined;
 
-/** Where the name of an account comes from, for a wait for its sign-in. */
+/** Where the name of an account comes from, for a wait for sign-in or a reset. */
 export function nameAccounts(lookup: (id: string) => string | undefined) {
   accountLabel = lookup;
 }
@@ -124,6 +129,12 @@ export function comesBack(
     if (reason && personActs.has(reason))
       return { kind: "held", reason, account: waitedAccount(recovery) };
     const at = toCome(next);
+    if (reason === "limit" && recovery.waiting_reset_account_id) {
+      const resetAccount = accountLabel(recovery.waiting_reset_account_id);
+      const reset = toCome(recovery.waiting_reset_at ?? null);
+      if (resetAccount && reset)
+        return { kind: "waiting", at: reset, reason, resetAccount };
+    }
     return at || reason
       ? { kind: "waiting", at, reason }
       : { kind: "starting" };
@@ -195,6 +206,8 @@ export function comesBackLabel(back: ComesBack): string | undefined {
     case "waiting":
       if (back.reason === "extra_charges_unanswered")
         return words.states.waiting;
+      if (back.at && back.resetAccount)
+        return words.comesBack.nextOn(back.resetAccount, back.at);
       return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
     case "held":
       return waitsFor(back.reason, back.account) ?? words.states.waiting;

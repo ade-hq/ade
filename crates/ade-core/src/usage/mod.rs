@@ -32,6 +32,7 @@ mod outcomes;
 mod pace;
 pub(crate) mod rates;
 mod spend;
+pub(crate) mod visible;
 
 /// A read of the views that failed.
 #[derive(Debug)]
@@ -79,6 +80,7 @@ pub(crate) struct Usage {
     /// The shipped rate file failed its check: nothing is priced (usage.md 5.11).
     pub(crate) rates_invalid: bool,
     pub(crate) events: Arc<events::Coalescer>,
+    pub(crate) visible: visible::VisibleLimits,
 }
 
 impl Usage {
@@ -88,6 +90,7 @@ impl Usage {
             rates,
             rates_invalid,
             events: Arc::default(),
+            visible: visible::VisibleLimits::default(),
         }
     }
 }
@@ -130,6 +133,7 @@ impl Service {
                 .find(|row| row.account.id == account.account_id)
                 .and_then(|row| self.home_refusal(row));
         }
+        self.usage.visible.project(&mut result, &rows, as_of);
         let metered = result
             .accounts
             .iter_mut()

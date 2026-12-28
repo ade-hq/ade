@@ -10,6 +10,7 @@ mod by_agents;
 mod by_itself;
 mod late_yes;
 mod other_roads;
+mod visible_limits;
 mod waiting_letter;
 
 const OFFER: &str = "confirm_unknown_limit";

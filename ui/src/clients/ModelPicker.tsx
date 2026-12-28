@@ -9,7 +9,13 @@ import type { ClientId } from "../team/team-source";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { defaultName, entryName, modelEntry } from "./model-entry";
+import {
+  clientEfforts,
+  defaultName,
+  entryName,
+  modelEfforts,
+  modelEntry,
+} from "./model-entry";
 import { modelName } from "./model-name";
 import type { Hold } from "../shell/press";
 import { createModelOptions, heldModelOptions } from "./model-options";
@@ -43,12 +49,12 @@ export function demoModelOptions(
   client: ClientId,
   models: readonly string[],
 ): Common_account_model_options_result {
-  const efforts = {
-    claude: ["low", "medium", "high", "xhigh", "max", "ultracode"],
-    codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
-    qwen: ["low", "medium", "high", "xhigh", "max"],
-    antigravity: ["none", "low", "medium", "high", "xhigh", "max"],
-  };
+  const accountClient = {
+    claude: "claude_code",
+    codex: "codex",
+    qwen: "qwen_code",
+    antigravity: "antigravity",
+  } as const;
   return {
     default_model: models[0] ?? null,
     models: models.map((id) => ({
@@ -56,7 +62,7 @@ export function demoModelOptions(
       output_micros_per_mtok: null,
       efforts: null,
     })),
-    efforts: efforts[client],
+    efforts: [...clientEfforts[accountClient[client]]],
   };
 }
 
@@ -69,8 +75,8 @@ export function ModelPicker(props: {
   disabled?: boolean;
   /** The plan sets both: they stand locked, and a choice made here comes back after it. */
   planned?: boolean;
-  /** The plan gives the model where none is named here; `line` says which one. */
-  plan?: { line?: string };
+  /** The plan gives the model where none is named here. */
+  plan?: { name?: string };
   modelName?: string;
   effortName?: string;
   describedBy?: string;
@@ -88,7 +94,6 @@ export function ModelPicker(props: {
   const modelId = createUniqueId();
   const customId = createUniqueId();
   const effortId = createUniqueId();
-  const planId = createUniqueId();
   const typedHintId = createUniqueId();
   const catalogHintId = createUniqueId();
   const defaultHintId = createUniqueId();
@@ -241,11 +246,18 @@ export function ModelPicker(props: {
   const selection = () =>
     editing() ? other : chosen() ? listed(chosen()) : "";
   const efforts = () => {
-    if (props.live && (chosen() || editing()) && !entryOf(chosen())) return [];
-    return (
-      entryOf(chosen() || defaultModel())?.efforts ??
-      sourcedOptions()?.efforts ??
-      []
+    const error = catalog()?.error;
+    if (
+      error?.startsWith("profile_") ||
+      error === "auth_required" ||
+      error === "access_denied"
+    )
+      return [];
+    return modelEfforts(
+      models(),
+      chosen() || (editing() || props.plan ? undefined : defaultModel()),
+      sourcedOptions()?.efforts,
+      props.live?.client(),
     );
   };
   const savedEffort = () => {
@@ -279,14 +291,19 @@ export function ModelPicker(props: {
     props.onModel(custom ? "" : value.slice(6));
     if (custom) onSettled(() => input?.focus());
   };
-  // The plan's model is not this client's own one.
+  // Launch order warns that another account can have a different default.
+  // A pending plan has yet to supply the model for this field.
   const namedDefault = () =>
     props.planned || props.plan ? undefined : defaultModel();
-  const defaultLabel = () => {
+  const defaultModelName = () => {
     const model = namedDefault();
-    return model
-      ? text.namedDefault(defaultName(models(), model))
-      : text.default;
+    return (
+      props.plan?.name ?? (model ? defaultName(models(), model) : undefined)
+    );
+  };
+  const defaultLabel = () => {
+    const name = defaultModelName();
+    return name ? text.namedDefault(name) : text.default;
   };
   const defaultAccountLabel = () => {
     const id = catalog()?.account_id;
@@ -378,11 +395,7 @@ export function ModelPicker(props: {
       <div class="single-agent-field">
         <label for={modelId}>{text.model}</label>
         <Dropdown
-          class={
-            selection() === "" && namedDefault()
-              ? "model-default-named"
-              : undefined
-          }
+          class="model-choice"
           id={modelId}
           label={text.model}
           fullValueTitle={props.roleLayout}
@@ -391,7 +404,6 @@ export function ModelPicker(props: {
           describedBy={
             [
               props.describedBy,
-              props.plan?.line ? planId : undefined,
               defaultHint() ? defaultHintId : undefined,
               showLaunchOrder() ? launchOrderHintId : undefined,
               ...(props.roleLayout && catalogHint()
@@ -438,16 +450,26 @@ export function ModelPicker(props: {
           anchored={props.anchored}
           value={selection()}
           renderLabel={(option, place) => {
-            if (option.value !== "") return option.label;
-            if (place === "field") return defaultLabel();
-            const origin = defaultOrigin();
-            return origin ? (
+            if (option.value) return option.label;
+            const name = defaultModelName();
+            const origin = place === "row" ? defaultOrigin() : undefined;
+            return (
               <>
-                {`${defaultLabel()}, `}
-                {originLabel(origin)}
+                {name ? (
+                  <>
+                    <span class="model-label-prefix">
+                      {text.namedDefault("")}
+                    </span>
+                    <span class="model-label-name">
+                      {name}
+                      {origin ? "," : ""}
+                    </span>
+                  </>
+                ) : (
+                  text.default
+                )}
+                {origin && <> {originLabel(origin)}</>}
               </>
-            ) : (
-              option.label
             );
           }}
           options={[
@@ -499,13 +521,6 @@ export function ModelPicker(props: {
           <small id={launchOrderHintId} class="muted">
             {text.launchOrderDefault}
           </small>
-        </Show>
-        <Show when={props.plan?.line}>
-          {(line) => (
-            <small id={planId} class="handover-why">
-              {line()}
-            </small>
-          )}
         </Show>
         <Show when={editing()}>
           <label for={customId}>{text.custom}</label>

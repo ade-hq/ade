@@ -26,6 +26,23 @@ pub(crate) enum Rest<'a> {
 }
 
 impl Manager {
+    /// Every open generation of this account must have proved its rest.
+    pub(crate) fn claude_account_idle(
+        &self,
+        store: &crate::store::Store,
+        account: &str,
+    ) -> Result<bool, crate::store::StoreError> {
+        for (id, generation) in store.live_account_generations(account)? {
+            let Some(adapter) = store.claude_generation(&id, generation)? else {
+                return Ok(false);
+            };
+            if !matches!(self.role_rest(&id, &adapter), Rest::Ready { .. }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Inspect under the caller's store lock.
     pub(crate) fn role_rest<'a>(&self, id: &str, adapter: &'a Generation) -> Rest<'a> {
         if adapter.binding.client != AccountClient::ClaudeCode {
