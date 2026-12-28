@@ -6,6 +6,7 @@ mod answer_letters;
 mod choice;
 mod client_prompts;
 mod codex_rights;
+mod codex_task_hook_wait;
 mod dispatch_wake;
 mod extra_usage;
 mod failback_reset;
