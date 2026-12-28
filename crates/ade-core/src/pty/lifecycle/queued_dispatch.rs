@@ -17,6 +17,7 @@ use crate::{
         record, returns, reviews,
     },
     wire::{
+        accounts::parse_limit_timestamp,
         agents::{AdapterRole, AdapterSession},
         common::{ErrorCode, Principal},
         tasks::{
@@ -151,6 +152,40 @@ impl Manager {
         .map_err(store_failure)
     }
 
+    /// A dispatch queued to resume an idle agent before the balance refusal can only
+    /// reach that same process as mail. A person's Continue does not admit a launch.
+    fn balance_dispatch(
+        store: &Store,
+        row: &TerminalRecord,
+        entry: &QueuedDispatch,
+    ) -> Result<bool> {
+        let Some(queued_at) =
+            parse_limit_timestamp(&entry.view.created_at).filter(|_| entry.idle_input.is_some())
+        else {
+            return Ok(false);
+        };
+        let Some(adapter) = store
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(false);
+        };
+        if adapter
+            .key_balance_refusal
+            .as_ref()
+            .is_none_or(|refusal| refusal.at < queued_at)
+        {
+            return Ok(false);
+        }
+        if adapter.stopped_by_person {
+            return Err(chain::conflict("stopped_by_person"));
+        }
+        if row.state != State::Running {
+            return Err(chain::conflict("changed"));
+        }
+        Ok(true)
+    }
+
     fn advance_dispatches(&self, service: &Arc<Service>) {
         if self.check_stopping().is_err() || service.window_close_pending() {
             return;
@@ -214,10 +249,12 @@ impl Manager {
             if !(ended || can_stop) {
                 return Ok(());
             }
+            let mail = Self::balance_dispatch(&store, &row, entry)?;
             if self.dispatch_waits_for_key(&store, &row)? {
                 return Ok(());
             }
-            let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
+            let managed = !mail
+                && role.client == crate::wire::agents::AccountClient::ClaudeCode
                 && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
             (role.project_id, managed)
         };
@@ -227,7 +264,19 @@ impl Manager {
         let operations = self.project_role_operations(&project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
-        let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
+        let (
+            task,
+            checkout,
+            caller,
+            role,
+            row,
+            binding,
+            location,
+            project,
+            account,
+            stopping,
+            mail,
+        ) = {
             let store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(&store, &role)?;
@@ -247,6 +296,7 @@ impl Manager {
             if !(ended || stopping) {
                 return Ok(());
             }
+            let mail = Self::balance_dispatch(&store, &row, entry)?;
             if self.dispatch_waits_for_key(&store, &row)? {
                 return Ok(());
             }
@@ -255,7 +305,9 @@ impl Manager {
             record::require_open(&task)?;
             super::managed_plan::check_pause(service, &store, &entry.principal, &project_id)?;
             super::handovers::refuse(&store, &role.id)?;
-            let binding = if stopping {
+            let binding = if mail {
+                roles::verified_binding(&role)?.clone()
+            } else if stopping {
                 self.dispatch_idle(
                     service,
                     &store,
@@ -275,27 +327,32 @@ impl Manager {
                 }
                 binding.clone()
             };
-            roles::check_lease(&store, &role, &row, &binding, stopping)?;
-            super::window_close::check_resume_limit(service, &store, &row)?;
-            if entry.idle_input.is_some()
-                && !stopping
-                && !self.idle_dispatch_account_allowed(
-                    service,
-                    &store,
-                    &entry.principal,
-                    (&row, &role),
-                    &binding,
-                )?
-            {
-                return Err(chain::conflict("changed"));
-            }
-            let account = resume_source(&store, &row, &binding)?;
+            let account = if mail {
+                None
+            } else {
+                roles::check_lease(&store, &role, &row, &binding, stopping)?;
+                super::window_close::check_resume_limit(service, &store, &row)?;
+                if entry.idle_input.is_some()
+                    && !stopping
+                    && !self.idle_dispatch_account_allowed(
+                        service,
+                        &store,
+                        &entry.principal,
+                        (&row, &role),
+                        &binding,
+                    )?
+                {
+                    return Err(chain::conflict("changed"));
+                }
+                resume_source(&store, &row, &binding)?
+            };
             let checkout = returns::Checkout::load(&store, &task, None)?;
             let location =
                 roles::role_location(service, &store, &project_id, &roles::role_cwd(&row))?;
             let project = roles::role_project_record(&store, &project_id)?;
             (
                 task, checkout, caller, role, row, binding, location, project, account, stopping,
+                mail,
             )
         };
         let session = self.session(&row)?;
@@ -316,10 +373,15 @@ impl Manager {
                 json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
             ),
         )?;
-        let proof = service.approvals.queued_proof(
-            service,
-            &ApprovalRequest::for_receipt(&receipt.request, None),
-        )?;
+        let proof = if mail {
+            None
+        } else {
+            service.approvals.queued_proof(
+                service,
+                &ApprovalRequest::for_receipt(&receipt.request, None),
+                None,
+            )?
+        };
         let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
             let subject = if let Some(head) = &task.summary.head {
                 let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
@@ -352,6 +414,82 @@ impl Manager {
             (None, None)
         };
         let checks = strictness::checks_of_task(service, shared, &args.task_id);
+        if mail {
+            let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            let mut store = shared.lock().expect("store poisoned");
+            let Some(current) = store
+                .queued_dispatch(&entry.view.op_id)
+                .map_err(store_failure)?
+                .filter(|current| current.approval_revision == entry.approval_revision)
+            else {
+                return Ok(());
+            };
+            let role = roles::live_role(&store, &current.view.target_role_id)?;
+            let row = roles::role_terminal(&store, &role)?;
+            if row.generation != current.target_generation
+                || !Self::balance_dispatch(&store, &row, &current)?
+                || session
+                    .running()
+                    .is_none_or(|process| process.generation != row.generation)
+            {
+                return Err(chain::conflict("changed"));
+            }
+            if self.dispatch_waits_for_key(&store, &row)? {
+                return Ok(());
+            }
+            super::managed_plan::check_pause(service, &store, &current.principal, &project_id)?;
+            super::handovers::refuse(&store, &role.id)?;
+            let caller = dispatch_queue::caller(&store, &current, &project_id)?;
+            let mut task = chain::find(&store, &caller, "task.dispatch", &args.task_id)?;
+            returns::check_subject(&task, subject.as_ref())?;
+            let at = now();
+            let mut plan = chain::dispatch(
+                &store,
+                &mut task,
+                chain::Dispatch {
+                    caller: &caller,
+                    op: "task.dispatch",
+                    args: &args,
+                    to: current.args.to.clone(),
+                    role: Some(&role),
+                    launch: None,
+                    subject,
+                    review_pool: review_pool.as_ref(),
+                    checks,
+                    at,
+                },
+            )?;
+            if current.view.attempt != plan.attempt {
+                return Err(chain::conflict("changed"));
+            }
+            let approval = Service::same_maker_terms(&store, &task, Some(&role), &plan.mutation)?
+                .map(|terms| {
+                    let proof = service.approvals.queued_proof(
+                        service,
+                        &ApprovalRequest::for_receipt(&receipt.request, None),
+                        Some(&terms),
+                    )?;
+                    let request = ApprovalRequest::for_receipt(&receipt.request, proof.as_deref());
+                    service.approvals.check(service, &store, &request, terms)
+                })
+                .transpose()?;
+            let mut admitted = current.view;
+            admitted.state = TaskDispatchQueueState::Admitted;
+            admitted.reason = None;
+            admitted.assignment_id = Some(plan.id.clone());
+            dispatch_queue::update(&mut task, &mut plan.mutation, admitted, at);
+            let result = record::result(&task, Some(plan.id));
+            service.complete_task(
+                &mut store,
+                receipt,
+                &result,
+                &[Change::MutateTask(&task, &plan.mutation)],
+            )?;
+            if let Some(approval) = &approval {
+                service.approvals.consume(service, approval);
+            }
+            return Ok(());
+        }
         let prompt = {
             let store = shared.lock().expect("store poisoned");
             roles::task_dispatch_for_start(
@@ -435,7 +573,9 @@ impl Manager {
                 if current.generation != source.generation {
                     return Err(chain::conflict("changed"));
                 }
-                if self.dispatch_waits_for_key(&store, &current)? {
+                if Self::balance_dispatch(&store, &current, entry)?
+                    || self.dispatch_waits_for_key(&store, &current)?
+                {
                     return Ok(());
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;

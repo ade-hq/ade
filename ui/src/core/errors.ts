@@ -207,6 +207,8 @@ export function reasonText(
   }
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
+  if (code === "conflict" && details.reason === "stopped_by_person")
+    return strings.team.stop.byPerson;
   if (details.reason === "wait_over") return text.waitOver;
   if (code === "invalid_argument" && details.reason === "account_plan_empty")
     return strings.accounts.plan.emptySave;

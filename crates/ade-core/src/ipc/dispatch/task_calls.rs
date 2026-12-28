@@ -769,7 +769,7 @@ impl Service {
         Ok(result)
     }
 
-    fn complete_task(
+    pub(crate) fn complete_task(
         &self,
         store: &mut Store,
         mut receipt: receipts::Receipt,
@@ -1621,6 +1621,19 @@ impl Service {
         reviewer: Option<&AdapterRole>,
         mutation: &TaskMutation,
     ) -> Result<Option<approvals::Checked>, TaskFault> {
+        let Some(terms) = Self::same_maker_terms(store, task, reviewer, mutation)? else {
+            return Ok(None);
+        };
+        let request = approvals::Request::for_receipt(&receipt.request, approval);
+        self.approvals.check(self, store, &request, terms).map(Some)
+    }
+
+    pub(crate) fn same_maker_terms(
+        store: &Store,
+        task: &TaskRecord,
+        reviewer: Option<&AdapterRole>,
+        mutation: &TaskMutation,
+    ) -> Result<Option<Terms>, TaskFault> {
         let exception = mutation.writes.iter().find_map(|write| match write {
             TaskWrite::SameMaker(exception, _) => Some(exception),
             _ => None,
@@ -1632,7 +1645,7 @@ impl Service {
         let Some(asked) = strictness::same_maker(store, task, vendors, &exception.why)? else {
             return Ok(None);
         };
-        let terms = Terms {
+        Ok(Some(Terms {
             project: task.summary.project_id.clone(),
             subject: ControlApprovalSubject {
                 role_key: reviewer.map(|role| role.key.clone()),
@@ -1641,8 +1654,6 @@ impl Service {
                 ..ControlApprovalSubject::default()
             },
             reasons: vec![ControlApprovalReason::Strictness],
-        };
-        let request = approvals::Request::for_receipt(&receipt.request, approval);
-        self.approvals.check(self, store, &request, terms).map(Some)
+        }))
     }
 }

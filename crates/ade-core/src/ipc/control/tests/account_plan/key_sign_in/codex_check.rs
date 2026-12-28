@@ -206,12 +206,16 @@ impl Scene {
     }
 
     async fn for_payer(linked: bool, offered: &[&str]) -> Self {
+        Self::in_project("codex-key-check", linked, offered).await
+    }
+
+    async fn in_project(project: &str, linked: bool, offered: &[&str]) -> Self {
         let core = Core::start(FakeContainment::Cgroup);
         let launches = fake_codex(&core);
         drop(core.owner().await);
         let features = [FEATURES, &["key_sign_in_wait", "unread_wait"], offered].concat();
         let mut owner = core.hello(core.owner_pid, None, &features).await.0;
-        let project = core.project("codex-key-check");
+        let project = core.project(project);
         let label = if linked {
             "Linked Codex"
         } else {
