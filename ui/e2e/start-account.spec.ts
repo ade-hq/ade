@@ -6846,7 +6846,7 @@ for (const width of [1200, 1440]) {
   }
 }
 
-for (const width of [1024, 1200, 1440]) {
+for (const width of [1000, 1024, 1200, 1440]) {
   test(
     `ADE-1092 a desktop refusal stays below the stopped buttons at ${width}px`,
     { annotation: desktopStoppedCardCoverage },
@@ -6863,8 +6863,8 @@ for (const width of [1024, 1200, 1440]) {
         width,
         {
           previews: { new: plan, resume: plan },
-          planOf: [chosen, planned],
-          accounts: [legacyIncluded, chosen, planned],
+          planOf: [legacyIncluded],
+          accounts: [legacyIncluded],
           terminal,
           roles: [savedLegacyRole(terminal)],
         },
@@ -6880,6 +6880,16 @@ for (const width of [1024, 1200, 1440]) {
         stoppedButtonBox(start),
         stoppedButtonBox(output),
       ]);
+      if (width === 1000) {
+        const inset = await card.evaluate((element) => {
+          const pane = element.parentElement!.getBoundingClientRect();
+          return element.getBoundingClientRect().x - pane.x;
+        });
+        expect(
+          inset,
+          "The grid has room to centre the stopped card",
+        ).toBeGreaterThan(1);
+      }
       await start.click();
       const answer = page.locator(".role-view-terminal .stopped-answer");
       await expect(answer).toBeVisible();
@@ -12305,7 +12315,7 @@ for (const surface of ["menu", "palette"] as const) {
       const start = stoppedCardActions(page).start;
       await start.click();
       await expect(
-        page.locator(".stopped-answer .launch-refusal"),
+        page.locator(".stopped-answer").getByRole("alert"),
       ).toBeVisible();
       await expect.poll(view.relaunches).toHaveLength(1);
       if (surface === "menu") {
