@@ -2301,7 +2301,10 @@ pub(crate) fn wire_failure(failure: Failure) -> Error {
 /// request or against a change of the world.
 #[cfg(test)]
 pub(crate) mod tests_hook {
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Condvar, Mutex},
+    };
 
     use ade_platform::ProcessTree;
     use serde_json::Value;
@@ -2356,6 +2359,18 @@ pub(crate) mod tests_hook {
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
     static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
+    pub(crate) static SPENDING_BOOKING: Mutex<BTreeMap<String, Arc<Gate>>> =
+        Mutex::new(BTreeMap::new());
+
+    /// Holds one start, after its estimate finds room and before its booking starts.
+    pub(crate) fn park_spending_start_of(project: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        SPENDING_BOOKING
+            .lock()
+            .expect("spending gate poisoned")
+            .insert(project.to_owned(), gate.clone());
+        gate
+    }
 
     /// Gives the next spawned tab in this project a server before its start is recorded.
     pub(crate) fn give_server_before_record(project: &str, server: Lease) {

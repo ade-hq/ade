@@ -8,7 +8,7 @@ use tokio::{
 
 use super::*;
 
-const MODEL: &str = "claude-haiku-5-5";
+const MODEL: &str = "claude-opus-5-6";
 const RESPONSE: &str = "busy-settlement-response";
 
 async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
@@ -41,7 +41,7 @@ async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
             "the stand-in must receive the submitted synthetic key"
         );
         let body = json!({
-            "data": [{"type":"model", "id":MODEL, "display_name":"Claude Haiku 5.5"}],
+            "data": [{"type":"model", "id":MODEL, "display_name":"Claude Opus 5.6"}],
             "has_more": false,
         })
         .to_string();
@@ -62,7 +62,12 @@ async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
     Account::from_response(&answer, AccountClient::ClaudeCode)
 }
 
-async fn turn_spending_on(owner: &mut Client, account: &Account, amount_minor: u64) {
+async fn turn_spending_on(
+    owner: &mut Client,
+    account: &Account,
+    amount_minor: u64,
+    expected_revision: u64,
+) {
     let answer = owner
         .mutation(
             "account.spending_set",
@@ -70,7 +75,7 @@ async fn turn_spending_on(owner: &mut Client, account: &Account, amount_minor: u
                 "account_id": account.id,
                 "on": true,
                 "limit": {"amount_minor":amount_minor, "currency":"USD", "period":"month"},
-                "expected_revision": 0,
+                "expected_revision": expected_revision,
             }),
             Uuid::now_v7(),
         )
@@ -119,13 +124,32 @@ async fn two_projects_cannot_reserve_the_same_last_room_on_one_key() {
     let left = core.project("first-project");
     let right = core.project("second-project");
     let account = linked_claude(&core, &mut owner).await;
-    // The contract's bounded Haiku response fits once under $0.30, but two do not.
-    turn_spending_on(&mut owner, &account, 30).await;
+    turn_spending_on(&mut owner, &account, 300, 0).await;
 
-    let (first, second) = tokio::join!(
+    let left_gate = crate::pty::tests_hook::park_spending_start_of(&left);
+    let right_gate = crate::pty::tests_hook::park_spending_start_of(&right);
+    let booking = tokio::task::spawn_blocking(move || {
+        let left_ready = left_gate.parks_within(BOUND);
+        let right_ready = right_gate.parks_within(BOUND);
+        left_gate.open();
+        right_gate.open();
+        [left_ready, right_ready]
+    });
+    let (first, second, parked) = tokio::join!(
         start_line(&mut owner, &left, &account, "first"),
         start_line(&mut second_owner, &right, &account, "second"),
+        booking,
     );
+    assert_eq!(
+        parked.unwrap(),
+        [true, true],
+        "both starts must see room before either books it"
+    );
+    if first["ok"] == true && second["ok"] == true {
+        last_launch(&core);
+        last_launch(&core);
+        panic!("two agents launched on the same last room: {first}; {second}");
+    }
     assert_ne!(
         first["ok"], second["ok"],
         "one start must take the last room and the other must be refused: {first}; {second}"
@@ -145,11 +169,12 @@ async fn two_projects_cannot_reserve_the_same_last_room_on_one_key() {
     assert_no_launch(&core);
 
     let view = spending(&mut owner, &account).await;
-    let held = view["held"].as_u64().expect("one priced reservation");
-    assert!((16..=30).contains(&held), "{view}");
+    // ceil cents of (200,000 × $5 cache write + 32,000 × $20 output) / 1,000,000.
+    assert_eq!(view["held"], 164, "{view}");
     assert_eq!(view["spent"], 0, "{view}");
     assert_eq!(view["lines"].as_array().unwrap().len(), 1, "{view}");
-    assert_eq!(refused["error"]["details"]["held"], held, "{refused}");
+    assert_eq!(refused["error"]["details"]["held"], 164, "{refused}");
+    assert_eq!(refused["error"]["details"]["needed"], 164, "{refused}");
 }
 
 fn usage_count(core: &Core) -> i64 {
@@ -178,14 +203,14 @@ async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once
     let mut owner = core.owner().await;
     let project = core.project("project");
     let account = linked_claude(&core, &mut owner).await;
-    turn_spending_on(&mut owner, &account, 500).await;
+    turn_spending_on(&mut owner, &account, 200, 0).await;
 
     let response = start_line(&mut owner, &project, &account, "worker").await;
     let terminal = &ok(&response)["terminal"];
     let launch = last_launch(&core);
     let _peer = verified_claude(&core, terminal, &launch, false).await;
     let before = spending(&mut owner, &account).await;
-    assert!(before["held"].as_u64().is_some_and(|held| held > 0));
+    assert_eq!(before["held"], 164);
     assert_eq!(before["spent"], 0);
     let cursor_before = usage_cursor(&core, terminal);
 
@@ -233,10 +258,26 @@ async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once
     let busy = spending(&mut owner, &account).await;
     assert_eq!(busy["held"], before["held"], "{busy}");
     assert_eq!(busy["spent"], before["spent"], "{busy}");
-    writer.execute_batch("ROLLBACK").unwrap();
     drop(service);
 
     core.restart();
+    start_reaches(&core, "store.locked", BOUND).await;
+    let reserved: i64 = core
+        .db()
+        .query_row(
+            "SELECT coalesce(sum(amount_minor), 0) FROM spending_holds WHERE account_id = ?1",
+            [&account.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        reserved, 164,
+        "the held store still reserves the full response at boot"
+    );
+    assert_eq!(usage_count(&core), 0);
+    assert_eq!(usage_cursor(&core, terminal), cursor_before);
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(core.owner().await);
     wait("the pending response is accounted for", || {
         (usage_count(&core) == 1).then_some(())
     })
@@ -244,15 +285,31 @@ async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once
     let mut owner = core.owner().await;
     let settled = spending(&mut owner, &account).await;
     assert_eq!(settled["held"], 0, "{settled}");
-    assert!(settled["spent"].as_u64().is_some_and(|spent| spent > 0));
+    // ceil cents of (3,000 × $4 input + 30,000 × $20 output) / 1,000,000 = 62.
+    assert_eq!(settled["spent"], 62, "{settled}");
     let cursor_settled = usage_cursor(&core, terminal);
     assert!(cursor_settled > cursor_before);
     core.restart();
     let mut owner = core.owner().await;
     let again = spending(&mut owner, &account).await;
     assert_eq!(usage_count(&core), 1);
-    assert_eq!(again["spent"], settled["spent"]);
+    assert_eq!(again["spent"], 62);
     assert_eq!(again["held"], 0);
     assert_eq!(usage_cursor(&core, terminal), cursor_settled);
+    let refused = start_line(&mut owner, &project, &account, "another").await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "spend_limit",
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["details"]["spent"], 62, "{refused}");
+    assert_eq!(refused["error"]["details"]["held"], 0, "{refused}");
     assert_no_launch(&core);
+
+    turn_spending_on(&mut owner, &account, 226, 1).await;
+    let admitted = start_line(&mut owner, &project, &account, "another").await;
+    ok(&admitted);
+    last_launch(&core);
+    let after = spending(&mut owner, &account).await;
+    assert_eq!(after["spent"], 62);
+    assert_eq!(after["held"], 164);
 }
