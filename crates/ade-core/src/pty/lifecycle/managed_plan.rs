@@ -1070,6 +1070,27 @@ impl Pick {
     }
 }
 
+/// A replacement skips the rest of a silent program's accounts for this look only.
+pub(super) fn exclude_silent_program(
+    store: &Store,
+    plan: &EffectiveAccountPlan,
+    excluded: &mut BTreeSet<String>,
+    candidate: &str,
+    client: AccountClient,
+) -> Result<()> {
+    excluded.insert(candidate.to_owned());
+    for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
+        if store
+            .account(id)
+            .map_err(store_failure)?
+            .is_some_and(|row| row.account.client == client)
+        {
+            excluded.insert(id.to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// The plan's accounts without this one.
 fn others(plan: &EffectiveAccountPlan, account: &str) -> BTreeSet<String> {
     crate::accounts::gate::managed::entries(&plan.plan)

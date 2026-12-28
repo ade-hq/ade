@@ -28,7 +28,7 @@ use crate::{
     pick::CAPACITY_BLOCK_MS,
     pty::{
         ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN,
-        SIGN_IN_CHECK, lifecycle::roles::recovery::silent_handover_program,
+        SIGN_IN_CHECK, lifecycle::roles::recovery::silent_handover_program, waits_without_deadline,
     },
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
@@ -1075,9 +1075,7 @@ pub(crate) enum By<'a> {
 }
 
 fn deadline_reached(episode: &Episode, at: i64) -> bool {
-    at >= episode.deadline_at
-        && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
-        && silent_handover_program(episode.wait_reason.as_deref()).is_none()
+    at >= episode.deadline_at && !waits_without_deadline(episode.wait_reason.as_deref())
 }
 
 /// An integrated duty's episode waits for its request. The core enforces its deadline
@@ -1379,7 +1377,9 @@ fn schedule_wait(
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
     let shown = |until: Option<i64>| {
-        until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED))
+        until.filter(|_| {
+            !matches!(reason, "sign_in" | SIGN_IN_CHECK) && !waits_without_deadline(Some(reason))
+        })
     };
     // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
     let next_step = |episode: &mut Episode| {
@@ -1519,13 +1519,11 @@ fn schedule_wait(
         Some(asked) if Some(asked) != read => due.min(asked),
         _ => due,
     };
-    episode.due_at = Some(
-        if reason == EXTRA_CHARGES_UNANSWERED || silent_program.is_some() {
-            due
-        } else {
-            due.min(episode.deadline_at)
-        },
-    );
+    episode.due_at = Some(if waits_without_deadline(Some(reason)) {
+        due
+    } else {
+        due.min(episode.deadline_at)
+    });
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
         row.reason = Some(reason.into());

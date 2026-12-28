@@ -15,7 +15,11 @@ import { useNotice } from "../shell/notice";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
-import { recoveryReasonWords, recoveryWaitsFor } from "./comes-back";
+import {
+  recoveryReasonWords,
+  recoveryWaitsFor,
+  waitsWithoutDeadline,
+} from "./comes-back";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
@@ -41,8 +45,7 @@ export function recoveryStatus(
       recovery.state === "waiting"
         ? recoveryWaitsFor(recovery, client)
         : undefined;
-    if (waiting && recovery.waiting === "extra_charges_unanswered")
-      return waiting;
+    if (waiting && waitsWithoutDeadline(recovery.waiting)) return waiting;
     const parts = [
       waiting ?? t.states[recovery.state],
       recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,

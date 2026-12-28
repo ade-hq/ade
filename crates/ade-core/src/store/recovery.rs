@@ -229,10 +229,8 @@ impl Episode {
     pub(crate) fn says_its_own_wait(&self) -> bool {
         self.waits_for_a_person()
             || self.state == EpisodeState::Waiting
-                && matches!(
-                    self.wait_reason.as_deref(),
-                    Some("account_held" | crate::pty::EXTRA_CHARGES_UNANSWERED)
-                )
+                && (self.wait_reason.as_deref() == Some("account_held")
+                    || crate::pty::waits_without_deadline(self.wait_reason.as_deref()))
     }
 }
 
@@ -751,7 +749,7 @@ impl Store {
             deadline_at: open
                 .as_ref()
                 .filter(|episode| {
-                    episode.wait_reason.as_deref() != Some(crate::pty::EXTRA_CHARGES_UNANSWERED)
+                    !crate::pty::waits_without_deadline(episode.wait_reason.as_deref())
                 })
                 .map(|episode| timestamp(episode.deadline_at)),
             last,

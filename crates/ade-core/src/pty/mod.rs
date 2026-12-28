@@ -18,6 +18,7 @@ pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 pub(crate) use lifecycle::{
     ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK,
+    waits_without_deadline,
 };
 mod managed;
 mod open_wait;

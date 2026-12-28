@@ -66,7 +66,8 @@ fn question_timeout(
 }
 
 pub(super) fn unanswered_program(cause: &Failure) -> Option<AccountClient> {
-    if cause.code != ErrorCode::Timeout
+    if cause.admitted
+        || cause.code != ErrorCode::Timeout
         || cause
             .details
             .get("reason")
@@ -1798,18 +1799,19 @@ impl Flow<'_> {
             let budget = self.service.pty.handover_question_budget();
             let until = Instant::now() + budget;
             handover_deadline::check(until, || {
-                if confirmed {
-                    self.pick_again()?;
-                }
+                self.pick_again()?;
+                let limits_account = self
+                    .pick
+                    .as_ref()
+                    .filter(|pick| pick.charge_read)
+                    .map(|pick| pick.selected.account_id.as_str());
                 let read = match (&self.program, self.row.request.to.account_id.as_deref()) {
-                    (Some(program), Some(account)) => {
-                        Some(crate::claude::LaunchRead::Handover { account, program })
-                    }
-                    _ => self
-                        .pick
-                        .as_ref()
-                        .filter(|pick| pick.charge_read)
-                        .map(|pick| crate::claude::LaunchRead::Limits(&pick.selected.account_id)),
+                    (Some(program), Some(account)) => Some(crate::claude::LaunchRead::Handover {
+                        account,
+                        program,
+                        limits_read: limits_account == Some(account),
+                    }),
+                    _ => limits_account.map(crate::claude::LaunchRead::Limits),
                 };
                 let (mut launch, program) = plan_successor(
                     self.service,
@@ -1902,10 +1904,16 @@ impl Flow<'_> {
                 &self.store.lock().expect("store poisoned"),
                 None,
             )?;
-            if let Some(proof) = self.antigravity_pin.take() {
-                proof
+            if account.account.client == AccountClient::Antigravity {
+                self.antigravity_pin
+                    .take()
+                    .ok_or_else(internal)?
                     .carry(self.service, &account, &mut launch.plan)
                     .map_err(|cause| cause.error(&account.account.id))?;
+            } else {
+                // Antigravity pins before these locks because its proof can ask the program.
+                // The other programs' pins read local settings and set up the plan we spawn.
+                pick.pin(self.service, &account, &mut launch.plan)?;
             }
             launch.saves_account = false;
             launch.non_metered = true;

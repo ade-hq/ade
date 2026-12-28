@@ -19,7 +19,7 @@ pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::{
     ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, SESSION_OPEN,
-    SIGN_IN_CHECK,
+    SIGN_IN_CHECK, waits_without_deadline,
 };
 pub(crate) use roles::window_close;
 

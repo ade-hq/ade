@@ -832,6 +832,7 @@ impl Manager {
         // no more than one further question.
         let mut silent = BTreeMap::new();
         let mut refused: BTreeMap<String, AccountMoveSkip> = BTreeMap::new();
+        let mut program_timeout = None;
         let mut billing_reasons = MoveBilling::new();
         loop {
             let pick = match managed_plan::choose(
@@ -844,6 +845,9 @@ impl Manager {
                 (excluded.clone(), Some(asked.clone()), &mut billing_reasons),
             ) {
                 Ok(pick) => Arc::new(pick),
+                Err(cause) if cause.code == ErrorCode::NoAccount && program_timeout.is_some() => {
+                    return Err(program_timeout.unwrap_or(cause));
+                }
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => {
                     if let ManagedBoundary::Failback { checked_return, .. } = &boundary {
                         let db = store.lock().expect("store poisoned");
@@ -1099,11 +1103,18 @@ impl Manager {
                     self.return_later(service, store, &session, here, checked_return, cause)?;
                     return Ok(false);
                 }
-                if result
-                    .as_ref()
-                    .is_err_and(|cause| super::handovers::unanswered_program(cause).is_some())
+                if let Err(cause) = &result
+                    && let Some(client) = super::handovers::unanswered_program(cause)
                 {
-                    return result.map(|_| false);
+                    managed_plan::exclude_silent_program(
+                        &store.lock().expect("store poisoned"),
+                        &plan,
+                        &mut excluded,
+                        candidate,
+                        client,
+                    )?;
+                    program_timeout.get_or_insert_with(|| cause.clone());
+                    continue;
                 }
                 if at_limit
                     && matches!(&result, Err(cause) if crate::accounts::moves::no_answer(cause))
@@ -1730,6 +1741,7 @@ impl Manager {
                     )
                 };
                 seen = asked.seen();
+                let mut program_timeout = None;
                 loop {
                     let pick = match managed_plan::choose(
                         service,
@@ -1742,6 +1754,9 @@ impl Manager {
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
+                            if let Some(timeout) = program_timeout {
+                                return Err(timeout);
+                            }
                             spares =
                                 managed_plan::ranked_spares(&plan.plan, &source.account_id, &error);
                             managed_plan::move_skips(
@@ -1833,9 +1848,6 @@ impl Manager {
                                 Ok(result) => return Ok(result),
                                 Err(error) => error,
                             };
-                            if super::handovers::unanswered_program(&error).is_some() {
-                                return Err(error);
-                            }
                             fetch.handover_failed(&error);
                             let current =
                                 terminal(&store.lock().expect("store poisoned"), &row.id)?;
@@ -1849,6 +1861,17 @@ impl Manager {
                                 && !still_there(&plan)?
                             {
                                 return Err(error);
+                            }
+                            if let Some(client) = super::handovers::unanswered_program(&error) {
+                                managed_plan::exclude_silent_program(
+                                    &store.lock().expect("store poisoned"),
+                                    &plan,
+                                    &mut excluded,
+                                    &account_id,
+                                    client,
+                                )?;
+                                program_timeout.get_or_insert(error);
+                                continue;
                             }
                             // One held since the choice is weighed again with its hold.
                             if !managed_plan::held_since_choice(&error) {

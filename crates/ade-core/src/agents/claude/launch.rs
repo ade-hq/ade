@@ -43,6 +43,7 @@ pub(crate) enum LaunchRead<'a> {
     Handover {
         account: &'a str,
         program: &'a HandoverProgram,
+        limits_read: bool,
     },
 }
 
@@ -52,6 +53,15 @@ impl LaunchRead<'_> {
             Self::Limits(account)
             | Self::NamedAntigravity { account, .. }
             | Self::Handover { account, .. } => account,
+        }
+    }
+
+    fn limits_account(&self) -> Option<&str> {
+        match self {
+            Self::Handover {
+                limits_read: false, ..
+            } => None,
+            _ => Some(self.account()),
         }
     }
 }
@@ -195,7 +205,7 @@ impl LaunchAccount {
                 args,
                 gates,
                 managed,
-                read.as_ref().map(LaunchRead::account),
+                read.as_ref().and_then(LaunchRead::limits_account),
             )
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable

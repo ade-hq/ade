@@ -100,6 +100,10 @@ pub(crate) fn silent_handover_program(reason: Option<&str>) -> Option<AccountCli
         .find_map(|&(client, code)| (reason == Some(code)).then_some(client))
 }
 
+pub(crate) fn waits_without_deadline(reason: Option<&str>) -> bool {
+    reason == Some(EXTRA_CHARGES_UNANSWERED) || silent_handover_program(reason).is_some()
+}
+
 fn wait_for_handover_program(client: AccountClient) -> Attempt {
     let reason = SILENT_PROGRAMS
         .iter()
@@ -225,12 +229,8 @@ impl Attempt {
             } => {
                 let theirs = !matches!(
                     reason,
-                    "account_held"
-                        | "sign_in"
-                        | SIGN_IN_CHECK
-                        | EXTRA_CHARGES_UNANSWERED
-                        | ANTIGRAVITY_PROOF
-                );
+                    "account_held" | "sign_in" | SIGN_IN_CHECK | ANTIGRAVITY_PROOF
+                ) && !waits_without_deadline(Some(reason));
                 Self::Wait {
                     reason: if theirs { "limit" } else { reason },
                     until: Some(reset),
@@ -1834,6 +1834,7 @@ impl Manager {
         };
         // Why it is waited for an account that was left out only because its client said nothing.
         let mut unanswered = None;
+        let mut silent_program = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
             let mut billing = managed_plan::MoveBilling::new();
@@ -1853,6 +1854,9 @@ impl Manager {
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    if let Some(client) = silent_program {
+                        return Ok(Some(wait_for_handover_program(client)));
+                    }
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
@@ -2081,9 +2085,6 @@ impl Manager {
                 }
                 Err(cause) => cause,
             };
-            if let Some(client) = handovers::unanswered_program(&cause) {
-                return Ok(Some(wait_for_handover_program(client)));
-            }
             let db = store.lock().expect("store poisoned");
             if db
                 .open_episode(&episode.role_id)
@@ -2097,6 +2098,17 @@ impl Manager {
             }
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel(RecoveryEndReason::Superseded)));
+            }
+            if let Some(client) = handovers::unanswered_program(&cause) {
+                managed_plan::exclude_silent_program(
+                    &db,
+                    &plan,
+                    &mut excluded,
+                    &account.account.id,
+                    client,
+                )?;
+                silent_program.get_or_insert(client);
+                continue;
             }
             // Admission refused it with no try made: the account is not to blame, and the next look
             // chooses anew.
