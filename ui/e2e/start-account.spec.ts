@@ -6906,6 +6906,7 @@ for (const width of [390, 1200]) {
         await expect(details).toHaveCount(1);
         await expect(reason).toHaveCount(blocked ? 1 : 0);
         if (blocked) {
+          await expect(start).toBeEnabled();
           await expect(cost.locator(".role-launch-cost")).toHaveCount(0);
         } else if (answer === "error") {
           await expect(cost.locator(".role-launch-cost")).toHaveText(
