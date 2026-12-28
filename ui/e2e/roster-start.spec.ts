@@ -314,7 +314,27 @@ for (const language of ["ru", "en"] as const) {
           title: language === "ru" ? "Разработчик" : "Developer",
           agent: { ...terminals[0]!.agent!, role_id: id(97) },
         } satisfies Common_Terminal;
-        await open(page, [tab], {}, "agents", language);
+        const subscription = accounts.find(({ id }) => id === mainAccount)!;
+        const linked: Common_Account = {
+          ...subscription,
+          kind: "api_key",
+          key: {
+            state: "stored",
+            added_at: subscription.created_at,
+            checked_at: subscription.created_at,
+          },
+        };
+        await open(
+          page,
+          [tab],
+          {
+            accounts: accounts.map((account) =>
+              account.id === mainAccount ? linked : account,
+            ),
+          },
+          "agents",
+          language,
+        );
         await opener(page, tab).click();
         const header = page.locator(".role-tab-header:visible");
         const row = header.locator("[data-key-sign-in-refusal]");
@@ -340,6 +360,10 @@ for (const language of ["ru", "en"] as const) {
         await shot(page, {
           path: info.outputPath(`key-sign-in-wait.${language}.${width}.png`),
         });
+        await updateAccount(page, subscription);
+        await expect(row.getByRole("status")).toHaveText(copy.reason);
+        await expect(badge).toHaveText(copy.waiting);
+        await updateAccount(page, linked);
 
         await publishTerminal(page, tab);
         await expect(row).toHaveCount(0);

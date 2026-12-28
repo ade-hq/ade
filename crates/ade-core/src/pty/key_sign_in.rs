@@ -114,8 +114,9 @@ fn still_refused(store: &Store, refusal: &KeySignInRefusal) -> Result<bool, Stor
     let Some(key) = store
         .account(&refusal.account_id)?
         .and_then(|row| row.account.key)
+        .filter(|key| key.slot.is_some())
     else {
-        return Ok(false);
+        return Ok(true);
     };
     let old_cached_key = refusal.slot.is_some_and(|slot| Some(slot) != key.slot)
         && key.replaced_at.is_some_and(|at| at < refusal.at);

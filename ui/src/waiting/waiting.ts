@@ -264,6 +264,13 @@ export function createWaiting(source: ProjectsSource) {
     const offersKeyWait = core
       ?.terminalClient()
       ?.welcome.features.includes("key_sign_in_wait");
+    const linkedAccounts = new Set(
+      core
+        ?.accounts()
+        ?.list()
+        .filter(({ key }) => key !== undefined)
+        .map(({ id }) => id),
+    );
     const list = tabs(
       (tab) =>
         Boolean(agentWait(tab) || (offersKeyWait && tab.key_sign_in_refusal)),
@@ -279,6 +286,7 @@ export function createWaiting(source: ProjectsSource) {
       if (
         terminal.state === "running" &&
         account &&
+        linkedAccounts.has(account) &&
         (offersKeyWait || wait?.reason === "key_sign_in") &&
         !accounts.has(account)
       ) {

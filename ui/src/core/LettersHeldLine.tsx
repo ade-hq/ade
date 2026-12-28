@@ -6,6 +6,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { heldLine } from "./letters-held";
+import { useCore } from "./parts";
 import { RoleAction } from "./RoleTabHeader";
 import { waitsForDecision } from "./waits-for-decision";
 
@@ -19,6 +20,12 @@ export function LettersHeldLine(props: {
   stop: { label: string; reason: string | undefined; run: () => void };
 }) {
   const refusal = () => props.terminal.key_sign_in_refusal;
+  const core = useCore();
+  const repairAccount = () =>
+    core
+      ?.accounts()
+      ?.list()
+      .find(({ id, key }) => id === refusal()?.account_id && key)?.id;
   const held = () => (refusal() ? undefined : props.terminal.letters_held);
   const href = accountKeySettingsHref;
   /** adehq cannot hold the turn that the end of the agent's own background work begins. */
@@ -101,23 +108,28 @@ export function LettersHeldLine(props: {
   );
   return (
     <Show when={refusal()} fallback={payer}>
-      {(reason) => (
-        <div class="role-tab-limit" data-key-sign-in-refusal="">
-          <p role="status">
-            {strings.terminal.role.keySignInRefused(
-              strings.accounts.clients[
-                props.terminal.agent?.client ?? "claude_code"
-              ],
-            )}{" "}
-            <a
-              href={href(reason().account_id)}
-              onClick={(event) => followInApp(event, href(reason().account_id))}
-            >
-              {strings.terminal.role.keySignInRepair}
-            </a>
-          </p>
-        </div>
-      )}
+      <div class="role-tab-limit" data-key-sign-in-refusal="">
+        <p role="status">
+          {strings.terminal.role.keySignInRefused(
+            strings.accounts.clients[
+              props.terminal.agent?.client ?? "claude_code"
+            ],
+          )}
+          <Show when={repairAccount()}>
+            {(id) => (
+              <>
+                {" "}
+                <a
+                  href={href(id())}
+                  onClick={(event) => followInApp(event, href(id()))}
+                >
+                  {strings.terminal.role.keySignInRepair}
+                </a>
+              </>
+            )}
+          </Show>
+        </p>
+      </div>
     </Show>
   );
 }
