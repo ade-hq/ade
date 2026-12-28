@@ -167,10 +167,14 @@ impl Scene {
 
     /// Another agent of the account came back without a letter and has done nothing since.
     async fn beside_an_idle_agent(failure: Failure) -> (Self, Value) {
-        Self::beside_an_idle_agent_with(failure, "reading_min_interval_ms = 30000\n").await
+        Self::beside_an_idle_agent_with(failure, "reading_min_interval_ms = 30000\n", false).await
     }
 
-    async fn beside_an_idle_agent_with(failure: Failure, settings: &str) -> (Self, Value) {
+    async fn beside_an_idle_agent_with(
+        failure: Failure,
+        settings: &str,
+        verify_resume: bool,
+    ) -> (Self, Value) {
         let (core, program, launches, mut team) = Self::ready_with(failure, settings).await;
         let (account, worker, first) = team.codex(&core, &launches).await;
         let project = team.project.clone();
@@ -179,7 +183,12 @@ impl Scene {
         write_codex_rollout(&account, &launch);
         prove_codex(&core, &role["terminal"], &launch, false).await;
         can_go_on(&core, &role).await;
-        let (idle, _) = team.resume(&role, &launches).await;
+        let (idle, resumed) = team.resume(&role, &launches).await;
+        if verify_resume {
+            write_codex_rollout(&account, &resumed);
+            prove_codex(&core, &idle["terminal"], &resumed, true).await;
+            can_go_on(&core, &idle).await;
+        }
         let scene = Self::stopped(core, (program, launches), team, (account, worker, first)).await;
         (scene, idle)
     }
@@ -187,13 +196,22 @@ impl Scene {
     /// Everybody who works on the account is there. It shows room, and then this agent stops.
     async fn stopped(
         core: Core,
+        programs: (Program, mpsc::Receiver<Launch>),
+        team: Team,
+        work: (Account, Value, Launch),
+    ) -> Self {
+        let asked_at = now();
+        answered(&core, &work.0, 20, Some(asked_at + HOUR), asked_at);
+        after(asked_at).await;
+        Self::stopped_with_reading(core, programs, team, work).await
+    }
+
+    async fn stopped_with_reading(
+        core: Core,
         (program, launches): (Program, mpsc::Receiver<Launch>),
         mut team: Team,
         (account, worker, first): (Account, Value, Launch),
     ) -> Self {
-        let asked_at = now();
-        answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
-        after(asked_at).await;
         codex_reaches_limit(&core, &account, &worker, &first).await;
         let args = team
             .assignment(&worker, "Dispatch to Codex at its limit")

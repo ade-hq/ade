@@ -28,11 +28,12 @@ const USAGE_QUESTION: &str = "test.claude_get_usage";
 
 /// What the vendor answers to a reading without a turn, and how often it was asked.
 #[derive(Default)]
-struct Vendor {
+pub(super) struct Vendor {
     /// Accounts for which a case replays the full captured reply with the charge switch set.
     extra_usage: Mutex<HashMap<PathBuf, bool>>,
     charge_reading_age: std::sync::atomic::AtomicI64,
     five_hour: Mutex<Option<(u8, i64)>>,
+    given_at: Mutex<Option<i64>>,
     /// The folder of each question.
     asked: Mutex<Vec<PathBuf>>,
     /// It is asked and says nothing until this ends.
@@ -56,7 +57,12 @@ struct Vendor {
 }
 
 impl Vendor {
-    fn says(&self, used: u8, resets_at: i64) {
+    pub(super) fn says(&self, used: u8, resets_at: i64) {
+        self.says_at(used, resets_at, None);
+    }
+
+    pub(super) fn says_at(&self, used: u8, resets_at: i64, given_at: Option<i64>) {
+        *self.given_at.lock().unwrap() = given_at;
         *self.five_hour.lock().unwrap() = Some((used, resets_at));
     }
 
@@ -65,7 +71,7 @@ impl Vendor {
     }
 
     /// How often the client of this account was asked.
-    fn asked_of(&self, account: &Account) -> usize {
+    pub(super) fn asked_of(&self, account: &Account) -> usize {
         let asked = self.asked.lock().unwrap();
         asked.iter().filter(|one| **one == account.home).count()
     }
@@ -136,7 +142,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         return;
                     };
                     let limits = claude_answers::Limits {
-                        given: now(),
+                        given: double.given_at.lock().unwrap().unwrap_or_else(now),
                         five_hour: (used.into(), reset),
                         seven_day: None,
                     };
@@ -355,7 +361,7 @@ async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
     with_pair(looks_often("")).await
 }
 
-async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
+pub(super) async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;

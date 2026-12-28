@@ -290,6 +290,7 @@ pub(super) fn on_a_plan_without_numbers(core: &Core, account: &Account, told: bo
     assert_eq!(row.account.limits.is_some(), told);
 }
 
+const NO_LIMITS: &str = "no limits";
 const UNREAD: &str = "unread ";
 
 /// In the account's folder: this Claude was asked for its limits and gave an answer nobody can read.
@@ -369,7 +370,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     });
                     let method = of_this.as_deref().unwrap_or(method);
                     let method = match method {
-                        ORGANISATION | USED_UP => "claude.ai",
+                        ORGANISATION | USED_UP | NO_LIMITS => "claude.ai",
                         NOBODY => "none",
                         method => method,
                     };
@@ -383,6 +384,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                 }
                 ["mcp", "serve"] => claude_answers::answer(&ctx),
                 _ if claude_answers::asked(&args) => match told {
+                    Some(NO_LIMITS) => {
+                        let _ = claude_answers::request(&ctx);
+                    }
                     Some(NOBODY) => claude_answers::nobody(&ctx),
                     Some(ORGANISATION) => {
                         if let Some(request) = claude_answers::request(&ctx) {

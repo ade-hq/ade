@@ -4,6 +4,18 @@ use super::*;
 
 /// The lead of the project asks for it.
 async fn the_lead_sends_on(core: &Core, team: &Team, worker: &Value) -> Value {
+    under_lock(core, || {
+        let started_by = json!({"kind":"role", "role_id":team.lead["role"]["id"]});
+        core.db()
+            .execute(
+                "UPDATE roles SET started_by = ?2 WHERE id = ?1",
+                params![
+                    worker["role"]["id"].as_str().unwrap(),
+                    started_by.to_string()
+                ],
+            )
+            .unwrap();
+    });
     let (mut lead, _) = core.capability(&team.lead_launch).await;
     let mut args = stop(worker);
     args["session"] = json!("resume");
@@ -62,9 +74,7 @@ pub(super) async fn claude_with_an_idle_agent(
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     core.service().pty.test_queue_turn_gates();
     let mut team = Team::start(&core).await;
-    let (account, stopped, _peer) = claude_stops_without_a_date(&core, &mut team).await;
-    let terms = json!({"account_id":account.id, "overage":overage});
-    ok(&team.owner.req("account.update", terms).await);
+    let (account, stopped, first, mut stopped_peer) = claude_ready_to_stop(&core, &mut team).await;
     let (idle_one, launch) = core
         .launch(
             &mut team.owner,
@@ -76,6 +86,9 @@ pub(super) async fn claude_with_an_idle_agent(
         .await;
     let mut peer = verified_claude(&core, &idle_one["terminal"], &launch, false).await;
     idle(&core, &mut peer, &idle_one["terminal"], &launch).await;
+    claude_stops(&core, &mut stopped_peer, &stopped["terminal"], &first).await;
+    let terms = json!({"account_id":account.id, "overage":overage});
+    ok(&team.owner.req("account.update", terms).await);
     (core, team, account, stopped, idle_one, peer)
 }
 

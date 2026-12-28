@@ -20,6 +20,15 @@ struct Hung {
 impl Hung {
     /// From here on the core's Claude Code hangs whenever `holds` is set.
     fn claude(core: &mut Core) -> Arc<Self> {
+        Self::register(core, false)
+    }
+
+    /// The restore fixtures model the client releasing its folder on closed input.
+    fn claude_exits_on_eof(core: &mut Core) -> Arc<Self> {
+        Self::register(core, true)
+    }
+
+    fn register(core: &mut Core, exits_on_eof: bool) -> Arc<Self> {
         let hung = Arc::new(Self::default());
         let (send, launches) = mpsc::channel();
         core.launches = launches;
@@ -42,7 +51,17 @@ impl Hung {
                     return;
                 }
                 if claude_answers::asked(&args) {
-                    if state.lets_go(&ctx) {
+                    if exits_on_eof && state.holds.load(Ordering::Acquire) {
+                        if let Some(request) = claude_answers::request(&ctx)
+                            && state.lets_go(&ctx, true)
+                        {
+                            claude_answers::answer_to(
+                                &ctx,
+                                &request,
+                                claude_answers::Limits::recorded(now()),
+                            );
+                        }
+                    } else if state.lets_go(&ctx, false) {
                         claude_answers::answer(&ctx);
                     }
                     return;
@@ -70,15 +89,16 @@ impl Hung {
     }
 
     /// Whether the client may answer now. It may not once somebody has ended it.
-    fn lets_go(&self, ctx: &ProcCtx) -> bool {
+    fn lets_go(&self, ctx: &ProcCtx, exits_on_eof: bool) -> bool {
         while self.holds.load(Ordering::Acquire) {
             self.asked.store(true, Ordering::Release);
-            if matches!(
-                ctx.next_event(false, Duration::from_millis(20)),
-                Ok(Event::Signal(_)) | Err(_)
-            ) {
-                self.cut_off.store(true, Ordering::Release);
-                return false;
+            match ctx.next_event(exits_on_eof, Duration::from_millis(20)) {
+                Ok(Event::Eof) => return false,
+                Ok(Event::Signal(_)) | Err(_) => {
+                    self.cut_off.store(true, Ordering::Release);
+                    return false;
+                }
+                Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
             }
         }
         true
@@ -251,6 +271,41 @@ async fn a_client_that_hangs_does_not_keep_the_agents_from_stopping() {
     let accounts = ok(&listed)["accounts"].as_array().unwrap();
     let account = accounts.iter().find(|account| account["id"] == id).unwrap();
     assert_eq!(account["sign_in"]["state"], "signed_in", "{account}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_preparing_connection_disconnecting_cancels_the_close() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut window = core.owner().await;
+    let mut observer = core.owner().await;
+    let pair = Pair::claude(&core, &mut window, false).await;
+    let worker = rests(&core, &mut window, &pair.project, &pair.first, "worker").await;
+    assert_stopped(&close(&mut window).await, &[&worker]);
+    assert!(terminal_generation(&core, &worker.terminal, 1).is_none());
+    assert_eq!(
+        observer.req("terminal.list", json!({})).await["error"]["code"],
+        "shutting_down"
+    );
+
+    drop(window);
+    let restored = tokio::time::timeout(BOUND, async {
+        loop {
+            let restored = summary(&mut observer).await;
+            if let Some(line) = restored
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|line| line["role_id"] == worker.id)
+            {
+                break line.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the cancellation restores the agent");
+    assert_eq!(restored["state"], "continued", "{restored}");
+    assert_back_once(&core, &worker, &pair.first);
 }
 
 /// Event: an agent or a script waits for another agent (`ade terminal wait`), up to a minute.

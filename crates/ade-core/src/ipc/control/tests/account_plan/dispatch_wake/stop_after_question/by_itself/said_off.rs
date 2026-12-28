@@ -126,7 +126,10 @@ impl Vendor {
                                 _ => false,
                             };
                             while waits() {
-                                if !matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {
+                                if matches!(
+                                    ctx.next_event(true, Duration::from_millis(10)),
+                                    Ok(Event::Eof | Event::Signal(_)) | Err(_)
+                                ) {
                                     return;
                                 }
                             }
@@ -139,7 +142,10 @@ impl Vendor {
                         }
                         Reply::SaysOff => {
                             while !state.answered.load(Ordering::Acquire) {
-                                if !matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {
+                                if matches!(
+                                    ctx.next_event(true, Duration::from_millis(10)),
+                                    Ok(Event::Eof | Event::Signal(_)) | Err(_)
+                                ) {
                                     return;
                                 }
                             }
@@ -217,6 +223,41 @@ async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
     opens_at(reply, change, person, Numbers::Unwritten).await
 }
 
+async fn seed_vendor(
+    core: &Core,
+    account: &Account,
+    change: Change,
+    numbers: Numbers,
+    before_the_stop: i64,
+) -> i64 {
+    after(now()).await;
+    let word = match change {
+        Change::Old => now() - FRESH - 1,
+        // The core restarts and asks in this time, and waits for longer than it.
+        Change::GrowsOld => now() - FRESH + 4_500,
+        _ => now(),
+    };
+    store_program_no(core, account, word);
+    match numbers {
+        Numbers::Unwritten => {}
+        Numbers::NinetyNine | Numbers::Refused => {
+            account.reading_at(core, 99, now() + HOUR, before_the_stop);
+        }
+        Numbers::UsedUp => account.reading_at(core, 100, now() + HOUR, before_the_stop),
+    }
+    if numbers == Numbers::Refused {
+        under_lock(core, || {
+            let changed = core.db().execute(
+                "UPDATE account_readings SET reading = json_set(reading, '$.verdict', 'full',
+                    '$.windows[0].reached', json('true')) WHERE account_id = ?1",
+                [&account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        });
+    }
+    word
+}
+
 async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) -> Opened {
     let fresh = match change {
         Change::NoWordThenOld => SHORT,
@@ -254,43 +295,26 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
     })
     .await;
     idle(&core, &mut peer, &terminal, &launch).await;
-    let closed = owner
-        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
-        .await;
-    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
-
-    after(now()).await;
-    let word = match change {
-        Change::Old => now() - FRESH - 1,
-        // The core restarts and asks in this time, and waits for longer than it.
-        Change::GrowsOld => now() - FRESH + 4_500,
-        _ => now(),
-    };
-    store_program_no(&core, &account, word);
-    match numbers {
-        Numbers::Unwritten => {}
-        Numbers::NinetyNine | Numbers::Refused => {
-            account.reading_at(&core, 99, now() + HOUR, before_the_stop);
-        }
-        Numbers::UsedUp => account.reading_at(&core, 100, now() + HOUR, before_the_stop),
-    }
-    if numbers == Numbers::Refused {
-        under_lock(&core, || {
-            let changed = core.db().execute(
-                "UPDATE account_readings SET reading = json_set(reading, '$.verdict', 'full',
-                    '$.windows[0].reached', json('true')) WHERE account_id = ?1",
-                [&account.id],
-            );
-            assert_eq!(changed.unwrap(), 1);
-        });
-    }
     let person = match change {
         Change::PossibleBefore => "possible",
         _ => person,
     };
-    if person != "unknown" {
+    let word = if person != "unknown" {
+        let word = seed_vendor(&core, &account, change, numbers, before_the_stop).await;
         says(&mut owner, &account, person).await;
-    }
+        Some(word)
+    } else {
+        None
+    };
+    let closed = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    let word = match word {
+        Some(word) => word,
+        None => seed_vendor(&core, &account, change, numbers, before_the_stop).await,
+    };
+
     match change {
         Change::NoWord | Change::NoWordThenOld | Change::NoWordThenCharged => {
             under_lock(&core, || {
@@ -303,8 +327,15 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
             })
         }
         Change::SignInBefore => {
-            after(word).await;
             signs_in(&account.home);
+            let changed = std::time::UNIX_EPOCH
+                + Duration::from_secs(u64::try_from(word / 1_000).unwrap() + 2);
+            fs::File::options()
+                .write(true)
+                .open(account.home.join(".credentials.json"))
+                .unwrap()
+                .set_modified(changed)
+                .unwrap();
         }
         Change::Contradicted => under_lock(&core, || {
             let changed = core.db().execute(

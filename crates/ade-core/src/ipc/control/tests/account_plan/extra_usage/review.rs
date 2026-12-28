@@ -848,7 +848,7 @@ enum Meanwhile {
 /// about extra charges. Beside it, whether the press has chosen again.
 async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> (Value, bool) {
     let core = core();
-    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(chosen)));
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
@@ -958,6 +958,12 @@ async fn a_stop_during_a_question_wins_over_its_refusal() {
         for refused in [&renamed, &nothing] {
             let offer = &refused["details"]["confirm_full_limit"]["read_at"];
             assert_eq!(offer.is_string(), chosen, "{op}: the offer: {refused}");
+            if !chosen {
+                assert!(
+                    refused["details"]["confirm_full_limit"].is_null(),
+                    "{op}: an offer with extra charges off: {refused}"
+                );
+            }
         }
     }
 }
@@ -1045,7 +1051,7 @@ async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
     }
     for op in ["agent.start", "agent.relaunch"] {
         let core = core();
-        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(true)));
         let mut owner = core.owner().await;
         let project = core.project("team");
         let client = AccountClient::ClaudeCode;

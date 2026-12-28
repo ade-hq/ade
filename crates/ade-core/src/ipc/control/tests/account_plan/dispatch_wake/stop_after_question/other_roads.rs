@@ -1,6 +1,6 @@
 //! The other ways of a person to put work on the account whose room was asked for before the stop.
-//! None of them passes that stop: the account is asked once more, room in the answer lets the press
-//! go on, and without it the press is refused before anybody is stopped.
+//! A press can go on after an answer with room. Without it, the existing agent stays put.
+use super::super::super::standing::{Vendor, with_pair};
 use super::*;
 
 /// An agent of the project on another account, which works there with room.
@@ -92,7 +92,7 @@ impl Scene {
 enum Way {
     /// A session from the history of the account.
     Past,
-    /// A session that worked on another account, where the person says so and where the plan does.
+    /// A Codex session on another account explicitly named by the person.
     Session,
     SessionByPlan,
     Move,
@@ -116,10 +116,6 @@ impl Way {
         if self.by_plan() {
             // The plan has the stopped account alone, so the work goes there.
             plan(&scene.core, project, &[(&scene.account, None)], &[], false);
-        } else if self == Self::Session {
-            // Without a plan no session of Codex goes to another account but by a move.
-            let accounts = [(&guest.account, None), (&scene.account, None)];
-            plan(&scene.core, project, &accounts, &[], false);
         }
         if self == Self::Move {
             codex_reaches_limit(&scene.core, &guest.account, &guest.role, &guest.launch).await;
@@ -157,6 +153,7 @@ impl Scene {
         )
         .unwrap();
         let (op, mut args) = self.args(Road::Start);
+        args.as_object_mut().unwrap().remove("cwd");
         args["resume_past"] = json!({"client":"codex", "session_id":session,
             "account_id":self.account.id});
         (op, args)
@@ -210,7 +207,7 @@ async fn a_past_session_passes_no_stop_on_old_room() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_taken_to_the_stopped_account_passes_no_stop_on_old_room() {
-    passes_no_stop_on_old_room(Way::Session).await;
+    ClaudeSession::refuses(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -235,7 +232,7 @@ async fn a_handover_by_the_plan_passes_no_stop_on_old_room() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_goes_on_the_stopped_account_once_it_shows_room() {
-    for way in [Way::Past, Way::Session, Way::SessionByPlan] {
+    for way in [Way::Past, Way::SessionByPlan] {
         goes_on_with_room(way).await;
     }
 }
@@ -248,7 +245,7 @@ async fn a_move_by_hand_goes_to_the_stopped_account_once_it_shows_room() {
 /// Who cannot be asked for more than this can still wait for it, so the refusal names the time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_at_a_stop_with_a_named_reset_names_that_time() {
-    for way in [Way::Past, Way::Session, Way::Move, Way::Handover] {
+    for way in [Way::Past, Way::Move, Way::Handover] {
         let mut scene = Scene::new(Failure::NoNetwork).await;
         let reset = (now() / 1000 + 7200) * 1000;
         scene.names_the_reset(reset);
@@ -260,4 +257,199 @@ async fn a_refusal_at_a_stop_with_a_named_reset_names_that_time() {
         assert_eq!(details["resets_at"], timestamp(reset), "{answer}");
         scene.still_works(guest.as_ref(), &answer);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_codex_session_cannot_move_to_another_account() {
+    let mut scene = Scene::new(Failure::NoNetwork).await;
+    let (guest, (op, args)) = Way::Session.press(&mut scene).await;
+    let guest = guest.unwrap();
+    let terminal = &guest.role["terminal"];
+    let binding = adapter(&scene.core, terminal).unwrap()["binding"].clone();
+    let moves = move_states(&scene.core, terminal);
+    let history = guest.account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        guest.launch.session
+    ));
+    let saved = fs::read(&history).unwrap();
+    let before = starts(&scene.core, 0).len();
+    let asked = scene.program.questions();
+
+    let answer = scene.team.owner.mutation(op, args, Uuid::now_v7()).await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "move_not_supported", "{answer}");
+    assert_eq!(
+        answer["error"]["details"]["reason"], "client_not_yet",
+        "{answer}"
+    );
+    assert_eq!(answer["error"]["admitted"], false, "{answer}");
+    began_nothing(&scene.core, before, &answer);
+    scene.still_works(Some(&guest), &answer);
+    assert_eq!(adapter(&scene.core, terminal).unwrap()["binding"], binding);
+    assert_eq!(move_states(&scene.core, terminal), moves);
+    assert_eq!(fs::read(history).unwrap(), saved);
+    assert!(scene.launches.try_recv().is_err());
+    assert_eq!(scene.program.questions(), asked);
+}
+
+/// A person explicitly names the Claude account to which adehq may copy the conversation.
+struct ClaudeSession {
+    core: Core,
+    owner: Client,
+    vendor: Arc<Vendor>,
+    target: Account,
+    guest: Value,
+    first: Launch,
+    _guest_peer: Client,
+    _target_peer: Client,
+}
+
+impl ClaudeSession {
+    async fn new(named_reset: Option<i64>, fresh_room: bool) -> Self {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        let (core, vendor, mut owner, pair) = with_pair(core).await;
+        pack_git(&core, true);
+        let expiry = now() + HOUR;
+        vendor.says(20, expiry);
+        let (guest, first) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, "guest", "worker")
+            .await;
+        let mut guest_peer = verified_claude(&core, &guest["terminal"], &first, false).await;
+        idle(&core, &mut guest_peer, &guest["terminal"], &first).await;
+        let (stopped, launch) = core
+            .launch(
+                &mut owner,
+                &pair.project,
+                &pair.second.id,
+                "stopped",
+                "worker",
+            )
+            .await;
+        let terminal = &stopped["terminal"];
+        let mut target_peer = verified_claude(&core, terminal, &launch, false).await;
+
+        let before_stop = now();
+        vendor.says_at(20, expiry, Some(before_stop));
+        let service = core.service();
+        let id = pair.second.id.clone();
+        let read =
+            tokio::task::spawn_blocking(move || service.read_limits_after_stop(&id, before_stop))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            read.reading
+                .is_some_and(|reading| !reading.windows.is_empty())
+        );
+        after(now()).await;
+        claude_stops(&core, &mut target_peer, terminal, &launch).await;
+        if let Some(reset) = named_reset {
+            let limit =
+                json!({"kind":"usage_limit", "resets_at":timestamp(reset), "source":"forwarder"});
+            under_lock(&core, || {
+                let changed = core.db().execute(
+                    "UPDATE generations SET launch = json_set(launch, '$.adapter.binding.limit', json(?2))
+                     WHERE terminal_id = ?1 AND n = 1",
+                    params![terminal["id"].as_str().unwrap(), limit.to_string()],
+                );
+                assert_eq!(changed.unwrap(), 1);
+            });
+        }
+        if fresh_room {
+            after(now()).await;
+            vendor.says(20, expiry);
+        }
+        Self {
+            core,
+            owner,
+            vendor,
+            target: pair.second,
+            guest,
+            first,
+            _guest_peer: guest_peer,
+            _target_peer: target_peer,
+        }
+    }
+
+    fn copy_press(&self) -> Value {
+        let mut args = stop(&self.guest);
+        args["session"] = json!("resume");
+        // The owner's explicit choice of this account consents to copying this session there.
+        args["account_id"] = json!(self.target.id);
+        args
+    }
+
+    async fn refuses(named: bool) {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        let reset = named.then(|| (now() / 1000 + 7200) * 1000);
+        let mut scene = Self::new(reset, false).await;
+        let before = starts(&scene.core, 0).len();
+        let asked = scene.vendor.asked_of(&scene.target);
+        let args = scene.copy_press();
+        let answer = scene
+            .owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await;
+
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"]["admitted"], true, "{answer}");
+        let details = &answer["error"]["details"];
+        assert_eq!(details["account_id"], scene.target.id, "{answer}");
+        if let Some(reset) = reset {
+            assert_eq!(details["reason"], "vendor_limit_reached", "{answer}");
+            assert_eq!(details["resets_at"], timestamp(reset), "{answer}");
+        } else {
+            assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
+        }
+        for offer in [OFFER, "confirm_full_limit"] {
+            assert!(details[offer].is_null(), "{answer}");
+        }
+        assert_eq!(scene.vendor.asked_of(&scene.target) - asked, 1, "{answer}");
+        began_nothing(&scene.core, before, &answer);
+        assert_no_launch(&scene.core);
+        assert!(
+            terminal_generation(&scene.core, &scene.guest["terminal"], 1).is_some(),
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_claude_session_goes_on_once_the_stopped_account_shows_room() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let scene = ClaudeSession::new(None, true).await;
+    let before = starts(&scene.core, 0).len();
+    let asked = scene.vendor.asked_of(&scene.target);
+    let args = scene.copy_press();
+    let mut owner = scene.owner;
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = scene.core.launches.recv_timeout(2 * BOUND);
+    if launch.is_err() && pressed.is_finished() {
+        panic!(
+            "the explicit copy was refused with room: {}",
+            pressed.await.unwrap()
+        );
+    }
+    let launch = launch.expect("the copied session starts with room");
+    assert_resume(&launch, &scene.target, &scene.first);
+    let mut terminal = scene.guest["terminal"].clone();
+    terminal["generation"] = json!(2);
+    let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    let answer = tokio::time::timeout(BOUND, pressed).await.unwrap().unwrap();
+    began_once(&scene.core, before, &answer);
+    assert_eq!(scene.vendor.asked_of(&scene.target) - asked, 1, "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_claude_session_refusal_names_the_target_reset() {
+    ClaudeSession::refuses(true).await;
 }

@@ -16,6 +16,7 @@ enum Third {
 
 struct Accounts {
     core: Core,
+    _close_owner: Client,
     launches: mpsc::Receiver<Launch>,
     /// Whose client was asked and when, in the order of the questions.
     questions: Arc<Mutex<Vec<(PathBuf, Instant)>>>,
@@ -72,9 +73,7 @@ impl Accounts {
                 can_go_on(&core, &role).await;
                 roles.push((role, launch));
             }
-            let asked_at = now();
-            answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
-            after(asked_at).await;
+            credits(&core, &mut owner, &account, Money::TopUpUnknown).await;
             let (other, launch) = roles.pop().unwrap();
             if n < 2 || third == Third::AnswersWithRoom {
                 codex_reaches_limit(&core, &account, &other, &launch).await;
@@ -83,7 +82,6 @@ impl Accounts {
             ok(&owner
                 .mutation("agent.stop", stop(&other), Uuid::now_v7())
                 .await);
-            credits(&core, &account, Money::TopUpUnknown);
             let role = roles.pop().unwrap().0;
             under_lock(&core, || {
                 let waits = core.db().execute(
@@ -116,6 +114,7 @@ impl Accounts {
         questions.lock().unwrap().clear();
         Self {
             core,
+            _close_owner: owner,
             launches,
             questions,
             accounts,

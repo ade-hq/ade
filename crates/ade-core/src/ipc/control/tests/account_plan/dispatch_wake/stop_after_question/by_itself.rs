@@ -16,22 +16,74 @@ enum Money {
 
 const MONEY: [Money; 2] = [Money::Off, Money::TopUpUnknown];
 
-fn credits(core: &Core, account: &Account, money: Money) {
-    let top_up = (money == Money::Off).then_some("off");
-    under_lock(core, || {
-        let db = core.db();
-        let changed = db.execute(
-            "UPDATE accounts SET overage = 'none', codex_top_up = ?2 WHERE id = ?1",
-            params![account.id, top_up],
-        );
-        assert_eq!(changed.unwrap(), 1);
-        let changed = db.execute(
-            r#"UPDATE account_readings SET reading = json_set(reading, '$.codex_credits',
-                json('{"balance":0,"unlimited":false}')) WHERE account_id = ?1"#,
-            [&account.id],
-        );
-        assert_eq!(changed.unwrap(), 1);
-    });
+async fn credits(core: &Core, owner: &mut Client, account: &Account, money: Money) {
+    if money == Money::Off {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id, "codex_top_up":"off"}),
+            )
+            .await);
+    } else {
+        // Keep the person's existing overage setting with no separate top-up answer.
+        under_lock(core, || {
+            let changed = core.db().execute(
+                "UPDATE accounts SET codex_top_up = NULL WHERE id = ?1",
+                [&account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        });
+    }
+    let file = account.home.join(CODEX_LIMIT_ANSWER);
+    let answer = json!({"rateLimits":{
+        "limitId":"codex",
+        "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600},
+        "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+    }});
+    fs::write(&file, answer.to_string()).unwrap();
+    let service = core.service();
+    let id = account.id.clone();
+    let since = now();
+    // Ask for this answer even if starting the fixture already saved a reading.
+    let reply = tokio::task::spawn_blocking(move || service.read_limits_after_stop(&id, since))
+        .await
+        .unwrap()
+        .unwrap();
+    fs::remove_file(file).unwrap();
+    let reading = reply
+        .reading
+        .expect("the fake Codex answered before the stop");
+    let credits = reading.codex_credits.expect("the answer included credits");
+    assert_eq!(
+        credits
+            .balance
+            .as_ref()
+            .and_then(serde_json::Number::as_f64),
+        Some(0.0)
+    );
+    assert_eq!(credits.unlimited, Some(false));
+    assert_eq!(credits.has_credits, Some(false));
+    let store = core.service().store_handle().unwrap();
+    let evidence = store
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap()
+        .charges
+        .evidence;
+    assert_eq!(
+        evidence.program.map(|answer| answer.answer),
+        Some(crate::accounts::extra_usage::ProgramAnswer::ZeroCredits)
+    );
+    after(now()).await;
+}
+
+async fn stopped_with_credits(money: Money) -> Scene {
+    let (core, program, launches, mut team) = Scene::ready(Failure::NoNetwork).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    credits(&core, &mut team.owner, &account, money).await;
+    Scene::stopped_with_reading(core, (program, launches), team, (account, worker, first)).await
 }
 
 /// A page that knows that a limit can stay unknown as the window opens.
@@ -77,8 +129,7 @@ fn check(scene: &Scene, gates: Gates) -> std::result::Result<(), Value> {
 async fn an_agents_start_asks_once_after_the_stop_and_goes_only_where_it_costs_nothing() {
     for gates in [Gates::Asked, Gates::AskedOnOwn] {
         for money in MONEY {
-            let scene = Scene::new(Failure::NoNetwork).await;
-            credits(&scene.core, &scene.account, money);
+            let scene = stopped_with_credits(money).await;
             scene.program.fail(&scene.account);
             let asked = scene.program.questions();
             let passed = check(&scene, gates);
@@ -103,8 +154,7 @@ async fn an_agents_start_asks_once_after_the_stop_and_goes_only_where_it_costs_n
 async fn an_agents_start_goes_by_what_codex_says_after_the_stop() {
     for gates in [Gates::Asked, Gates::AskedOnOwn] {
         for percent in [20, 100] {
-            let scene = Scene::new(Failure::NoNetwork).await;
-            credits(&scene.core, &scene.account, Money::Off);
+            let scene = stopped_with_credits(Money::Off).await;
             scene.says(percent);
             let asked = scene.program.questions();
             let passed = check(&scene, gates);
@@ -126,8 +176,7 @@ async fn an_agents_start_goes_by_what_codex_says_after_the_stop() {
 /// adehq tries such a start again later, so it waits for an answer whatever the money.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_road_that_tries_again_passes_no_stop_on_old_room() {
-    let scene = Scene::new(Failure::NoNetwork).await;
-    credits(&scene.core, &scene.account, Money::Off);
+    let scene = stopped_with_credits(Money::Off).await;
     scene.program.fail(&scene.account);
     let asked = scene.program.questions();
     let refusal = check(&scene, Gates::StrictHandover).expect_err("started on old room");
@@ -153,6 +202,7 @@ fn names_the_reset(core: &Core, role: &Value, reset: i64) {
 /// limit since the room was last asked for.
 struct Window {
     core: Core,
+    _close_owner: Client,
     program: Program,
     launches: mpsc::Receiver<Launch>,
     account: Account,
@@ -188,9 +238,7 @@ impl Window {
             can_go_on(&core, &role).await;
             started.push((role, launch));
         }
-        let asked_at = now();
-        answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
-        after(asked_at).await;
+        credits(&core, &mut owner, &account, money).await;
         let (other, launch) = started.remove(0);
         if let Some(reset) = stop_at {
             codex_reaches_limit(&core, &account, &other, &launch).await;
@@ -202,7 +250,6 @@ impl Window {
         ok(&owner
             .mutation("agent.stop", stop(&other), Uuid::now_v7())
             .await);
-        credits(&core, &account, money);
         let agents: Vec<Value> = started.into_iter().map(|(role, _)| role).collect();
         under_lock(&core, || {
             for role in &agents {
@@ -226,6 +273,7 @@ impl Window {
         );
         Self {
             core,
+            _close_owner: owner,
             program,
             launches,
             account,

@@ -176,7 +176,10 @@ impl Manager {
             // waits for the person's approval, which is the later word, or for this agent's own end,
             // which the stop brings: such a pass keeps no first reading.
             let first = seen.entry(id.clone()).or_default();
-            if let Err(error) = self.resume_dispatch(service, &shared, &entry, first) {
+            let limit_retry_due = early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
+            if let Err(error) =
+                self.resume_dispatch(service, &shared, &entry, first, limit_retry_due)
+            {
                 if error.code == ErrorCode::ApprovalRequired {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
@@ -243,6 +246,7 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
         first: &mut roles::First,
+        limit_retry_due: bool,
     ) -> Result<()> {
         let ended_since = |_| chain::conflict("changed");
         let source = |store: &Store, metered: Option<&str>| -> Result<_> {
@@ -413,6 +417,17 @@ impl Manager {
                 .flatten();
             letter_gates(service, &store, entry, row.as_ref(), &project.id)?
         };
+        let mut limit_check = antigravity.as_ref().map(AntigravityPreflight::launch_read);
+        if limit_retry_due
+            && let Some(id) = entry
+                .view
+                .error
+                .as_ref()
+                .and_then(|error| error.details.get("account_id"))
+                .and_then(Value::as_str)
+        {
+            limit_check.get_or_insert_with(Default::default).refresh_for = Some(id);
+        }
         let source = row.clone();
         let mut launch = roles::plan_start(
             service,
@@ -428,7 +443,7 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
-                limit_check: antigravity.as_ref().map(AntigravityPreflight::launch_read),
+                limit_check,
                 gates,
                 codex_rights: None,
             },

@@ -88,6 +88,8 @@ pub(crate) struct StartLimitCheck<'a> {
     pub(crate) wait: Option<&'a super::extra_usage::PressedWait>,
     // The named Antigravity preflight also checks the executable's version.
     pub(crate) antigravity_version: Option<Option<&'a super::agy_usage::LaunchVersion>>,
+    /// The account that held a queued letter which is now due to retry.
+    pub(crate) refresh_for: Option<&'a str>,
 }
 
 impl Gates {
@@ -1754,6 +1756,7 @@ impl Service {
         if gates == Gates::Skipped {
             return Ok(asked);
         }
+        let mut refresh = prior.refresh_for == Some(id) && !asked;
         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
         // The yes of a person answers for what the client did not say.
@@ -1785,6 +1788,13 @@ impl Service {
                 }
                 let allowed =
                     allows_paid_work(self, &store, &row, project, gates).map_err(store_error)?;
+                if std::mem::take(&mut refresh) && can_ask_limits(&row) {
+                    drop(store);
+                    first = false;
+                    asked_after_stop = true;
+                    fresh_read_at = self.read_limits_for_press_after(id, Some(at), prior.wait);
+                    continue;
+                }
                 if first
                     && (gates.checks_full_window() || gates.by_an_agent() && !allowed)
                     && refresh_full_before_press(self, &row, at)

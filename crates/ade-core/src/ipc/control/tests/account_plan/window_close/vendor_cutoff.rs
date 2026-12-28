@@ -32,7 +32,7 @@ async fn reopen_after_a_silent_stop(resets_at: Option<i64>) -> (Core, Account, W
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     core.service().pty.test_queue_turn_gates();
-    let vendor = Hung::claude(&mut core);
+    let vendor = Hung::claude_exits_on_eof(&mut core);
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account =

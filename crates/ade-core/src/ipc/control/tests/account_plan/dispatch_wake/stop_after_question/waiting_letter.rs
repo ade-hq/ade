@@ -96,7 +96,8 @@ impl Letter {
 /// Codex says nothing, so the room is unknown. Its later answer lets the letter go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_for_an_idle_agent_waits_until_codex_shows_room() {
-    let (mut scene, idle) = Scene::beside_an_idle_agent(Failure::NoNetwork).await;
+    let (mut scene, idle) =
+        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
     scene.program.fail(&scene.account);
     let asked = scene.program.questions();
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
@@ -120,7 +121,8 @@ async fn a_letter_for_an_idle_agent_waits_until_codex_shows_room() {
 /// The core asks again by itself: after a minute, after five, and then after each fifteen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
-    let (mut scene, idle) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) =
+        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
     scene.program.fail(&scene.account);
     let before = scene.program.questions();
     let _letter = Letter::given(&scene.core, &mut scene.team, idle).await;
@@ -148,7 +150,8 @@ async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
 /// Its own later question brings the room, and no reading by somebody else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_goes_in_once_its_own_question_shows_room() {
-    let (mut scene, idle) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
+    let (mut scene, idle) =
+        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
     scene.says(100);
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
     let owner = &mut scene.team.owner;
@@ -183,7 +186,8 @@ async fn a_waiting_letter_names_the_reset_of_the_stop() {
 /// An agent has given the letter. It is not lost to the target either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_of_an_agent_waits_as_a_persons_does() {
-    let (mut scene, idle) = Scene::beside_an_idle_agent(Failure::NoNetwork).await;
+    let (mut scene, idle) =
+        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
     scene.program.fail(&scene.account);
     let args = scene.team.assignment(&idle, "From the lead").await;
     let (mut lead, _) = scene.core.capability(&scene.team.lead_launch).await;
@@ -316,7 +320,12 @@ async fn a_yes_to_extra_charges_starts_the_agent_with_its_waiting_letter() {
 /// agent to its new generation and is given there once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_follows_an_agent_that_began_without_it() {
-    let (mut scene, idle) = Scene::beside_an_idle_agent(Failure::NoNetwork).await;
+    let (mut scene, idle) = Scene::beside_an_idle_agent_with(
+        Failure::NoNetwork,
+        "reading_min_interval_ms = 30000\n",
+        true,
+    )
+    .await;
     scene.program.fail(&scene.account);
     let letter = Letter::given(&scene.core, &mut scene.team, idle.clone()).await;
     let owner = &mut scene.team.owner;
@@ -346,7 +355,11 @@ async fn a_waiting_letter_follows_an_agent_that_began_without_it() {
 /// An agent of the account has handed its task in and has got the next one from the lead. Its turn
 /// goes on until this is over: then another agent of the account has stopped at the limit.
 async fn beside_a_hand_in(consent: bool) -> (Scene, Letter) {
-    let settings = "reading_min_interval_ms = 30000\n";
+    let settings = if consent {
+        "reading_min_interval_ms = 30000\n"
+    } else {
+        QUICK
+    };
     let (core, program, launches, mut team) = Scene::ready_with(Failure::NoNetwork, settings).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
     let project = team.project.clone();
@@ -366,6 +379,8 @@ async fn beside_a_hand_in(consent: bool) -> (Scene, Letter) {
     let mut scene = Scene::stopped(core, (program, launches), team, (account, worker, first)).await;
     scene.program.fail(&scene.account);
     if consent {
+        let terms = json!({"account_id":scene.account.id, "overage":"possible"});
+        ok(&scene.team.owner.req("account.update", terms).await);
         let consent = json!({"project_id":project, "account_id":scene.account.id, "allowed":true});
         ok(&scene.team.owner.req("control.overage.set", consent).await);
     }

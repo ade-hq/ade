@@ -64,6 +64,7 @@ async fn refuses(asks: Asks, limit: Limit, planned: bool) {
         Limit::UsedUp => case.own.reading(&case.core, 100, now() + HOUR),
         Limit::Unknown => {
             reason = "vendor_limit_unknown";
+            *case.answer.lock().unwrap() = Some(NO_LIMITS);
             let handle = store(&case.core);
             let _held = handle.lock().unwrap();
             let forget = "DELETE FROM account_readings WHERE account_id = ?1";
@@ -84,8 +85,12 @@ async fn refuses(asks: Asks, limit: Limit, planned: bool) {
     pm.send(&request).await;
     let refused = pm.read().await;
     println!("ADE1108 {asks:?} by an agent, {limit:?}, a plan {planned}: {refused}");
-    let learned = asked_limits(&case.own) > questions;
-    assert_eq!(learned, limit == Limit::UsedUpSince, "{limit:?}");
+    let asked = asked_limits(&case.own) - questions;
+    if limit == Limit::Unknown {
+        assert_eq!(asked, 1, "{asks:?}: the unknown account is askable");
+    } else {
+        assert_eq!(asked > 0, limit == Limit::UsedUpSince, "{limit:?}");
+    }
 
     // Nobody has started and the worker still runs. The agent that asked is told why.
     assert_eq!(refused["ok"], false, "{limit:?} started: {refused}");

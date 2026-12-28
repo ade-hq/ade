@@ -1630,6 +1630,12 @@ async fn codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_roo
 }
 
 async fn claude_stops_without_a_date(core: &Core, team: &mut Team) -> (Account, Value, Client) {
+    let (account, worker, launch, mut peer) = claude_ready_to_stop(core, team).await;
+    claude_stops(core, &mut peer, &worker["terminal"], &launch).await;
+    (account, worker, peer)
+}
+
+async fn claude_ready_to_stop(core: &Core, team: &mut Team) -> (Account, Value, Launch, Client) {
     let account = Account::register(
         core,
         &mut team.owner,
@@ -1649,16 +1655,20 @@ async fn claude_stops_without_a_date(core: &Core, team: &mut Team) -> (Account, 
         )
         .await;
     let terminal = &worker["terminal"];
-    let mut peer = verified_claude(core, terminal, &launch, false).await;
+    let peer = verified_claude(core, terminal, &launch, false).await;
+    (account, worker, launch, peer)
+}
+
+async fn claude_stops(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
     hook(
-        &mut peer,
+        peer,
         terminal,
         "UserPromptSubmit",
         json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session, "prompt":"Work"}),
     )
     .await;
     hook(
-        &mut peer,
+        peer,
         terminal,
         "StopFailure",
         json!({"hook_event_name":"StopFailure", "session_id":launch.session, "error":"rate_limit"}),
@@ -1671,7 +1681,6 @@ async fn claude_stops_without_a_date(core: &Core, team: &mut Team) -> (Account, 
         .then_some(())
     })
     .await;
-    (account, worker, peer)
 }
 
 async fn set_claude_key_account(team: &mut Team, account: &Account) {
