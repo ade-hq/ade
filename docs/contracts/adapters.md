@@ -453,7 +453,7 @@ OpenCode keeps what it told a session, each file by its path and text, and sends
 
 A launch that cannot take the text leaves a PM or a lead without the lines, so they come once as a message in its mailbox, and not again while that one is unread. A worker and a reviewer have them in the brief. A project's one agent has no such mailbox and goes without them there.
 
-If the client cannot take the startup instruction, ADE includes the internal document language instruction in its first task or a core letter. Agent details show how it was sent or that it is waiting for a first task.
+If the client cannot take the startup instruction, ADE includes the internal document language instruction in the first task or queues a core letter for a role with team mail. A role that can receive a later task can keep the instruction pending until then. A project's one agent receives it in the first launch prompt if that prompt can carry it. If it cannot and the person chose a project language or a non-English app default, Agent Details shows `not_sent`. Without such a choice the field is absent.
 
 The launch record has `<introduction>` in place of the text and of the person's own Codex value. Antigravity's rule is a private file of the generation's directory, in ADE's state folder and outside the project, and goes with the directory's clean-up. OpenCode's file is private too, and the record has nothing of it.
 

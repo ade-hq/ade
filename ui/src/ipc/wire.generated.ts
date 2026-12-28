@@ -4480,7 +4480,8 @@ export type Common_AccountBinding = {
 export type Common_AdapterBinding = {
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfile;
-  document_language_delivery?: "launch" | "first_task" | "letter" | "pending";
+  document_language_delivery?:
+    "launch" | "first_task" | "letter" | "pending" | "not_sent";
   role_id: Common_Uuid7;
   client: Common_AccountClient;
   session_mode: Common_AdapterSessionMode;

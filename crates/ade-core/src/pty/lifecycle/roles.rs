@@ -42,10 +42,11 @@ use crate::{
         accounts::{AccountBinding, AccountKind, PaidElsewhere, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
-            AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
-            ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
-            RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
-            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs, UnreadDispatchAfterReset,
+            AdapterSession, AdapterSessionMode, AdapterVerification, AnswerLanguage,
+            ApplyPermissionDefaultArgs, ApplyPermissionDefaultResult, RecoveryCause,
+            RecoveryHistoryKind, RecoverySource, RelaunchArgs, RolePermission, RoleProfile,
+            RoleProfileInput, SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            UnreadDispatchAfterReset,
         },
         common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -4782,18 +4783,24 @@ fn plan_launch(
         } else {
             String::new()
         };
-        let delivery =
-            if starts.is_some() && plan.introduce_in_task(&service.platform, &text, LATER_ARGS) {
-                DocumentLanguageDelivery::FirstTask
-            } else if service.control_availability.available && role.control.is_some() {
-                fallback = format!("{DOCUMENT_LANGUAGE_MAIL_PREFIX}{text}\n\n{fallback}");
-                DocumentLanguageDelivery::Letter
-            } else {
-                DocumentLanguageDelivery::Pending
-            };
+        let hears_mail = crate::agents::open_wait::hears_mail(set);
+        let first_prompt = starts.is_some() || (set == ControlSet::Agent && prompt.is_some());
+        let delivery = if first_prompt
+            && plan.introduce_in_task(&service.platform, &text, LATER_ARGS)
+        {
+            Some(DocumentLanguageDelivery::FirstTask)
+        } else if hears_mail && service.control_availability.available && role.control.is_some() {
+            fallback = format!("{DOCUMENT_LANGUAGE_MAIL_PREFIX}{text}\n\n{fallback}");
+            Some(DocumentLanguageDelivery::Letter)
+        } else if hears_mail {
+            Some(DocumentLanguageDelivery::Pending)
+        } else {
+            (documents.project_choice || documents.language != AnswerLanguage::En)
+                .then_some(DocumentLanguageDelivery::NotSent)
+        };
         if !fallback.is_empty() {
             let fallback = fallback.trim().to_owned();
-            let already_unread = delivery != DocumentLanguageDelivery::Letter
+            let already_unread = delivery != Some(DocumentLanguageDelivery::Letter)
                 && shared_role_note(service, &role.id, &fallback)?;
             if !already_unread {
                 told = Some(NewMail {
@@ -4814,12 +4821,14 @@ fn plan_launch(
         }
         delivery
     } else {
-        DocumentLanguageDelivery::Launch
+        Some(DocumentLanguageDelivery::Launch)
     };
-    plan.recorded["document_language"] = json!({
-        "delivery": delivery,
-        "snapshot": (delivery == DocumentLanguageDelivery::Pending).then_some(documents),
-    });
+    if let Some(delivery) = delivery {
+        plan.recorded["document_language"] = json!({
+            "delivery": delivery,
+            "snapshot": (delivery == DocumentLanguageDelivery::Pending).then_some(documents),
+        });
+    }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
     row.shell.args.clear();

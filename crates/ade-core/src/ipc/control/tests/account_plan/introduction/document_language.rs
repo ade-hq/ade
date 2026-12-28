@@ -201,3 +201,151 @@ async fn unsupported_qwen_carries_document_language_in_the_task_or_a_core_letter
     );
     assert_eq!(state, "queued");
 }
+
+async fn start_solo_on_old_qwen(
+    core: &Core,
+    owner: &mut Client,
+    project: &str,
+    prompt: Option<&str>,
+) -> (Value, Vec<String>) {
+    mode(core, project, AdapterAgentMode::Single);
+    let program = core.root.path().canonicalize().unwrap().join("bin/qwen");
+    fs::write(&program, "").unwrap();
+    let (sent, launches) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args: Vec<String>| {
+            if args == ["--version"] {
+                ctx.write_out(b"0.29.8\n").unwrap();
+                return;
+            }
+            sent.send(args).unwrap();
+            while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    let account =
+        Account::register(core, owner, "older-qwen", AccountClient::QwenCode, false).await;
+    let mut start = json!({
+        "project_id":project, "role":{"key":"agent","title":"Agent"}, "client":"qwen_code",
+        "account_id":account.id, "cwd":{"kind":"project"}
+    });
+    if let Some(prompt) = prompt {
+        start["prompt"] = json!(prompt);
+    }
+    let response = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    assert_eq!(started["role"]["control"]["set"], "agent");
+    let args = launches.recv_timeout(BOUND).unwrap();
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.starts_with("--append-system-prompt="))
+    );
+    (started, args)
+}
+
+async fn assert_solo_has_no_mail(core: &Core, owner: &mut Client, project: &str, started: &Value) {
+    let role = started["role"]["id"].as_str().unwrap();
+    let letters: i64 = core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE to_role_id = ?1",
+            [role],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(letters, 0);
+    let listed = owner
+        .req("terminal.list", json!({"project_id":project}))
+        .await;
+    let tab = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|terminal| terminal["id"] == started["terminal"]["id"])
+        .unwrap();
+    assert!(tab.get("unread_mail").is_none(), "{tab}");
+    assert!(tab.get("unread_mail_count").is_none(), "{tab}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_qwen_gives_a_solo_agent_the_language_in_its_first_prompt() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("solo");
+    seed(&core, json!({"document_language":"ru"}));
+    let words = "Прочитай план \"как есть\".\nСохрани цитату.";
+    let (started, args) = start_solo_on_old_qwen(&core, &mut owner, &project, Some(words)).await;
+    let prompt = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--prompt-interactive="))
+        .unwrap();
+    assert!(
+        prompt.contains("Use Russian if that file gives no clear language"),
+        "{prompt}"
+    );
+    assert!(prompt.ends_with(&format!("\n\n{words}")), "{prompt}");
+    let terminal = &started["terminal"];
+    assert_eq!(
+        terminal["agent"]["document_language_delivery"],
+        "first_task"
+    );
+    let recorded: String = core
+        .db()
+        .query_row(
+            "SELECT json_extract(launch, '$.args') FROM generations WHERE terminal_id = ?1 AND n = 1",
+            [terminal["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let recorded: Vec<String> = serde_json::from_str(&recorded).unwrap();
+    assert!(
+        recorded
+            .iter()
+            .any(|arg| arg == "--prompt-interactive=<prompt>")
+    );
+    assert_solo_has_no_mail(&core, &mut owner, &project, &started).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_qwen_reports_a_chosen_solo_language_not_sent_when_there_is_no_first_prompt() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("solo");
+    seed(
+        &core,
+        json!({(format!("{project}/project_document_language")):"ru"}),
+    );
+    let (started, args) = start_solo_on_old_qwen(&core, &mut owner, &project, None).await;
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.starts_with("--prompt-interactive="))
+    );
+    assert_eq!(
+        started["terminal"]["agent"]["document_language_delivery"],
+        "not_sent"
+    );
+    assert_solo_has_no_mail(&core, &mut owner, &project, &started).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_qwen_shows_no_solo_delivery_when_there_is_no_choice_or_first_prompt() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("solo");
+    let (started, args) = start_solo_on_old_qwen(&core, &mut owner, &project, None).await;
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.starts_with("--prompt-interactive="))
+    );
+    assert!(
+        started["terminal"]["agent"]
+            .get("document_language_delivery")
+            .is_none()
+    );
+    assert_solo_has_no_mail(&core, &mut owner, &project, &started).await;
+}

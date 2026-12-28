@@ -84,8 +84,12 @@ export function DocumentLanguageSetting(props: {
         },
         (error: unknown) => {
           if (!active || began !== revision) return;
-          if (olderCore(error)) setSaved(undefined);
-          else setReadError(error);
+          if (olderCore(error)) {
+            setSaved(undefined);
+            setReadError(undefined);
+          } else {
+            setReadError(error);
+          }
         },
       );
       return () => {

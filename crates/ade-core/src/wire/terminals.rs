@@ -263,6 +263,7 @@ wire_enum!(DocumentLanguageDelivery {
     FirstTask,
     Letter,
     Pending,
+    NotSent,
 });
 
 impl std::ops::Deref for TerminalAgent {
