@@ -280,7 +280,9 @@ async function scene(
       Object.defineProperty(host, "__TAURI_INTERNALS__", {
         configurable: true,
         get: () => internals,
-        set: (bridge: Bridge) => (internals = wrap(bridge)),
+        set: (bridge: Bridge) => {
+          internals = wrap(bridge);
+        },
       });
     },
     { initial, language, terminal: setupTerminal, failFirstRead },
