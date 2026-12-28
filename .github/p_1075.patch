@@ -21078,7 +21078,7 @@ index 21bd825996186df159388fbad6121c1abbfb27ed..4498d150c3c17b0497b827454ebb4776
    "the chevron checks the source and copy target independently of the fresh launch",
    { tag: "@nightly-webkit" },
 diff --git a/ui/e2e/role-tab.spec.ts b/ui/e2e/role-tab.spec.ts
-index e3919b6d5868f591082c4532480008282238072b..cb26f0c836d85e94d262269adc4728a00f4a3ac3 100644
+index e3919b6d5868f591082c4532480008282238072b..6c3c1dc3c51a68b2b6d34255038d12f6519e42da 100644
 --- a/ui/e2e/role-tab.spec.ts
 +++ b/ui/e2e/role-tab.spec.ts
 @@ -12,9 +12,13 @@ import {
@@ -21095,7 +21095,7 @@ index e3919b6d5868f591082c4532480008282238072b..cb26f0c836d85e94d262269adc4728a0
    Common_AccountProjectSettings,
    Common_AccountProjectShare,
    Common_AdapterRole,
-@@ -3053,6 +3057,452 @@ test.describe("limit gates", () => {
+@@ -3053,6 +3057,474 @@ test.describe("limit gates", () => {
      }
    });
  
@@ -21340,10 +21340,28 @@ index e3919b6d5868f591082c4532480008282238072b..cb26f0c836d85e94d262269adc4728a0
 +      }
 +    });
 +
-+    for (const [name, stop, place] of [
-+      ["ceiling", at90, `settings=accounts#account-${accountId}`],
-+      ["share", share, "tab=settings#project-account-plan"],
-+      ["overflow", overflow, "tab=settings#project-account-plan"],
++    for (const [name, stop, reached, query, place] of [
++      [
++        "ceiling",
++        at90,
++        gate.ceilingReached(90, null),
++        "settings=accounts",
++        `account-${accountId}`,
++      ],
++      [
++        "share",
++        share,
++        gate.shareReached(90, null),
++        "tab=settings",
++        "project-account-plan",
++      ],
++      [
++        "overflow",
++        overflow,
++        gate.overflowExceeded(80, null),
++        "tab=settings",
++        "project-account-plan",
++      ],
 +    ] as const)
 +      test(`the link beside the ${name} opens the place to change it, ${language}`, async ({
 +        page,
@@ -21363,14 +21381,18 @@ index e3919b6d5868f591082c4532480008282238072b..cb26f0c836d85e94d262269adc4728a0
 +        await page.goto(
 +          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
 +        );
-+        await inTerminals(page)
-+          .locator(".role-tab-gate")
++        const line = inTerminals(page).locator(".role-tab-gate");
++        await expect(line).toHaveText(
++          `${reached}. ${gate.raiseAndStart[name]} ${gate.changeBound[name]}`,
++        );
++        await line
 +          .getByRole("link", { name: gate.changeBound[name], exact: true })
 +          .click();
 +        await expect
 +          .poll(() => page.url(), `the place of the ${name}`)
-+          .toContain(place);
++          .toContain(`${query}#${place}`);
 +        await expect(inTerminals(page)).toBeHidden();
++        await expect(page.locator(`[id="${place}"]`)).toBeInViewport();
 +      });
 +
 +    test(`a signed-out account asks for the sign-in once, ${language}`, async ({
