@@ -20,7 +20,6 @@ struct Observation {
     request: LaunchSpec,
     expansion: Option<(PathBuf, Vec<OsString>)>,
     files: Vec<(PathBuf, Option<Revision>)>,
-    answered: bool,
 }
 
 struct Revision {
@@ -63,7 +62,6 @@ impl Observation {
                     (path, revision)
                 })
                 .collect(),
-            answered: false,
         }
     }
 
@@ -76,7 +74,8 @@ impl Observation {
             && self.files.iter().all(|(path, before)| {
                 match (before, Revision::read(platform, path)) {
                     (Some(before), Some(current)) => before.matches(&current),
-                    (None, None) => !self.answered,
+                    // An unavailable revision supplies no evidence of a change.
+                    (None, None) => true,
                     _ => false,
                 }
             })
@@ -101,9 +100,8 @@ impl LaunchVersions {
     ) -> Option<String> {
         let request = version_spec(program, cwd, env);
         let expanded = crate::clients::start::expand(platform, &request).ok();
-        let mut observation = Observation::before(platform, request.clone(), expanded.as_deref());
+        let observation = Observation::before(platform, request.clone(), expanded.as_deref());
         let answer = expanded.and_then(|spec| read_version(platform, &spec, client));
-        observation.answered = answer.is_some();
         self.observed.push(observation);
         answer
     }
@@ -120,9 +118,8 @@ impl LaunchVersions {
         let proof = proof?;
         let request = version_spec(program, cwd, env);
         let expanded = crate::clients::start::expand(platform, &request).ok();
-        let mut observation = Observation::before(platform, request.clone(), expanded.as_deref());
+        let observation = Observation::before(platform, request.clone(), expanded.as_deref());
         if let Some(answer) = proof.for_program(platform, program) {
-            observation.answered = true;
             self.observed.push(observation);
             Some(answer)
         } else if self.after_replacement {
