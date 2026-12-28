@@ -520,6 +520,10 @@ export function RoleTabHeader(props: {
   const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
+  const namesReset = () => {
+    const current = back();
+    return current?.kind === "waiting" && Boolean(current.resetAccount);
+  };
   /** Why the agent is still down and what the person has to do. */
   const backNote = () => {
     const current = back();
@@ -1086,6 +1090,7 @@ export function RoleTabHeader(props: {
           gates(),
           clock(),
           props.terminal.limit_goes_on,
+          namesReset() ? currentAccountLabel() : null,
         ),
       props.terminal.gate_waits_until,
       clock(),
@@ -1631,7 +1636,7 @@ export function RoleTabHeader(props: {
     const blocked = shown?.choice?.applies && shown.choice.reason;
     const pair =
       session === "new" && !blocked
-        ? newSessionPair(shown, agent())
+        ? newSessionPair(launchPreviews[session].currentPreview(), agent())
         : undefined;
     return line && pair
       ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`
@@ -3043,6 +3048,7 @@ export function RoleTabHeader(props: {
       class="role-tab-state"
       data-state={agent().state}
       data-comes-back={back()?.kind}
+      data-recovery-reset={namesReset() ? "" : undefined}
       data-blocked={blocked() ? "" : undefined}
       data-resumed={
         props.terminal.waits?.reason === "resumed_idle" ? "" : undefined

@@ -16,6 +16,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { expectModelLabel } from "./support/model-label";
 import { pressInPlace } from "./support/press";
 import {
   addLateAnswers,
@@ -68,6 +69,9 @@ const labels = {
     moveDown: "Move down",
     row: "Rule",
     modelError: "Choose a model",
+    strengthComparison: "Stronger or weaker than Claude Sonnet?",
+    weaker: "Weaker",
+    sameStrength: "About the same",
     returnToForm: "Close the JSON view to return to the form.",
     ownList: "Your list. adehq will not add new models to it.",
     releaseList: "Use adehq's list",
@@ -108,6 +112,9 @@ const labels = {
     moveDown: "Ниже",
     row: "Правило",
     modelError: "Выберите модель",
+    strengthComparison: "Сильнее или слабее, чем Claude Sonnet?",
+    weaker: "Слабее",
+    sameStrength: "Примерно так же",
     returnToForm: "Закройте JSON, чтобы вернуться к форме.",
     ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
     releaseList: "Вернуть список adehq",
@@ -145,7 +152,8 @@ type Setup = FixtureBuild & {
     | "organization"
     | "switch"
     | "fixed"
-    | "passive";
+    | "passive"
+    | "versioned";
 };
 
 function bridge(setup: Setup) {
@@ -372,12 +380,20 @@ function bridge(setup: Setup) {
                         ? []
                         : ["medium", "high", "xhigh"],
                   },
-                  {
-                    id: "claude-opus-5-5",
-                    display_name: "Claude Opus 5.5",
-                    output_micros_per_mtok: null,
-                    efforts: ["medium", "high", "xhigh"],
-                  },
+                  setup.catalogMode === "versioned"
+                    ? {
+                        id: "opus",
+                        resolved_id: "claude-opus-5-6",
+                        display_name: "Opus",
+                        output_micros_per_mtok: null,
+                        efforts: ["low", "medium", "high"],
+                      }
+                    : {
+                        id: "claude-opus-5-5",
+                        display_name: "Claude Opus 5.5",
+                        output_micros_per_mtok: null,
+                        efforts: ["medium", "high", "xhigh"],
+                      },
                 ],
           efforts: unavailable ? [] : ["medium", "high", "xhigh"],
         };
@@ -850,6 +866,11 @@ for (const language of ["en", "ru"] as const) {
       await expect(
         rules.last().getByRole("combobox", { name: text.model }),
       ).toHaveText("Claude Sonnet 5.5");
+      const comparison = { name: text.strengthComparison, exact: true };
+      await expect(rules.getByRole("combobox", comparison)).toHaveCount(1);
+      await expect(
+        rules.last().getByRole("combobox", comparison),
+      ).toBeVisible();
       await expect(
         rules.first().getByRole("combobox", { name: text.effort }),
       ).toHaveText(language === "ru" ? "Очень высокое" : "Extra high");
@@ -920,6 +941,11 @@ for (const language of ["en", "ru"] as const) {
             const controls = await rule
               .getByRole("combobox")
               .or(rule.getByRole("button"))
+              .and(
+                rule.locator(
+                  `:not([aria-label=${JSON.stringify(text.strengthComparison)}])`,
+                ),
+              )
               .all();
             expect(controls).toHaveLength(6);
             const baseline = await rule
@@ -1201,7 +1227,7 @@ for (const language of ["en", "ru"] as const) {
       await expect(effort).toHaveText(
         language === "en" ? "Extra high" : "Очень высокое",
       );
-      await expect(effort).toBeDisabled();
+      await expect(effort).toBeEnabled();
       await model.click();
       await expect(
         page.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
@@ -1328,8 +1354,12 @@ for (const language of ["en", "ru"] as const) {
     );
     await expect(
       added.getByRole("combobox", { name: text.effort }),
-    ).toBeDisabled();
-    await added.getByRole("spinbutton").fill("2");
+    ).toBeEnabled();
+    await choose(
+      added.getByRole("combobox", { name: text.strengthComparison }),
+      text.weaker,
+      page,
+    );
 
     const advanced = await openAdvanced(editor, text);
     const json = advanced.getByRole("textbox", { name: text.document });
@@ -1352,7 +1382,11 @@ for (const language of ["en", "ru"] as const) {
     await savedInput.fill("fixture/provider@3[1m]");
     await saved.getByRole("button", { name: useId }).click();
     await expect(model).toHaveText("fixture/provider@3[1m]");
-    await saved.getByRole("spinbutton").fill("3");
+    await choose(
+      saved.getByRole("combobox", { name: text.strengthComparison }),
+      text.sameStrength,
+      page,
+    );
     await save.click();
     await expect(
       editor.getByText(text.repaired, { exact: true }),
@@ -1372,7 +1406,7 @@ for (const language of ["en", "ru"] as const) {
 
 test("requires resolving manual model IDs before saving a dirty policy", async ({
   page,
-}) => {
+}, info) => {
   const text = labels.en;
   const policy = shortPolicy();
   const editor = await open(page, "en", "valid", {
@@ -1484,7 +1518,21 @@ test("requires resolving manual model IDs before saving a dirty policy", async (
   await second.getByRole("button", { name: "Use model ID" }).click();
   await expect(input).toHaveCount(0);
   await expect(model).toHaveText(literal);
-  await second.getByRole("spinbutton").fill("2");
+  await expect(second.getByRole("combobox", { name: text.effort })).toHaveText(
+    "Chosen by adehq",
+  );
+  const viewport = page.viewportSize()!;
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ ...viewport, width });
+    await expectModelLabel(model, literal);
+    await capture(page, info, `manual-model-effort-reset-${width}`, second);
+  }
+  await page.setViewportSize(viewport);
+  await choose(
+    second.getByRole("combobox", { name: text.strengthComparison }),
+    text.weaker,
+    page,
+  );
   await expect(html).toHaveAttribute("data-pick-policy-writes", "0");
   await save.click();
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
@@ -1675,6 +1723,35 @@ test("watches the negotiated cache only while a rule model menu is open", async 
     .getByRole("group", { name: "Rule 2" });
   const model = row.getByRole("combobox", { name: text.model });
   const effort = row.getByRole("combobox", { name: text.effort });
+  const modelMenu = row.getByRole("listbox", {
+    name: text.model,
+    includeHidden: true,
+  });
+  const effortMenu = row.getByRole("listbox", {
+    name: text.effort,
+    includeHidden: true,
+  });
+  // Read the closed effort menu without closing the watched model menu.
+  const expectFallbackEfforts = async () => {
+    const savedModel = modelMenu.locator('[data-value="model:gpt-6.2-sol"]');
+    await expect(savedModel).toHaveAttribute("aria-selected", "true");
+    await expect(savedModel).toHaveAttribute("aria-disabled", "true");
+    await expect(
+      modelMenu.locator('[data-value="model:fixture-cache-replacement"]'),
+    ).toHaveCount(1);
+    await expect(effort).toBeEnabled();
+    await expect(
+      effortMenu.getByRole("option", { includeHidden: true }),
+    ).toHaveText([
+      "Chosen by adehq",
+      "Low",
+      "Medium",
+      "High",
+      "Extra high",
+      "Maximum",
+    ]);
+    await expect(effortMenu.locator('[aria-disabled="true"]')).toHaveCount(0);
+  };
   const html = page.locator("html");
   const releasePassive = () =>
     page.evaluate(() =>
@@ -1690,14 +1767,14 @@ test("watches the negotiated cache only while a rule model menu is open", async 
   await expect(
     page.getByRole("option", { name: "Fixture Cache Replacement" }),
   ).toBeEnabled();
-  await expect(effort).toBeDisabled();
+  await expectFallbackEfforts();
   await page.clock.runFor(2_100);
   await expect(html).toHaveAttribute("data-pick-passive-reads", "2");
   await model.press("Escape");
   await releasePassive();
   await page.clock.runFor(2_100);
   await expect(html).toHaveAttribute("data-pick-passive-reads", "2");
-  await expect(effort).toBeDisabled();
+  await expectFallbackEfforts();
   await expect(editor.getByRole("button", { name: text.save })).toBeDisabled();
 
   await model.click();
@@ -1724,6 +1801,78 @@ test("watches the negotiated cache only while a rule model menu is open", async 
   await page.clock.runFor(2_100);
   await expect(html).toHaveAttribute("data-pick-passive-reads", "3");
   await expect(html).not.toHaveAttribute("data-pick-refresh-requested", "");
+});
+
+test("model rules show the version, offer family efforts and save a word comparison", async ({
+  page,
+}, info) => {
+  const text = labels.ru;
+  const editor = await open(page, "ru", "valid", {
+    policy: shortPolicy(),
+    catalogMode: "versioned",
+    collide: false,
+    trackPolicyRequests: true,
+  });
+  const standing = editor.locator('[data-pick-kind="standing"]');
+  const row = standing.getByRole("group", { name: `${text.row} 1` });
+  const effort = row.getByRole("combobox", { name: text.effort });
+  const model = row.getByRole("combobox", { name: text.model });
+  const comparison = row.getByRole("combobox", {
+    name: "Сильнее или слабее, чем Claude Sonnet?",
+  });
+
+  await expect(model).toHaveText("Claude Opus 5.5");
+  await choose(effort, "Среднее", page);
+  await choose(model, "Claude Opus 5.6", page);
+  await expect(comparison).toHaveCount(0);
+  await expect(row.getByRole("spinbutton")).toHaveCount(0);
+  await expect(effort).toHaveText("Среднее");
+  const advanced = await openAdvanced(editor, text);
+  const document = advanced.getByRole("textbox", { name: text.document });
+  expect(
+    JSON.parse(await document.inputValue()).kinds.standing[0],
+  ).toMatchObject({
+    model: "opus",
+    effort: "medium",
+    tier: 4,
+  });
+  await advanced.locator("summary").click();
+
+  await choose(model, "Fixture Unrated", page);
+  await choose(comparison, "Слабее", page);
+  await expect(comparison).toHaveText("Слабее");
+  for (const width of [390, 1024, 1200, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await capture(page, info, `strength-${width}`, row);
+  }
+
+  await openAdvanced(editor, text);
+  const draft = JSON.parse(await document.inputValue()) as ReturnType<
+    typeof shortPolicy
+  >;
+  expect(draft.kinds.standing[0]).toMatchObject({
+    model: "fixture-unrated-model",
+    tier: 2,
+  });
+  draft.kinds.standing[0]!.tier = 27;
+  await document.fill(JSON.stringify(draft, null, 2));
+  const save = editor.getByRole("button", { name: text.save, exact: true });
+  await save.click();
+  await expect(
+    editor.getByText(
+      "Недопустимая сила модели. Выберите сравнение с Claude Sonnet.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  expect(await sentPolicy(page)).toBeUndefined();
+  await capture(page, info, "invalid-strength-1440", advanced);
+
+  draft.kinds.standing[0]!.tier = 2;
+  await document.fill(JSON.stringify(draft, null, 2));
+  await save.click();
+  await expect.poll(() => sentPolicy(page)).toEqual(draft);
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  await capture(page, info, "saved-strength-1440", advanced);
 });
 
 test("shows the full max effort label at 1200px in ru", async ({
@@ -1764,7 +1913,9 @@ test(
       "Fixture Claude",
       page,
     );
-    await expect(rule.getByRole("spinbutton")).toHaveCount(0);
+    await expect(
+      rule.getByRole("combobox", { name: text.strengthComparison }),
+    ).toHaveCount(0);
     const advanced = await openAdvanced(editor, text);
     const json = advanced.getByRole("textbox", { name: text.document });
     const derived = JSON.parse(await json.inputValue()) as typeof policy;
@@ -1778,11 +1929,11 @@ test(
       "Fixture Unrated",
       page,
     );
-    const strength = rule.getByRole("spinbutton", {
-      name: "Model strength for retries",
+    const strength = rule.getByRole("combobox", {
+      name: text.strengthComparison,
     });
-    await expect(strength).toHaveValue("");
-    await strength.fill("2");
+    await expect(strength).toHaveText("Choose a comparison");
+    await choose(strength, text.weaker, page);
     await choose(
       rule.getByRole("combobox", { name: text.effort }),
       "Chosen by adehq",
@@ -2648,10 +2799,10 @@ for (const width of [390, 1440]) {
   });
 }
 
-// ADE-726: the strength stands for its focus alone once it has a value. One
-// width and one engine: the press that takes the focus decides.
+// ADE-726: an Add rule press still lands while the strength field loses focus.
+// The comparison stays visible for an unknown model.
 test(
-  "a press under the strength lands as the strength goes",
+  "a press under the strength lands when the comparison loses focus",
   { tag: "@chromium" },
   async ({ page }) => {
     const text = labels.en;
@@ -2668,8 +2819,8 @@ test(
     );
     const strength = rules
       .first()
-      .getByRole("spinbutton", { name: "Model strength for retries" });
-    await strength.fill("2");
+      .getByRole("combobox", { name: text.strengthComparison });
+    await choose(strength, text.weaker, page);
     await expect(strength).toBeFocused();
     await expect(rules).toHaveCount(2);
     const moved = await pressInPlace(
@@ -2678,6 +2829,6 @@ test(
     );
     expect.soft(moved, "how far the button went").toBeLessThan(1);
     await expect(rules).toHaveCount(3);
-    await expect(strength).toHaveCount(0);
+    await expect(strength).toHaveText(text.weaker);
   },
 );

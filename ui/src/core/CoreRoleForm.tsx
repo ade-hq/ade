@@ -79,6 +79,7 @@ import {
   chargedHint,
   planItem,
   planPick,
+  planModelName,
   shownAccount,
   unnamedReason,
   usesAccountLaunchOrder,
@@ -952,6 +953,19 @@ export function CoreRoleForm(props: {
                 effort={named.effort()}
                 disabled={busy()}
                 planned={byPlan() && !modelAsked()?.asked}
+                plan={
+                  byPlan() && !modelAsked()?.asked
+                    ? {
+                        name: planModelName(
+                          launch.currentPreview()?.next,
+                          options.options()?.models,
+                          planAccount(),
+                        ),
+                      }
+                    : resume() || planMode() === "loading"
+                      ? {}
+                      : undefined
+                }
                 typedHint={
                   modelAsked()?.asked
                     ? strings.modelPicker.identifierForm

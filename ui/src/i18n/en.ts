@@ -659,8 +659,14 @@ export const en = {
       fixedEffort: "Fixed by model",
       chosenEffort: "Chosen by adehq",
       noEffortOptions: "No effort options",
-      strength: "Model strength for retries",
-      strengthHelp: "Higher values mean a stronger model.",
+      strengthComparison: (model: string) =>
+        `Stronger or weaker than ${model}?`,
+      chooseStrength: "Choose a comparison",
+      strengthWeaker: "Weaker",
+      strengthSame: "About the same",
+      strengthStronger: "Stronger",
+      invalidStrength: (model: string) =>
+        `Invalid model strength. Choose a comparison with ${model}.`,
       addRule: "Add rule",
       ownList: "Your list. adehq will not add new models to it.",
       releaseList: "Use adehq's list",
@@ -8613,6 +8619,8 @@ export const en = {
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq will start the agent again, next attempt on “${account}”: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq will start the agent again",
         /** The same beside the agent's mark in the list of projects. */

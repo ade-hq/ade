@@ -663,8 +663,14 @@ export const ru: typeof en = {
       fixedEffort: "Задано моделью",
       chosenEffort: "Выбирает adehq",
       noEffortOptions: "Нет вариантов усилия",
-      strength: "Сила модели для повторов",
-      strengthHelp: "Чем выше число, тем сильнее модель.",
+      strengthComparison: (model: string) =>
+        `Сильнее или слабее, чем ${model}?`,
+      chooseStrength: "Выберите сравнение",
+      strengthWeaker: "Слабее",
+      strengthSame: "Примерно так же",
+      strengthStronger: "Сильнее",
+      invalidStrength: (model: string) =>
+        `Недопустимая сила модели. Выберите сравнение с ${model}.`,
       addRule: "Добавить правило",
       ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
       releaseList: "Вернуть список adehq",
@@ -8637,6 +8643,8 @@ export const ru: typeof en = {
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq запустит агента снова, следующая попытка на «${account}»: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq запустит агента снова",
         /** The same beside the agent's mark in the list of projects. */
