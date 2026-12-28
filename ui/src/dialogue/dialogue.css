@@ -65,6 +65,7 @@
 }
 
 .stopped-role-actions {
+  --stopped-card-narrow: 0;
   display: contents;
   flex: 1 0 100%;
   flex-wrap: wrap;
@@ -75,12 +76,14 @@
 
 @media (width < 30rem) {
   .stopped-role-actions {
+    --stopped-card-narrow: 1;
     display: flex;
   }
 }
 
 @container stopped-card (width < 30rem) {
   .stopped-role-actions {
+    --stopped-card-narrow: 1;
     display: flex;
   }
 }
@@ -97,7 +100,17 @@
   min-inline-size: 0;
 }
 
-.stopped-role-notes:not(:has([data-kept])) {
+.stopped-role[data-narrow] {
+  padding-block: var(--space-1);
+}
+
+.stopped-role[data-narrow] .stopped-role-state {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.stopped-role-notes:not(:has([data-kept], .stopped-role-cause)) {
   display: none;
 }
 
@@ -131,7 +144,9 @@
 }
 
 .stopped-role-note[data-kept] + .stopped-role-note[data-kept],
-.stopped-role-check[data-kept] {
+.stopped-role-check[data-kept],
+.stopped-role-cause,
+.stopped-role-cause + .stopped-role-note[data-kept] {
   margin-block-start: var(--space-1);
 }
 
