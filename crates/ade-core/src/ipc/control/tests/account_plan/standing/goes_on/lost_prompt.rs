@@ -19,6 +19,11 @@ fn limited_since(core: &Core, role: &Role) -> i64 {
 }
 
 async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
+    reports_turn_end(core, role, stop).await;
+    idle(core, &mut role.peer, &role.terminal, &role.launch).await;
+}
+
+async fn reports_turn_end(core: &Core, role: &mut Role, stop: StopReport) {
     role.reports(
         "UserPromptSubmit",
         json!({"prompt_id": PROMPT, "prompt": "Check the build"}),
@@ -54,7 +59,6 @@ async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
     if !matches!(stop, StopReport::Truncated) {
         assert_eq!(role.state(core), "waiting_input");
     }
-    idle(core, &mut role.peer, &role.terminal, &role.launch).await;
 }
 
 async fn waits(owner: &mut Client, project: &str, role: &Role) -> Value {
@@ -485,67 +489,113 @@ async fn a_stop_for_the_running_turn_is_recorded_after_another_prompt_is_submitt
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_paths() {
+async fn matching_stop_ids_clear_the_limit_without_an_undated_wait() {
     if !has_a_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
-    for (name, report) in [
-        ("matched", StopReport::Named),
-        ("dated", StopReport::NoId),
-        ("key", StopReport::NoId),
-    ] {
-        let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
-        let mut role = Role::limited(&core, &mut owner, &pair, name).await;
-        let since = limited_since(&core, &role);
-        let reset_seconds = (since + 60 * MINUTE) / 1000;
-        let reset = reset_seconds * 1000;
-        if name == "dated" {
-            super::super::resumed::used_up(&core, &mut role, reset).await;
-            wait("Claude has reported a known reset", || {
-                (adapter(&core, &role.terminal)?["binding"]["limit"]["resets_at"]
-                    == timestamp(reset))
-                .then_some(())
-            })
-            .await;
-        }
-        if name == "key" {
-            ok(&owner
-                .req(
-                    "account.update",
-                    json!({"account_id": pair.first.id,
-                "kind": "api_key", "overage": "unknown"}),
-                )
-                .await);
-        }
-        finishes(&core, &mut role, report).await;
-        let service = core.service();
-        let shared = service.store_handle().unwrap();
+    let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
+    let mut role = Role::limited(&core, &mut owner, &pair, "matched").await;
+    let since = limited_since(&core, &role);
+    finishes(&core, &mut role, StopReport::Named).await;
+    assert!(adapter(&core, &role.terminal).unwrap()["binding"]["limit"].is_null());
+    assert_no_limit_before_resume(&core, &role, &pair.first);
+    assert_no_undated_wait(&core, &vendor, &role, &pair.first, since);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dated_limit_with_a_missing_stop_id_keeps_its_known_reset() {
+    let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
+    let mut role = Role::limited(&core, &mut owner, &pair, "dated").await;
+    let since = limited_since(&core, &role);
+    let reset = (since + 60 * MINUTE) / 1000 * 1000;
+    let reset_text = timestamp(reset);
+    super::super::resumed::used_up(&core, &mut role, reset).await;
+    wait("Claude has reported a known reset", || {
+        (adapter(&core, &role.terminal)?["binding"]["limit"]["resets_at"] == reset_text)
+            .then_some(())
+    })
+    .await;
+
+    reports_turn_end(&core, &mut role, StopReport::NoId).await;
+    {
+        let shared = core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
         let terminal = role.terminal["id"].as_str().unwrap();
-        {
-            let store = shared.lock().unwrap();
-            assert!(
-                store.undated_limit(terminal, 1).unwrap().is_none(),
-                "{name}"
-            );
-            let state = store.claude_generation(terminal, 1).unwrap().unwrap();
-            if name == "matched" {
-                assert!(state.binding.limit.is_none());
-            }
-            let (limit, _) = store
-                .limit_before_resume(terminal, 2, &state.binding.session, Some(&pair.first.id))
-                .unwrap();
-            if name == "dated" {
-                assert_eq!(state.limit_reset(now()), Some(reset));
-            } else {
-                assert!(limit.is_none(), "{name}");
-            }
-        }
-        let before = vendor.asked_of(&pair.first);
-        service
-            .pty
-            .test_look_at_undated_limits(&service, since + 30 * MINUTE);
-        assert_eq!(vendor.asked_of(&pair.first), before, "{name}");
-        assert_eq!(traced(&core, NOTICE), 0, "{name}");
+        let state = store.claude_generation(terminal, 1).unwrap().unwrap();
+        assert_eq!(state.limit_reset(now()), Some(reset));
+        assert!(
+            state.unproved_undated_stop().is_none(),
+            "a Stop without an ID must not mark a dated limit as undated"
+        );
     }
+
+    report_idle(&mut role.peer, &role.terminal, &role.launch).await;
+    let stopped = wait("adehq ends Claude at the dated vendor limit", || {
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "ended"
+            && state["binding"]["gate_stop"]["gate"] == "vendor_limit")
+            .then_some(state)
+    })
+    .await;
+    assert_eq!(stopped["binding"]["gate_stop"]["resets_at"], reset_text);
+    assert_no_undated_wait(&core, &vendor, &role, &pair.first, since);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_account_with_a_missing_stop_id_keeps_its_existing_resume_path() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
+    let mut role = Role::limited(&core, &mut owner, &pair, "key").await;
+    let since = limited_since(&core, &role);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": pair.first.id,
+                   "kind": "api_key", "overage": "unknown"}),
+        )
+        .await);
+    finishes(&core, &mut role, StopReport::NoId).await;
+    assert_no_limit_before_resume(&core, &role, &pair.first);
+    assert_no_undated_wait(&core, &vendor, &role, &pair.first, since);
+}
+
+fn assert_no_limit_before_resume(core: &Core, role: &Role, account: &Account) {
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let state = store.claude_generation(terminal, 1).unwrap().unwrap();
+    let (limit, _) = store
+        .limit_before_resume(terminal, 2, &state.binding.session, Some(&account.id))
+        .unwrap();
+    assert!(limit.is_none());
+}
+
+fn assert_no_undated_wait(
+    core: &Core,
+    vendor: &Vendor,
+    role: &Role,
+    account: &Account,
+    since: i64,
+) {
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .undated_limit(terminal, 1)
+            .unwrap()
+            .is_none()
+    );
+    let asked = vendor.asked_of(account);
+    service
+        .pty
+        .test_look_at_undated_limits(&service, since + 30 * MINUTE);
+    assert_eq!(vendor.asked_of(account), asked);
+    assert_eq!(traced(core, NOTICE), 0);
 }
