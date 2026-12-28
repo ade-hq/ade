@@ -26,20 +26,25 @@ rounds() {
       echo "NOT RUN: $name"; missing=1; tail -n 40 "$log"
     }
     echo "##### $short, round $round of $times"
-    { grep -aE '^ADE996|^test |panicked at|^assertion|^Codex must|^the late answer|^a failed question|^nobody asks|^a later stop|^dated|^ +(left|right):|^waiting for|^called ' "$log" || true; } | cut -c1-2600
+    { grep -aE '^ADE996|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^ +(left|right):|^waiting for|^called ' "$log" || true; } | cut -c1-2600
   done
   echo "RESULT $short: fell $fell of $times"
 }
+late=late_press failed=failed_read
 for name in \
-  failed_read::a_question_without_a_network_does_not_open_a_used_up_codex_account_to_a_resume \
-  failed_read::a_silent_codex_does_not_open_a_used_up_account_to_a_resume \
-  failed_read::a_good_codex_answer_after_a_failed_question_replaces_the_used_up_window \
-  failed_read::a_failed_codex_question_takes_away_a_reading_that_holds_nothing \
-  failed_read::a_failed_codex_question_holds_the_next_one_back_for_a_minute \
-  late_press::a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume \
-  late_press::a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume \
-  codex_keeps_its_unread_task_at_its_own_limit_on_resume \
-  stop_after_question::room_that_was_asked_before_the_stop_meets_a_resume; do
-  rounds "$name" 3
+  $late::a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume \
+  $late::a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume \
+  $failed::a_question_without_a_network_does_not_open_a_used_up_codex_account_to_a_resume \
+  $failed::a_silent_codex_does_not_open_a_used_up_account_to_a_resume \
+  $late::an_answer_with_room_of_the_same_instant_does_not_open_a_used_up_codex_account \
+  $late::an_answer_without_numbers_of_the_same_instant_does_not_open_a_used_up_codex_account \
+  $failed::a_good_answer_after_a_failed_question_opens_the_account_to_a_resume \
+  $failed::a_good_codex_answer_after_a_failed_question_replaces_the_used_up_window \
+  $failed::a_failed_codex_question_takes_away_a_reading_that_holds_nothing \
+  $failed::a_failed_codex_question_holds_the_next_one_back_for_a_minute \
+  codex_keeps_its_unread_task_at_its_own_limit_on_resume; do
+  rounds "$name" 10
 done
+module=accounts::limits::tests
+rounds an_answer_of_the_same_instant_leaves_a_used_up_window_that_still_holds 10
 exit "$missing"

@@ -1,4 +1,4 @@
-name: ADE-996 a failed Codex limits question
+name: ADE-996 all forms of an old, failed or equal limits answer
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]

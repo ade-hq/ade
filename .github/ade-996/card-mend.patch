@@ -1,5 +1,5 @@
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 4336620e1..eccb823ef 100644
+index e515eaa2d..aa3cd7e31 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
 @@ -103,7 +103,7 @@ impl Policy {
@@ -39,8 +39,8 @@ index 4336620e1..eccb823ef 100644
 +            // a good answer comes.
 +            let mut failure = None;
 +            if !complete
-+                && super::gate::used_up(&current, at).is_some()
 +                && let Some(last) = &current.account.limits
++                && last.used_up_at(at)
 +            {
 +                reading.clone_from(last);
 +                failure = Some(UsageNoneWhy::NoReading);
@@ -56,7 +56,7 @@ index 4336620e1..eccb823ef 100644
                      evidence,
                  )
 diff --git a/crates/ade-core/src/store/accounts.rs b/crates/ade-core/src/store/accounts.rs
-index 4549d8500..4c129eb2d 100644
+index 4549d8500..e7afeee97 100644
 --- a/crates/ade-core/src/store/accounts.rs
 +++ b/crates/ade-core/src/store/accounts.rs
 @@ -85,6 +85,9 @@ struct StoredLimits {
@@ -89,7 +89,35 @@ index 4549d8500..4c129eb2d 100644
      /// Change the recovery schedule without publishing an account edit or touching its evidence.
      pub(crate) fn save_extra_charge_recovery_wait(
          &self,
-@@ -488,11 +504,14 @@ impl Store {
+@@ -453,6 +469,7 @@ impl Store {
+             return Ok(false);
+         }
+         // A reply cannot replace quota evidence newer than the question that produced it.
++        // At the same time the stricter one stands: a used-up window that still holds.
+         // Charge evidence has its own ordering and can still be saved independently.
+         let evidence_at = asked_at.map(|asked| {
+             reading
+@@ -460,10 +477,16 @@ impl Store {
+                 .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+                 .map_or(asked, |sample| sample.min(asked))
+         });
+-        if let (Some(incoming), Some(current)) = (evidence_at, row.account.limits.as_ref())
++        if let (Some(incoming), Some(stored)) = (evidence_at, row.account.limits.as_ref())
+             && self
+-                .limit_evidence_at(&row.account.id, current)?
+-                .is_some_and(|current| current > incoming && current <= at)
++                .limit_evidence_at(&row.account.id, stored)?
++                .is_some_and(|current| {
++                    let stricter = || {
++                        stored.used_up_at(at)
++                            && !(reading.as_ref()).is_some_and(|reading| reading.used_up_at(at))
++                    };
++                    current <= at && (current > incoming || current == incoming && stricter())
++                })
+         {
+             return match program.flatten() {
+                 Some(observation) => self.save_charge_observation(row, observation, at),
+@@ -488,11 +511,14 @@ impl Store {
              return Ok(false);
          }
          // Saving a failure beside the same numbers does not give them a new question.
@@ -109,7 +137,7 @@ index 4549d8500..4c129eb2d 100644
          };
          let stored = reading.clone().or_else(|| {
              failure.map(|_| AccountLimitReading {
-@@ -519,6 +538,7 @@ impl Store {
+@@ -519,6 +545,7 @@ impl Store {
              let stored = StoredLimits {
                  reading,
                  asked_at,
@@ -117,15 +145,38 @@ index 4549d8500..4c129eb2d 100644
                  failure,
                  build,
                  numbered,
+diff --git a/crates/ade-core/src/wire/accounts.rs b/crates/ade-core/src/wire/accounts.rs
+index e2477ed6c..28c21b1b8 100644
+--- a/crates/ade-core/src/wire/accounts.rs
++++ b/crates/ade-core/src/wire/accounts.rs
+@@ -569,6 +569,16 @@ impl AccountLimitReading {
+         }
+     }
+ 
++    /// Whether a window is used up at `at`. One without a reset is, until a newer answer comes.
++    pub(crate) fn used_up_at(&self, at: i64) -> bool {
++        self.windows.iter().any(|window| {
++            let used = window.used_percent.as_ref().and_then(|used| used.as_f64());
++            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
++            (window.reached || used.is_some_and(|used| used >= 100.0))
++                && reset.is_none_or(|reset| reset > at)
++        })
++    }
++
+     pub(crate) fn age_ms(&self, at: i64) -> Option<i64> {
+         Some(at.saturating_sub(parse_limit_timestamp(&self.read_at)?))
+     }
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index efcb1d917..afad999a1 100644
+index efcb1d917..b1bf1776b 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
-@@ -508,6 +508,8 @@ The time of a reading is the time at which the service gave the numbers. The ans
+@@ -508,6 +508,10 @@ The time of a reading is the time at which the service gave the numbers. The ans
  
  A reading older than the stored one is not taken. When the client gave no answer in time (`claude_no_answer`), failed, gave an unrecognised answer or gave numbers more than 65 s old, the last reading stays with its own time, and `usage.limits` marks it with `no_new_data`. It stays too when the account cannot be asked (`claude_platform_unsupported`, `probe_not_eligible`): only a sign-out, or a sign-in that has expired, takes it away then. A refusal of the plan (`claude_plan_unsupported`) takes away what the question gave and keeps what a session told, without `no_new_data`. The other reasons replace the reading.
  
 +A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
++
++An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the one that showed that window. In the same millisecond the used-up window stays.
 +
  Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
  

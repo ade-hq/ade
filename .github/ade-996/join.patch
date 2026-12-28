@@ -70,7 +70,7 @@ index 07399a449..b0ac0713f 100644
  pub struct Answers {
      /// The separately stored answer, when a program observation changed what the account shows.
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 5a536517f..86d8de6a6 100644
+index 5a536517f..5d25c749c 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
 @@ -1,7 +1,7 @@
@@ -279,8 +279,8 @@ index 5a536517f..86d8de6a6 100644
 +            // a good answer comes.
 +            let mut failure = None;
 +            if !complete
-+                && super::gate::used_up(&current, at).is_some()
 +                && let Some(last) = &current.account.limits
++                && last.used_up_at(at)
 +            {
 +                reading.clone_from(last);
 +                failure = Some(UsageNoneWhy::NoReading);
@@ -333,7 +333,7 @@ index 5a536517f..86d8de6a6 100644
                  label: "Qwen".into(),
                  kind: AccountKind::Subscription,
                  limit_ceiling_percent: None,
-@@ -1078,6 +1171,183 @@ mod qwen_tests {
+@@ -1078,6 +1171,237 @@ mod qwen_tests {
          }
      }
  
@@ -384,6 +384,60 @@ index 5a536517f..86d8de6a6 100644
 +        let evidence = fx.store.limit_evidence_at(&id, &room).unwrap();
 +        standing.observe(saved.as_ref(), evidence, AT + 30);
 +        assert!(standing.proved());
++    }
++
++    /// A used-up window and another answer whose question began in the same millisecond.
++    #[test]
++    fn an_answer_of_the_same_instant_leaves_a_used_up_window_that_still_holds() {
++        for (client, source) in [
++            (AccountClient::Codex, LimitSource::CodexAppServer),
++            (AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl),
++            (AccountClient::Antigravity, LimitSource::AgyUsage),
++            (AccountClient::OpenCode2, LimitSource::OpenCode2Console),
++        ] {
++            let reading = |percent: Option<u32>, reset: Option<i64>, at| {
++                let windows = percent.map(|percent| AccountLimitWindow {
++                    name: "primary".into(),
++                    model: None,
++                    used_percent: Some(Number::from(percent)),
++                    resets_at: reset.map(timestamp),
++                    window_minutes: None,
++                    reached: percent == 100,
++                });
++                let complete = windows.is_some();
++                Policy::default().reading(source, windows.into_iter().collect(), complete, at)
++            };
++            let (hour, ended) = (Some(AT + 3_600_000), Some(AT + 15));
++            // The window's reset, the other answer, the start of its question, whether it is taken.
++            for (reset, percent, asked, taken) in [
++                (hour, Some(20), AT + 10, false),
++                (hour, None, AT + 10, false),
++                (None, Some(20), AT + 10, false),
++                (None, None, AT + 10, false),
++                (hour, Some(20), AT + 11, true),
++                (hour, Some(100), AT + 10, true),
++                (ended, Some(20), AT + 10, true),
++                (ended, None, AT + 10, true),
++            ] {
++                let mut fx = account_fixture(client);
++                let full = reading(Some(100), reset, AT + 10);
++                fx.store
++                    .save_limit_answer(&mut fx.row, full.clone(), None, AT + 10, AT + 10)
++                    .unwrap();
++                let other = reading(percent, hour, AT + 20);
++                fx.store
++                    .save_limit_answer(&mut fx.row, other.clone(), None, asked, AT + 20)
++                    .unwrap();
++                let id = fx.row.account.id.clone();
++                let saved = fx.store.account(&id).unwrap().unwrap().account.limits;
++                let expected = if taken { other } else { full };
++                assert_eq!(
++                    saved,
++                    Some(expected),
++                    "{client:?}: reset {reset:?}, then {percent:?} asked at {asked}"
++                );
++            }
++        }
 +    }
 +
 +    #[test]
@@ -2510,12 +2564,15 @@ index cc0fed0de..21bff962e 100644
      let rollout = account.home.join("sessions/2026/12/18").join(format!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
 new file mode 100644
-index 000000000..ffd6b0636
+index 000000000..09eec7c78
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,268 @@
 +//! A question about the limits of a Codex account that failed: what it may take from the last answer.
-+use super::{late_press::stored, *};
++use super::{
++    late_press::{press_at_the_used_up_window, stored},
++    *,
++};
 +
 +const HOUR: i64 = 60 * 60_000;
 +
@@ -2642,34 +2699,13 @@ index 000000000..ffd6b0636
 +    program.fail(&account);
 +    codex_reaches_limit(&core, &account, &worker, &first).await;
 +    let full_at = now();
-+    let full = answered(&core, &account, 100, Some(full_at + HOUR), full_at);
++    answered(&core, &account, 100, Some(full_at + HOUR), full_at);
 +    after(full_at + 1).await;
 +    let asked = program.questions();
 +    read(&core, &account);
 +    assert_eq!(program.questions(), asked + 1);
 +
-+    let args = team
-+        .assignment(&worker, "Dispatch to Codex at its limit")
-+        .await;
-+    let given = dispatch(&mut team.owner, args).await;
-+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
-+    assert!(launches.try_recv().is_err());
-+
-+    let before = stored(&core, &account);
-+    let (_, launch) = team
-+        .resume_with_full_limit_confirmation(&worker, &account, &launches)
-+        .await;
-+    assert_eq!(launch.session, first.session);
-+    assert_eq!(
-+        launch.args.last(),
-+        Some(&first.session),
-+        "Codex must receive no first prompt at its limit: {:?}",
-+        launch.args
-+    );
-+    assert_eq!(
-+        before, full,
-+        "a failed question must leave the 100 percent and its time"
-+    );
++    press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2680,6 +2716,39 @@ index 000000000..ffd6b0636
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn a_silent_codex_does_not_open_a_used_up_account_to_a_resume() {
 +    resume_after_a_failed_question(Failure::Silent).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_good_answer_after_a_failed_question_opens_the_account_to_a_resume() {
++    let core = core("reading_min_interval_ms = 1\n");
++    core.service().pty.test_queue_turn_gates();
++    let (program, launches) = Program::start(&core, Failure::NoNetwork);
++    let mut team = Team::start(&core).await;
++    let (account, worker, first) = team.codex(&core, &launches).await;
++    program.fail(&account);
++    codex_reaches_limit(&core, &account, &worker, &first).await;
++    let full_at = now();
++    answered(&core, &account, 100, Some(full_at + HOUR), full_at);
++    after(full_at + 1).await;
++    read(&core, &account);
++    program.answer(&account);
++    after(now() + 1).await;
++    read(&core, &account);
++    let args = team
++        .assignment(&worker, "Dispatch to Codex with room again")
++        .await;
++    let given = dispatch(&mut team.owner, args).await;
++    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
++
++    // There is nothing to ask the person, and the letter goes along.
++    let (_, launch) = team.resume(&worker, &launches).await;
++    assert_eq!(launch.session, first.session);
++    assert!(launches.try_recv().is_err(), "one press starts once");
++    assert!(
++        launch.args.last().unwrap().contains("ade mail inbox"),
++        "{:?}",
++        launch.args
++    );
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2769,13 +2838,14 @@ index 000000000..ffd6b0636
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs
 new file mode 100644
-index 000000000..e6cd90ad1
+index 000000000..bf6d15607
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs
-@@ -0,0 +1,113 @@
-+//! A Codex answer about the limits that was asked before the account was used up, comes after that
-+//! and is handled just before a person presses resume.
+@@ -0,0 +1,176 @@
++//! A Codex answer about the limits that was asked before the account was used up, or in the same
++//! instant, comes after that and is handled just before a person presses resume.
 +use super::*;
++use crate::wire::accounts::LimitVerdict;
 +
 +#[derive(PartialEq)]
 +enum Late {
@@ -2791,6 +2861,16 @@ index 000000000..e6cd90ad1
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume() {
 +    resume_after_a_late_answer(Late::NoNumbers).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_answer_with_room_of_the_same_instant_does_not_open_a_used_up_codex_account() {
++    resume_after_an_answer_of_the_same_instant(Late::Room).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_answer_without_numbers_of_the_same_instant_does_not_open_a_used_up_codex_account() {
++    resume_after_an_answer_of_the_same_instant(Late::NoNumbers).await;
 +}
 +
 +async fn resume_after_a_late_answer(late: Late) {
@@ -2848,18 +2928,70 @@ index 000000000..e6cd90ad1
 +    // Nothing that is asked from here on brings numbers.
 +    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
 +
++    press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
++}
++
++/// The question began in the very millisecond in which the account was seen used up.
++async fn resume_after_an_answer_of_the_same_instant(answer: Late) {
++    let core = Core::start_fixture(
++        FakeContainment::Cgroup,
++        "recovery_tick_ms = 600000\n",
++        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++    );
++    let service = core.service();
++    service.pty.test_queue_turn_gates();
++    let launches = fake_codex(&core);
++    let mut team = Team::start(&core).await;
++    let (account, worker, first) = team.codex(&core, &launches).await;
++    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
++    codex_reaches_limit(&core, &account, &worker, &first).await;
++    let full_at = now();
++    {
++        let shared = service.store_handle().unwrap();
++        let mut store = shared.lock().unwrap();
++        account.reading_at(&core, 100, full_at + 60 * 60_000, full_at);
++        let mut row = store.account(&account.id).unwrap().unwrap();
++        let mut reading = row.account.limits.clone().unwrap();
++        reading.read_at = timestamp(full_at + 1);
++        match answer {
++            Late::Room => {
++                reading.verdict = LimitVerdict::Room;
++                reading.windows[0].used_percent = Some(20.into());
++                reading.windows[0].reached = false;
++            }
++            Late::NoNumbers => {
++                reading.verdict = LimitVerdict::Unknown;
++                reading.windows.clear();
++            }
++        }
++        store
++            .save_limit_answer(&mut row, reading, None, full_at, full_at + 1)
++            .unwrap();
++    }
++    press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
++}
++
++/// The account was seen used up at `full_at`. A letter comes and the person presses resume.
++pub(super) async fn press_at_the_used_up_window(
++    core: &Core,
++    mut team: Team,
++    (account, worker, first): (&Account, &Value, &Launch),
++    launches: &mpsc::Receiver<Launch>,
++    full_at: i64,
++) {
 +    let args = team
-+        .assignment(&worker, "Dispatch to Codex at its limit")
++        .assignment(worker, "Dispatch to Codex at its limit")
 +        .await;
 +    let given = dispatch(&mut team.owner, args).await;
 +    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
 +    assert!(launches.try_recv().is_err());
 +
-+    let before = stored(&core, &account);
++    let before = stored(core, account);
 +    let (_, launch) = team
-+        .resume_with_full_limit_confirmation(&worker, &account, &launches)
++        .resume_with_full_limit_confirmation(worker, account, launches)
 +        .await;
 +    assert_eq!(launch.session, first.session);
++    assert!(launches.try_recv().is_err(), "one press starts once");
 +    assert_eq!(
 +        launch.args.last(),
 +        Some(&first.session),
@@ -2872,7 +3004,7 @@ index 000000000..e6cd90ad1
 +            &before["asked_at"]
 +        ),
 +        (&json!(100), &json!(full_at)),
-+        "the late answer must not replace the newer 100 percent: {before}"
++        "the 100 percent must stay, with its time: {before}"
 +    );
 +}
 +
@@ -4834,7 +4966,7 @@ index 000000000..6d264bcee
 +    Ok(accounts)
 +}
 diff --git a/crates/ade-core/src/store/accounts.rs b/crates/ade-core/src/store/accounts.rs
-index 91f949f6b..03f2d3580 100644
+index 91f949f6b..6f72d6a1f 100644
 --- a/crates/ade-core/src/store/accounts.rs
 +++ b/crates/ade-core/src/store/accounts.rs
 @@ -85,6 +85,9 @@ struct StoredLimits {
@@ -4892,11 +5024,12 @@ index 91f949f6b..03f2d3580 100644
               WHERE json_extract(g.launch, '$.account_id') = ?1
                 AND (g.ended_at IS NULL OR g.ended_at > ?2 OR m.resets_at > ?3)",
              params![id, at.saturating_sub(WEEK_MS), at],
-@@ -449,6 +468,24 @@ impl Store {
+@@ -449,6 +468,31 @@ impl Store {
          if row.profile_retired || !self.account_can_observe(&row.account.id)? {
              return Ok(false);
          }
 +        // A reply cannot replace quota evidence newer than the question that produced it.
++        // At the same time the stricter one stands: a used-up window that still holds.
 +        // Charge evidence has its own ordering and can still be saved independently.
 +        let evidence_at = asked_at.map(|asked| {
 +            reading
@@ -4904,10 +5037,16 @@ index 91f949f6b..03f2d3580 100644
 +                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
 +                .map_or(asked, |sample| sample.min(asked))
 +        });
-+        if let (Some(incoming), Some(current)) = (evidence_at, row.account.limits.as_ref())
++        if let (Some(incoming), Some(stored)) = (evidence_at, row.account.limits.as_ref())
 +            && self
-+                .limit_evidence_at(&row.account.id, current)?
-+                .is_some_and(|current| current > incoming && current <= at)
++                .limit_evidence_at(&row.account.id, stored)?
++                .is_some_and(|current| {
++                    let stricter = || {
++                        stored.used_up_at(at)
++                            && !(reading.as_ref()).is_some_and(|reading| reading.used_up_at(at))
++                    };
++                    current <= at && (current > incoming || current == incoming && stricter())
++                })
 +        {
 +            return match program.flatten() {
 +                Some(observation) => self.save_charge_observation(row, observation, at),
@@ -4917,7 +5056,7 @@ index 91f949f6b..03f2d3580 100644
          let observation = match program {
              Some(Some(answer)) => Some(answer),
              Some(None) => row
-@@ -467,11 +504,14 @@ impl Store {
+@@ -467,11 +511,14 @@ impl Store {
              return Ok(false);
          }
          // Saving a failure beside the same numbers does not give them a new question.
@@ -4937,7 +5076,7 @@ index 91f949f6b..03f2d3580 100644
          };
          let stored = reading.clone().or_else(|| {
              failure.map(|_| AccountLimitReading {
-@@ -498,6 +538,7 @@ impl Store {
+@@ -498,6 +545,7 @@ impl Store {
              let stored = StoredLimits {
                  reading,
                  asked_at,
@@ -4945,7 +5084,7 @@ index 91f949f6b..03f2d3580 100644
                  failure,
                  build,
                  numbered,
-@@ -1031,7 +1072,10 @@ fn write_charge_evidence(
+@@ -1031,7 +1079,10 @@ fn write_charge_evidence(
  ) -> Result<(), StoreError> {
      connection.execute(
          "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
@@ -4957,7 +5096,7 @@ index 91f949f6b..03f2d3580 100644
          params![id, at, contradicted, to_json(evidence)?],
      )?;
      Ok(())
-@@ -1127,7 +1171,13 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
+@@ -1127,7 +1178,13 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
            sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
            profile_retired = excluded.profile_retired, codex_top_up = excluded.codex_top_up,
            extra_charge_contradicted = excluded.extra_charge_contradicted,
@@ -5980,15 +6119,38 @@ index 5e9377ea3..d325bbac1 100644
              Stop {
                  until: previous.until.clone(),
                  goes_on: self.goes_on,
+diff --git a/crates/ade-core/src/wire/accounts.rs b/crates/ade-core/src/wire/accounts.rs
+index 06e3cd65c..78ede492a 100644
+--- a/crates/ade-core/src/wire/accounts.rs
++++ b/crates/ade-core/src/wire/accounts.rs
+@@ -571,6 +571,16 @@ impl AccountLimitReading {
+         }
+     }
+ 
++    /// Whether a window is used up at `at`. One without a reset is, until a newer answer comes.
++    pub(crate) fn used_up_at(&self, at: i64) -> bool {
++        self.windows.iter().any(|window| {
++            let used = window.used_percent.as_ref().and_then(|used| used.as_f64());
++            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
++            (window.reached || used.is_some_and(|used| used >= 100.0))
++                && reset.is_none_or(|reset| reset > at)
++        })
++    }
++
+     pub(crate) fn age_ms(&self, at: i64) -> Option<i64> {
+         Some(at.saturating_sub(parse_limit_timestamp(&self.read_at)?))
+     }
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index ef06ea69a..59f833e47 100644
+index ef06ea69a..7c78dc5c6 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
-@@ -519,6 +519,8 @@ The time of a reading is the time at which the service gave the numbers. The ans
+@@ -519,6 +519,10 @@ The time of a reading is the time at which the service gave the numbers. The ans
  
  A reading older than the stored one is not taken. When the client gave no answer in time (`claude_no_answer`), failed, gave an unrecognised answer or gave numbers more than 65 s old, the last reading stays with its own time, and `usage.limits` marks it with `no_new_data`. It stays too when the account cannot be asked (`claude_platform_unsupported`, `probe_not_eligible`): only a sign-out, or a sign-in that has expired, takes it away then. A refusal of the plan (`claude_plan_unsupported`) takes away what the question gave and keeps what a session told, without `no_new_data`. The other reasons replace the reading.
  
 +A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
++
++An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the one that showed that window. In the same millisecond the used-up window stays.
 +
  Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
  
