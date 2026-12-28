@@ -39,6 +39,7 @@ import {
 } from "../accounts/extra-charges";
 import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { accountRemainingPercent } from "../accounts/limit-left";
+import { usesPaidBilling } from "../accounts/paid-billing";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
@@ -2089,6 +2090,10 @@ export function RoleTabHeader(props: {
       accountPlan.mode() === "none"
         ? resolutions.resume.shown()?.resolution.paid_elsewhere
         : launchPreviews.resume.preview()?.paid_elsewhere;
+    if (payer?.kind === "key" && !payer.path && !payer.variable) {
+      const account = sessionCostAccount(session);
+      if (account && usesPaidBilling(account)) return undefined;
+    }
     return payer && strings.waiting.payer.unknown(payer);
   };
   const sessionCost = (session: LaunchSession) =>
@@ -3052,9 +3057,7 @@ export function RoleTabHeader(props: {
                         ? undefined
                         : (naming("resume") ?? launchAccount("resume")))
                     }
-                    hintNote={
-                      resumeOwn() ? payerWarning("resume") : menuCost("resume")
-                    }
+                    hintNote={resumeOwn() ? undefined : menuCost("resume")}
                     describedBy={menuLine() ? menuLineId : undefined}
                     run={relaunches(
                       text.restartSession,
