@@ -6846,50 +6846,57 @@ for (const width of [1200, 1440]) {
   }
 }
 
-test(
-  "ADE-1092 a desktop refusal stays below the stopped buttons",
-  { annotation: stoppedCardChargeCoverage },
-  async ({ page }) => {
-    const terminal = legacyStopped(false);
-    const plan = preview(null, "start", {
-      applies: true,
-      reason: "account_held",
-    });
-    plan.reason = "account_held";
-    const view = await open(
-      page,
-      "ru",
-      1200,
-      {
-        previews: { new: plan, resume: plan },
-        planOf: [chosen, planned],
-        accounts: [legacyIncluded, chosen, planned],
-        terminal,
-        roles: [savedLegacyRole(terminal)],
-      },
-      "terminals",
-      false,
-    );
-    const { start, output } = stoppedCardActions(page);
-    const card = page.locator(".role-view-terminal .stopped-role");
-    await expect(card.locator(".stopped-plan-reason")).toBeVisible();
-    await expect(start).toBeEnabled();
-    await page.evaluate(() => document.fonts.ready);
-    const before = await Promise.all([
-      stoppedButtonBox(start),
-      stoppedButtonBox(output),
-    ]);
-    await start.click();
-    const answer = page.locator(".role-view-terminal .stopped-answer");
-    await expect(answer).toBeVisible();
-    expect(
-      await Promise.all([stoppedButtonBox(start), stoppedButtonBox(output)]),
-      "The desktop refusal must not move the stopped buttons",
-    ).toEqual(before);
-    expect((await answer.boundingBox())!.y).toBeGreaterThan(before[1]!.y);
-    expect(await view.relaunches()).toEqual([]);
-  },
-);
+for (const width of [1024, 1200, 1440]) {
+  test(
+    `ADE-1092 a desktop refusal stays below the stopped buttons at ${width}px`,
+    { annotation: desktopStoppedCardCoverage },
+    async ({ page }, info) => {
+      const terminal = legacyStopped(false);
+      const plan = preview(null, "start", {
+        applies: true,
+        reason: "account_held",
+      });
+      plan.reason = "account_held";
+      const view = await open(
+        page,
+        "ru",
+        width,
+        {
+          previews: { new: plan, resume: plan },
+          planOf: [chosen, planned],
+          accounts: [legacyIncluded, chosen, planned],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start, output } = stoppedCardActions(page);
+      const card = page.locator(".role-view-terminal .stopped-role");
+      await expect(card.locator(".stopped-plan-reason")).toBeVisible();
+      await expect(start).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready);
+      const before = await Promise.all([
+        stoppedButtonBox(start),
+        stoppedButtonBox(output),
+      ]);
+      await start.click();
+      const answer = page.locator(".role-view-terminal .stopped-answer");
+      await expect(answer).toBeVisible();
+      expect(
+        await Promise.all([stoppedButtonBox(start), stoppedButtonBox(output)]),
+        "The desktop refusal must not move the stopped buttons",
+      ).toEqual(before);
+      expect((await answer.boundingBox())!.y).toBeGreaterThan(before[1]!.y);
+      expect(await view.relaunches()).toEqual([]);
+      if (width === 1440)
+        await shot(page, {
+          path: info.outputPath("ru-1440-stopped-refusal.png"),
+          animations: "disabled",
+        });
+    },
+  );
+}
 
 test(
   "ADE-1092 a card resize keeps focus on Show output",
@@ -12226,3 +12233,315 @@ test(
     }
   },
 );
+
+async function reviewedStoppedPayer(
+  page: Page,
+  single = false,
+  refusals: Refusal[] = [],
+) {
+  const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+  await addLateAnswers(page, "account.resolve");
+  const saved = legacyStopped(true);
+  const terminal: Common_Terminal = {
+    ...saved,
+    agent: { ...saved.agent, state: "ended" },
+  };
+  const view = await open(
+    page,
+    "ru",
+    390,
+    {
+      unplanned: true,
+      previews: byPlan,
+      accounts: [account],
+      terminal,
+      roles: [savedLegacyRole(terminal)],
+      refusals,
+      ...(single && { project: { ...teamProject, agent_mode: "single" } }),
+    },
+    single ? "overview" : "terminals",
+    false,
+  );
+  await answerIsLate(page);
+  await answerWith(
+    page,
+    "account.resolve",
+    resolvedLaunch(account, "client_default"),
+  );
+  await releaseAnswers(page);
+  const panel = page.locator(
+    single
+      ? ".project-panel-overview .role-tab-header"
+      : ".role-view-terminal .stopped-role",
+  );
+  await expect(panel.locator(".role-launch-cost")).toHaveText(
+    single
+      ? view.words.overagePossible(account.label)
+      : view.words.narrowOveragePossible,
+  );
+  return { ...view, account, panel };
+}
+
+async function chooseStoppedPalette(
+  page: Page,
+  action: "roleStart" | "roleRestart" | "roleResume",
+) {
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+  const label = ru.actions.labels[action];
+  await palette.getByRole("combobox").fill(label);
+  await palette.getByRole("option", { name: label, exact: true }).click();
+  await expect(palette).toBeHidden();
+}
+
+for (const surface of ["menu", "palette"] as const) {
+  test(
+    `ADE-1092 r6 a refused start keeps the charge warning in the ${surface}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const view = await reviewedStoppedPayer(page, false, [
+        { code: "account_unusable", details: { reason: "account_held" } },
+      ]);
+      const start = stoppedCardActions(page).start;
+      await start.click();
+      await expect(
+        page.locator(".stopped-answer .launch-refusal"),
+      ).toBeVisible();
+      await expect.poll(view.relaunches).toHaveLength(1);
+      if (surface === "menu") {
+        await view.openMenu();
+        const newSession = view.menu.getByRole("button", {
+          name: view.role.newSession,
+          exact: true,
+        });
+        await expect(newSession).toBeEnabled();
+        await expect(
+          newSession
+            .locator("..")
+            .getByText(view.words.overagePossible(view.account.label), {
+              exact: true,
+            }),
+          "A launch refusal cannot hide the menu's charge warning",
+        ).toBeVisible();
+      } else {
+        await chooseStoppedPalette(page, "roleRestart");
+        await settled(page);
+        expect(
+          await view.relaunches(),
+          "The palette cannot relaunch on a refused card without disclosure",
+        ).toHaveLength(1);
+        const fresh = view.panel.getByRole("button", {
+          name: view.role.newSession,
+          exact: true,
+        });
+        await expect(fresh).toBeFocused();
+        await expect(view.panel.locator(".role-launch-cost")).toHaveText(
+          view.words.narrowOveragePossible,
+        );
+        await fresh.click();
+        await expect
+          .poll(view.relaunches)
+          .toMatchObject([
+            { session: "resume" },
+            { session: "new", expect_account_id: view.account.id },
+          ]);
+      }
+    },
+  );
+}
+
+for (const [action, session] of [
+  ["roleStart", "resume"],
+  ["roleRestart", "new"],
+  ["roleResume", "resume"],
+] as const) {
+  test(
+    `ADE-1092 r6 single-agent Overview keeps the ${action} payer and session`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const view = await reviewedStoppedPayer(page, true);
+      await chooseStoppedPalette(page, action);
+      await expect(
+        view.panel,
+        "The palette must leave the Overview account and Start in view",
+      ).toBeVisible();
+      await expect(view.panel.locator(".role-launch-cost")).toHaveText(
+        view.words.overagePossible(view.account.label),
+      );
+      const start = view.panel.getByRole("button", {
+        name: session === "new" ? view.role.newSession : view.role.start,
+        exact: true,
+      });
+      await expect(start).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
+      await start.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session, expect_account_id: view.account.id }]);
+    },
+  );
+}
+
+for (const action of ["roleStart", "roleResume"] as const) {
+  test(
+    `ADE-1092 r6 abandoning a paid New session does not steer ${action}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const view = await reviewedStoppedPayer(page);
+      await chooseStoppedPalette(page, "roleRestart");
+      await expect(
+        view.panel.getByRole("button", {
+          name: view.role.newSession,
+          exact: true,
+        }),
+      ).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
+      if (action === "roleResume") {
+        await publishEvent(page, "account.updated", 800, {
+          account: { ...view.account, overage: "none" },
+        });
+        await expect(view.panel.locator(".role-launch-cost")).toHaveCount(0);
+      }
+      await chooseStoppedPalette(page, action);
+      if (action === "roleStart") {
+        const start = stoppedCardActions(page).start;
+        await expect(
+          start,
+          "An abandoned New session cannot choose the next Start's session",
+        ).toBeFocused();
+        expect(await view.relaunches()).toEqual([]);
+        await start.click();
+      }
+      await expect
+        .poll(view.relaunches, "The next Resume keeps the account it resolved")
+        .toMatchObject([
+          { session: "resume", expect_account_id: view.account.id },
+        ]);
+    },
+  );
+}
+
+for (const client of ["qwen_code", "open_code2"] as const) {
+  for (const session of ["new", "resume"] as const) {
+    test(
+      `ADE-1092 r6 ${client} ${session} waits and names the paid account`,
+      { annotation: stoppedCardChargeCoverage },
+      async ({ page }) => {
+        const account: Common_Account = {
+          ...legacyIncluded,
+          client,
+          kind: "api_key",
+          label: client === "qwen_code" ? "Qwen account" : "OpenCode account",
+        };
+        const model =
+          client === "qwen_code"
+            ? "qwen3-coder"
+            : "anthropic/claude-sonnet-4-6";
+        const saved = legacyStopped(true);
+        const terminal: Common_Terminal = {
+          ...saved,
+          state: "running",
+          exit: null,
+          accounts: [resolvedLaunch(account, "client_default").binding],
+          agent: {
+            ...saved.agent,
+            client,
+            model,
+            state: "waiting_input",
+            session: { ...saved.agent.session, client },
+          },
+        };
+        await addLateAnswers(page, "account.resolve");
+        const view = await open(page, "ru", 390, {
+          previews: byPlan,
+          unplanned: true,
+          accounts: [account],
+          terminal,
+          roles: [{ ...savedLegacyRole(terminal), client, model }],
+        });
+        await view.openMenu();
+        await answerIsLate(page);
+        const label =
+          session === "new" ? view.role.newSession : view.role.restartSession;
+        const item = view.menu.getByRole("button", {
+          name: label,
+          exact: true,
+        });
+        await expect
+          .soft(item, "The running menu waits until the payer is known")
+          .toBeDisabled();
+        expect(await view.relaunches()).toEqual([]);
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+        await item.click();
+        const question = page.locator(".core-confirm");
+        await expect
+          .soft(
+            question.getByText(view.words.paidStart, { exact: true }),
+            "The confirmation names the paid account before Yes",
+          )
+          .toBeVisible();
+        const cancel = question.getByRole("button", {
+          name: view.role.cancel,
+          exact: true,
+        });
+        await expect(
+          cancel,
+          "A paid restart opens with focus on Cancel",
+        ).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(question).toHaveCount(0);
+        expect(await view.relaunches()).toEqual([]);
+      },
+    );
+  }
+}
+
+for (const reply of ["known", "error", "timeout"] as const) {
+  test(
+    `ADE-1092 r6 Antigravity confirmation handles a pending payer then ${reply}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      await page.clock.install();
+      const op = "account.resolve";
+      await addLateAnswers(page, op);
+      if (reply === "error") await refuseFromLoad(page, [op]);
+      const view = await runningAntigravity(page);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+      const question = await paletteRelaunch(page, "new");
+      await answerIsLate(page);
+      const checking = question.getByRole("button", {
+        name: view.words.checkingCharges,
+        exact: true,
+      });
+      await expect
+        .soft(checking, "Antigravity shows checking while its payer is unknown")
+        .toBeDisabled();
+      expect(await view.relaunches()).toEqual([]);
+      if (reply === "timeout") await page.clock.fastForward(5000);
+      else await releaseAnswers(page);
+      await page.clock.resume();
+      const warning =
+        reply === "known"
+          ? ru.core.antigravityRoute.warning
+          : view.words.maybePaidStart;
+      await expect(
+        question.getByText(warning, { exact: true }),
+        "The Antigravity confirmation shows the payer answer or the bounded fallback",
+      ).toBeVisible();
+      await expect(
+        question.getByRole("button", {
+          name: view.role.confirmYes(view.role.newSession),
+          exact: true,
+        }),
+      ).toBeEnabled();
+      await expect(
+        question.getByRole("button", { name: view.role.cancel, exact: true }),
+      ).toBeFocused();
+    },
+  );
+}
