@@ -23,6 +23,7 @@ import { useWaiting } from "../waiting/waiting";
 import { HeldAnswerLine } from "./HeldAnswerLine";
 import { followAnswer } from "./answer-way";
 import { createHeldAnswer } from "./held-answer";
+import { showWithButton } from "./line-view";
 
 const text = strings.ownerPages;
 
@@ -136,6 +137,7 @@ export function ProposalCard(props: {
   };
   // An answer that is sent once more names what was read before the first press.
   const held = createHeldAnswer(() => (pending() ? undefined : askerTab()));
+  let saves: HTMLButtonElement | undefined;
   const lineId = createUniqueId();
   const [history, setHistory] = createSignal<Result<"proposal.get">>();
   const [historyLoading, setHistoryLoading] = createSignal(false);
@@ -346,6 +348,7 @@ export function ProposalCard(props: {
                           setSelected(option.id);
                           setProblem("");
                           storeDraft(words(), false);
+                          if (held.line()) showWithButton(lineId, saves);
                         }}
                       >
                         {/* One item of the button's flex row. */}
@@ -374,6 +377,7 @@ export function ProposalCard(props: {
                 <p role="status">{text.stale}</p>
               </Show>
               <button
+                ref={(element) => (saves = element)}
                 type="button"
                 class="owner-page-button owner-page-primary"
                 disabled={busy() || (!pending() && !selected())}

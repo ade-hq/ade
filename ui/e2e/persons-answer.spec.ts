@@ -15,6 +15,7 @@ import {
   workerRole,
 } from "./support/control-core";
 import { shot } from "./support/core-build";
+import { cardTask, leadSilent, nobodyAnswers } from "./support/raised-core";
 import {
   everythingWaits,
   newProposal,
@@ -181,7 +182,6 @@ for (const language of ["ru", "en"] as const)
         expect(gap, "no other thing between them").toBeGreaterThanOrEqual(0);
         if (way[0] === "proposal") expect(gap, "directly").toBeLessThan(24);
         await expect(send).toHaveAccessibleDescription(text.silent);
-        await send.scrollIntoViewIfNeeded();
         await expect(line, "both in sight").toBeInViewport({ ratio: 1 });
         await expect(send, "both in sight").toBeInViewport({ ratio: 1 });
         await shot(page, {
@@ -276,6 +276,83 @@ for (const language of ["ru", "en"] as const)
       },
     );
   }
+
+for (const way of ways)
+  test(
+    `a line that is not on the screen as a whole is not taken for read, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { text, line, send, named, said } = await open(
+        page,
+        "ru",
+        way,
+        silence.id,
+        { kept: "unknown", letters_held: silence },
+      );
+      await expect(line, "the scene").toBeVisible();
+      const at = (await line.boundingBox())!;
+      if (way[0] === "proposal")
+        // The lower edge of a smaller window goes through it, under the button.
+        await page.setViewportSize({
+          width: 390,
+          height: Math.floor(at.y + at.height - 10),
+        });
+      else {
+        // It is above the button, and goes under the head of the page.
+        await page.setViewportSize({ width: 390, height: 420 });
+        await line.evaluate((element) => {
+          const head = document.querySelector(".app-header")!;
+          const { bottom } = head.getBoundingClientRect();
+          window.scrollBy(0, element.getBoundingClientRect().top - bottom + 10);
+        });
+      }
+      const button = (await send.boundingBox())!;
+      const { height } = page.viewportSize()!;
+      expect(button.y, "the scene: the button").toBeGreaterThan(0);
+      expect(button.y + button.height).toBeLessThanOrEqual(height);
+      // Long enough for a line that is there.
+      await page.waitForTimeout(800);
+      await page.mouse.click(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      expect(await named(), "a cut line counts").toBeUndefined();
+      await expect(said, "what the person reads").toHaveText(text.waits);
+    },
+  );
+
+test(
+  "a line that ends at the edge of the screen after the choice is read",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { text, row, line, send, named } = await open(
+      page,
+      "ru",
+      ways[0],
+      silence.id,
+    );
+    await expect(line, "the scene").toBeVisible();
+    const bottom = async () => {
+      const box = (await line.boundingBox())!;
+      return box.y + box.height;
+    };
+    const height = Math.floor(await bottom()) - 10;
+    await page.setViewportSize({ width: 390, height });
+    expect(await bottom(), "the scene: it is cut").toBeGreaterThan(height + 5);
+    await row.getByRole("button", { name: text.choose, exact: true }).click();
+    // The page has scrolled just so far.
+    await expect
+      .poll(async () => Math.abs((await bottom()) - height), "at the edge")
+      .toBeLessThanOrEqual(1);
+    await page.waitForTimeout(800);
+    const button = (await send.boundingBox())!;
+    await page.mouse.click(
+      button.x + button.width / 2,
+      button.y + button.height / 2,
+    );
+    expect(await named(), "a whole line at the edge").toBe(silence.id);
+  },
+);
 
 /** When the line came and when the pointer went down, by the page's own clock. */
 async function watches(page: Page) {
@@ -387,8 +464,12 @@ for (const way of ways) {
         const between = await watches(page);
         const from = by === "field" ? row.getByRole("textbox") : send;
         await from.focus();
+        // A line below the edge of the screen would not count anyway.
+        await send.evaluate((button) =>
+          button.scrollIntoView({ block: "center" }),
+        );
         await silent();
-        await expect(line, "the scene").toBeVisible();
+        await expect(line, "the scene").toBeInViewport({ ratio: 1 });
         await from.press(by === "field" ? "Control+Enter" : by);
         const read = (await between()) >= 500 ? silence.id : undefined;
         expect(await named(), "only what had stood there").toBe(read);
@@ -511,5 +592,111 @@ test(
     await expect(card.getByRole("textbox"), "what was sent").toHaveValue("");
     await expect(stale, "nothing else has changed the round").toHaveCount(0);
     await expect(page.locator(".notice")).toHaveText(words.ru.payer);
+  },
+);
+
+/** Three pages have the field of a question, and the task's page one for notes. */
+async function openCard(page: Page) {
+  const setup = nobodyAnswers();
+  setup.waiting.answerWaits = { kept: "key", letters_held: key, late: true };
+  setup.waiting.tasks.find(({ id }) => id === cardTask)!.holder = {
+    holder: { kind: "role", role_id: workerRole },
+    assignment_id: "01a254bc-f780-7030-8030-000000001066",
+    purpose: "work",
+  };
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    ...setup,
+  });
+  await page.goto(`/?project=${teamId}`);
+  return {
+    asked: page.locator(`.ov-waiting [data-question="${leadSilent}"]`),
+    row: page.locator(`[data-waiting="${leadSilent}"]`),
+    async toOverview() {
+      await page
+        .locator(".sections .section-link", { hasText: "Обзор" })
+        .click();
+      await expect(page.locator(".waiting-page")).toBeVisible();
+    },
+    toTask: (from: Locator) =>
+      from.getByRole("button", { name: "Открыть задачу PAY-12" }).click(),
+  };
+}
+
+test(
+  "the person's own answer on its way closes the question for nobody else",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { asked, row, toOverview, toTask } = await openCard(page);
+    const closed = "Вопрос уже закрыт. Ваш текст ещё не отправлен.";
+    const count = page.locator(".sections .section-count [aria-hidden]");
+    await asked.getByRole("button").first().click();
+    await asked.getByRole("textbox").fill("Да.");
+    const before = Number(await count.first().textContent());
+    await asked
+      .getByRole("button", { name: words.ru.answer, exact: true })
+      .click();
+    await expect(count.first(), "the scene: it left the list").toHaveText(
+      String(before - 1),
+    );
+    const waits = async (place: Locator, where: string) => {
+      await expect(place.getByRole("textbox"), where).toHaveValue("Да.");
+      await expect(place, `closed ${where}`).not.toContainText(closed);
+      await expect(
+        place.getByRole("button", { name: words.ru.answer, exact: true }),
+        `the button ${where}`,
+      ).toBeDisabled();
+    };
+    await waits(asked, "in the project");
+    await toOverview();
+    await row.getByRole("button").first().click();
+    await waits(row, "in the overview");
+    await toTask(row);
+    const message = page.locator(`[data-message="${leadSilent}"]`);
+    await waits(message, "on the task's page");
+
+    await waitingCore(page, "release");
+    await expect(page.locator(".notice")).toHaveText(words.ru.payer);
+    await expect(message.getByRole("textbox")).toHaveCount(0);
+  },
+);
+
+test(
+  "a note to an agent takes from the field only what was sent",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, toOverview, toTask } = await openCard(page);
+    await toOverview();
+    await row.getByRole("button").first().click();
+    await toTask(row);
+    const form = page.locator("form.composer:not(.answer-form)");
+    const field = form.getByRole("textbox");
+    const send = form.getByRole("button", { name: "Отправить", exact: true });
+    const said = page.locator(".notice");
+    const sent = async () =>
+      (await controlRequests(page))
+        .filter(({ op }) => op === "mail.send")
+        .map(({ args }) => args.text);
+
+    await field.fill("Первое.");
+    await send.click();
+    await expect.poll(sent).toEqual(["Первое."]);
+    await expect(send, "it is on its way").toBeDisabled();
+    await field.fill("Второе.");
+    await waitingCore(page, "release");
+    await expect(said, "it went").toBeVisible();
+    await expect(field, "typed since then").toHaveValue("Второе.");
+
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect.poll(sent).toEqual(["Первое.", "Второе."]);
+    await waitingCore(page, "release");
+    await expect(field, "what was sent").toHaveValue("");
   },
 );

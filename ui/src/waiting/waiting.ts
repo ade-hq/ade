@@ -402,6 +402,7 @@ export function createWaiting(source: ProjectsSource) {
   const answers = createAnswerDrafts();
   /** Somebody else answered it, or its work ended, while the person was typing. */
   const closedQuestion = (id: string): boolean => {
+    if (answers.answering(id)) return false;
     const mail = answers.mail(id);
     const read = mail && feeds().get(mail.project_id)?.questions?.read();
     // Only a list that was read says so, never one still on its way.

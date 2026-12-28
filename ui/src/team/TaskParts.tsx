@@ -29,6 +29,7 @@ import { strings } from "../strings";
 import { followAnswer } from "./answer-way";
 import { createHeldAnswer } from "./held-answer";
 import { HeldAnswerLine } from "./HeldAnswerLine";
+import { showWithButton } from "./line-view";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
@@ -261,6 +262,7 @@ export function AnswerForm(props: {
   const held = createHeldAnswer(() => (closed() ? undefined : askerTab()));
   const lineId = createUniqueId();
   let field: HTMLTextAreaElement | undefined;
+  let sends: HTMLButtonElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();
   });
@@ -292,6 +294,7 @@ export function AnswerForm(props: {
       async (body) =>
         (await session.answer(questionId, body, shown)) ??
         (await waiting?.answerDraft(questionId, body, shown)),
+      closed(),
     );
     if (kept && typeof kept === "object") {
       way.waits(kept);
@@ -326,11 +329,12 @@ export function AnswerForm(props: {
             field = element;
             element.value = answers.text(props.questionId);
           }}
-          onInput={(event) =>
+          onInput={(event) => {
             answers.write(props.questionId, event.currentTarget.value, () =>
               props.session.questionMail(props.questionId),
-            )
-          }
+            );
+            if (held.line()) showWithButton(lineId, sends);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
@@ -339,6 +343,7 @@ export function AnswerForm(props: {
           }}
         />
         <button
+          ref={(element) => (sends = element)}
           type="submit"
           disabled={sending()}
           aria-describedby={held.line() ? lineId : undefined}
@@ -458,13 +463,15 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   // the holder shown may be an older one, so the note waits in its field.
   const waiting = () => props.session.team.ready === false;
   const send = async () => {
-    const body = field?.value.trim() ?? "";
+    const typed = field?.value ?? "";
+    const body = typed.trim();
     if (!body || busy() || waiting()) return;
     setBusy(true);
     setError(null);
     try {
       await props.session.write(props.task.id, body);
-      if (field) field.value = "";
+      // What the person has typed since then stays.
+      if (field?.value === typed) field.value = "";
       notice.say(detail.write.sent(holder()));
     } catch (cause) {
       setError({ cause });
