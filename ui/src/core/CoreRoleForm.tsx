@@ -758,6 +758,9 @@ export function CoreRoleForm(props: {
                 )}
               </Show>
             </Show>
+            <Show when={!lacking() && unnamedWhy()}>
+              {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
+            </Show>
             <Show when={!launchCost()?.above && launchCost()?.line}>
               {(line) => (
                 <p id={launchCostId} class="role-launch-cost">
@@ -1217,9 +1220,6 @@ export function CoreRoleForm(props: {
         <p id={modelWhyId} class="muted">
           {strings.core.pickPolicy.chooseModel}
         </p>
-      </Show>
-      <Show when={!lacking() && unnamedWhy()}>
-        {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
       </Show>
       <Show when={lacking()}>
         {(missing) => (

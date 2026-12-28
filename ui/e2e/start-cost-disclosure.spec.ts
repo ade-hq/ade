@@ -521,6 +521,15 @@ function costDisclosure() {
         )
         .toBe(true);
 
+      const scrollTop = () =>
+        page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+      if (width === 390) {
+        const before = await scrollTop();
+        // Leave a margin below the cost before checking what fits on screen.
+        await page.mouse.move(width - 2, 800);
+        await page.mouse.wheel(0, 32);
+        await expect.poll(scrollTop).toBeGreaterThan(before);
+      }
       await expect(enable).toBeInViewport({ ratio: 1 });
       await expect(alert).toBeInViewport({ ratio: 1 });
       await expect(cost).toBeInViewport({ ratio: 1 });
@@ -535,13 +544,11 @@ function costDisclosure() {
         const startCost = dialogue
           .locator(".dialogue-stopped-notes")
           .getByText(firstCost, { exact: true });
-        const top = () =>
-          page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
-        const before = await top();
+        const before = await scrollTop();
         // Use the page's right gutter so the wheel reaches the document.
         await page.mouse.move(width - 2, 800);
         await page.mouse.wheel(0, 844);
-        await expect.poll(top).toBeGreaterThan(before);
+        await expect.poll(scrollTop).toBeGreaterThan(before);
         await expect(
           startCost,
           "Start's cost is reachable by scrolling down",
@@ -1221,6 +1228,72 @@ function costDisclosure() {
         subscription,
         "agent.start",
       );
+    });
+  }
+
+  for (const single of [false, true]) {
+    test(`${single ? "Single-agent" : "Role"} form announces a blocked Start below the button without moving it`, async ({
+      page,
+    }) => {
+      const role = roles[single ? 2 : 0]!;
+      const preview = { ...plan(subscription), next: null };
+      const planOp = "account.plan.preview";
+      await setup(
+        page,
+        {
+          roles: [{ ...role, state: "ended", terminal_id: null }],
+          planPreviews: { [role.id]: preview },
+        },
+        planOp,
+      );
+      await page.goto(
+        `/?project=${single ? singleId : teamId}&tab=${single ? "overview" : "agents"}`,
+      );
+      await page
+        .getByRole("button", {
+          name: single ? ru.projectRun.startAgent : ru.team.roster.add,
+          exact: true,
+        })
+        .click();
+      const form = single
+        ? page.locator(".single-agent-start:visible")
+        : page.getByRole("form", { name: ru.team.roleForm.title });
+      if (!single)
+        await form
+          .getByRole("radio", {
+            name: ru.team.roleForm.areas.design,
+            exact: true,
+          })
+          .check();
+      await answerIsLate(page);
+      await answerWith(page, planOp, preview);
+      await releaseAnswers(page);
+      await expect(
+        form.getByRole("combobox", { name: ru.terminal.single.account }),
+      ).toContainText(words.byPlanNone);
+      const start = form.locator('button[type="submit"]');
+      const note = form
+        .getByRole("status")
+        .filter({ hasText: words.byPlanNone });
+      const position = () =>
+        start.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          const form = button.closest("form")!.getBoundingClientRect();
+          return {
+            top: box.top - form.top,
+            left: box.left - form.left,
+            width: box.width,
+            height: box.height,
+          };
+        });
+      await expect(start).toBeEnabled();
+      await expect(note).toHaveCount(0);
+      const before = await position();
+      await start.click();
+      await expect(note).toHaveText(words.byPlanNone);
+      await expect(note).toBeVisible();
+      expect(await position()).toEqual(before);
+      expect(await sentTimes(page, "agent.start")).toBe(0);
     });
   }
 
