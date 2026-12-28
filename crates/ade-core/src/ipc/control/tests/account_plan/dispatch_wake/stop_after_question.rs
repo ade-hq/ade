@@ -7,6 +7,7 @@ use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 
 mod at_work;
 mod late_yes;
+mod other_roads;
 
 const OFFER: &str = "confirm_unknown_limit";
 
@@ -99,6 +100,18 @@ impl Scene {
     /// The account showed room. Then its agent stopped at the limit, and a letter waits for it.
     /// `another` agent of the account can have started before that, and works on.
     async fn with_another(failure: Failure, another: bool) -> (Self, Option<(Value, Launch)>) {
+        let (core, program, launches, mut team) = Self::ready(failure).await;
+        let (account, worker, first) = team.codex(&core, &launches).await;
+        let another = if another {
+            Some(start_another_codex(&core, &mut team.owner, &account, &launches).await)
+        } else {
+            None
+        };
+        let scene = Self::stopped(core, (program, launches), team, (account, worker, first)).await;
+        (scene, another)
+    }
+
+    async fn ready(failure: Failure) -> (Core, Program, mpsc::Receiver<Launch>, Team) {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
             "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\nvendor_command_timeout_ms = 12000\n",
@@ -106,13 +119,17 @@ impl Scene {
         );
         core.service().pty.test_queue_turn_gates();
         let (program, launches) = Program::start(&core, failure);
-        let mut team = Team::start(&core).await;
-        let (account, worker, first) = team.codex(&core, &launches).await;
-        let another = if another {
-            Some(start_another_codex(&core, &mut team.owner, &account, &launches).await)
-        } else {
-            None
-        };
+        let team = Team::start(&core).await;
+        (core, program, launches, team)
+    }
+
+    /// Everybody who works on the account is there. It shows room, and then this agent stops.
+    async fn stopped(
+        core: Core,
+        (program, launches): (Program, mpsc::Receiver<Launch>),
+        mut team: Team,
+        (account, worker, first): (Account, Value, Launch),
+    ) -> Self {
         let asked_at = now();
         answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
         after(asked_at).await;
@@ -123,7 +140,7 @@ impl Scene {
         let given = dispatch(&mut team.owner, args).await;
         assert!(ok(&given)["assignment_id"].is_string(), "{given}");
         assert!(launches.try_recv().is_err());
-        let scene = Self {
+        Self {
             core,
             program,
             launches,
@@ -131,8 +148,7 @@ impl Scene {
             account,
             worker,
             first,
-        };
-        (scene, another)
+        }
     }
 
     /// The stop has a named reset. Codex's record gives none, so its binding holds no limit yet.
