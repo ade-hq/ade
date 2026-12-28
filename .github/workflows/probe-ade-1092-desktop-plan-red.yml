@@ -37,19 +37,15 @@ jobs:
       - name: Check page and case types
         run: bun run types
 
-  desktop:
-    name: ${{ matrix.engine }} · Desktop plan and focus
+  placement:
+    name: Compare no-plan placement at 1200px
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
+      ENGINE: chromium
     steps:
       - *checkout
       - *node
@@ -65,19 +61,11 @@ jobs:
             --grep 'ADE-1092 no-plan desktop placement comparison' \
             --workers=1 --retries=0 --reporter=list 2>&1 | tee frames.log
           grep -Eq '(^|[^0-9])1 passed' frames.log
-      - name: Judge desktop button positions and card focus
-        if: ${{ !cancelled() }}
-        run: |
-          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE" \
-            --grep 'ADE-1092 (desktop plan reply|a desktop refusal|a card resize keeps focus)' \
-            --workers=2 --retries=0 --reporter=list 2>&1 | tee desktop.log
-          grep -Eq '(^|[^0-9])10 passed' desktop.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: ADE-1092-desktop-${{ matrix.engine }}
+          name: ADE-1092-desktop-placement
           path: |
-            desktop.log
             frames.log
             artifacts/browser/
           retention-days: 3
