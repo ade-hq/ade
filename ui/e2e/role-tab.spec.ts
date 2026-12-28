@@ -7,6 +7,7 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  publishEvent,
   receivedTimes,
   refuseFromLoad,
   refuseNoMore,
@@ -21,6 +22,7 @@ import { ru } from "../src/i18n/ru";
 import type {
   Common_Account,
   Common_AccountGateStop,
+  Common_AccountPlanGate,
   Common_AccountProjectSettings,
   Common_AccountProjectShare,
   Common_AdapterRole,
@@ -3485,26 +3487,22 @@ test.describe("limit gates", () => {
     const role = control.roles[1]!;
     const tab = control.terminals[0]!;
     const account = control.accounts[0]!;
-    const maximum = (limit_percent: number, state: "at" | "under") => ({
+    const ceiling = (
+      limit: number,
+      resets_at: string | null,
+    ): Common_Account => ({
+      ...account,
+      limit_ceiling_percent: limit,
+      ceiling: { state: "at", percent: 95, window: "five_hour", resets_at },
+    });
+    const planned = (gates: Common_AccountPlanGate[]) => ({
       next: null,
       active: null,
       outcome: null,
       limits: [
         {
           account_id: account.id,
-          gates: [
-            {
-              kind: "overflow_maximum" as const,
-              limit_percent,
-              gate: {
-                state,
-                percent: 85,
-                window: "five_hour",
-                resets_at: later,
-              },
-              vendor_percent: null,
-            },
-          ],
+          gates,
         },
       ],
       skipped: [],
@@ -3513,11 +3511,20 @@ test.describe("limit gates", () => {
       auto_move: false,
       choice: null,
     });
+    const maximum = (limit_percent: number, state: "at" | "under") =>
+      planned([
+        {
+          kind: "overflow_maximum",
+          limit_percent,
+          gate: { state, percent: 85, window: "five_hour", resets_at: later },
+          vendor_percent: null,
+        },
+      ]);
     const openStopped = async (
       page: Page,
       stop: Common_AccountGateStop,
       more: Partial<Common_Terminal>,
-      core: { preview?: ReturnType<typeof maximum>; account?: Common_Account },
+      core: { preview?: ReturnType<typeof planned>; account?: Common_Account },
     ) => {
       await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
       await page.addInitScript(
@@ -3659,17 +3666,78 @@ test.describe("limit gates", () => {
           ).toBe(asked);
         });
 
+    if (language === "en")
+      for (const [read, managed] of [
+        ["account.plan.get", true],
+        ["account.project.get", false],
+      ] as const)
+        test(`a change of the settings just before ${read} is asked again starts one read`, async ({
+          page,
+        }) => {
+          await addLateAnswers(page, read);
+          await refuseFromLoad(page, [read], true);
+          const line = await openStopped(
+            page,
+            overflow,
+            { bound_lifted: true },
+            managed ? { preview: maximum(90, "under") } : {},
+          );
+          await answerIsLate(page);
+          // The refusal comes here, and the wait before another read (1.5 s) starts.
+          await releaseAnswers(page);
+          await expect.poll(() => receivedTimes(page, read)).toBeGreaterThan(0);
+          await holdAnswers(page, read);
+          await refuseNoMore(page, read);
+          const asked = await sentTimes(page, read);
+          await publishEvent(page, "account.project.updated", 900, {
+            settings: {
+              project_id: role.project_id,
+              auto_move: false,
+              allowed: [],
+            },
+          });
+          await answerIsLate(page);
+          await page.waitForTimeout(2_000);
+          await expect(line).toHaveText(gate.boundStopped.overflow(80));
+          await releaseAnswers(page);
+          await expect(line).toHaveText(gate.boundLifted.overflow(80));
+          expect(
+            await sentTimes(page, read),
+            "the change has started the read already",
+          ).toBe(asked + 1);
+        });
+
+    test(`a ceiling that holds says nothing of a start before the plan has answered, ${language}`, async ({
+      page,
+    }) => {
+      await addLateAnswers(page, planPreview);
+      const line = await openStopped(
+        page,
+        { ...overflow, gate: "ceiling", limit_percent: 90, percent: 95 },
+        {},
+        {
+          account: ceiling(90, later),
+          preview: planned([
+            {
+              kind: "five_hour_share",
+              limit_percent: 0,
+              gate: { state: "at", percent: 0, window: null, resets_at: null },
+              vendor_percent: null,
+            },
+          ]),
+        },
+      );
+      await answerIsLate(page);
+      await expect(line).toHaveText(gate.boundStopped.ceiling(90));
+      await releaseAnswers(page);
+      await expect(line).toHaveText(
+        `${gate.nothingStarts.share} ${gate.changeBound.share}`,
+      );
+    });
+
     test(`a ceiling lowered before the reset is the one named, ${language}`, async ({
       page,
     }) => {
-      const ceiling = (
-        limit: number,
-        resets_at: string | null,
-      ): Common_Account => ({
-        ...account,
-        limit_ceiling_percent: limit,
-        ceiling: { state: "at", percent: 95, window: "five_hour", resets_at },
-      });
       const line = await openStopped(
         page,
         { ...overflow, gate: "ceiling", limit_percent: 90, percent: 95 },

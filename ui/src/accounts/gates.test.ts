@@ -318,10 +318,69 @@ describe("a bound after which only the person starts the agent", () => {
           only,
         );
       }
-      // The stop itself still holds, and that is known.
-      expect(line({ stop, known: false })).toBe(line({ stop }));
     },
   );
+
+  test.each(kinds)(
+    "%s: no word of a start after the reset while another bound may refuse it",
+    (gate, words) => {
+      const later = "2026-12-10T19:00:00.000Z";
+      const stop = { ...shareStop, gate, limit_percent: 80, resets_at: later };
+      const only = { line: text.boundStopped[words](80), signIn: false };
+      const ceiling: RoleGate = {
+        kind: "ceiling",
+        limit: 90,
+        gate: { state: "at", percent: 95, window: null, resets_at: later },
+      };
+      const planned = (state: "at" | "unknown", limit_percent: number) => ({
+        kind: "five_hour_share" as const,
+        limit_percent,
+        gate: { state, percent: null, window: null, resets_at: null },
+        vendor_percent: null,
+      });
+      // The stop itself still holds, or a ceiling of now does.
+      for (const holds of [{}, { gates: [ceiling] }]) {
+        for (const signedOut of [false, true])
+          expect(
+            ownStartLine(facts({ stop, ...holds, known: false, signedOut })),
+          ).toEqual(only);
+        const unknown = { stop, ...holds, plan: [planned("unknown", 40)] };
+        expect(ownStartLine(facts(unknown))).toEqual(only);
+        // A sign-out takes the numbers away: that is no bound.
+        expect(line({ ...unknown, signedOut: true })).toBe(
+          line({ stop, ...holds }),
+        );
+        expect(line({ stop, ...holds })).toContain(text.startAfterReset);
+        expect(line({ stop, ...holds, plan: [planned("at", 0)] })).toBe(
+          text.nothingStarts.share,
+        );
+      }
+      expect(ownStartLine(facts({ stop, gates: [unknownCeiling] }))).toEqual(
+        only,
+      );
+    },
+  );
+
+  test("a bound that no reset ends keeps its line while another is not known", () => {
+    for (const [gate, words] of kinds) {
+      const undated = {
+        ...shareStop,
+        gate,
+        limit_percent: 80,
+        resets_at: null,
+      };
+      const own = ownStartLine(facts({ stop: undated }));
+      expect(own?.change).toBe(words);
+      expect(ownStartLine(facts({ stop: undated, known: false }))).toEqual(own);
+      if (words === "overflow") continue;
+      const nothing = { ...undated, limit_percent: 0 };
+      expect(ownStartLine(facts({ stop: nothing, known: false }))).toEqual({
+        line: text.nothingStarts[words],
+        signIn: false,
+        change: words,
+      });
+    }
+  });
 
   test("a bound that is lower now is named before the reset of the old one", () => {
     const later = "2026-12-10T19:00:00.000Z";

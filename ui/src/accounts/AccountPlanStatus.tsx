@@ -554,7 +554,10 @@ export function usePlanRead(input: PlanInput) {
     mode: PlanMode;
     result?: Result<"account.plan.get">;
     error?: CoreError;
+    /** Whether no newer read has been asked for. */
+    latest: () => boolean;
   }>();
+  let asks = 0;
   const current = () => {
     const last = read();
     return last?.scope === scope() ? last : undefined;
@@ -564,6 +567,8 @@ export function usePlanRead(input: PlanInput) {
     const asked = untrack(scope);
     const [actions, project] = asked;
     if (!project || !actions?.planAvailable()) return;
+    const ask = asks;
+    const latest = () => ask === asks;
     const connection = untrack(() => input.version?.());
     const wanted = () =>
       active &&
@@ -576,6 +581,7 @@ export function usePlanRead(input: PlanInput) {
         scope: asked,
         mode: saved.mode === "managed" ? "managed" : "none",
         result: saved,
+        latest,
       });
     } catch (error) {
       if (wanted() && !notConnected(error))
@@ -584,6 +590,7 @@ export function usePlanRead(input: PlanInput) {
           mode: "unknown",
           result: untrack(current)?.result,
           error: error instanceof CoreError ? error : undefined,
+          latest,
         });
     }
   });
@@ -602,6 +609,7 @@ export function usePlanRead(input: PlanInput) {
   );
   createEffect(inputs, ([[actions, project]]) => {
     if (!project || !actions) setRead(undefined);
+    asks += 1;
     pacer.poke();
   });
   onCleanup(() => {

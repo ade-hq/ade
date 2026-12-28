@@ -221,7 +221,9 @@ export type StopFacts = {
  * What the person has to do where nothing else starts the agent that adehq
  * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
  * holds the account now comes first, since the start is refused there; the
- * recorded stop speaks where nothing newer is known of its bound.
+ * recorded stop speaks where nothing newer is known of its bound. While a bound
+ * is not read or its use is unknown, no line says when to start: that bound may
+ * refuse the start too.
  * Null where `roleGateLine` has the words.
  */
 export function ownStartLine(facts: StopFacts): OwnStart | null {
@@ -244,24 +246,33 @@ export function ownStartLine(facts: StopFacts): OwnStart | null {
   const over = room || lifted || passed(stop.resets_at, now);
   if (!over && !present.some((bound) => bound.kind === kind))
     present.push({ kind, limit, resetsAt: stop.resets_at });
-  const holding = longest(present);
-  if (holding) return boundHolds(holding);
-  if (full) return { line: null, signIn: false };
   // A sign-out takes the numbers away, so an unknown bound is not the reason then.
-  const unknown = facts.gates.find((gate) => gate.gate?.state === "unknown");
-  if (unknown && !signedOut)
+  const unknown = signedOut
+    ? undefined
+    : facts.gates.find((gate) => gate.gate?.state === "unknown");
+  const planUnknown =
+    !signedOut &&
+    facts.plan.some(
+      (one) =>
+        bounds[one.kind] &&
+        one.limit_percent !== null &&
+        one.gate.state === "unknown",
+    );
+  const unsure = !facts.known || !!unknown || planUnknown;
+  const stopped = { line: text.boundStopped[kind](limit), signIn: false };
+  const holding = longest(present);
+  if (holding) {
+    const own = boundHolds(holding);
+    // A bound to change comes before any start, and its change is read anew.
+    return unsure && !own.change ? stopped : own;
+  }
+  if (full) return { line: null, signIn: false };
+  if (unknown)
     return {
       line: gateLine(unknown.kind, unknown.limit, unknown.gate, unknown.never),
       signIn: false,
     };
-  const planUnknown = facts.plan.some(
-    (one) =>
-      bounds[one.kind] &&
-      one.limit_percent !== null &&
-      one.gate.state === "unknown",
-  );
-  if (!facts.known || (planUnknown && !signedOut))
-    return { line: text.boundStopped[kind](limit), signIn: false };
+  if (unsure) return stopped;
   const words = lifted
     ? text.boundLifted
     : room

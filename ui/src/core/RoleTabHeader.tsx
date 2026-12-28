@@ -897,6 +897,7 @@ export function RoleTabHeader(props: {
   // reading or the project's settings change, and at a shown reset time
   // (accounts.md 4.4).
   const [shareAsked, setShareAsked] = createSignal(0);
+  let shareReads = 0;
   const projectShare = createMemo(async () => {
     const actions = props.controls.accounts();
     const project = props.terminal.project_id;
@@ -906,6 +907,7 @@ export function RoleTabHeader(props: {
     const account = liveAccount();
     clock();
     shareAsked();
+    const read = ++shareReads;
     const revision = actions.projectRevision(project);
     try {
       const { settings, shares } = await actions.getProject(project);
@@ -913,7 +915,8 @@ export function RoleTabHeader(props: {
       const limit = gate && settings.limit_share_percent;
       return { limit, gate, account, revision, failed: undefined };
     } catch (error) {
-      return { account, revision, failed: { error } };
+      const latest = () => read === shareReads;
+      return { account, revision, failed: { error, latest } };
     }
   });
   // ADE-531: whether the core would move this session by itself (accounts.md
@@ -1014,14 +1017,19 @@ export function RoleTabHeader(props: {
   );
   const refusedForGood = ({ error }: { error?: unknown }) =>
     error instanceof CoreError && error.payload.retryable === false;
-  /** One more read after each failed answer; a slow one is left to come. */
+  /**
+   * One more read after each failed answer; a slow one is left to come, and so is one that a
+   * change has started since.
+   */
   const readAfter = (
-    failed: () => { error?: unknown } | undefined,
+    failed: () => { error?: unknown; latest: () => boolean } | undefined,
     readAgain: () => void,
   ) =>
     createEffect(failed, (failure) => {
       if (!failure || refusedForGood(failure)) return;
-      const timer = setTimeout(readAgain, PLAN_RETRY_MS);
+      const timer = setTimeout(() => {
+        if (failure.latest()) readAgain();
+      }, PLAN_RETRY_MS);
       return () => clearTimeout(timer);
     });
   readAfter(planFailed, accountPlan.readAgain);
