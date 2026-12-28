@@ -891,7 +891,10 @@ async fn the_recovery_names_only_another_accounts_known_limit_reset() {
     lose_the_successor_reading(&core, &pair, &worker);
     let reading = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
     assert_eq!(reading["waiting"], "reading", "{reading}");
-    assert!(reading.get("waiting_reset_account_id").is_none(), "{reading}");
+    assert!(
+        reading.get("waiting_reset_account_id").is_none(),
+        "{reading}"
+    );
     assert!(reading.get("waiting_reset_at").is_none(), "{reading}");
     assert_no_launch(&core);
 }
@@ -953,8 +956,13 @@ async fn a_paid_source_asks_for_sign_in_again_before_another_accounts_reset() {
         "{after:?}"
     );
     assert!(after.wait_due_at.is_none(), "{after:?}");
-    let next = after.due_at.expect("the next sign-in question is scheduled");
-    assert!((began + MINUTE..=now() + MINUTE).contains(&next), "{after:?}");
+    let next = after
+        .due_at
+        .expect("the next sign-in question is scheduled");
+    assert!(
+        (began + MINUTE..=now() + MINUTE).contains(&next),
+        "{after:?}"
+    );
     assert_eq!(after.attempts, 0);
     assert_no_launch(&core);
 }

@@ -765,6 +765,17 @@ impl Store {
             .map(|episode| self.shown_wait(episode))
             .transpose()?
             .flatten();
+        let mut other_reset = None;
+        if waiting.as_deref() == Some("limit")
+            && let Some(episode) = open.as_ref()
+            && episode.state == EpisodeState::Waiting
+            && let (Some(account), Some(reset)) = (&episode.account_id, episode.wait_due_at)
+            && let Some(own) =
+                self.claude_account(&episode.terminal_id, episode.current_generation)?
+            && own.account_id != *account
+        {
+            other_reset = Some((account, reset));
+        }
         // The look that follows a failed try brings no start by itself, so no time is shown for it.
         let timeless = waiting.as_deref() == Some("try_failed");
         Ok(Some(RoleRecovery {
@@ -803,6 +814,8 @@ impl Store {
                 .as_ref()
                 .filter(|episode| for_sign_in(episode))
                 .and_then(|episode| episode.account_id.clone()),
+            waiting_reset_account_id: other_reset.map(|(account, _)| account.clone()),
+            waiting_reset_at: other_reset.map(|(_, reset)| timestamp(reset)),
         }))
     }
 }

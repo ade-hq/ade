@@ -651,10 +651,15 @@ async fn a_paid_source_asks_antigravity_again_before_another_accounts_reset() {
         true,
     );
     let role = &team.started["role"]["id"];
-    let recovery = owner.req("role.recovery.set", json!({
-        "role_id":role,"on_reboot":false,"on_crash":false,"on_reset":true,
-        "authority":"ade","expect_revision":0
-    })).await;
+    let recovery = owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":role,"on_reboot":false,"on_crash":false,"on_reset":true,
+                "authority":"ade","expect_revision":0
+            }),
+        )
+        .await;
     ok(&recovery);
     let service = core.service();
     let store = service.store_handle().unwrap();
@@ -709,7 +714,10 @@ async fn a_paid_source_asks_antigravity_again_before_another_accounts_reset() {
     );
     assert_eq!(after.wait_due_at, Some(reset), "{after:?}");
     let next = after.due_at.expect("the next read is scheduled");
-    assert!((began + MINUTE..=now() + MINUTE).contains(&next), "{after:?}");
+    assert!(
+        (began + MINUTE..=now() + MINUTE).contains(&next),
+        "{after:?}"
+    );
     let response = owner
         .req("role.list", json!({"project_id": team.project}))
         .await;

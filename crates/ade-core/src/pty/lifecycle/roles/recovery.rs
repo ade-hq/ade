@@ -1932,6 +1932,23 @@ impl Manager {
                         None
                     };
                     self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
+                    let silent = cause
+                        .details
+                        .get(ANTIGRAVITY_PROOF)
+                        .and_then(|value| value.as_str());
+                    let followup =
+                        unanswered.or_else(|| silent.map(|id| (ANTIGRAVITY_PROOF, id.to_owned())));
+                    // Keep asking a program that can answer before the other account resets.
+                    if let Some((reason @ (SIGN_IN_CHECK | ANTIGRAVITY_PROOF), account)) = &followup
+                    {
+                        let until = recovery_wait.as_ref().and_then(|wait| wait.until);
+                        return Ok(Some(Attempt::Wait {
+                            reason,
+                            until,
+                            evidence: until.is_some(),
+                            account: Some(account.clone()),
+                        }));
+                    }
                     if let Some(wait) = recovery_wait
                         && free
                             .is_none_or(|earlier| wait.until.is_some_and(|until| until <= earlier))
@@ -1947,13 +1964,7 @@ impl Manager {
                             account: Some(wait.account),
                         }));
                     }
-                    let silent = cause
-                        .details
-                        .get(ANTIGRAVITY_PROOF)
-                        .and_then(|value| value.as_str());
-                    if let Some((reason, account)) =
-                        unanswered.or_else(|| silent.map(|id| (ANTIGRAVITY_PROOF, id.to_owned())))
-                    {
+                    if let Some((reason, account)) = followup {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,

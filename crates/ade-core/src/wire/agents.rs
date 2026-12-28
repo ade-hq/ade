@@ -656,6 +656,12 @@ pub struct RoleRecovery {
     /// The account whose sign-in the waiting recovery needs, present only with `sign_in`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_account_id: Option<Uuid7>,
+    /// Another account whose known limit reset the recovery is waiting for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reset_account_id: Option<Uuid7>,
+    /// That account's reset, which can be later than the next recovery check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reset_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
