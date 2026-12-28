@@ -539,15 +539,22 @@ fn unfinished_usage_keeps_the_latest_count_and_a_new_id_marks_the_hold_unresolve
         ResponseProgress::Pending,
     );
     assert!(
-        end_unfinished_responses(&tx, helper.line.terminal_id, helper.line.generation, ended)
-            .unwrap()
+        end_unfinished_responses(
+            &tx,
+            helper.line.terminal_id,
+            helper.line.generation,
+            ended,
+            None
+        )
+        .unwrap()
     );
     assert!(
         !end_unfinished_responses(
             &tx,
             helper.line.terminal_id,
             helper.line.generation,
-            ended + 1
+            ended + 1,
+            None,
         )
         .unwrap()
     );

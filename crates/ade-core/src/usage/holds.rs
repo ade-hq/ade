@@ -1,11 +1,15 @@
 //! An upper-priced reservation for the full billable window of a model.
 
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
 use crate::{
     store::{StoreError, spending::response_cents},
     wire::{agents::AdapterTokens, usage::UsageMicros},
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RequestBounds {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
@@ -45,6 +49,49 @@ impl RequestBounds {
             .ok_or(StoreError::InvalidData(
                 "spending reservation exceeds integer range",
             ))
+    }
+}
+
+/// The proved terms for a launched model, kept with the generation so its
+/// final drain can price records after the core restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PricedResponses {
+    pub(crate) models: BTreeMap<String, PricedModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PricedModel {
+    pub(crate) bounds: RequestBounds,
+    pub(crate) rates: UsageMicros,
+    pub(crate) long: Option<LongContextPrice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LongContextPrice {
+    pub(crate) above_input_tokens: u64,
+    pub(crate) rates: UsageMicros,
+}
+
+impl PricedModel {
+    pub(crate) fn charge_cents(&self, tokens: &AdapterTokens) -> Result<u64, StoreError> {
+        let input = u128::from(tokens.input_tokens)
+            + u128::from(tokens.cache_read_tokens)
+            + u128::from(tokens.cache_write_tokens);
+        let rates = self
+            .long
+            .as_ref()
+            .filter(|long| input > u128::from(long.above_input_tokens))
+            .map_or(&self.rates, |long| &long.rates);
+        response_cents(tokens, rates)
+    }
+
+    pub(crate) fn hold_cents(&self, continuing: bool) -> Result<u64, StoreError> {
+        let rates = self
+            .long
+            .as_ref()
+            .filter(|long| self.bounds.input_tokens > long.above_input_tokens)
+            .map_or(&self.rates, |long| &long.rates);
+        self.bounds.reserve_cents(rates, continuing)
     }
 }
 

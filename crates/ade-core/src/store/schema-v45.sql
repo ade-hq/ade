@@ -28,7 +28,7 @@ CREATE TABLE spending_holds (
   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
   task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
   model TEXT NOT NULL,
-  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
   created_at INTEGER NOT NULL,
   unresolved_at INTEGER,
   unfinished_id TEXT,

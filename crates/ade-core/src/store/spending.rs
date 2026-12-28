@@ -12,6 +12,8 @@ use crate::wire::{
     usage::UsageMicros,
 };
 
+pub(super) mod reader;
+
 pub(super) fn install_v45(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v45.sql"))?;
     Ok(())
@@ -340,6 +342,9 @@ pub(crate) fn reserve<'a>(
     hold: &'a Hold<'_>,
     caps: &Caps<'_>,
 ) -> Result<Option<Refusal<'a>>, StoreError> {
+    if hold.amount_minor == 0 {
+        return Err(StoreError::InvalidData("empty spending reservation"));
+    }
     if let Some(refused) = check_caps(tx, hold, caps)? {
         return Ok(Some(refused));
     }
@@ -421,6 +426,7 @@ pub(crate) enum ResponseProgress {
     Pending,
     Complete,
     Unresolved,
+    Closed,
 }
 
 /// The transcript reader advances the cursor in the same transaction.
@@ -436,17 +442,26 @@ pub(crate) fn observe_response(
     let bound_line = params![line.terminal_id, line.generation, line.id];
     let existing = tx
         .query_row(
-            "SELECT unfinished_id, unresolved_at IS NOT NULL FROM spending_holds
-             WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+            "SELECT unfinished_id, unresolved_at IS NOT NULL, amount_minor = 0
+             FROM spending_holds WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
             bound_line,
-            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((unfinished, unresolved)) = existing else {
+    let Some((unfinished, unresolved, closed)) = existing else {
         return Ok(ResponseProgress::NoHold);
     };
     if unresolved {
         return Ok(ResponseProgress::Unresolved);
+    }
+    if closed {
+        return Ok(ResponseProgress::Closed);
     }
     if unfinished.as_deref().is_some_and(|id| id != record_id) {
         mark_unresolved(tx, line, at)?;
@@ -476,6 +491,43 @@ pub(crate) fn observe_response(
     Ok(ResponseProgress::Pending)
 }
 
+/// The old amount has been accounted for. Keep its attribution even if
+/// renewal fails, so requests already on their way can still be charged.
+pub(crate) fn fund_next_response(
+    tx: &Transaction<'_>,
+    next: &Hold<'_>,
+    caps: Option<&Caps<'_>>,
+) -> Result<bool, StoreError> {
+    let line = next.line;
+    let bound_line = params![line.terminal_id, line.generation, line.id];
+    let released = tx.execute(
+        "UPDATE spending_holds SET amount_minor = 0
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3
+           AND amount_minor > 0 AND unresolved_at IS NULL AND unfinished_id IS NULL",
+        bound_line,
+    )?;
+    let Some(caps) = caps.filter(|_| released == 1) else {
+        return Ok(false);
+    };
+    if check_caps(tx, next, caps)?.is_some() {
+        return Ok(false);
+    }
+    if next.amount_minor == 0 {
+        return Err(StoreError::InvalidData("empty spending reservation"));
+    }
+    tx.execute(
+        "UPDATE spending_holds SET amount_minor = ?4
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+        params![
+            line.terminal_id,
+            line.generation,
+            line.id,
+            sqlite_integer(next.amount_minor)?
+        ],
+    )?;
+    Ok(true)
+}
+
 /// A turn or generation has ended without a complete count. Retain the
 /// affected reservations as spending from the end, including after a restart.
 pub(crate) fn end_unfinished_responses(
@@ -483,12 +535,13 @@ pub(crate) fn end_unfinished_responses(
     terminal_id: &str,
     generation: i64,
     at: Millis,
+    only_line: Option<&str>,
 ) -> Result<bool, StoreError> {
     let changed = tx.execute(
         "UPDATE spending_holds SET unresolved_at = MAX(created_at, ?3)
-         WHERE terminal_id = ?1 AND generation = ?2
+         WHERE terminal_id = ?1 AND generation = ?2 AND (?4 IS NULL OR line_id = ?4)
            AND unfinished_id IS NOT NULL AND unresolved_at IS NULL",
-        params![terminal_id, generation, at],
+        params![terminal_id, generation, at, only_line],
     )?;
     Ok(changed != 0)
 }

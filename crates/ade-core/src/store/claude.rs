@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{
     EndReason, GenerationRecord, Millis, Store, StoreError, TerminalRecord,
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
+    spending::{self, Line, ResponseCharge, reader::PaidReader},
 };
 use crate::{
     agents::{opencode::choice::Model, overload::Overload, turn_end::ToldUnread},
@@ -910,8 +911,24 @@ impl Store {
             return Ok(());
         }
         saved?;
-        let drained = self.drain_observed_usage(terminal, state, drain)?;
-        set_unreadable(state, unreadable || drained.unreadable);
+        let paid = PaidReader::read(
+            &self.connection,
+            terminal,
+            sqlite_integer(state.generation)?,
+        )?;
+        let ended_at = if drain {
+            Some(now())
+        } else {
+            paid.as_ref().and(state.turn.end.as_ref()).map(|end| end.at)
+        };
+        let drained = self.drain_observed_usage(terminal, state, drain || ended_at.is_some())?;
+        let unresolved = match ended_at.filter(|_| paid.is_some() && state.profile.current()) {
+            Some(at) => {
+                self.end_paid_snapshots(terminal, state.generation, at, (!drain).then_some("main"))?
+            }
+            None => false,
+        };
+        set_unreadable(state, unreadable || drained.unreadable || unresolved);
         // The last read of a generation has no hook to wait for.
         if !drain && state.compaction_hooks {
             self.follow_compactions(state, drained.compactions)?;
@@ -1073,6 +1090,10 @@ impl Store {
                      JOIN json_each(g.launch, '$.adapter.usage_ends') observed ON observed.key = c.path
                      WHERE c.terminal_id = g.terminal_id AND c.generation = g.n
                        AND c.read_bytes < observed.value
+                   ) OR EXISTS (
+                     SELECT 1 FROM spending_holds h WHERE h.terminal_id = g.terminal_id
+                       AND h.generation = g.n AND h.unfinished_id IS NOT NULL
+                       AND h.unresolved_at IS NULL
                    )) ORDER BY terminal_id, n",
             )?;
             query
@@ -1088,6 +1109,7 @@ impl Store {
         for (terminal, generation, at) in ended {
             let generation = unsigned(generation)?;
             self.retry_claude_usage(&terminal, generation)?;
+            self.end_paid_snapshots(&terminal, generation, at, None)?;
             if let Some(mut state) = self.claude_generation(&terminal, generation)?
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
@@ -1176,6 +1198,22 @@ impl Store {
             .map(unsigned)
             .transpose()?
             .map_or(observed_end, |b| b.min(observed_end));
+        let paid = PaidReader::read(&self.connection, terminal, sqlite_integer(generation)?)?;
+        let line = Line {
+            terminal_id: terminal,
+            generation: sqlite_integer(generation)?,
+            id: if state.binding.client == AccountClient::Codex
+                || Transcript::session_path(&transcript.path).as_ref() == Some(&transcript.path)
+            {
+                "main"
+            } else {
+                transcript
+                    .path
+                    .file_stem()
+                    .and_then(|id| id.to_str())
+                    .unwrap_or(path)
+            },
+        };
         let mut compactions = 0;
         let read = |unreadable, compactions| {
             Ok(Drained {
@@ -1201,9 +1239,17 @@ impl Store {
             if !state.profile.current() {
                 return read(true, compactions);
             }
+            let unreadable = batch.unreadable || drain && batch.read_bytes < end && !batch.more;
             let mut changed_hours = Vec::new();
-            if batch.read_bytes != cursor && !batch.records.is_empty() {
-                let tx = self.connection.transaction()?;
+            let mut committed_cursor = false;
+            let has_usage = batch.read_bytes != cursor && !batch.records.is_empty();
+            if has_usage || paid.is_some() && unreadable {
+                let tx = if paid.is_some() {
+                    self.connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
+                } else {
+                    self.connection.transaction()?
+                };
                 let (client, source) = match state.binding.client {
                     AccountClient::ClaudeCode => ("claude_code", "transcript"),
                     AccountClient::Codex => ("codex", "session_file"),
@@ -1215,7 +1261,11 @@ impl Store {
                         ));
                     }
                 };
-                for record in batch.records {
+                for (index, record) in batch.records.into_iter().enumerate() {
+                    if paid.is_some() && batch.unfinished.binary_search(&index).is_ok() {
+                        spending::reader::record(&tx, line, &record, None, None, at)?;
+                        continue;
+                    }
                     if count_response(
                         &tx,
                         terminal,
@@ -1231,22 +1281,49 @@ impl Store {
                     )? {
                         changed_hours.push(record.hour);
                     }
-                }
-                if changed_hours.is_empty() || !state.profile.current() {
-                    tx.rollback()?;
-                    if !changed_hours.is_empty() {
-                        return read(true, compactions);
+                    if let Some(paid) = &paid {
+                        let Some((amount_minor, next)) = paid.quote(&record)? else {
+                            spending::reader::unread(&tx, line, at)?;
+                            continue;
+                        };
+                        let charge = ResponseCharge {
+                            client,
+                            session_id: &transcript.session_id,
+                            record_id: &record.id,
+                            amount_minor,
+                            at: record.at,
+                        };
+                        spending::reader::record(
+                            &tx,
+                            line,
+                            &record,
+                            Some(&charge),
+                            Some(next),
+                            at,
+                        )?;
                     }
-                } else {
-                    tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
-                        params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
+                }
+                if paid.is_some() && unreadable {
+                    spending::reader::unread(&tx, line, at)?;
+                }
+                if !state.profile.current() {
+                    tx.rollback()?;
+                    return read(true, compactions);
+                }
+                if paid.is_some() || !changed_hours.is_empty() {
+                    store_cursor(&tx, key, batch.read_bytes)?;
                     tx.commit()?;
-                    self.notify_usage_commit(terminal, generation, &changed_hours);
+                    if !changed_hours.is_empty() {
+                        self.notify_usage_commit(terminal, generation, &changed_hours);
+                    }
                     self.pending_cursors.remove(key);
+                    committed_cursor = true;
+                } else {
+                    tx.rollback()?;
                 }
             }
             if batch.read_bytes != cursor {
-                if changed_hours.is_empty() {
+                if !committed_cursor {
                     self.pending_cursors
                         .entry(key.clone())
                         .and_modify(|(read, _)| *read = batch.read_bytes)
@@ -1718,6 +1795,8 @@ fn role_values(
 /// changed one writes once.
 #[cfg(test)]
 mod tests {
+    mod spending_reader;
+
     use std::io::Write;
 
     use ade_platform::{
