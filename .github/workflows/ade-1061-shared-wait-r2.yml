@@ -1,0 +1,93 @@
+name: ADE-1061 996 shared wait baseline r2
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1061-shared-wait-r2"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: a0648cdd16deb2eac51d23baf3d57f20f74fa9f4
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: Clippy and individual baselines (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1061-shared-wait-r2.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Compile fixture cases
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Compare each baseline with its recorded expectation
+        run: |
+          mkdir -p artifacts/ade-1061
+          status=0
+          run_case() {
+            local case_name=$1
+            local red=${2-}
+            local log="artifacts/ade-1061/$case_name.log"
+            local result=0
+            echo "::group::$case_name"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" > "$log" 2>&1 || result=$?
+            cat "$log"
+            if ! grep -Eq '^running 1 test[[:space:]]*$' "$log"; then
+              echo 'No single case ran.'
+              status=1
+            elif [[ -z "$red" ]] && [[ "$result" -eq 0 ]]; then
+              echo "Proof guard green: $case_name"
+            elif [[ -n "$red" ]] && [[ "$result" -ne 0 ]] && grep -Fq -- "$red" "$log"; then
+              echo "Proof red at expected assertion: $case_name"
+            else
+              echo "Unexpected baseline result: $case_name"
+              status=1
+            fi
+            echo '::endgroup::'
+          }
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            run_case undated_claude_asks_on_due_slots_once_across_a_restart 'one early question for both stops'
+          else
+            run_case undated_claude_asks_on_due_slots_once_across_a_restart
+          fi
+          run_case an_undated_cut_refusal_keeps_the_account_reading_every_thirty_minutes
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1061-proof-${{ matrix.os }}
+          path: artifacts/ade-1061/
+          if-no-files-found: ignore
