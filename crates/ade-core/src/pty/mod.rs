@@ -18,6 +18,7 @@ pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 pub(crate) use lifecycle::{
     ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK,
+    waits_without_deadline,
 };
 mod managed;
 mod open_wait;
@@ -118,6 +119,8 @@ pub(crate) struct Manager {
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
     kept_off: Mutex<lifecycle::KeptOff>,
+    #[cfg(test)]
+    handover_question_ms: std::sync::atomic::AtomicU64,
 }
 
 struct Session {
@@ -136,6 +139,8 @@ struct Session {
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// A handover waiting for a program yields to every newer Stop or removal of this tab.
+    stops: std::sync::atomic::AtomicU64,
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
@@ -298,6 +303,10 @@ impl Running {
 }
 
 impl Session {
+    fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
     /// The id of the move that owns the tab now.
     fn moving(&self) -> Option<String> {
         self.moving.lock().expect("PTY move poisoned").clone()
@@ -851,6 +860,8 @@ impl Manager {
             standing: Default::default(),
             unanswered: Mutex::default(),
             kept_off: Mutex::default(),
+            #[cfg(test)]
+            handover_question_ms: std::sync::atomic::AtomicU64::default(),
         }
     }
 
@@ -1034,6 +1045,7 @@ impl Manager {
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            stops: Default::default(),
             replaced: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })

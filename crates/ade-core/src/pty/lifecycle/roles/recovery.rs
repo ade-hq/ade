@@ -83,6 +83,40 @@ pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
 pub(crate) const EXTRA_CHARGES_UNANSWERED: &str = "extra_charges_unanswered";
 pub(crate) const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
 
+const SILENT_PROGRAMS: [(AccountClient, &str); 5] = [
+    (AccountClient::ClaudeCode, "handover_unanswered_claude_code"),
+    (AccountClient::Codex, "handover_unanswered_codex"),
+    (AccountClient::QwenCode, "handover_unanswered_qwen_code"),
+    (
+        AccountClient::Antigravity,
+        "handover_unanswered_antigravity",
+    ),
+    (AccountClient::OpenCode2, "handover_unanswered_open_code2"),
+];
+
+pub(crate) fn silent_handover_program(reason: Option<&str>) -> Option<AccountClient> {
+    SILENT_PROGRAMS
+        .iter()
+        .find_map(|&(client, code)| (reason == Some(code)).then_some(client))
+}
+
+pub(crate) fn waits_without_deadline(reason: Option<&str>) -> bool {
+    reason == Some(EXTRA_CHARGES_UNANSWERED) || silent_handover_program(reason).is_some()
+}
+
+fn wait_for_handover_program(client: AccountClient) -> Attempt {
+    let reason = SILENT_PROGRAMS
+        .iter()
+        .find_map(|&(program, reason)| (client == program).then_some(reason))
+        .expect("the program has a handover wait reason");
+    Attempt::Wait {
+        reason,
+        until: None,
+        evidence: false,
+        account: None,
+    }
+}
+
 fn unanswered_charges(row: &AccountRecord) -> bool {
     matches!(
         row.account.client,
@@ -195,12 +229,8 @@ impl Attempt {
             } => {
                 let theirs = !matches!(
                     reason,
-                    "account_held"
-                        | "sign_in"
-                        | SIGN_IN_CHECK
-                        | EXTRA_CHARGES_UNANSWERED
-                        | ANTIGRAVITY_PROOF
-                );
+                    "account_held" | "sign_in" | SIGN_IN_CHECK | ANTIGRAVITY_PROOF
+                ) && !waits_without_deadline(Some(reason));
                 Self::Wait {
                     reason: if theirs { "limit" } else { reason },
                     until: Some(reset),
@@ -1804,6 +1834,7 @@ impl Manager {
         };
         // Why it is waited for an account that was left out only because its client said nothing.
         let mut unanswered = None;
+        let mut silent_program = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
             let mut billing = managed_plan::MoveBilling::new();
@@ -1823,6 +1854,9 @@ impl Manager {
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    if let Some(client) = silent_program {
+                        return Ok(Some(wait_for_handover_program(client)));
+                    }
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
@@ -2064,6 +2098,17 @@ impl Manager {
             }
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel(RecoveryEndReason::Superseded)));
+            }
+            if let Some(client) = handovers::unanswered_program(&cause) {
+                managed_plan::exclude_silent_program(
+                    &db,
+                    plan,
+                    &mut excluded,
+                    &account.account.id,
+                    client,
+                )?;
+                silent_program.get_or_insert(client);
+                continue;
             }
             // Admission refused it with no try made: the account is not to blame, and the next look
             // chooses anew.

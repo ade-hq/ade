@@ -494,7 +494,10 @@ impl Service {
     /// The right to run Claude Code in the folder of `row`. `None` when a client of the core is
     /// still there after the time a reading may take.
     pub(super) fn claude_turn(&self, row: &AccountRecord) -> Option<Turn> {
-        let until = Instant::now() + self.accounts.vendor_timeout;
+        let until = super::handover_deadline::limit(
+            AccountClient::ClaudeCode,
+            Instant::now() + self.accounts.vendor_timeout,
+        );
         self.accounts.folders.enter(row.canonical.as_path(), until)
     }
 
@@ -550,7 +553,10 @@ impl Service {
         self.require_account_home(&before)?;
         let folder = before.canonical.as_path();
         let turn = if for_models {
-            let until = Instant::now() + self.accounts.vendor_timeout;
+            let until = super::handover_deadline::limit(
+                AccountClient::ClaudeCode,
+                Instant::now() + self.accounts.vendor_timeout,
+            );
             self.accounts.folders.enter_after(folder, until)
         } else if self.accounts.folders.lingers(folder) {
             // The client there has just brought the numbers, and is being asked for its models.
@@ -668,8 +674,12 @@ impl Service {
         models: Models,
         charge_question: Option<Arc<AtomicBool>>,
     ) -> Result<Asked> {
-        let timeout = self.accounts.vendor_timeout;
-        let until = Instant::now() + timeout;
+        let at = Instant::now();
+        let until = super::handover_deadline::limit(
+            AccountClient::ClaudeCode,
+            at + self.accounts.vendor_timeout,
+        );
+        let timeout = until.saturating_duration_since(at);
         if let Some(why) = claude_usage::unaskable(row) {
             return Ok(Asked::Unable(why, turn));
         }

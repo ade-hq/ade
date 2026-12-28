@@ -383,7 +383,20 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
     let files = files::read(&plan.spec.env, &plan.spec.cwd);
     let named = pick.is_some() || files.name_a_model();
     let told = match running.filter(|endpoint| endpoint.serves(&plan.spec, pick.is_some())) {
-        Some(endpoint) => runtime()?.block_on(endpoint.would_take(pick.clone())),
+        Some(endpoint) => {
+            let remaining = crate::accounts::handover_deadline::remaining(
+                crate::wire::agents::AccountClient::OpenCode2,
+            );
+            runtime()?.block_on(async {
+                let check = endpoint.would_take(pick.clone());
+                match remaining {
+                    Some(bound) => tokio::time::timeout(bound, check)
+                        .await
+                        .unwrap_or(Err(Refusal::Server)),
+                    None => check.await,
+                }
+            })
+        }
         None => Err(Refusal::Server),
     };
     match told {

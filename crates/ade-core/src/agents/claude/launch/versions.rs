@@ -5,7 +5,8 @@ use std::{ffi::OsString, fs::Metadata};
 use ade_platform::{FileId, same_file_revision};
 
 use super::{
-    Environment, LaunchSpec, LaunchVersion, Path, PathBuf, Platform, read_version, version_spec,
+    AccountClient, Environment, LaunchSpec, LaunchVersion, Path, PathBuf, Platform, read_version,
+    version_spec,
 };
 
 #[derive(Default)]
@@ -96,11 +97,12 @@ impl LaunchVersions {
         program: &Path,
         cwd: &Path,
         env: &Environment,
+        client: AccountClient,
     ) -> Option<String> {
         let request = version_spec(program, cwd, env);
         let expanded = crate::clients::start::expand(platform, &request).ok();
         let mut observation = Observation::before(platform, request.clone(), expanded.as_deref());
-        let answer = expanded.and_then(|spec| read_version(platform, &spec));
+        let answer = expanded.and_then(|spec| read_version(platform, &spec, client));
         observation.answered = answer.is_some();
         self.observed.push(observation);
         answer
@@ -113,6 +115,7 @@ impl LaunchVersions {
         cwd: &Path,
         env: &Environment,
         proof: Option<&LaunchVersion>,
+        client: AccountClient,
     ) -> Option<String> {
         let proof = proof?;
         let request = version_spec(program, cwd, env);
@@ -123,7 +126,7 @@ impl LaunchVersions {
             self.observed.push(observation);
             Some(answer)
         } else if self.after_replacement {
-            self.read(platform, program, cwd, env)
+            self.read(platform, program, cwd, env, client)
         } else {
             self.stale_carried = true;
             None

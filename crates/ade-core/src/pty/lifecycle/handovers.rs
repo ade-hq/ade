@@ -6,6 +6,7 @@ use crate::{
     accounts::{
         billing_route::AntigravityPin,
         gate::Gates,
+        handover_deadline,
         moves::{BillingCheck, skipped},
     },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
@@ -14,11 +15,12 @@ use crate::{
     },
     wire::accounts::{LimitVerdict, MoveSkipReason},
     wire::agents::{
-        AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
-        AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
-        AdapterHandoverNoteState as NoteState, AdapterHandoverPart, AdapterHandoverPhase as Phase,
-        AdapterHandoverRequest, AdapterHandoverTarget, AdapterRole, AdapterSessionMode,
-        AdapterVerification, HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
+        AccountClient, AdapterHandoverAction as Action, AdapterHandoverFailure,
+        AdapterHandoverKind, AdapterHandoverNote as Note, AdapterHandoverNoteMode,
+        AdapterHandoverNoteReason as Reason, AdapterHandoverNoteState as NoteState,
+        AdapterHandoverPart, AdapterHandoverPhase as Phase, AdapterHandoverRequest,
+        AdapterHandoverTarget, AdapterRole, AdapterSessionMode, AdapterVerification,
+        HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
     },
     wire::common::is_code,
 };
@@ -33,6 +35,49 @@ const OWNER_NOTE: &str = "owner_note.md";
 const INTERRUPTED_TURN: &str = "interrupted-turn";
 /// The bound of a failure's message, as of a task's title in the pack's parts.
 const FAILURE_MESSAGE_CHARS: usize = 200;
+
+// The existing cap for a single vendor exchange, shared by all checks of one handover.
+// This is a bound, not a measured latency percentile.
+const QUESTION_BUDGET: Duration = Duration::from_secs(15);
+
+fn question_timeout(
+    client: AccountClient,
+    outgoing_running: bool,
+    manual: bool,
+    budget: Duration,
+) -> Failure {
+    let program = crate::notifications::client_name(client);
+    let working = if outgoing_running {
+        " The agent keeps working."
+    } else {
+        ""
+    };
+    let retry = if manual { " Try again." } else { "" };
+    error(
+        ErrorCode::Timeout,
+        &format!(
+            "{program} is not responding, so the replacement was not started.{working}{retry}"
+        ),
+        true,
+        json!({"what": "answer", "after_ms": budget.as_millis(),
+            "reason": "handover_program_unanswered", "client": client,
+            "outgoing_running": outgoing_running}),
+    )
+}
+
+pub(super) fn unanswered_program(cause: &Failure) -> Option<AccountClient> {
+    if cause.admitted
+        || cause.code != ErrorCode::Timeout
+        || cause
+            .details
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            != Some("handover_program_unanswered")
+    {
+        return None;
+    }
+    serde_json::from_value(cause.details.get("client")?.clone()).ok()
+}
 
 pub(super) struct SpawnCommit {
     pub row: HandoverRecord,
@@ -117,6 +162,40 @@ fn interrupted(phase: &str) -> Failure {
         false,
         json!({"phase": phase}),
     )
+}
+
+/// Read before preparing a package or asking any program for an owner handover.
+pub(super) struct First {
+    tab: String,
+    stops: u64,
+    session: Arc<Session>,
+}
+
+impl First {
+    pub(super) fn read(
+        manager: &Manager,
+        store: &Store,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+        role: &AdapterRole,
+    ) -> Result<Self> {
+        refuse_agents(receipt)?;
+        let row = role_terminal(store, role)?;
+        expect_generation(row.generation, Some(args.expect_generation))?;
+        let session = manager.session(&row)?;
+        Ok(Self {
+            tab: row.id,
+            stops: session.stops(),
+            session,
+        })
+    }
+
+    fn check(&self, row: &TerminalRecord) -> Result<()> {
+        if row.id != self.tab || self.session.stops() != self.stops {
+            return Err(interrupted("checking"));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn recovered_failure(row: &HandoverRecord, phase: &str) -> (HandoverRecord, Completion) {
@@ -313,6 +392,7 @@ struct Flow<'a> {
     antigravity_pin: Option<AntigravityPin>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
+    program: Option<crate::claude::HandoverProgram>,
     _replacing: Option<crate::pty::Replacing>,
     row: HandoverRecord,
 }
@@ -433,7 +513,49 @@ fn unattended_record(
     }
 }
 
+fn requested_snapshot(
+    db: &Store,
+    role: &AdapterRole,
+    args: &RelaunchArgs,
+    target: &AdapterHandoverTarget,
+    picked: Option<&managed_plan::Pick>,
+) -> Result<Snapshot> {
+    let mut snapshot = Snapshot::read(db, &role.id, target, None)?;
+    super::roles::refuse_profile_client(args.profile, snapshot.to.client)?;
+    if matches!(args.model, Some(None)) {
+        snapshot.to.model = None;
+    }
+    if matches!(args.effort, Some(None)) {
+        snapshot.to.effort = None;
+    }
+    if let Some(pick) = picked {
+        let selected = &pick.selected;
+        snapshot.to.model = Some(selected.tuple.model.clone());
+        snapshot.to.effort = selected.launch_effort.map(|effort| effort.name().into());
+    }
+    Ok(snapshot)
+}
+
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn test_handover_question_ms(&self, ms: u64) {
+        self.handover_question_ms
+            .store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn handover_question_budget(&self) -> Duration {
+        #[cfg(test)]
+        {
+            let ms = self
+                .handover_question_ms
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if ms != 0 {
+                return Duration::from_millis(ms);
+            }
+        }
+        QUESTION_BUDGET
+    }
+
     pub(super) fn managed_handover(
         &self,
         service: &Arc<Service>,
@@ -443,14 +565,12 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        let antigravity_pin = if args.source.stands()
-            || matches!(args.source, ManagedSource::Gate)
-            || args.pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
-        {
-            self.check_successor(service, store, &args, (&project, id))?
-        } else {
-            None
-        };
+        let budget = self.handover_question_budget();
+        let until = Instant::now() + budget;
+        let (program, antigravity_pin) = handover_deadline::check(until, || {
+            self.check_successor(service, store, &args, (&project, id))
+        })
+        .map_err(|client| question_timeout(client, args.source.stands(), false, budget))??;
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
@@ -569,6 +689,7 @@ impl Manager {
                 antigravity_pin,
                 recovery: args.recovery,
                 source_stop,
+                program,
                 _replacing: None,
                 row,
             };
@@ -615,7 +736,10 @@ impl Manager {
         store: &SharedStore,
         args: &ManagedHandover<'_>,
         (project, id): (&str, Uuid),
-    ) -> Result<Option<AntigravityPin>> {
+    ) -> Result<(
+        Option<crate::claude::HandoverProgram>,
+        Option<AntigravityPin>,
+    )> {
         let (role, terminal, location, record, row) = {
             let operations = self.project_role_operations(project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -647,7 +771,9 @@ impl Manager {
         };
         // The choice itself has just asked Codex, and it asks for the room of every client.
         let client = pick.selected.tuple.client;
-        if client == crate::wire::agents::AccountClient::ClaudeCode {
+        if client == AccountClient::ClaudeCode
+            && (args.source.stands() || matches!(args.source, ManagedSource::Gate))
+        {
             let env = super::moves::billing_environment(service, client)?;
             let billing = BillingCheck {
                 env: &env,
@@ -663,11 +789,8 @@ impl Manager {
                 account()?;
             }
         }
-        if !args.source.stands() && client != crate::wire::agents::AccountClient::Antigravity {
-            return Ok(None);
-        }
         let judged = by_time(args.recovery.as_ref());
-        let mut launch = plan_successor(
+        let (mut launch, program) = plan_successor(
             service,
             role,
             terminal,
@@ -677,7 +800,7 @@ impl Manager {
             (judged, None),
         )?;
         pick.pin(service, &account()?, &mut launch.plan)?;
-        Ok(launch.plan.antigravity_pin.take())
+        Ok((program, launch.plan.antigravity_pin.take()))
     }
 
     pub(super) fn relaunch_handover(
@@ -687,24 +810,25 @@ impl Manager {
         receipt: &Receipt,
         args: &RelaunchArgs,
         request: &AdapterHandoverRequest,
+        source: First,
     ) -> Result<JsonObject> {
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let wait = Duration::from_millis(args.wait_ms.unwrap_or(0).into());
         let mut flow = {
-            let _order = operations.lock().expect("role operations poisoned");
-            let _turn = repository_turn(service, store, &project)?;
-            let press = {
+            let (press, managed) = {
                 let db = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*db)? {
                     return Ok(result);
                 }
-                if managed_plan::route::concerns(&db, args)? {
+                let managed = managed_plan::route::concerns(&db, args)?;
+                let press = if managed {
                     refuse_agents(receipt)?;
                     let role = live_role(&db, &args.role_id)?;
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
+                    source.check(&terminal)?;
                     // A person's press by the plan is a start they asked for (accounts.md 4.4).
                     // One that takes the role's earlier kept choice passes as for a move.
                     let asked = args.by_plan && !by_core(&receipt.request.principal);
@@ -717,12 +841,22 @@ impl Manager {
                     press
                 } else {
                     None
-                }
+                };
+                (press, managed)
             };
             let mut pressed = managed_plan::PressedCharges::default();
-            let route = press
-                .map(|press| press.route(service, store, (&BTreeSet::new(), None), &mut pressed))
-                .transpose()?;
+            let budget = self.handover_question_budget();
+            let until = Instant::now() + budget;
+            let timed_out =
+                |client| question_timeout(client, source.session.running().is_some(), true, budget);
+            let route = handover_deadline::check(until, || {
+                press
+                    .map(|press| {
+                        press.route(service, store, (&BTreeSet::new(), None), &mut pressed)
+                    })
+                    .transpose()
+            })
+            .map_err(timed_out)??;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
                 local: args.local.clone(),
@@ -744,20 +878,9 @@ impl Manager {
                 refuse(&db, &role.id)?;
                 let terminal = role_terminal(&db, &role)?;
                 expect_generation(terminal.generation, Some(args.expect_generation))?;
+                source.check(&terminal)?;
                 let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
-                let mut snapshot = Snapshot::read(&db, &role.id, &target, None)?;
-                super::roles::refuse_profile_client(args.profile, snapshot.to.client)?;
-                if matches!(args.model, Some(None)) {
-                    snapshot.to.model = None;
-                }
-                if matches!(args.effort, Some(None)) {
-                    snapshot.to.effort = None;
-                }
-                if let Some(pick) = &picked {
-                    let selected = &pick.selected;
-                    snapshot.to.model = Some(selected.tuple.model.clone());
-                    snapshot.to.effort = selected.launch_effort.map(|effort| effort.name().into());
-                }
+                let snapshot = requested_snapshot(&db, &role, args, &target, picked.as_deref())?;
                 refuse_agents(receipt)?;
                 managed_plan::route::shown(
                     args.expect_account_id.as_deref(),
@@ -789,13 +912,6 @@ impl Manager {
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
             let id = Uuid::now_v7();
-            let pack_paths = PackPaths::prepare(
-                &service.git,
-                location.cwd.as_path(),
-                &service.platform.paths.dirs().state,
-                id,
-                Instant::now() + service.handover_build,
-            )?;
             let kind = if snapshot.from.client == snapshot.to.client {
                 AdapterHandoverKind::FreshSession
             } else {
@@ -820,7 +936,7 @@ impl Manager {
                     HandoverAccount::Choice
                 }
             });
-            request_record.sandbox = args.sandbox.map(|_| sandbox);
+            request_record.sandbox = args.sandbox.map(|_| sandbox.clone());
             request_record.sandbox_saved = Some(role.sandbox_preference());
             request_record.profile = args.profile;
             let receipt = role_receipt(receipt, &terminal, &role, location.task.clone());
@@ -839,7 +955,7 @@ impl Manager {
                 request: request_record,
                 note: note(NoteState::Pending, None, None),
                 parts: Vec::new(),
-                pack_dir: pack_paths.pack.to_str().ok_or_else(internal)?.into(),
+                pack_dir: String::new(),
                 pack_sha256: None,
                 pack_bytes: None,
                 pack_kept: false,
@@ -847,39 +963,142 @@ impl Manager {
                 created_at: now(),
                 ended_at: None,
             };
+            let account = {
+                let db = store.lock().expect("store poisoned");
+                target_account(service, &db, &row)?
+            };
             let generation = terminal.generation;
+            let expected_location = location.clone();
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            let mut checked = plan_successor(
-                service,
-                role,
-                terminal,
-                location,
-                &project_record,
-                &row,
-                (
-                    false,
-                    route
-                        .as_ref()
-                        .filter(|route| route.charge_read)
-                        .map(|route| route.account_id.as_str()),
-                ),
-            )?;
-            if let Some(pick) = picked.as_ref().filter(|pick| {
-                pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
-            }) {
-                let account =
-                    pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
-                pick.pin(service, &account, &mut checked.plan)?;
-            }
+            let (mut checked, program) = handover_deadline::check(until, || {
+                let (mut checked, program) = plan_successor(
+                    service,
+                    role.clone(),
+                    terminal,
+                    location,
+                    &project_record,
+                    &row,
+                    (
+                        false,
+                        route
+                            .as_ref()
+                            .filter(|route| route.charge_read)
+                            .map(|route| crate::claude::LaunchRead::Limits(&route.account_id)),
+                    ),
+                )?;
+                if let Some(pick) = picked
+                    .as_ref()
+                    .filter(|pick| pick.selected.tuple.client == AccountClient::Antigravity)
+                {
+                    let account =
+                        pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+                    pick.pin(service, &account, &mut checked.plan)?;
+                }
+                Ok::<_, Failure>((checked, program))
+            })
+            .map_err(timed_out)??;
             let antigravity_pin = checked.plan.antigravity_pin.take();
+            let pack_paths = PackPaths::prepare(
+                &service.git,
+                checked.row.cwd_canonical.as_path(),
+                &service.platform.paths.dirs().state,
+                id,
+                Instant::now() + service.handover_build,
+            )?;
+            row.pack_dir = pack_paths.pack.to_str().ok_or_else(internal)?.into();
+            let _order = operations.lock().expect("role operations poisoned");
+            let _turn = repository_turn(service, store, &project)?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            let mut db = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*db)? {
+                return Ok(result);
+            }
+            let current_role = live_role(&db, &args.role_id)?;
+            let current = role_terminal(&db, &current_role)?;
+            expect_generation(current.generation, Some(generation))?;
+            source.check(&current)?;
+            refuse(&db, &current_role.id)?;
+            super::moves::refuse_moving(&session)?;
+            let current_location = role_location(service, &db, &project, &role_cwd(&current))?;
+            let current_account = target_account(service, &db, &row)?;
+            let current_project = role_project_record(&db, &project)?;
+            if let Some(pick) = &picked {
+                pick.recheck(service, &db, None)?;
+            }
+            let snapshot =
+                requested_snapshot(&db, &current_role, args, &target, picked.as_deref())?;
+            let current_sandbox = relaunch_sandbox(
+                service,
+                &db,
+                &receipt,
+                &current_role,
+                args,
+                current_location.worktree.as_deref(),
+            )?;
+            if snapshot.from != row.request.from
+                || snapshot.to != row.request.to
+                || current_location != expected_location
+                || current_project.origin != project_record.origin
+                || current_project.canonical_path != project_record.canonical_path
+                || current_sandbox != sandbox
+                || current_role.profile != role.profile
+                || managed_plan::route::concerns(&db, args)? != managed
+                || !same_target_account(account.as_ref(), current_account.as_ref())
+                || program.as_ref().is_some_and(|program| {
+                    !program.matches(&service.platform, &checked.plan.spec.program)
+                })
+            {
+                return Err(stale());
+            }
+            if let Some(account) = current_account.as_ref() {
+                let at = now();
+                let project = Some(project.as_str());
+                let refusal = if asked_for_account(&row.request) {
+                    crate::accounts::gate::asked_refusal(
+                        service,
+                        &db,
+                        account,
+                        project,
+                        at,
+                        Gates::Pressed,
+                    )
+                } else {
+                    crate::accounts::gate::start_refusal(
+                        &db,
+                        account,
+                        project,
+                        at,
+                        service.accounts.limits.fresh_ms,
+                    )
+                };
+                if let Some(refusal) = refusal.map_err(store_failure)? {
+                    return Err(refusal);
+                }
+            }
+            super::roles::sandbox_account_preflight(
+                service,
+                sandbox.mode,
+                &db,
+                snapshot.to.client,
+                snapshot.to.account_id.as_deref(),
+            )?;
+            let mut successor = current_role;
+            successor.patch_profile(args.profile);
+            super::roles::permission_preflight(
+                service,
+                &db,
+                &successor,
+                snapshot.to.client,
+                snapshot.to.account_id.as_deref(),
+                current_location.cwd.as_path(),
+            )?;
+            refuse_held(&db, row.request.to.account_id.as_deref())?;
             phase(
                 &mut row,
                 Phase::WaitingIdle,
                 (!wait.is_zero() && session.running().is_some()).then_some(wait),
             );
-            let mut db = store.lock().expect("store poisoned");
             let decision = (picked.as_ref()).and_then(|pick| pick.admitted(None, generation + 1));
             let mut changes = vec![Change::PutHandover(&row)];
             changes.extend(managed_plan::history::changes(decision.as_ref()));
@@ -898,6 +1117,7 @@ impl Manager {
                 antigravity_pin,
                 recovery: None,
                 source_stop: None,
+                program,
                 _replacing: None,
                 row,
             };
@@ -1010,6 +1230,7 @@ impl Manager {
                 antigravity_pin: None,
                 recovery: None,
                 source_stop: None,
+                program: None,
                 _replacing: None,
                 row,
             };
@@ -1227,8 +1448,7 @@ impl Flow<'_> {
                     .expect("PTY lifecycle poisoned");
                 let mut db = self.store.lock().expect("store poisoned");
                 self.row = active(&db, &self.row)?;
-                // Recheck terms on each idle poll. The PTY and account
-                // probes run under the fence in stop(), before closing.
+                // Recheck terms on each idle poll. Stop checks the saved proof before closing.
                 self.sandbox_mode(&live_role(&db, &self.row.role_id)?)?;
                 let process = self
                     .session
@@ -1303,6 +1523,16 @@ impl Flow<'_> {
             if let Err(cause) = self
                 .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
                 .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
+                .and_then(|_| {
+                    if self
+                        .program
+                        .as_ref()
+                        .is_some_and(|program| !program.unchanged(&self.service.platform))
+                    {
+                        return Err(stale());
+                    }
+                    Ok(())
+                })
                 .and_then(|()| match &self.pick {
                     // The outgoing agent goes on when the account no longer takes the new one.
                     Some(pick) if !self.unattended() => {
@@ -1537,61 +1767,97 @@ impl Flow<'_> {
                 self.row.from_generation,
             )?;
         }
-        self.pick_again()?;
         let project = self.project.clone();
-        let operations = self.operations.clone();
-        let _order = operations.lock().expect("role operations poisoned");
-        let turn = repository_turn(self.service, self.store, &project).map_err(|_| stale())?;
         let session = self.session.clone();
-        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (role, terminal, location, project_record, sandbox) = {
-            let db = self.store.lock().expect("store poisoned");
-            active(&db, &self.row)?;
-            let role = live_role(&db, &self.row.role_id).map_err(|_| stale())?;
+        let read_start = |flow: &Self| -> Result<_> {
+            let db = flow.store.lock().expect("store poisoned");
+            active(&db, &flow.row)?;
+            let role = live_role(&db, &flow.row.role_id).map_err(|_| stale())?;
             let terminal = role_terminal(&db, &role).map_err(|_| stale())?;
-            if terminal.id != self.row.terminal_id
-                || terminal.generation != self.row.from_generation
+            if terminal.id != flow.row.terminal_id
+                || terminal.generation != flow.row.from_generation
                 || terminal.state != State::Exited
                 || session.running().is_some()
             {
                 return Err(stale());
             }
-            let location = role_location(self.service, &db, &project, &role_cwd(&terminal))
+            let location = role_location(flow.service, &db, &project, &role_cwd(&terminal))
                 .map_err(|_| stale())?;
-            let pack_paths = paths(self.service, &self.row);
+            let pack_paths = paths(flow.service, &flow.row);
             if location.cwd != terminal.cwd_canonical
                 || pack_paths.pack.ancestors().nth(3) != Some(location.cwd.as_path())
             {
                 return Err(stale());
             }
             let project = role_project_record(&db, &project).map_err(|_| stale())?;
-            let sandbox = self.check_sandbox(&db, &role)?;
-            (role, terminal, location, project, sandbox)
+            let sandbox = flow.check_sandbox(&db, &role)?;
+            Ok((role, terminal, location, project, sandbox))
         };
-        // Plan before checking the digest so account refresh cannot widen the
-        // time between validating the pack and admitting the new generation.
-        let planned = plan_successor(
-            self.service,
-            role,
-            terminal,
-            location,
-            &project_record,
-            &self.row,
-            (
-                by_time(self.recovery.as_ref()),
-                self.pick
+        let before = read_start(self)?;
+        let (role, terminal, location, project_record, _) = &before;
+        let mut planned = {
+            let budget = self.service.pty.handover_question_budget();
+            let until = Instant::now() + budget;
+            handover_deadline::check(until, || {
+                self.pick_again()?;
+                let limits_account = self
+                    .pick
                     .as_ref()
                     .filter(|pick| pick.charge_read)
-                    .map(|pick| pick.selected.account_id.as_str()),
-            ),
-        );
-        if let Ok(launch) = &planned {
-            let db = self.store.lock().expect("store poisoned");
-            let location = role_location(self.service, &db, &project, &role_cwd(&launch.row))
-                .map_err(|_| stale())?;
-            if location.cwd != launch.row.cwd_canonical {
+                    .map(|pick| pick.selected.account_id.as_str());
+                let read = match (&self.program, self.row.request.to.account_id.as_deref()) {
+                    (Some(program), Some(account)) => Some(crate::claude::LaunchRead::Handover {
+                        account,
+                        program,
+                        limits_read: limits_account == Some(account),
+                    }),
+                    _ => limits_account.map(crate::claude::LaunchRead::Limits),
+                };
+                let (mut launch, program) = plan_successor(
+                    self.service,
+                    role.clone(),
+                    terminal.clone(),
+                    location.clone(),
+                    project_record,
+                    &self.row,
+                    (by_time(self.recovery.as_ref()), read),
+                )?;
+                if let Some(pick) = &self.pick
+                    && pick.selected.tuple.client == AccountClient::Antigravity
+                    && self.antigravity_pin.is_none()
+                {
+                    let account = pick.recheck_admitted(
+                        self.service,
+                        &self.store.lock().expect("store poisoned"),
+                        None,
+                    )?;
+                    pick.pin(self.service, &account, &mut launch.plan)?;
+                    self.antigravity_pin = launch.plan.antigravity_pin.take();
+                }
+                Ok::<_, Failure>((launch, program))
+            })
+            .map_err(|client| question_timeout(client, false, !self.unattended(), budget))?
+        };
+        let operations = self.operations.clone();
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = repository_turn(self.service, self.store, &project).map_err(|_| stale())?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let after = read_start(self)?;
+        let (current, current_tab, current_location, current_project, sandbox) = after;
+        if &current != role
+            || current_location != *location
+            || current_project.origin != project_record.origin
+            || current_project.canonical_path != project_record.canonical_path
+        {
+            return Err(stale());
+        }
+        if let Ok((launch, program)) = &mut planned {
+            if program.as_ref().is_some_and(|program| {
+                !program.matches(&self.service.platform, &launch.plan.spec.program)
+            }) {
                 return Err(stale());
             }
+            launch.row.size = current_tab.size;
         }
         let snapshot = handover::read_pack(&self.row, false);
         if snapshot.changed || !snapshot.pack_kept {
@@ -1612,7 +1878,7 @@ impl Flow<'_> {
             drop(_order);
             return self.build(true, true);
         }
-        let mut launch = planned?;
+        let (mut launch, _) = planned?;
         let to = &self.row.request.to;
         let from = self.row.request.account_from;
         // A replacement with nobody there keeps the role on the account it went to, which is
@@ -1638,11 +1904,14 @@ impl Flow<'_> {
                 &self.store.lock().expect("store poisoned"),
                 None,
             )?;
-            if let Some(proof) = self.antigravity_pin.take() {
-                proof
+            if account.account.client == AccountClient::Antigravity {
+                self.antigravity_pin
+                    .take()
+                    .ok_or_else(internal)?
                     .carry(self.service, &account, &mut launch.plan)
                     .map_err(|cause| cause.error(&account.account.id))?;
-            } else {
+            } else if account.account.client != AccountClient::ClaudeCode {
+                // Claude only reads settings. The final billing check does that before spawn.
                 pick.pin(self.service, &account, &mut launch.plan)?;
             }
             launch.saves_account = false;
@@ -1717,8 +1986,8 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    (gates_judged, asked_account): (bool, Option<&str>),
-) -> Result<RoleLaunch> {
+    (gates_judged, asked_account): (bool, Option<crate::claude::LaunchRead<'_>>),
+) -> Result<(RoleLaunch, Option<crate::claude::HandoverProgram>)> {
     let request = &row.request;
     let to = &request.to;
     role.client = to.client;
@@ -1738,29 +2007,29 @@ fn plan_successor(
         .filter(|_| request.explicit_account);
     // A person's press is a start somebody asked for (accounts.md 4.4): the account that it names,
     // or the plan's for a press by the plan. What adehq chooses by itself is recorded as the plan's.
-    let asked = match request.account_from {
-        Some(from) => matches!(from, HandoverAccount::BackToPlan),
-        None => request.explicit_account,
-    };
-    let launch = plan_role(
-        service,
-        role,
-        terminal,
-        location,
-        project,
-        LaunchOptions {
-            managed: None,
-            account_id,
-            registered_role: true,
-            prompt: Some(&prompt),
-            resume: None,
-            gated: true,
-            gates_judged,
-            asked_account: asked_account.map(crate::claude::LaunchRead::Limits),
-            gates: if asked { Gates::Pressed } else { Gates::Strict },
-            codex_rights: None,
-        },
-    )?;
+    let asked = asked_for_account(request);
+    let (launch, observe) = crate::claude::HandoverProgram::observe(|| {
+        plan_role(
+            service,
+            role,
+            terminal,
+            location,
+            project,
+            LaunchOptions {
+                managed: None,
+                account_id,
+                registered_role: true,
+                prompt: Some(&prompt),
+                resume: None,
+                gated: true,
+                gates_judged,
+                asked_account,
+                gates: if asked { Gates::Pressed } else { Gates::Strict },
+                codex_rights: None,
+            },
+        )
+    });
+    let launch = launch?;
     // The role's saved account or the default one can change after the handover named it.
     if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
         return Err(stale());
@@ -1769,7 +2038,53 @@ fn plan_successor(
     if launch.role.client == crate::wire::agents::AccountClient::OpenCode2 {
         crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
     }
-    Ok(launch)
+    let program = launch
+        .account
+        .as_ref()
+        .map(|_| observe(&service.platform, &launch.plan).ok_or_else(stale))
+        .transpose()?;
+    Ok((launch, program))
+}
+
+fn asked_for_account(request: &HandoverRequestRecord) -> bool {
+    match request.account_from {
+        Some(from) => matches!(from, HandoverAccount::BackToPlan),
+        None => request.explicit_account,
+    }
+}
+
+fn target_account(
+    service: &Service,
+    store: &Store,
+    row: &HandoverRecord,
+) -> Result<Option<crate::store::AccountRecord>> {
+    let Some(id) = row.request.to.account_id.as_deref() else {
+        return Ok(None);
+    };
+    let account = store
+        .account(id)
+        .map_err(store_failure)?
+        .ok_or_else(stale)?;
+    service.require_account_home(&account)?;
+    Ok(Some(account))
+}
+
+fn same_target_account(
+    before: Option<&crate::store::AccountRecord>,
+    after: Option<&crate::store::AccountRecord>,
+) -> bool {
+    let Some((before, after)) = before.zip(after) else {
+        return before.is_none() && after.is_none();
+    };
+    before.account.id == after.account.id
+        && before.account.client == after.account.client
+        && before.account.kind == after.account.kind
+        && before.account.payer() == after.account.payer()
+        && before.account.sign_in.state == after.account.sign_in.state
+        && before.account.sign_in.method == after.account.sign_in.method
+        && before.account.sign_in.identity == after.account.sign_in.identity
+        && before.canonical == after.canonical
+        && before.file_id.same_object(&after.file_id)
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {

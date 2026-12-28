@@ -6,6 +6,34 @@ use super::{Asks, Language, Notifications, client_name};
 use crate::{remote, supervisor::Service, wire::accounts::Account, wire::agents::AccountClient};
 
 impl Notifications {
+    pub(crate) fn recovery_waiting_for_program(
+        &self,
+        service: &Arc<Service>,
+        client: AccountClient,
+        count: usize,
+        single: Option<(&str, &str)>,
+        (terminal, project): (&str, &str),
+    ) {
+        service.trace("notifications.recovery_waiting_for_program");
+        let language = Language::chosen(service);
+        let program = client_name(client);
+        let text = match language {
+            Language::English => format!(
+                "{program} has not responded for half an hour. adehq will ask again. Check whether the program opens in a terminal."
+            ),
+            Language::Russian => format!(
+                "{program} полчаса не отвечает. adehq спросит ещё. Проверьте, открывается ли программа в терминале."
+            ),
+        };
+        self.recovery_wait_notice(
+            service,
+            (count, single),
+            (terminal, project),
+            language,
+            text,
+        );
+    }
+
     pub(crate) fn recovery_waiting_for_charges(
         &self,
         service: &Arc<Service>,
@@ -18,11 +46,6 @@ impl Notifications {
         let language = Language::chosen(service);
         let program = client_name(account.client);
         let account = &account.label;
-        let title = match (single, language) {
-            (Some((agent, project)), _) => format!("{agent}, {project}"),
-            (None, Language::English) => format!("Agents waiting: {count}"),
-            (None, Language::Russian) => format!("Агенты ждут: {count}"),
-        };
         let text = match language {
             Language::English => {
                 let agents = if count == 1 { "agent" } else { "agents" };
@@ -35,6 +58,28 @@ impl Notifications {
                     "{program} полчаса не отвечает, есть ли доплата на «{account}». adehq спросит ещё, или запустите сами."
                 )
             }
+        };
+        self.recovery_wait_notice(
+            service,
+            (count, single),
+            (terminal, project),
+            language,
+            text,
+        );
+    }
+
+    fn recovery_wait_notice(
+        &self,
+        service: &Arc<Service>,
+        (count, single): (usize, Option<(&str, &str)>),
+        (terminal, project): (&str, &str),
+        language: Language,
+        text: String,
+    ) {
+        let title = match (single, language) {
+            (Some((agent, project)), _) => format!("{agent}, {project}"),
+            (None, Language::English) => format!("Agents waiting: {count}"),
+            (None, Language::Russian) => format!("Агенты ждут: {count}"),
         };
         let (_, label) = Asks::TurnEnded.words(language);
         self.deliver_labelled(

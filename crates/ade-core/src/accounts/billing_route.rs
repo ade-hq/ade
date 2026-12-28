@@ -390,6 +390,7 @@ pub(crate) fn pin_antigravity_subscription(
                 Some(AntigravityReading::FreshUntil(until)) => *until,
                 _ => Instant::now() + service.accounts.vendor_timeout,
             };
+            let until = super::handover_deadline::limit(AccountClient::Antigravity, until);
             let timeout = until
                 .checked_duration_since(Instant::now())
                 .ok_or(SubscriptionUnverified)?;

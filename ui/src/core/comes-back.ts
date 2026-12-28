@@ -143,6 +143,8 @@ function waitsFor(
   if (reason === "try_failed") return words.tryFailed;
   if (reason === "extra_charges_unanswered" && client)
     return words.comesBack.waitingForCharges(clientNames[client]);
+  const silent = silentProgram(reason);
+  if (silent) return words.waitingFor(words.waitingForProgram(silent));
   const known =
     reason === "sign_in" && account
       ? words.waitingSignIn(account)
@@ -160,13 +162,26 @@ export function recoveryWaitsFor(
     : undefined;
 }
 
+function silentProgram(reason: string | null | undefined): string | undefined {
+  return Object.entries(clientNames).find(
+    ([key]) => reason === `handover_unanswered_${key}`,
+  )?.[1];
+}
+
+export function waitsWithoutDeadline(
+  reason: string | null | undefined,
+): boolean {
+  return (
+    reason === "extra_charges_unanswered" || silentProgram(reason) !== undefined
+  );
+}
+
 /** The state in every list; nothing where the plain state stays. */
 export function comesBackLabel(back: ComesBack): string | undefined {
   const words = strings.control.recovery;
   switch (back.kind) {
     case "waiting":
-      if (back.reason === "extra_charges_unanswered")
-        return words.states.waiting;
+      if (waitsWithoutDeadline(back.reason)) return words.states.waiting;
       return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
     case "held":
       return waitsFor(back.reason, back.account) ?? words.states.waiting;
@@ -186,7 +201,7 @@ export function comesBackShort(back: ComesBack): string | undefined {
     case "starting":
       return strings.shell.card.agentState.starting;
     case "waiting":
-      return back.reason === "extra_charges_unanswered"
+      return waitsWithoutDeadline(back.reason)
         ? strings.control.recovery.states.waiting
         : strings.control.recovery.comesBack.short;
     default:

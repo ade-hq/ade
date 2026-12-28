@@ -518,6 +518,630 @@ async fn a_handover_refuses_changed_credits_after_the_stop_and_keeps_the_convers
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_handover_carries_the_version_into_successor_settings() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    check(&mut owner, &team.antigravity).await;
+    let reply = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"new","client":"antigravity","model":MODEL,
+                "account_id":team.antigravity.id,"handover":{"note":"skip","confirm":false}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_account(ok(&reply), &team.antigravity);
+    let (settings, launch) = team
+        .vendor
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the named Antigravity successor did not launch");
+    assert!(
+        launch.args.iter().any(|arg| arg == "--settings"),
+        "the Antigravity successor lost its versioned settings: {:?}",
+        launch.args
+    );
+    assert_eq!(settings["modelProvider"], "", "{settings}");
+    assert_eq!(settings["statusLine"]["type"], "command", "{settings}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_now_of_another_agent_finishes_while_a_handover_waits_for_codex() {
+    stop_during_handover_question(Some(false)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_outgoing_agent_during_the_question_prevents_handover_admission() {
+    stop_during_handover_question(Some(true)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_question_timeout_keeps_the_outgoing_agent() {
+    stop_during_handover_question(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_waits_between_handover_questions_and_notifies_once_for_the_program() {
+    const MINUTE: i64 = 60_000;
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    check(&mut owner, &team.antigravity).await;
+    let (second, second_launch) = core
+        .launch(
+            &mut owner,
+            &team.project,
+            &team.claude.id,
+            "second",
+            "worker",
+        )
+        .await;
+    let mut peer = verified_claude(&core, &second["terminal"], &second_launch, false).await;
+    idle(&core, &mut peer, &second["terminal"], &second_launch).await;
+    let healthy =
+        Account::register(&core, &mut owner, "ready", AccountClient::ClaudeCode, false).await;
+    healthy.reading(&core, 20, now() + FIVE_HOURS);
+    let ready_project = core.project("ready-team");
+    let (ready, launch) = core
+        .launch(&mut owner, &ready_project, &healthy.id, "ready", "worker")
+        .await;
+    let _peer = verified_claude(&core, &ready["terminal"], &launch, false).await;
+    for agent in [&team.started, &second, &ready] {
+        reboot_policy(&mut owner, agent).await;
+    }
+    core.restart();
+    let _owner = core.owner().await;
+    team.claude.reading(&core, 100, now() + FIVE_HOURS);
+
+    let version_questions = hold_handover_antigravity_version(&core);
+    let service = core.service();
+    service.notifications.test_capture(&service);
+    service.pty.test_handover_question_ms(1500);
+    let store = service.store_handle().unwrap();
+    let episode = |agent: &Value| {
+        let id = agent["role"]["id"].as_str().unwrap();
+        store.lock().unwrap().episode_of(id, 1).unwrap().unwrap()
+    };
+    let due = |agent: &Value, at: i64| {
+        core.db()
+            .execute(
+                "UPDATE recovery_episodes SET due_at = ?2 WHERE id = ?1",
+                params![episode(agent).id, at],
+            )
+            .unwrap();
+    };
+    due(&second, now() + MINUTE);
+    due(&ready, now() + MINUTE);
+    crate::supervisor::duty::tick(&service);
+    let wait = episode(&team.started);
+    assert_eq!(
+        wait.wait_reason.as_deref(),
+        Some("handover_unanswered_antigravity")
+    );
+    assert_eq!(version_questions.load(Ordering::Acquire), 1);
+    assert_eq!(wait.due_at, wait.wait_started_at.map(|at| at + MINUTE));
+    assert_eq!(wait.attempts, 0);
+    let view = store
+        .lock()
+        .unwrap()
+        .role_recovery_view(&wait.role_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.waiting, wait.wait_reason);
+    assert!(view.deadline_at.is_none());
+    due(&ready, now() - 1);
+    crate::supervisor::duty::tick(&service);
+    assert!(terminal_generation(&core, &ready["terminal"], 2).is_some());
+    assert_eq!(
+        version_questions.load(Ordering::Acquire),
+        1,
+        "a second question went out before the minute"
+    );
+    assert!(service.notifications.test_desktop_notices().is_empty());
+
+    due(&team.started, now() - 1);
+    crate::supervisor::duty::tick(&service);
+    assert_eq!(
+        version_questions.load(Ordering::Acquire),
+        2,
+        "a question goes out at the first retry"
+    );
+    let repeat = episode(&team.started);
+    assert!(repeat.due_at.unwrap() > now() + 4 * MINUTE);
+    assert!(service.notifications.test_desktop_notices().is_empty());
+
+    due(&second, now() - 1);
+    crate::supervisor::duty::tick(&service);
+    assert_eq!(episode(&second).wait_reason, wait.wait_reason);
+    assert_eq!(version_questions.load(Ordering::Acquire), 3);
+    core.db()
+        .execute(
+            "UPDATE recovery_episodes SET wait_started_at = ?2 WHERE id = ?1",
+            params![wait.id, now() - 30 * MINUTE],
+        )
+        .unwrap();
+    crate::supervisor::duty::tick(&service);
+    crate::supervisor::duty::tick(&service);
+    let notices = service.notifications.test_desktop_notices();
+    assert_eq!(
+        notices.len(),
+        1,
+        "one notice for both agents waiting for Antigravity"
+    );
+    assert!(episode(&team.started).notified_at.is_some());
+    assert!(episode(&second).notified_at.is_some());
+}
+
+fn hold_handover_antigravity_version(core: &Core) -> Arc<AtomicUsize> {
+    let version_questions = Arc::new(AtomicUsize::new(0));
+    let questions = version_questions.clone();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                if ctx
+                    .environment()
+                    .get(OsStr::new("ADE_PROJECT_ID"))
+                    .is_some()
+                {
+                    questions.fetch_add(1, Ordering::AcqRel);
+                    let _ = ctx.next_event(false, BOUND);
+                    return;
+                }
+                let _ = ctx.write_out(b"1.5.32\n");
+            } else if args == ["usage", "--json"] {
+                let _ = ctx.write_out(&agy_usage());
+            } else if args == ["--output-format", "json", "models"] {
+                let answer = json!({"status":"SUCCESS", "num_turns":0,
+                "usage":{"total_tokens":0}, "command":{"name":"models","data":{"models":[
+                    {"id":MODEL,"label":"Gemini 4 Neon High"}
+                ]}}});
+                let _ = ctx.write_out(answer.to_string().as_bytes());
+            }
+        }),
+    );
+    version_questions
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_tries_claude_when_the_first_handover_program_is_silent() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let codex_runs = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    pack_git(&core, true);
+    let source = Account::create_codex(&mut owner, "source").await;
+    source.catalogue(&["gpt-6.2-sol"]);
+    crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &source);
+    source.reading(&core, 20, now() + FIVE_HOURS);
+    let (antigravity, _, _) = agy(&core, &mut owner).await;
+    let _vendor = Vendor::install(&core);
+    check(&mut owner, &antigravity).await;
+    let claude =
+        Account::register(&core, &mut owner, "spare", AccountClient::ClaudeCode, false).await;
+    check(&mut owner, &claude).await;
+    claude.reading(&core, 20, now() + FIVE_HOURS);
+    antigravity_first(&core);
+    plan(
+        &core,
+        &project,
+        &[(&source, None), (&antigravity, None), (&claude, None)],
+        &[],
+        true,
+    );
+    let started = start_codex(&mut owner, &project, &source, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = codex_runs.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&source, &launch);
+    let rollout = source.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut conversation = fs::read_to_string(&rollout).unwrap();
+    for (role, kind, words) in [
+        ("user", "input_text", "Check the project build"),
+        ("assistant", "output_text", "The build passes."),
+    ] {
+        let row = json!({"type":"response_item","timestamp":timestamp(now()),
+            "payload":{"type":"message","role":role,"content":[{"type":kind,"text":words}]}});
+        conversation.push_str(&format!("{row}\n"));
+    }
+    fs::write(rollout, conversation).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    reboot_policy(&mut owner, &started).await;
+
+    core.restart();
+    let _owner = core.owner().await;
+    source.reading(&core, 100, now() + FIVE_HOURS);
+    let questions = hold_handover_antigravity_version(&core);
+    let service = core.service();
+    service.pty.test_handover_question_ms(1500);
+    crate::supervisor::duty::tick(&service);
+
+    assert_eq!(
+        questions.load(Ordering::Acquire),
+        1,
+        "Antigravity must be asked first"
+    );
+    assert!(
+        terminal_generation(&core, terminal, 2).is_some(),
+        "the silent Antigravity choice kept Claude with room from starting",
+    );
+    assert_home(&last_launch(&core), &claude);
+}
+
+#[derive(Clone, Copy)]
+enum BeforeHandoverSpawn {
+    ClaudeKey,
+    CodexProvider,
+    CodexPin,
+    CodexStaleLimits,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_refuses_a_claude_key_set_after_admission() {
+    handover_after_account_change(BeforeHandoverSpawn::ClaudeKey).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_refuses_a_codex_provider_set_after_admission() {
+    handover_after_account_change(BeforeHandoverSpawn::CodexProvider).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_pins_the_codex_provider_in_the_spawned_arguments() {
+    handover_after_account_change(BeforeHandoverSpawn::CodexPin).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_launcher_proof_does_not_skip_a_new_limits_question() {
+    handover_after_account_change(BeforeHandoverSpawn::CodexStaleLimits).await;
+}
+
+async fn handover_after_account_change(change: BeforeHandoverSpawn) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    let (client, model) = match change {
+        BeforeHandoverSpawn::ClaudeKey => (AccountClient::ClaudeCode, "claude-sonnet-5-5"),
+        _ => (AccountClient::Codex, "gpt-6.2-sol"),
+    };
+    let limits = Arc::new(AtomicUsize::new(0));
+    let reads = limits.clone();
+    let codex = fake_codex_with_requests(&core, move |_, request| {
+        if request == "account/rateLimits/read" {
+            reads.fetch_add(1, Ordering::AcqRel);
+        }
+    });
+    let target = Account::register(&core, &mut owner, "spare", client, false).await;
+    if client == AccountClient::Codex {
+        target.catalogue(&[model]);
+    }
+    check(&mut owner, &target).await;
+    target.reading(&core, 20, now() + FIVE_HOURS);
+    if matches!(change, BeforeHandoverSpawn::CodexStaleLimits) {
+        core.db()
+            .execute(
+                "UPDATE accounts SET limit_ceiling_percent = 80 WHERE id = ?1",
+                [&target.id],
+            )
+            .unwrap();
+    }
+    plan(&core, &team.project, &[(&target, None)], &[], false);
+    let terminal = &team.started["terminal"];
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let gate = service
+        .pty
+        .park_handover_pack_of(terminal["id"].as_str().unwrap());
+    let wait_for_pack = gate.clone();
+    let op = Uuid::now_v7();
+    let replacement = json!({
+        "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+        "by_plan":true,"client":client,"model":model,"session":"new",
+        "effort":(client == AccountClient::Codex).then_some("high"),
+        "expect_account_id":target.id,"handover":{"note":"skip","confirm":false}
+    });
+    let (reply, (parked, admitted, before, write)) = tokio::join!(
+        owner.mutation("agent.relaunch", replacement, op),
+        async {
+            let parked = tokio::task::spawn_blocking(move || wait_for_pack.parks_within(BOUND))
+                .await
+                .unwrap();
+            let admitted = store
+                .lock()
+                .unwrap()
+                .pick_decision_for_op(op)
+                .unwrap()
+                .is_some()
+                && core.machine.identity_of(team.launch.pid).is_none();
+            let before = limits.load(Ordering::Acquire);
+            let write = if parked {
+                match change {
+                    BeforeHandoverSpawn::ClaudeKey => fs::write(
+                        target.home.join("settings.json"),
+                        r#"{"apiKeyHelper":"fixture-only"}"#,
+                    ).map_err(|error| error.to_string()),
+                    BeforeHandoverSpawn::CodexProvider => fs::write(
+                        target.home.join("config.toml"),
+                        "model_catalog_json = 'fixture-models.json'\nmodel_provider = 'fixture'\n[model_providers.fixture]\nname = 'Fixture'\nbase_url = 'https://fixture.invalid/v1'\nenv_key = 'FIXTURE_KEY'\n",
+                    ).map_err(|error| error.to_string()),
+                    BeforeHandoverSpawn::CodexPin => Ok(()),
+                    BeforeHandoverSpawn::CodexStaleLimits => core.db().execute(
+                        "DELETE FROM account_readings WHERE account_id = ?1",
+                        [&target.id],
+                    ).map(drop).map_err(|error| error.to_string()),
+                }
+            } else {
+                Ok(())
+            };
+            gate.open();
+            (parked, admitted, before, write)
+        }
+    );
+
+    assert!(
+        parked && admitted,
+        "the plan must be admitted before the account changes: {reply}"
+    );
+    write.unwrap();
+    if matches!(
+        change,
+        BeforeHandoverSpawn::CodexStaleLimits | BeforeHandoverSpawn::CodexPin
+    ) {
+        if matches!(change, BeforeHandoverSpawn::CodexStaleLimits) {
+            assert!(
+                limits.load(Ordering::Acquire) > before,
+                "the launcher proof hid the new limits question: {reply}"
+            );
+        }
+        assert_account(ok(&reply), &target);
+        let launch = codex.recv_timeout(BOUND).unwrap();
+        assert_eq!(
+            launch.env.get(OsStr::new("CODEX_HOME")),
+            Some(target.home.as_os_str())
+        );
+        if matches!(change, BeforeHandoverSpawn::CodexPin) {
+            assert!(
+                launch
+                    .args
+                    .windows(2)
+                    .any(|pair| pair == ["-c", r#"model_provider="openai""#]),
+                "the Codex handover did not pin the built-in provider: {:?}",
+                launch.args
+            );
+        }
+    } else {
+        assert_eq!(
+            reply["error"]["details"]["reason"], "billing_unverified",
+            "the launched plan must refuse the billing change: {reply}"
+        );
+        assert!(codex.try_recv().is_err());
+        assert_no_launch(&core);
+        assert!(terminal_generation(&core, terminal, 2).is_none());
+    }
+}
+
+async fn stop_during_handover_question(stop_source: Option<bool>) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    claude.reading(&core, 20, now() + FIVE_HOURS);
+    let (source, source_launch) = core
+        .launch(&mut owner, &project, &claude.id, "worker", "worker")
+        .await;
+    let mut peer = verified_claude(&core, &source["terminal"], &source_launch, false).await;
+    idle(&core, &mut peer, &source["terminal"], &source_launch).await;
+    let (other, other_launch) = core
+        .launch(&mut owner, &project, &claude.id, "other", "worker")
+        .await;
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.reading(&core, 20, now() + FIVE_HOURS);
+    fs::write(codex.home.join("config.toml"), "").unwrap();
+    core.db()
+        .execute(
+            "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in', \
+             '$.method', 'chatgpt') WHERE id = ?1",
+            [&codex.id],
+        )
+        .unwrap();
+    fs::write(
+        codex.home.join("models_cache.json"),
+        json!({
+            "client_version":"0.177.0","identity":"handover-fixture","fetched_at":timestamp(now()),
+            "models":[{"slug":"gpt-6.2-sol","visibility":"list",
+                "supported_reasoning_levels":[{"effort":"high"}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    plan(
+        &core,
+        &project,
+        &[(&claude, None), (&codex, None)],
+        &[],
+        false,
+    );
+
+    let (asked, question) = tokio::sync::oneshot::channel();
+    let (release, held) = mpsc::channel();
+    let first_version_read = Mutex::new(Some((asked, held)));
+    let (launched, launches) = mpsc::channel();
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "fixture Codex executable").unwrap();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                let first = first_version_read.lock().unwrap().take();
+                if let Some((asked, held)) = first {
+                    let _ = asked.send(ctx.pid());
+                    if held.recv_timeout(BOUND).is_err() {
+                        return;
+                    }
+                }
+                let _ = ctx.write_out(b"codex-cli 0.177.0\n");
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let result = match request["method"].as_str() {
+                        Some("initialize") => json!({"userAgent":"fixture"}),
+                        Some("account/read") => codex_account(&ctx),
+                        Some("account/rateLimits/read") => json!({"rateLimits":{"limitId":"codex","primary":{
+                            "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+                        }}}),
+                        Some("config/read") => json!({"config":{}}),
+                        _ => continue,
+                    };
+                    if ctx.write_out(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            } else {
+                let _ = launched.send(ctx.pid());
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    let mut stopper = core.owner().await;
+    let replacement = json!({
+        "role_id":source["role"]["id"],"expect_generation":1,"grace_ms":0,
+        "by_plan":true,"client":"codex","model":"gpt-6.2-sol","session":"new",
+        "expect_account_id":codex.id,"handover":{"note":"skip","confirm":false}
+    });
+    let Some(stop_source) = stop_source else {
+        core.service().pty.test_handover_question_ms(1500);
+        let (handover, question_pid) = tokio::join!(
+            owner.mutation("agent.relaunch", replacement, Uuid::now_v7()),
+            tokio::time::timeout(BOUND, question),
+        );
+        let _ = release.send(());
+        let question_pid = question_pid
+            .expect("the timeout reached the Codex version question")
+            .unwrap();
+        assert_ne!(question_pid, source_launch.pid);
+        let error = &handover["error"];
+        assert_eq!(error["code"], "timeout", "{handover}");
+        assert_eq!(error["retryable"], true, "{handover}");
+        assert_eq!(error["details"]["client"], "codex", "{handover}");
+        assert_eq!(
+            error["message"],
+            "Codex is not responding, so the replacement was not started. The agent keeps working. Try again."
+        );
+        assert!(core.machine.identity_of(source_launch.pid).is_some());
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let role = source["role"]["id"].as_str().unwrap();
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .latest_handover(role)
+                .unwrap()
+                .is_none()
+        );
+        assert!(launches.try_recv().is_err());
+        assert!(terminal_generation(&core, &source["terminal"], 2).is_none());
+        return;
+    };
+    let (target, pid) = if stop_source {
+        (&source, source_launch.pid)
+    } else {
+        (&other, other_launch.pid)
+    };
+    let mut args = stop(target);
+    if !stop_source {
+        args["stop_now"] = json!(true);
+    }
+    let handover_started = Instant::now();
+    let (handover, (stopped, stopped_before_answer, vendor_was_waiting)) = tokio::join!(
+        owner.mutation("agent.relaunch", replacement, Uuid::now_v7()),
+        async {
+            let question_pid = tokio::time::timeout(BOUND, question)
+                .await
+                .expect("the handover did not ask Codex for its version")
+                .unwrap();
+            assert!(core.machine.identity_of(question_pid).is_some());
+            assert!(core.machine.identity_of(pid).is_some());
+            let before_stop = Instant::now();
+            let mut stopping = std::pin::pin!(stopper.mutation("agent.stop", args, Uuid::now_v7()));
+            // Codex's ten-second version budget reserves two seconds for process cleanup.
+            let early = tokio::time::timeout(Duration::from_millis(3500), &mut stopping).await;
+            let stopped_before_answer = early.as_ref().is_ok_and(|reply| reply["ok"] == true)
+                && core.machine.identity_of(pid).is_none();
+            let vendor_was_waiting = core.machine.identity_of(question_pid).is_some();
+            let _ = release.send(());
+            let stopped = match early {
+                Ok(reply) => reply,
+                Err(_) => stopping.await,
+            };
+            println!(
+                "Handover version read reached in {} ms. Stop replied in {} ms. Before vendor answer: {stopped_before_answer}.",
+                before_stop.duration_since(handover_started).as_millis(),
+                before_stop.elapsed().as_millis(),
+            );
+            (stopped, stopped_before_answer, vendor_was_waiting)
+        }
+    );
+
+    assert!(vendor_was_waiting, "Codex left before its release");
+    let role = source["role"]["id"].as_str().unwrap();
+    if stop_source {
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let admission = store.lock().unwrap().latest_handover(role).unwrap();
+        assert!(
+            admission.is_none(),
+            "the handover was admitted after Stop was requested during the question: {handover}"
+        );
+        assert!(
+            stopped_before_answer,
+            "the outgoing agent did not stop: {stopped}"
+        );
+        assert_eq!(handover["ok"], false, "{handover}");
+        assert!(
+            launches.try_recv().is_err(),
+            "the handover launched a successor"
+        );
+        assert!(terminal_generation(&core, &source["terminal"], 2).is_none());
+    } else {
+        assert!(
+            stopped_before_answer,
+            "Stop now of another agent did not finish while Codex was silent: {stopped}"
+        );
+        assert_account(ok(&handover), &codex);
+        launches
+            .recv_timeout(BOUND)
+            .expect("the handover did not launch");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reboot_recovers_onto_claude_when_the_antigravity_account_is_now_metered() {
     use super::super::unseen_payer::{has_a_session, the_person_starts};
 

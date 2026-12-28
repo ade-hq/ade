@@ -13,6 +13,7 @@ pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
+pub(crate) mod handover_deadline;
 mod home_binding;
 #[cfg(test)]
 mod home_settle_tests;

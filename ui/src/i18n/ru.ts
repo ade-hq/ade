@@ -1447,6 +1447,10 @@ export const ru: typeof en = {
 
   handover: {
     program: {
+      unanswered: (program: string, running: boolean) =>
+        running
+          ? `${program} не отвечает, поэтому замена не начата. Агент продолжает работать. Попробуйте ещё раз.`
+          : `${program} не отвечает, поэтому замена не начата. Попробуйте ещё раз.`,
       otherClient: (source: string, target: string) =>
         `Сессию ${source} нельзя продолжить в ${target}. Новый агент получит контекст файлом.`,
       clientMismatch: (program: string) =>
@@ -8554,6 +8558,7 @@ export const ru: typeof en = {
       /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
+      waitingForProgram: (program: string) => `ответа ${program}`,
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
       /** The one try by time failed: nothing is waited for. */

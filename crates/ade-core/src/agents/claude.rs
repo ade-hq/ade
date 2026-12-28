@@ -19,8 +19,9 @@ pub(crate) use carried_limit::CarriedLimit;
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
-    LOCAL_SETTINGS, LaunchRead, LaunchVersions, Layer, forbids_bypass, forbids_full_access,
-    launch_home, local_settings_root, random_uuid, settings_layers, version_at_least,
+    HandoverProgram, LOCAL_SETTINGS, LaunchRead, LaunchVersions, Layer, forbids_bypass,
+    forbids_full_access, launch_home, local_settings_root, random_uuid, settings_layers,
+    version_at_least,
 };
 pub use usage::{Transcript, UsageRecord};
 

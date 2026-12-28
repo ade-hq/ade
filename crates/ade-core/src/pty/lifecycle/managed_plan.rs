@@ -282,7 +282,9 @@ impl PressedCharges {
 
     pub(super) fn refresh_antigravity(&mut self, service: &Service, candidates: &[AccountRecord]) {
         for row in candidates {
-            service.refresh_antigravity_for_start(row, self.deadline());
+            let until =
+                crate::accounts::handover_deadline::limit(row.account.client, self.deadline());
+            service.refresh_antigravity_for_start(row, until);
         }
     }
 
@@ -291,7 +293,7 @@ impl PressedCharges {
         let client = row.account.client;
         self.seen.insert(id.clone());
         if charge_route_verified(service, row, cwd)? {
-            let until = self.deadline();
+            let until = crate::accounts::handover_deadline::limit(client, self.deadline());
             self.read.insert(id.clone());
             let proof = service.wait_for_pressed_charge_reading(id, until);
             if client == AccountClient::Antigravity {
@@ -1066,6 +1068,27 @@ impl Pick {
         }
         service.codex_resume_billing(account, id, false)
     }
+}
+
+/// A replacement skips the rest of a silent program's accounts for this look only.
+pub(super) fn exclude_silent_program(
+    store: &Store,
+    plan: &EffectiveAccountPlan,
+    excluded: &mut BTreeSet<String>,
+    candidate: &str,
+    client: AccountClient,
+) -> Result<()> {
+    excluded.insert(candidate.to_owned());
+    for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
+        if store
+            .account(id)
+            .map_err(store_failure)?
+            .is_some_and(|row| row.account.client == client)
+        {
+            excluded.insert(id.to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// The plan's accounts without this one.

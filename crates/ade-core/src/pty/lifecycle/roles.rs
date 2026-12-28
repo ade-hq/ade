@@ -2386,12 +2386,17 @@ impl Manager {
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
         let gates = Gates::of(&receipt.request.principal);
-        let (project, prepare, antigravity_account) = {
+        let (project, prepare, antigravity_account, handover_source) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
             let role = live_role(&store, &args.role_id)?;
+            let handover_source = args
+                .handover
+                .as_ref()
+                .map(|_| super::handovers::First::read(self, &store, receipt, args, &role))
+                .transpose()?;
             if role.local.is_some()
                 && args.handover.is_none()
                 && (args.account_id.is_some()
@@ -2473,13 +2478,18 @@ impl Manager {
             } else {
                 None
             };
-            (role.project_id, prepare, antigravity_account)
+            (
+                role.project_id,
+                prepare,
+                antigravity_account,
+                handover_source,
+            )
         };
         if prepare {
             managed_package::prepare(service)?;
         }
-        if let Some(request) = &args.handover {
-            return self.relaunch_handover(service, store, receipt, args, request);
+        if let Some((request, source)) = args.handover.as_ref().zip(handover_source) {
+            return self.relaunch_handover(service, store, receipt, args, request, source);
         }
         let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
         let operations = self.project_role_operations(&project);
@@ -3246,14 +3256,16 @@ impl Manager {
                         terminal,
                         outcome: StopOutcome::Pending,
                     });
-                    return Ok(receipt
-                        .admit_completed(
-                            &mut store,
-                            &progress,
-                            &[],
-                            &Completion::Succeeded(response.clone()),
-                        )?
-                        .unwrap_or(response));
+                    let admitted = receipt.admit_completed(
+                        &mut store,
+                        &progress,
+                        &[],
+                        &Completion::Succeeded(response.clone()),
+                    )?;
+                    if admitted.is_none() {
+                        session.stops.fetch_add(1, Ordering::AcqRel);
+                    }
+                    return Ok(admitted.unwrap_or(response));
                 }
             }
             let checked = approval
@@ -3266,6 +3278,7 @@ impl Manager {
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
+            session.stops.fetch_add(1, Ordering::AcqRel);
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);
             }
