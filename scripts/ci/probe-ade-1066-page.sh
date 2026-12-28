@@ -54,5 +54,5 @@ PY
 }
 W=ui/src/waiting
 half "the row of the limit is narrow again" $W/WaitingRows.tsx '            props.wait.reason === "payer_changed" ||
-            undatedLimitWait(props.wait)' '            props.wait.reason === "payer_changed"' "the words of the limit are as wide" 2 "a silent client has one row"
+            undatedLimitWait(props.wait)' '            props.wait.reason === "payer_changed"' "the words of the limit are as wide" 2 "beside the row of a limit, 390"
 exit "$failed"
