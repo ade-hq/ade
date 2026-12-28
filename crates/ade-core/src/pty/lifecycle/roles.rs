@@ -45,7 +45,10 @@ use crate::{
     strictness,
     supervisor::timestamp,
     wire::{
-        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy, parse_limit_timestamp},
+        accounts::{
+            AccountBinding, AccountKind, PaidElsewhere, ResolveArgs, ResolvedBy,
+            parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
@@ -5600,6 +5603,42 @@ fn attach_catalogue(
             .trace
             .emit(&plan.spec.tag, None, ade_platform::Stage::Core(reason));
     }
+}
+
+/// The payer of the role's exact conversation, only if it lives on the account just resolved.
+pub(crate) fn resolved_codex_payer(
+    service: &Service,
+    args: &ResolveArgs,
+    resolved: &AccountBinding,
+) -> Option<PaidElsewhere> {
+    if resolved.client != AccountClient::Codex {
+        return None;
+    }
+    let (role_id, project_id) = (args.role_id.as_deref()?, args.project_id.as_deref()?);
+    let account_id = resolved.account_id.as_str();
+    let (account, session, row) = {
+        let shared = service.store_handle()?;
+        let store = shared.lock().expect("store poisoned");
+        let role = store.role(role_id).ok()??;
+        if role.removed_at.is_some() || role.project_id != project_id {
+            return None;
+        }
+        let binding = verified_binding(&role).ok()?;
+        if binding.client != AccountClient::Codex || !binding.resumable {
+            return None;
+        }
+        let row = role_terminal(&store, &role).ok()?;
+        if resume_source(&store, &row, binding).ok()?.as_deref() != Some(account_id) {
+            return None;
+        }
+        (store.account(account_id).ok()??, binding.id.clone()?, row)
+    };
+    super::moves::paid_elsewhere(
+        service,
+        &account,
+        Some(&session),
+        row.cwd_canonical.as_path(),
+    )
 }
 
 pub(super) fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {

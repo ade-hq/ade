@@ -478,6 +478,7 @@ impl Service {
                     resolved_by,
                 },
                 account,
+                paid_elsewhere: None,
             }
         };
         if !managed_claude {

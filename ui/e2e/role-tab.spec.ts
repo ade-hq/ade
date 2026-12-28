@@ -958,6 +958,167 @@ const subscription: Common_Account = {
   updated_at: at,
 };
 
+for (const scene of ["unproven", "openai", "new"] as const) {
+  test(
+    `ADE-1078 describes the payer before a ${scene} Codex start`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 900 });
+      const account: Common_Account = {
+        ...subscription,
+        client: "codex",
+        label: "Подписка Codex",
+        home: { ...subscription.home, origin: "adopted" },
+        sign_in: { ...subscription.sign_in, method: "chatgpt" },
+      };
+      const binding = {
+        client: "codex",
+        account_id: accountId,
+        resolved_by: "role",
+      } as const;
+      const stopped: Common_Terminal = {
+        ...terminal,
+        survivors: "none",
+        accounts: [binding],
+        agent: {
+          ...terminal.agent!,
+          client: "codex",
+          model: "gpt-6.2-sol",
+          notes: [],
+          session: {
+            ...terminal.agent!.session,
+            client: "codex",
+            resumable: true,
+          },
+        },
+      };
+      await addLateAnswers(page, "account.resolve");
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [account],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      await answerIsLate(page);
+      await answerWith(page, "account.resolve", {
+        binding,
+        account,
+        ...(scene === "openai" ? {} : { paid_elsewhere: { kind: "way" } }),
+      });
+      await releaseAnswers(page);
+      const tab = page.getByRole("region", { name: "Агент", exact: true });
+      const warning = "adehq не знает, кто оплачивает работу.";
+      const start = page
+        .locator(".stopped-role")
+        .getByRole("button", { name: "Запустить", exact: true });
+      await expect(tab.locator("[data-launch-account]")).toContainText(
+        `Продолжится на «${account.label}»`,
+      );
+      if (scene === "new") {
+        await tab.getByRole("button", { name: "Ещё действия" }).click();
+        const menu = tab.getByRole("group", { name: "Ещё действия" });
+        const fresh = menu.getByRole("button", {
+          name: "Перезапустить с новой сессией",
+        });
+        await expect(fresh).toBeEnabled();
+        const action = menu.locator(".role-tab-action").filter({
+          has: page.getByRole("button", {
+            name: "Перезапустить с новой сессией",
+          }),
+        });
+        await expect(action).toContainText(account.label);
+        await expect(action.getByText(warning, { exact: true })).toHaveCount(0);
+      } else if (scene === "unproven") {
+        await expect(tab.getByText(warning, { exact: true })).toBeVisible();
+        await expect(start).toHaveAccessibleDescription(new RegExp(warning));
+        await expect(start).toBeEnabled();
+      } else {
+        await expect(start).toBeEnabled();
+        await expect(tab.getByText(warning, { exact: true })).toHaveCount(0);
+      }
+      expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+    },
+  );
+}
+
+test(
+  "ADE-1078 shows the known cost of resuming Codex on a key",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "Check the visible payer text on both engines for ADE-1078.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const account: Common_Account = {
+      ...subscription,
+      client: "codex",
+      kind: "api_key",
+      label: "Ключ Codex",
+      home: { ...subscription.home, origin: "adopted" },
+      sign_in: { ...subscription.sign_in, method: "apiKey" },
+    };
+    const binding = {
+      client: "codex",
+      account_id: accountId,
+      resolved_by: "role",
+    } as const;
+    const stopped: Common_Terminal = {
+      ...terminal,
+      survivors: "none",
+      accounts: [binding],
+      agent: {
+        ...terminal.agent!,
+        client: "codex",
+        model: "gpt-6.2-sol",
+        notes: [],
+        session: {
+          ...terminal.agent!.session,
+          client: "codex",
+          resumable: true,
+        },
+      },
+    };
+    await addLateAnswers(page, "account.resolve");
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: stopped,
+      epoch,
+      at,
+      accounts: [account],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    await answerIsLate(page);
+    await answerWith(page, "account.resolve", {
+      account,
+      binding,
+      paid_elsewhere: { kind: "key" },
+    });
+    await releaseAnswers(page);
+
+    const tab = page.getByRole("region", { name: "Агент", exact: true });
+    const start = page
+      .locator(".stopped-role")
+      .getByRole("button", { name: "Запустить", exact: true });
+    await expect(tab.locator("[data-launch-account]")).toContainText(
+      `Продолжится на «${account.label}»`,
+    );
+    await expect(start).toBeEnabled();
+    await expect(tab).toContainText("Аккаунт платный: работа тратит деньги.");
+    await expect(tab).not.toContainText(
+      "adehq не знает, кто оплачивает работу.",
+    );
+    expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+  },
+);
+
 test(
   "the role header shows the reported context usage",
   { tag: "@nightly-webkit" },

@@ -87,9 +87,7 @@ pub(crate) enum CodexResumeStore {
     Assigned,
     /// In the absence of an explicit location, verify against the prior shared history.
     Legacy,
-    /// ADE-969: for an adopted account, the sign-in is enough without an explicit location.
-    Plain,
-    /// Automatic recovery of an adopted account requires its own rollout as proof.
+    /// The thread on an adopted account is verified in that account's own history.
     Adopted,
 }
 
@@ -690,7 +688,6 @@ pub(super) fn resume_codex_provider(
         sqlite_directory(value, cwd, user_home)
     } else {
         return match store {
-            CodexResumeStore::Plain => Ok(Some(true)),
             CodexResumeStore::Adopted => {
                 let paths = service.platform.paths.as_ref();
                 let home = paths.canonicalize(home).map_err(|_| NoPlan::Unproven)?;
