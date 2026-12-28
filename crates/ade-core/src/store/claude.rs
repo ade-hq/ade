@@ -564,10 +564,10 @@ impl Store {
                 }
                 resets_at = resets_at.or(mark.resets_at);
             }
-            // A Codex launch can record its turn's end in the rollout without a prompt hook.
-            let codex_turn = codex && ended.is_some();
-            // One that saw no turn leaves the session where it stood.
-            if !past.began_turn() && !codex_turn {
+            // One that saw no turn leaves the session where it stood. A turn can be known by its
+            // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
+            // Antigravity report no start.
+            if !past.began_turn() && ended.is_none() {
                 continue;
             }
             if !same || past.ended_in != Some(AdapterState::AtLimit) {
@@ -2099,6 +2099,83 @@ mod tests {
         let ended_mark = store.recovery_mark(TERMINAL, 1).unwrap();
         assert!(ended_mark.at_limit);
         assert_eq!(ended_mark.resets_at, None);
+    }
+
+    /// Qwen Code and Antigravity report how a turn ended and not that it began. The last turn of the
+    /// session says whether its stop stands, and a generation without one leaves it as it was.
+    #[test]
+    fn a_stop_goes_by_the_last_turn_of_a_client_that_names_only_its_end() {
+        use crate::{
+            agents::turn_end::{Named, TurnOutcome},
+            pty::synthetic_account,
+            store::Change,
+        };
+
+        for client in [AccountClient::QwenCode, AccountClient::Antigravity] {
+            let mut fixture = fixture();
+            let home = fixture._platform.paths.home().join(client.plain_home());
+            fs::create_dir_all(&home).unwrap();
+            let account =
+                synthetic_account(fixture._platform.paths.as_ref(), "one", &home, client, 0);
+            let put = Change::PutAccount(&account);
+            fixture.store.apply(&[put]).unwrap();
+            let store = &fixture.store;
+            let stop = CarriedLimit {
+                generation: 1,
+                since: 2_000,
+                resets_at: None,
+                by_person: false,
+            };
+            // An ended generation: the state it ended in, the end of its turn, what it took over.
+            let saves = |n: u64, ended_in, turn: Option<(i64, TurnOutcome)>, carried| {
+                let mut state = generation();
+                state.generation = n;
+                state.binding.client = client;
+                state.binding.session.client = client;
+                state.binding.session.verification = AdapterVerification::Verified;
+                state.binding.state = AdapterState::Ended;
+                state.ended_in = Some(ended_in);
+                state.carried_limit = carried;
+                if let Some((at, outcome)) = turn {
+                    let named = Named::default();
+                    state.turn.ended_by_client(at, outcome, None, named, false);
+                }
+                assert!(!state.began_turn(), "{client:?} names a start");
+                let launch = serde_json::json!({
+                    "account_id": &account.account.id, "client": client, "resolved_by": "explicit",
+                    "adapter_version": client.definition().adapter.version(), "adapter": state,
+                });
+                let row = "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot,
+                       unit_kind, cwd_canonical, core_instance, started_at, ended_at, end_reason,
+                       launch)
+                     VALUES (?1, ?2, 'ended', 'boot', 'session', '/', 'core', 0, 9000, 'exited', ?3)";
+                let n = sqlite_integer(n).unwrap();
+                let values = params![TERMINAL, n, launch.to_string()];
+                store.connection.execute(row, values).unwrap();
+                state.binding.session
+            };
+            let stands = |generation, binding: &AdapterSession| {
+                store
+                    .limit_left_by_session(TERMINAL, generation, binding, Some("one"))
+                    .unwrap()
+            };
+            let failed = Some((2_000, TurnOutcome::Failed));
+            let session = saves(1, AdapterState::AtLimit, failed, None);
+            assert_eq!(stands(2, &session), Some(stop.clone()), "{client:?}");
+            for carried in [None, Some(stop.clone())] {
+                saves(2, AdapterState::AtLimit, None, carried.clone());
+                let left = stands(3, &session);
+                assert_eq!(left, Some(stop.clone()), "{client:?} had no turn since");
+                let done = Some((3_000, TurnOutcome::Done));
+                saves(2, AdapterState::WaitingInput, done, carried);
+                let left = stands(3, &session);
+                assert_eq!(left, None, "{client:?} had a good turn since");
+            }
+            let again = Some((4_000, TurnOutcome::Failed));
+            saves(3, AdapterState::AtLimit, again, None);
+            let left = stands(4, &session).map(|limit| (limit.generation, limit.since));
+            assert_eq!(left, Some((3, 4_000)), "{client:?} came to a new stop");
+        }
     }
 
     struct Fixture {

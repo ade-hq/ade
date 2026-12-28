@@ -200,3 +200,34 @@ fn a_press_after_a_yes_and_a_new_402_asks_again() {
         assert_ne!(offer[field], first[field], "{answer}");
     }
 }
+
+impl Setup {
+    /// This generation of the agent is stopped by a person, and its client has exited.
+    fn ends(&mut self, generation: u64) {
+        let args = json!({"role_id":self.first["role"]["id"],
+            "expect_generation":generation, "grace_ms":0});
+        ok(self.fixture.write("agent.stop", args));
+        let tab = self.tab();
+        poll("the end of the agent", || {
+            (self.fixture.qw_tab(&tab)["state"] == "exited").then_some(())
+        });
+    }
+}
+
+/// A good turn ended the stop, and the end of that agent does not bring it back.
+#[test]
+fn a_press_after_a_good_turn_asks_nobody_also_once_that_agent_has_ended() {
+    let (mut setup, asked) = press("unknown", true, true);
+    says_yes(&mut setup, &asked, true);
+    let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
+        "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
+            "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
+    let end = json!({"hook_event_name":"Stop"});
+    turn(&mut setup, &answered.to_string(), end, "waiting_input");
+    let second = setup.generation() + 1;
+    setup.ends(second);
+    let args = resume_of(&setup, second);
+    let answer = setup.fixture.write("agent.relaunch", args);
+    println!("ADE1105 after a good turn and the end of the agent: {answer}");
+    assert_eq!(answer["ok"], true, "an ended stop came back: {answer}");
+}
