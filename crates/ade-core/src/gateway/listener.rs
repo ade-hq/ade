@@ -16,10 +16,14 @@ use tokio::{
 
 use super::Passes;
 
+#[cfg(test)]
+mod tests;
+
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const PORTS: RangeInclusive<u16> = 16384..=32767;
 const HEAD_LIMIT: usize = 16 * 1024;
-const REFUSAL_DRAIN_LIMIT: u64 = 512 * 1024;
+// First-party Anthropic Messages allows 128 MB. OpenAI Responses allows 128 MiB.
+const REFUSAL_DRAIN_LIMIT: u64 = 128 * 1024 * 1024;
 const REFUSAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,7 +42,6 @@ pub enum BindError {
     AddressInUse(SocketAddr),
     Socket(io::Error),
     PortRecord,
-    PortRange,
     NoFreePort,
 }
 
@@ -48,7 +51,6 @@ impl std::fmt::Display for BindError {
             Self::AddressInUse(address) => write!(formatter, "gateway address {address} is in use"),
             Self::Socket(_) => formatter.write_str("gateway listener could not bind"),
             Self::PortRecord => formatter.write_str("saved gateway port could not be opened"),
-            Self::PortRange => formatter.write_str("system port range could not be read"),
             Self::NoFreePort => formatter.write_str("no free port for the gateway"),
         }
     }
@@ -66,7 +68,14 @@ impl Gateway {
     /// Open under the core's installation lock. While a linked-key generation
     /// lives, every client keeps its address until that generation ends.
     pub async fn bind(paths: &dyn Paths, live: LiveGenerations) -> Result<Self, BindError> {
-        let dynamic = dynamic_ports()?;
+        Self::bind_with_range(paths, live, dynamic_ports()).await
+    }
+
+    async fn bind_with_range(
+        paths: &dyn Paths,
+        live: LiveGenerations,
+        dynamic: RangeInclusive<u16>,
+    ) -> Result<Self, BindError> {
         let directory = paths.dirs().state.join("linked-key-gateway");
         paths
             .ensure_private_dir(&directory)
@@ -79,7 +88,7 @@ impl Gateway {
                     .trim()
                     .parse::<u16>()
                     .map_err(|_| BindError::PortRecord)?;
-                if !PORTS.contains(&port) || dynamic.contains(&port) {
+                if !PORTS.contains(&port) {
                     return Err(BindError::PortRecord);
                 }
                 Ok(port)
@@ -120,23 +129,6 @@ impl Gateway {
 
     pub async fn serve(&self) -> io::Result<()> {
         self.serve_with(|| self.listener.accept()).await
-    }
-
-    #[cfg(feature = "test-loopback")]
-    #[doc(hidden)]
-    pub async fn serve_after_accept_error(&self, kind: io::ErrorKind) -> io::Result<()> {
-        let mut first = Some(io::Error::from(kind));
-        let listener = &self.listener;
-        self.serve_with(|| {
-            let first = first.take();
-            async move {
-                match first {
-                    Some(error) => Err(error),
-                    None => listener.accept().await,
-                }
-            }
-        })
-        .await
     }
 
     async fn serve_with<F>(&self, mut accept: impl FnMut() -> F) -> io::Result<()>
@@ -186,13 +178,14 @@ async fn bind_port(port: u16) -> Result<TcpListener, BindError> {
 
 async fn bind_free_port(dynamic: &RangeInclusive<u16>) -> Result<(u16, TcpListener), BindError> {
     let count = PORTS.end() - PORTS.start() + 1;
-    let start = getrandom::u32().map_err(|_| BindError::NoFreePort)? % u32::from(count);
-    for offset in 0..u32::from(count) {
-        let index = (start + offset) % u32::from(count);
-        let port = PORTS.start() + u16::try_from(index).expect("index in the port range");
-        if dynamic.contains(&port) {
-            continue;
-        }
+    let mut random = [0; 2];
+    getrandom::fill(&mut random).map_err(|_| BindError::NoFreePort)?;
+    let offset = u16::from_ne_bytes(random) % count;
+    let start = PORTS.start() + offset;
+    let ports = (start..=*PORTS.end()).chain(*PORTS.start()..start);
+    let preferred = ports.clone().filter(|port| !dynamic.contains(port));
+    let fallback = ports.filter(|port| dynamic.contains(port));
+    for port in preferred.chain(fallback) {
         match bind_port(port).await {
             Ok(listener) => return Ok((port, listener)),
             Err(BindError::AddressInUse(_)) => {}
@@ -203,23 +196,21 @@ async fn bind_free_port(dynamic: &RangeInclusive<u16>) -> Result<(u16, TcpListen
 }
 
 #[cfg(target_os = "linux")]
-fn dynamic_ports() -> Result<RangeInclusive<u16>, BindError> {
-    let text = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .map_err(|_| BindError::PortRange)?;
-    let mut numbers = text.split_whitespace();
-    let mut next = || numbers.next().and_then(|word| word.parse::<u16>().ok());
-    let (Some(first), Some(last)) = (next(), next()) else {
-        return Err(BindError::PortRange);
-    };
-    if first > last || numbers.next().is_some() {
-        return Err(BindError::PortRange);
-    }
-    Ok(first..=last)
+fn dynamic_ports() -> RangeInclusive<u16> {
+    let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|text| {
+            let mut numbers = text.split_whitespace();
+            let first = numbers.next()?.parse::<u16>().ok()?;
+            let last = numbers.next()?.parse::<u16>().ok()?;
+            (first <= last && numbers.next().is_none()).then_some(first..=last)
+        });
+    range.unwrap_or(32768..=60999)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn dynamic_ports() -> Result<RangeInclusive<u16>, BindError> {
-    Ok(49152..=65535)
+fn dynamic_ports() -> RangeInclusive<u16> {
+    49152..=65535
 }
 
 async fn respond(mut stream: TcpStream, passes: &Passes) -> io::Result<()> {
