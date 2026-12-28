@@ -26,11 +26,12 @@ async fn a_codex_quota_failure_waits_for_the_linked_key_account() {
         "an exhausted linked key waits for a person to fix its balance"
     );
     assert_eq!(tab["key_balance_refusal"]["account_id"], scene.account.id);
+    assert_eq!(tab["key_balance_refusal"]["kind"], "balance");
     assert!(tab["restore_limit"].is_null());
     assert!(tab["key_sign_in_refusal"].is_null());
 }
 
-async fn codex_spend_limit_waits_on_the_linked_account(code: &str) {
+async fn codex_spend_limit_waits_on_the_linked_account(code: &str, scope: &str) {
     let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
     // Both pins retain these scope-specific codes in CodexErrorInfo.
     // protocol/src/error.rs:631–639 on 0.178.0 and :603–611 on 0.180.0.
@@ -47,23 +48,29 @@ async fn codex_spend_limit_waits_on_the_linked_account(code: &str) {
         "a linked Codex spend-limit refusal waits for a person"
     );
     assert_eq!(tab["key_balance_refusal"]["account_id"], scene.account.id);
+    assert_eq!(tab["key_balance_refusal"]["kind"], "spend_limit");
+    assert_eq!(tab["key_balance_refusal"]["scope"], scope);
     assert!(tab["restore_limit"].is_null());
     assert!(tab["key_sign_in_refusal"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_api_key_spend_limit_waits_for_the_linked_key_account() {
-    codex_spend_limit_waits_on_the_linked_account("api_key_spend_limit_exceeded").await;
+    codex_spend_limit_waits_on_the_linked_account("api_key_spend_limit_exceeded", "key").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_project_spend_limit_waits_for_the_linked_key_account() {
-    codex_spend_limit_waits_on_the_linked_account("project_spend_limit_exceeded").await;
+    codex_spend_limit_waits_on_the_linked_account("project_spend_limit_exceeded", "project").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_organization_spend_limit_waits_for_the_linked_key_account() {
-    codex_spend_limit_waits_on_the_linked_account("organization_spend_limit_exceeded").await;
+    codex_spend_limit_waits_on_the_linked_account(
+        "organization_spend_limit_exceeded",
+        "organization",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
