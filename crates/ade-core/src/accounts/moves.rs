@@ -26,8 +26,8 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipReason,
-            PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
+            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipExplanation,
+            MoveSkipReason, PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -622,8 +622,18 @@ impl Service {
                 let budget = (asks != Asks::Nothing).then_some(self.accounts.vendor_timeout);
                 self.antigravity_move_route(&row, billing.env, budget)
                     .map_err(|cause| left_out(&row, cause))?;
-            } else if !self.move_billing_verified(&row, request.cwd, billing) {
-                return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+            } else {
+                let mut key = false;
+                if !self.inspect_move_billing(&row, request.cwd, billing, || key = true) {
+                    let mut refusal = skipped(id, MoveSkipReason::BillingRouteUnknown);
+                    if key {
+                        refusal.details["skipped"]["explanation"] =
+                            json!(MoveSkipExplanation::PaidKey {
+                                client: row.account.client
+                            });
+                    }
+                    return Err(refusal);
+                }
             }
         }
         // Nobody is asked between the stop and the start, so what the client named last counts.

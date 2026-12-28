@@ -36,8 +36,8 @@ use crate::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
             AccountMoveSkip, LimitSource, LimitVerdict, MoveArgs, MoveLoss, MoveOutcome,
-            MoveResult, MoveSignal, MoveSkipReason, MoveState, MoveTrigger, PaidElsewhere,
-            ResolveArgs, parse_limit_timestamp,
+            MoveResult, MoveSignal, MoveSkipExplanation, MoveSkipReason, MoveState, MoveTrigger,
+            PaidElsewhere, ResolveArgs, parse_limit_timestamp,
         },
         agents::{
             AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
@@ -445,6 +445,16 @@ fn skip_for(
         && let Some(reason) = managed_plan::move_skip_billing(store, &account_id)
     {
         billing.insert(account_id.clone(), reason);
+    }
+    if error.code == ErrorCode::NoMoveTarget
+        && reason == MoveSkipReason::BillingRouteUnknown
+        && let Some(MoveSkipExplanation::PaidKey { client }) = error
+            .details
+            .get("skipped")
+            .and_then(|skip| skip.get("explanation"))
+            .and_then(|shown| serde_json::from_value(shown.clone()).ok())
+    {
+        billing.insert(account_id.clone(), MoveSkipBilling::Key(client));
     }
     let explanation = if error.code == ErrorCode::AccountUnusable {
         let details = error
