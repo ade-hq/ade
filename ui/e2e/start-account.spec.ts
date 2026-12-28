@@ -11702,3 +11702,58 @@ test(
     }
   },
 );
+
+for (const [lang, width, plannedLaunch] of [
+  ["ru", 1200, true],
+  ["ru", 1440, true],
+  ["ru", 1200, false],
+  ["ru", 1440, false],
+  ["en", 1200, false],
+] as const) {
+  const mode = plannedLaunch ? "plan" : "no-plan";
+  const frame = ["ade", 1092, lang, width, mode].join("-");
+  test("ADE-1092 round two frame " + frame, async ({ page }, info) => {
+    await addLateAnswers(page, "account.plan.get");
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      lang,
+      width,
+      {
+        previews: {
+          new: preview(account, "start"),
+          resume: preview(account, "resume"),
+        },
+        planOf: [account],
+        unplanned: plannedLaunch ? undefined : true,
+        resolves: true,
+        accounts: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const { start, output, accountLine, cost } = stoppedCardActions(page);
+    await expect(start).toBeVisible();
+    await expect(output).toBeEnabled();
+    if (!plannedLaunch)
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+    await releaseAnswers(page);
+    await expect(accountLine).toContainText(account.label);
+    await expect(cost).toBeVisible();
+    await expect(start).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(frame + ".png"),
+      animations: "disabled",
+    });
+    expect(await view.relaunches()).toEqual([]);
+  });
+}
