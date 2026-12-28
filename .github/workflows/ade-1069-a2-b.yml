@@ -1,4 +1,4 @@
-name: ADE-1069 A2 and B compile only
+name: ADE-1069 A2 and B joined core
 
 on:
   push:
@@ -12,10 +12,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  compile:
-    name: ${{ matrix.platform }} Clippy (${{ matrix.mode }})
+  cases:
+    name: ${{ matrix.platform }} core (${{ matrix.mode }})
     if: github.repository == 'ade-hq/ade'
-    timeout-minutes: 40
+    timeout-minutes: 76
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -61,11 +61,30 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Check the cases without running them
+      - name: Run every target of this core build
         env:
           PROBE_MODE: ${{ matrix.mode }}
         run: |
-          set -euo pipefail
-          flags=()
-          if [[ "$PROBE_MODE" != native ]]; then flags=(--features test-loopback,sandbox); fi
-          cargo clippy --locked -p ade-core --lib --tests "${flags[@]}" -- -D warnings
+          set -uo pipefail
+          features=sandbox
+          if [[ "$PROBE_MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          cargo metadata --locked --no-deps --format-version 1 > ade-1069-targets.json || exit "$?"
+          log="ade-1069-core-$PROBE_MODE.log"
+          if cargo test --locked -p ade-core --no-fail-fast --features "$features" 2>&1 | tee "$log"; then
+            status=0
+          else
+            pipeline=("${PIPESTATUS[@]}")
+            status=${pipeline[0]}
+            if [[ ${pipeline[1]} != 0 ]]; then exit "${pipeline[1]}"; fi
+          fi
+          node scripts/ci/ade-1069-core-results.mjs "$log" "$status" "$features"
+      - name: Upload proof logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-joined-${{ matrix.platform }}-${{ matrix.mode }}
+          path: |
+            ade-1069-*.log
+            ade-1069-targets.json
+          if-no-files-found: ignore
+          retention-days: 7
