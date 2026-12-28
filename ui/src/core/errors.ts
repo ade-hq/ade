@@ -70,6 +70,8 @@ function unusableText(
         )
       : text.unusable.key_route;
   }
+  if (code === "account_unusable" && details.reason === "key_sign_in")
+    return `${text.unusable.key_sign_in} ${strings.terminal.role.keySignInRepair}`;
   return code === "account_unusable" && typeof details.reason === "string"
     ? text.unusable[details.reason]
     : undefined;

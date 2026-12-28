@@ -1139,8 +1139,7 @@ export const en = {
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
       key_missing: "The key is missing on this device.",
-      key_sign_in:
-        "Claude Code could not sign in with the API key. Check or replace the key in the account settings.",
+      key_sign_in: "Could not sign in with the API key.",
       key_locked: "The key was not read: the key store is locked.",
       key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
