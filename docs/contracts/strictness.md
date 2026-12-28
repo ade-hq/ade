@@ -53,7 +53,7 @@ The rest of the policy stays as the person set it. What GitHub asks of a branch,
 
 A saved named step uses the current preset. The core resolves critical-task values before comparing the branch and parent. Saved explicit values keep their meaning. An upgrade sends one strictness notice to each working role whose rules changed. A notice can cover several tasks.
 
-A lower limit applies to new rounds. Admitted reviews and the other parts of their current round can finish. An approval retains the review terms under which it was earned. The other merge checks still apply. When the limit is reached, the owner can allow one further round for this task opening in its review panel. The owner can press it once and the planner can retry separately. See [tasks.md](tasks.md) 5.2.
+A lower limit applies to new rounds. Admitted reviews and the other parts of their current round can finish. A reviewer submits a verdict under the independence terms of its admitted assignment. The merge uses the task's current independence policy for every approval. An independence refusal names the reviewer the task still needs. When the limit is reached, the owner can allow one further round for this task opening in its review panel. The owner can press it once and the planner can retry separately. See [tasks.md](tasks.md) 5.2.
 
 ### When a step cannot be chosen
 

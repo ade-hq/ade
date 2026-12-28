@@ -62,10 +62,12 @@ fn declared_parts_join_the_round_at_the_cap_and_cannot_merge_early() {
         dispatch(&repo, &id, "a", Some(plan)).unwrap();
         submit(&repo, &id, &head, "a.txt", false);
         failure(&repo.check(&[&id]), "review_approved", "parts_pending");
+        assert_eq!(repo.detail(&id)["review"]["parts"]["can_continue"], true);
 
         dispatch(&repo, &id, "b", None).unwrap();
         submit(&repo, &id, &head, "b.txt", false);
         let task = repo.detail(&id);
+        assert_eq!(task["review"]["parts"]["can_continue"], Value::Null);
         assert_eq!(task["review"]["rounds_used"], 1);
         assert_eq!(task["reviews"][0]["round"], 1);
         assert_eq!(task["reviews"][1]["round"], 2);
@@ -764,11 +766,122 @@ fn a_lower_limit_keeps_the_review_and_one_owner_grant_allows_exactly_one_round()
         assert!(grant(&repo.pm).is_err());
         grant(&Caller::Owner).unwrap();
         grant(&Caller::Owner).unwrap();
+        let recalled = dispatch().unwrap();
+        assert_eq!(repo.detail(&id)["review"]["round_granted"], Value::Null);
+        repo.call(
+            &repo.pm,
+            "task.recall",
+            json!({"assignment_id":recalled["assignment_id"],"why":"Reviewer stopped before answering"}),
+        )
+        .unwrap();
+        let after_recall = repo.detail(&id);
+        assert_eq!(after_recall["review"]["rounds_used"], 3);
+        assert_eq!(after_recall["review"]["round_granted"], true);
         dispatch().unwrap();
         submit(&repo, &id, &head, "work.txt", false);
         assert_eq!(repo.detail(&id)["review"]["rounds_used"], 4);
         assert_eq!(repo.check(&[&id])["ready"], true);
         assert!(grant(&Caller::Owner).is_err());
         assert_eq!(dispatch().unwrap_err().code, ErrorCode::RoundLimit);
+    });
+}
+
+#[test]
+fn merge_rechecks_the_reviewer_after_the_task_kind_target_or_step_changes() {
+    run(async {
+        use crate::{tasks::tests::add_account, wire::accounts::AccountSignIn};
+
+        for change in ["kind", "target", "step"] {
+            let repo = Repo::new().await;
+            repo.no_ci();
+            for (position, client) in [(0, "codex"), (1, "claude_code")] {
+                let account = Uuid::now_v7().to_string();
+                add_account(
+                    &repo.core.database(),
+                    &repo.project,
+                    &account,
+                    client,
+                    position,
+                );
+                repo.db
+                    .execute(
+                        "UPDATE accounts SET sign_in = ?2 WHERE id = ?1",
+                        params![account, json!(AccountSignIn::default()).to_string()],
+                    )
+                    .unwrap();
+            }
+            let step = |name| {
+                repo.call(
+                    &Caller::Owner,
+                    "strictness.set",
+                    json!({"project_id":repo.project,"step":name}),
+                )
+                .unwrap();
+            };
+            step("usual");
+            repo.git(&["branch", "stricter", &repo.base]);
+            let head = repo.commit("work.txt", "implementation", "Implement the change");
+            let (id, _) = repo.task(None);
+            if change == "target" {
+                dispatch(
+                    &repo,
+                    &id,
+                    "work",
+                    Some(json!([part("work", "Implementation", "work.txt")])),
+                )
+                .unwrap();
+            } else {
+                repo.call(
+                    &repo.pm,
+                    "task.dispatch",
+                    json!({"task_id":id,"to":crate::tasks::caller_holder(&repo.reviewer),"purpose":"review"}),
+                )
+                .unwrap();
+            }
+            // Both distinct sessions use the same maker. The admission was at Usual.
+            repo.db
+                .execute(
+                    "UPDATE assignment_generations SET vendors = '[\"openai\"]'
+                     WHERE assignment_id IN (SELECT id FROM task_assignments WHERE task_id = ?1)",
+                    [&id],
+                )
+                .unwrap();
+            if change == "step" {
+                step("careful");
+                // The existing assignment can still deliver its verdict.
+                submit(&repo, &id, &head, "work.txt", false);
+            } else {
+                submit(&repo, &id, &head, "work.txt", false);
+                assert_eq!(repo.check(&[&id])["ready"], true, "{change}");
+                if change == "kind" {
+                    repo.call(
+                        &Caller::Owner,
+                        "task.update",
+                        json!({"task_id":id,"kind":"critical"}),
+                    )
+                    .unwrap();
+                } else {
+                    repo.call(
+                        &Caller::Owner,
+                        "strictness.set",
+                        json!({"project_id":repo.project,"branch":"stricter","step":"careful"}),
+                    )
+                    .unwrap();
+                    repo.call(
+                        &Caller::Owner,
+                        "task.update",
+                        json!({"task_id":id,"target":"stricter"}),
+                    )
+                    .unwrap();
+                }
+            }
+            failure(&repo.check(&[&id]), "review_independent", "same_vendor");
+            let refusal = repo.approve(&[(&id, &head)]).unwrap_err();
+            assert_eq!(refusal.code, ErrorCode::MergeRefused);
+            assert_eq!(
+                refusal.message,
+                "The task needs a reviewer from a different maker than every author."
+            );
+        }
     });
 }

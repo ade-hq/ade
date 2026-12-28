@@ -8342,6 +8342,7 @@ export type Common_TaskReviewProgress = {
   round: number;
   declared: number;
   submitted: number;
+  can_continue?: boolean;
 };
 
 export type Common_TaskCiStanding = {

@@ -6103,7 +6103,8 @@
     "TaskReviewProgress": { "type": "object", "required": ["round", "declared", "submitted"], "properties": {
       "round": { "type": "integer", "minimum": 1 },
       "declared": { "type": "integer", "minimum": 1, "maximum": 4 },
-      "submitted": { "type": "integer", "minimum": 0, "maximum": 4 }
+      "submitted": { "type": "integer", "minimum": 0, "maximum": 4 },
+      "can_continue": { "description": "A free part of this round can still review the current subject.", "type": "boolean" }
     }, "additionalProperties": false },
     "TaskAssignment": { "type": "object", "required": ["id", "task_id", "parent_id", "holder", "purpose", "attempt", "by", "note", "subject", "continues", "same_maker_id", "state", "end", "worker_ended", "generations", "started_at"], "properties": {
       "budget_round": { "type": "integer", "minimum": 1 },
