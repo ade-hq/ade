@@ -1,0 +1,116 @@
+name: ADE-1096 bound for the default-account lookup
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1096-default-wait]
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: TypeScript (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [product, control]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &control
+        name: Restore the unbounded account lookup
+        if: matrix.arm == 'control'
+        run: |
+          git restore --source=deb5c6146924e29d587f95ea92f996b74539234e -- ui/src/core/CoreRoleForm.tsx ui/src/core/legacy-launch.ts
+      - run: bun run types
+
+  review:
+    name: Default account and held Enter (${{ matrix.engine }}, ${{ matrix.arm }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        arm: [product, control]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/default-wait.json
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - *control
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Select the press cases in both engines
+        run: |
+          mkdir -p artifacts
+          cat > ui/playwright.press-terms.config.ts <<'TS'
+          import config from "./playwright.config";
+          export default {
+            ...config,
+            projects: config.projects?.map((project) => ({
+              ...project,
+              grepInvert: undefined,
+            })),
+            use: { ...config.use, screenshot: "only-on-failure" },
+          };
+          TS
+      - name: Run the review cases including the silent account reads
+        if: matrix.arm == 'product'
+        run: |
+          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --grep='ADE-1096 outside review controls' \
+            --retries=0 --workers=3 --trace=retain-on-failure --reporter=line,json
+      - name: Prove that the old role form stays disabled
+        if: matrix.arm == 'control'
+        run: |
+          set +e
+          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --grep='a role form can start after five seconds of silence' \
+            --retries=0 --workers=3 --trace=retain-on-failure --reporter=line,json
+          status=$?
+          set -e
+          [ "$status" -ne 0 ]
+          node --input-type=module <<'JS_CHECK'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "utf8"));
+          const list = (suite) => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(list)];
+          const cases = report.suites.flatMap(list);
+          assert.equal(cases.length, 1);
+          for (const spec of cases) {
+            const marker = "Start opens after the five-second account wait";
+            const [result] = spec.tests[0].results;
+            assert.equal(result.status, "failed", spec.title);
+            assert.ok(result.error.message.includes(marker), spec.title + " fell before " + marker);
+            console.log(spec.title + " fell at " + marker);
+          }
+          JS_CHECK
+      - name: Save browser results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1096-default-wait-${{ matrix.engine }}-${{ matrix.arm }}
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7
