@@ -351,31 +351,33 @@ export function createWaitingLaunch(
       const own = role();
       const resolution = fromCard ?? shownLegacy();
       const shown = preview();
+      const planned = shownArgs(shown).expect_account_id;
+      const resolved = resolution?.resolution.binding.account_id;
       const id =
-        picked ||
-        resolution?.resolution.binding.account_id ||
-        shownAccount(shown) ||
-        shown?.charge_check?.account_id;
-      return [
-        controls.projectId(),
-        own.id,
-        own.key,
-        own.client,
-        own.local,
-        model ?? own.model,
-        own.effort,
-        mode(),
-        keeps(),
-        asksAlone?.(),
-        naming(),
-        id,
-        launchChargeTerms(controls.accounts(), id),
-        picked ? undefined : shown?.next,
-        picked ? undefined : shown?.choice?.reason,
-        resolution?.resolution.binding.resolved_by,
-        resolution?.resolution.paid_elsewhere ?? shown?.paid_elsewhere,
-        isPaused(shown),
-      ];
+        picked || resolved || planned || shown?.charge_check?.account_id;
+      return {
+        expected: picked || own.local ? undefined : (resolved ?? planned),
+        terms: [
+          controls.projectId(),
+          own.id,
+          own.key,
+          own.client,
+          own.local,
+          model ?? own.model,
+          own.effort,
+          mode(),
+          keeps(),
+          asksAlone?.(),
+          naming(),
+          id,
+          launchChargeTerms(controls.accounts(), id),
+          picked ? undefined : shown?.next,
+          picked ? undefined : shown?.choice?.reason,
+          resolution?.resolution.binding.resolved_by,
+          resolution?.resolution.paid_elsewhere ?? shown?.paid_elsewhere,
+          isPaused(shown),
+        ],
+      };
     },
     /** A picked account is explicit. The plan's account is an expectation. */
     start(picked?: string, model?: string, fromCard?: ShownResolution) {

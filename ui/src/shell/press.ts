@@ -66,7 +66,11 @@ export function createPress() {
 }
 
 /** An activation may only use the terms shown at the beginning of its press. */
-export function createPointerPress<T>(read: () => T, live = read) {
+export function createPointerPress<T>(
+  read: () => T,
+  live = read,
+  expectedAccount?: (value: T) => string | null | undefined,
+) {
   let down:
     | { button: EventTarget | null; pointer?: number; value: T; terms: string }
     | undefined;
@@ -120,7 +124,16 @@ export function createPointerPress<T>(read: () => T, live = read) {
   function accept(event: MouseEvent) {
     const pressed = take(event);
     if (event.detail && !pressed) return false;
-    return (pressed?.terms ?? snapshot(read())) === snapshot(live());
+    const shown = snapshot(read());
+    if (pressed && pressed.terms !== shown) return false;
+    const current = live();
+    if (shown === snapshot(current)) return true;
+    if (pressed?.pointer === undefined || !expectedAccount) return false;
+    const before = expectedAccount(pressed.value);
+    const after = expectedAccount(current);
+    // Send the still-held request with its original expect_account_id. The
+    // core can tell the person about the changed account without starting it.
+    return Boolean(before && after && before !== after);
   }
   onCleanup(clear);
   return {

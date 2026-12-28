@@ -12264,11 +12264,13 @@ test(
       await expect(warning).toHaveCount(0);
     });
     expect(moved).toBeLessThan(1);
-    await expect.poll(form.view.changed).toEqual(["agent.start"]);
+    expect(await form.view.changed()).toEqual([]);
     await expect(warning).toBeVisible();
     const notice = (await warning.boundingBox())!;
     const button = (await form.start.boundingBox())!;
     expect(notice.y + notice.height).toBeLessThanOrEqual(button.y);
+    await form.start.click();
+    await expect.poll(form.view.changed).toEqual(["agent.start"]);
   },
 );
 

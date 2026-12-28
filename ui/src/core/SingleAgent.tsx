@@ -1487,33 +1487,41 @@ export function StartForm(props: {
         .find((row) => row.id === id),
     );
   });
+  const shownNextModel = press.hold(() => selection()?.preview?.next?.model);
   const startTerms = () => {
     const resume = local() ? undefined : past.resume();
     const destinationId = resume ? past.destination() : undefined;
     const order = resolved();
+    const expected =
+      local() || resume || account() ? undefined : shownPlanned();
     const id = resume
       ? (destinationId ?? resume.account_id)
       : account() ||
         shownPlanned() ||
         chargesToCheck()?.id ||
         (order?.kind === "account" ? order.accountId : undefined);
-    return [
-      props.controls.projectId(),
-      resume,
-      destinationId,
-      id,
-      launchChargeTerms(props.controls.accounts(), id),
-      launchWarning(),
-      startClient(),
-      local() ? destination() : undefined,
-      byPlan() ? selection()?.preview?.next?.model : named.model(),
-      byPlan() ? undefined : named.effort(),
-      folder()?.id,
-      mode(),
-    ];
+    return {
+      expected,
+      terms: [
+        props.controls.projectId(),
+        resume,
+        destinationId,
+        id,
+        launchChargeTerms(props.controls.accounts(), id),
+        launchWarning(),
+        startClient(),
+        local() ? destination() : undefined,
+        byPlan() ? shownNextModel() : named.model(),
+        byPlan() ? undefined : named.effort(),
+        folder()?.id,
+        mode(),
+      ],
+    };
   };
-  const startPress = createPointerPress(startTerms, () =>
-    press.live(startTerms),
+  const startPress = createPointerPress(
+    startTerms,
+    () => press.live(startTerms),
+    ({ expected }) => expected,
   );
   const launchOrderHint = () => {
     if (selection()?.managed) {
