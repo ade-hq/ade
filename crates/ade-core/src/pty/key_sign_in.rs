@@ -18,6 +18,7 @@ pub(crate) const REASON: &str = "key_sign_in";
 
 pub(super) fn observe(
     store: &Store,
+    process: &Running,
     adapter: &mut Generation,
     report: &ReportArgs,
     at: i64,
@@ -40,6 +41,25 @@ pub(super) fn observe(
                 == Some("authentication_failed") =>
         {
             if let Some(account) = store.claude_account(&report.terminal_id, report.generation)? {
+                adapter.key_sign_in_mail_turn = prompt
+                    .and_then(|prompt| {
+                        process
+                            .managed
+                            .lock()
+                            .expect("managed transport poisoned")
+                            .as_ref()?
+                            .refused_key_mail(prompt)
+                    })
+                    .filter(|(_, letter)| {
+                        store
+                            .mail_waits_for_ack_in(
+                                &letter.to_string(),
+                                &report.terminal_id,
+                                report.generation,
+                            )
+                            .unwrap_or(false)
+                    })
+                    .map(|(turn, _)| turn);
                 adapter.key_sign_in_refusal = Some(KeySignInRefusal {
                     account_id: account.account_id,
                     at,
@@ -49,6 +69,14 @@ pub(super) fn observe(
             }
         }
         Some("UserPromptSubmit") if new_prompt => {
+            if let Some(runtime) = process
+                .managed
+                .lock()
+                .expect("managed transport poisoned")
+                .as_mut()
+            {
+                runtime.note_key_mail_prompt(prompt, field("prompt"));
+            }
             if let Some(refusal) = &mut adapter.key_sign_in_refusal {
                 refusal.retry_prompt = prompt.filter(|_| at > refusal.at).map(str::to_owned);
             }

@@ -538,6 +538,7 @@ impl LaunchPlan {
                 uses_owned_key: false,
                 key_sign_in_refusal: None,
                 owned_key_succeeded: false,
+                key_sign_in_mail_turn: None,
                 failback_plan: None,
                 removed_from_plan: false,
                 stopped_by_person: false,

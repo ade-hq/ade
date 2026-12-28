@@ -236,6 +236,9 @@ pub struct Generation {
     /// A proven turn of a manual retry ends the earlier refusal on the same account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) owned_key_succeeded: bool,
+    /// The managed mail turn that received the last linked-key refusal in this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_sign_in_mail_turn: Option<Uuid>,
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
@@ -422,6 +425,7 @@ impl Generation {
             uses_owned_key: false,
             key_sign_in_refusal: None,
             owned_key_succeeded: false,
+            key_sign_in_mail_turn: None,
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,

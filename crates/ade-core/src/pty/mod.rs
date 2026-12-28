@@ -782,7 +782,7 @@ impl Manager {
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         if accepted && verified {
             let new_prompt = state.last_prompt_submit != before.last_prompt_submit;
-            key_sign_in::observe(store, &mut state, report, at, new_prompt)?;
+            key_sign_in::observe(store, process, &mut state, report, at, new_prompt)?;
         }
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.

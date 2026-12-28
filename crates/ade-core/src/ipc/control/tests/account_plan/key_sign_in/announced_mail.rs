@@ -6,6 +6,20 @@ const NOTICE: &str = "ADE inbox notice: You have unread role mail. Read it with 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacing_the_key_wakes_the_same_dialogue_once_for_its_failed_mail_turn() {
+    run_failed_notice(&["authentication_failed"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_repaired_refusal_reannounces_the_letter_only_once() {
+    run_failed_notice(&["authentication_failed", "authentication_failed"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_authentication_failure_does_not_reannounce_the_returned_letter() {
+    run_failed_notice(&["server_error"]).await;
+}
+
+async fn run_failed_notice(failures: &[&str]) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let Some((program, version)) = team_dialogue::dialogue_package(&core).await else {
         // The managed dialogue is available on Linux and macOS.
@@ -106,15 +120,7 @@ async fn replacing_the_key_wakes_the_same_dialogue_once_for_its_failed_mail_turn
     assert_eq!(first["message"]["content"], NOTICE);
     assert_eq!(pid, session.launch.pid);
 
-    session
-        .reports(
-            "UserPromptSubmit",
-            json!({"prompt":NOTICE,"prompt_id":"mail-first"}),
-        )
-        .await;
     let (mut worker, _) = core.capability(&session.launch).await;
-    let inbox = worker.req("mail.inbox", json!({})).await;
-    assert_eq!(ok(&inbox)["messages"][0]["id"], id);
     let delivery = || -> (String, Option<i64>) {
         core.db()
             .query_row(
@@ -124,63 +130,94 @@ async fn replacing_the_key_wakes_the_same_dialogue_once_for_its_failed_mail_turn
             )
             .unwrap()
     };
-    let delivered = wait("the failed turn's letter is delivered", || {
-        let (state, at) = delivery();
-        (state == "delivered").then_some(at).flatten()
-    })
-    .await;
-
-    session
-        .reports(
-            "StopFailure",
-            json!({"error":"authentication_failed","prompt_id":"mail-first"}),
-        )
-        .await;
-    let refused = wait("the admitted authentication failure", || {
-        adapter(&core, session.terminal())?["key_sign_in_refusal"]["at"].as_i64()
-    })
-    .await;
-    finished.send(true).unwrap();
     let service = core.service();
     let handle = service.store_handle().unwrap();
-    crate::tasks::mail::tick(
-        &service,
-        &mut handle.lock().unwrap(),
-        delivered + service.mail.lease_ms,
-    );
-    assert_eq!(delivery().0, "queued", "the lease returned the same letter");
-    let inbox = worker.req("mail.inbox", json!({})).await;
-    assert_eq!(
-        ok(&inbox)["messages"],
-        json!([]),
-        "still held on the refused key"
-    );
-    assert!(messages.try_recv().is_err());
+    let mut notices = vec![first["uuid"].clone()];
+    for (attempt, error) in failures.iter().enumerate() {
+        let prompt = format!("mail-attempt-{attempt}");
+        session
+            .reports(
+                "UserPromptSubmit",
+                json!({"prompt":NOTICE,"prompt_id":prompt}),
+            )
+            .await;
+        wait("the announced prompt began", || {
+            let view = adapter(&core, session.terminal())?;
+            (view["binding"]["state"] == "running" && view["turn"]["end"].is_null()).then_some(())
+        })
+        .await;
+        let inbox = worker.req("mail.inbox", json!({})).await;
+        assert_eq!(ok(&inbox)["messages"][0]["id"], id);
+        let delivered = wait("the failed turn's letter is delivered", || {
+            let (state, at) = delivery();
+            (state == "delivered").then_some(at).flatten()
+        })
+        .await;
+        session
+            .reports("StopFailure", json!({"error":error,"prompt_id":prompt}))
+            .await;
+        let refused = wait("the admitted failure", || {
+            let view = adapter(&core, session.terminal())?;
+            let end = &view["turn"]["end"];
+            (end["code"] == *error)
+                .then(|| end["at"].as_i64())
+                .flatten()
+        })
+        .await;
+        finished.send(true).unwrap();
+        crate::tasks::mail::tick(
+            &service,
+            &mut handle.lock().unwrap(),
+            delivered + service.mail.lease_ms,
+        );
+        assert_eq!(delivery().0, "queued", "the lease returned the same letter");
+        if *error != "authentication_failed" {
+            assert_eq!(
+                session.tab(&mut owner).await["key_sign_in_refusal"],
+                Value::Null
+            );
+            break;
+        }
+        let inbox = worker.req("mail.inbox", json!({})).await;
+        assert_eq!(
+            ok(&inbox)["messages"],
+            json!([]),
+            "still held on the refused key"
+        );
+        assert!(messages.try_recv().is_err());
 
-    // Model the committed replacement on this fake launch. The real probe performs key_replace.
-    mark_linked(&core, &pair.first, session.terminal());
-    repaired(&core, &pair.first, Some(refused + 1), None);
-    service
-        .pty
-        .owned_key_repaired(&service, &mut handle.lock().unwrap(), &pair.first.id);
-    let (same_pid, retry) = wait("the same dialogue to announce the returned letter", || {
-        messages.try_recv().ok()
-    })
-    .await;
-    assert_eq!(same_pid, pid);
-    assert_eq!(retry["message"]["content"], NOTICE);
-    let inbox = worker.req("mail.inbox", json!({})).await;
-    let letters = ok(&inbox)["messages"].as_array().unwrap();
-    assert_eq!(letters.len(), 1);
-    assert_eq!(letters[0]["id"], id);
-    ok(&worker.req("mail.ack", json!({"message_ids":[id]})).await);
-    finished.send(false).unwrap();
-    session.reports("Stop", json!({})).await;
-    assert_eq!(delivery().0, "acked");
-    assert_eq!(
-        ok(&worker.req("mail.inbox", json!({})).await)["messages"],
-        json!([])
-    );
+        // Model the committed replacement on this fake launch. The real probe performs key_replace.
+        mark_linked(&core, &pair.first, session.terminal());
+        repaired(&core, &pair.first, Some(refused + 1), None);
+        service
+            .pty
+            .owned_key_repaired(&service, &mut handle.lock().unwrap(), &pair.first.id);
+        let (same_pid, retry) = wait("the same dialogue to announce the returned letter", || {
+            messages.try_recv().ok()
+        })
+        .await;
+        assert_eq!(same_pid, pid);
+        assert_eq!(retry["message"]["content"], NOTICE);
+        assert!(
+            !notices.contains(&retry["uuid"]),
+            "each retry has a new turn ID"
+        );
+        notices.push(retry["uuid"].clone());
+    }
+    if failures.last() == Some(&"authentication_failed") {
+        let inbox = worker.req("mail.inbox", json!({})).await;
+        let letters = ok(&inbox)["messages"].as_array().unwrap();
+        assert_eq!(letters.len(), 1);
+        assert_eq!(letters[0]["id"], id);
+        ok(&worker.req("mail.ack", json!({"message_ids":[id]})).await);
+        finished.send(false).unwrap();
+        session.reports("Stop", json!({})).await;
+        assert_eq!(delivery().0, "acked");
+        assert_eq!(
+            ok(&worker.req("mail.inbox", json!({})).await)["messages"],
+            json!([])
+        );
+    }
     let next = owner
         .mutation(
             "mail.send",
