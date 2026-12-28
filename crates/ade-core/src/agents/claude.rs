@@ -237,9 +237,9 @@ pub struct Generation {
     /// When this generation first got the currently recorded slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) owned_key_handed_at: Option<i64>,
-    /// An unanswered turn can prompt a check of the slot it used once.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) codex_key_checks: BTreeSet<(Uuid, Uuid)>,
+    /// The last unanswered Codex turn and slot for which this generation asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_codex_key_check: Option<(Uuid, Uuid)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key_sign_in_refusal: Option<KeySignInRefusal>,
     /// A proven turn of a manual retry ends the earlier refusal on the same account.
@@ -436,7 +436,7 @@ impl Generation {
             uses_owned_key: false,
             owned_key_slot: None,
             owned_key_handed_at: None,
-            codex_key_checks: BTreeSet::new(),
+            last_codex_key_check: None,
             key_sign_in_refusal: None,
             owned_key_succeeded: false,
             key_sign_in_mail_turn: None,

@@ -52,7 +52,8 @@ pub(in crate::pty) fn observe(
         }
         return Ok(None);
     }
-    if adapter.codex_key_checks.contains(&(turn.id, slot)) || held(store, adapter) {
+    // The bound rollout reports its latest turn. A check of an earlier turn is no longer needed.
+    if adapter.last_codex_key_check == Some((turn.id, slot)) || held(store, adapter) {
         return Ok(None);
     }
     let Some(binding) = store.claude_account(terminal, adapter.generation)? else {
@@ -64,7 +65,7 @@ pub(in crate::pty) fn observe(
     {
         return Ok(None);
     }
-    adapter.codex_key_checks.insert((turn.id, slot));
+    adapter.last_codex_key_check = Some((turn.id, slot));
     Ok(Some(Check {
         terminal: terminal.into(),
         generation: adapter.generation,
@@ -108,7 +109,7 @@ impl Check {
                     && adapter.binding.session.verification == AdapterVerification::Verified
                     && adapter.profile.current()
                     && !adapter.stopped_by_person
-                    && adapter.codex_key_checks.contains(&(self.turn, self.slot.1))
+                    && adapter.last_codex_key_check == Some((self.turn, self.slot.1))
                     && adapter
                         .turn
                         .end

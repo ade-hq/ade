@@ -538,7 +538,7 @@ impl LaunchPlan {
                 uses_owned_key: false,
                 owned_key_slot: None,
                 owned_key_handed_at: None,
-                codex_key_checks: Default::default(),
+                last_codex_key_check: None,
                 key_sign_in_refusal: None,
                 owned_key_succeeded: false,
                 key_sign_in_mail_turn: None,
