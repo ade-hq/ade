@@ -1435,6 +1435,8 @@ pub struct RemoveResult {
 pub struct ResolveResult {
     pub binding: AccountBinding,
     pub account: Account,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_elsewhere: Option<PaidElsewhere>,
 }
 
 /// Owner's decisions are indexed by source row, in file order. Absent entries keep native settings.
