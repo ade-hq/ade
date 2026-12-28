@@ -9,6 +9,311 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
+  clippy:
+    name: "format, Clippy and the policy, Linux"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
+      - if: always()
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - if: always()
+        run: node scripts/check-policy.mjs
+  clippywin:
+    name: "Clippy, Windows"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
+      - if: always()
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - if: always()
+        run: node scripts/check-policy.mjs
+  core:
+    name: "the core cases, Linux"
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The stopped tab
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          for i in 1 2; do for group in "ipc::control::tests::account_plan::standing::stopped_work::no_account::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^[A-Z][A-Za-z]+[ :,]' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
+  corewin:
+    name: "the core cases, Windows"
+    needs: clippywin
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The stopped tab
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          for i in 1 2; do for group in "ipc::control::tests::account_plan::standing::stopped_work::no_account::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^[A-Z][A-Za-z]+[ :,]' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
+  alone:
+    name: "the core cases without the product, Linux"
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The cases without the product
+        run: |
+          git apply -R "$RUNNER_TEMP/p_1075_product.patch"
+          [ -z "$(git diff --name-only | grep -E 'tests|\.test\.|e2e')" ]
+          git diff --stat
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          bad=0
+          red() {
+            echo "##### ${1##*::}, red at: $2"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "$1" > r.log 2>&1 || true
+            { grep -aE '^test |panicked|^waiting for|^the |^assertion|^ +(left|right):|^Ceiling' r.log || true; } | cut -c1-500 | sed -n 1,30p
+            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log || { echo "NOT RED: $1"; bad=1; }
+            grep -aqF -- "$2" r.log || { echo "NOT AT ITS WORDS: $1"; bad=1; }
+          }
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_that_only_the_person_starts_the_agent 'Ceiling: {'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_of_nothing_names_a_reset_only_for_an_overflow_account 'Ceiling: {'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_when_there_is_room_and_when_the_bound_is_gone 'Ceiling, room that was read -1 ms after the stop'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'Ceiling raised'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_of_room_from_a_status_line 'Ceiling after a status line with 20 percent'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_asks_nobody_where_the_recovery_starts_the_agent 'Ceiling: {'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_no_longer_speaks_of_room_after_a_refusal_at_the_limit ' right: [Null]'
+          red ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::the_limit_tab_no_longer_speaks_of_room_after_a_sign_out 'the account is signed_out'
+          [ "$bad" = 0 ]
+  halves:
+    name: "each bound and each piece taken back, Linux"
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/edit_1075_half.py .github/p_1075.patch .github/p_1075_product.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
+          git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
+          git add -A && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Each bound and each piece of the product taken back
+        run: |
+          python3 "$RUNNER_TEMP/edit_1075_half.py"
+          [ -z "$(git diff --name-only -- '*tests*')" ]
+          git diff --stat
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          bad=0
+          run() {
+            ARM="$1" cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$2" > r.log 2>&1 || true
+            { grep -aE '^test |panicked|^waiting for|^the |^assertion|^ +(left|right):' r.log || true; } | cut -c1-260 | sed -n 1,20p
+          }
+          green() {
+            echo "##### [$1] $2, green"; run "$1" "$2"
+            grep -aqE '^test result: ok. 6 passed' r.log || { echo "NOT GREEN: $1"; bad=1; }
+          }
+          red() {
+            echo "##### [$1] ${2##*::}, red at: $3"; run "$1" "$2"
+            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log || { echo "NOT RED: $1"; bad=1; }
+            grep -aqF -- "$3" r.log || { echo "NOT AT ITS WORDS: $1 ${2##*::}"; bad=1; }
+          }
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::
+          red ProjectShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_that_only_the_person_starts_the_agent 'Week: {'
+          red ProjectShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_of_nothing_names_a_reset_only_for_an_overflow_account 'Week: {'
+          red ProjectShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_when_there_is_room_and_when_the_bound_is_gone 'Week, room that was read -1 ms after the stop'
+          red ProjectShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'Week raised'
+          red ProjectShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_asks_nobody_where_the_recovery_starts_the_agent 'Week: {'
+          red FiveHourShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_that_only_the_person_starts_the_agent 'FiveHours: {'
+          red FiveHourShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_of_nothing_names_a_reset_only_for_an_overflow_account 'FiveHours: {'
+          red FiveHourShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_when_there_is_room_and_when_the_bound_is_gone 'FiveHours, room that was read -1 ms after the stop'
+          red FiveHourShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'FiveHours raised'
+          red FiveHourShare ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_asks_nobody_where_the_recovery_starts_the_agent 'FiveHours: {'
+          red OverflowMaximum ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_that_only_the_person_starts_the_agent 'Overflow: {'
+          red OverflowMaximum ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_of_nothing_names_a_reset_only_for_an_overflow_account 'Overflow: {'
+          red OverflowMaximum ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_when_there_is_room_and_when_the_bound_is_gone 'Overflow, room that was read -1 ms after the stop'
+          red OverflowMaximum ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'Overflow raised'
+          red OverflowMaximum ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_asks_nobody_where_the_recovery_starts_the_agent 'Overflow: {'
+          red OverflowMaximum ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_of_room_from_a_status_line 'Overflow after a status line with 20 percent'
+          red no_terms ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_that_the_bound_is_gone 'Ceiling raised'
+          red vendor_only ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_open_tab_at_a_bound_hears_of_room_from_a_status_line 'Ceiling after a status line with 20 percent'
+          red not_lifted ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::the_tab_at_a_bound_says_when_there_is_room_and_when_the_bound_is_gone 'Ceiling set to Some(55) at 60 percent'
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::after_reset::bounds::
+          [ "$bad" = 0 ]
   page:
     name: "the page: format, lint, types, unit cases"
     if: github.repository == 'ade-hq/ade'
@@ -29,7 +334,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 3d41d2f8f60c55f2f4dd71e9e50cd7057e4a6b5c ]
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -66,7 +371,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 3d41d2f8f60c55f2f4dd71e9e50cd7057e4a6b5c ]
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -105,7 +410,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 3d41d2f8f60c55f2f4dd71e9e50cd7057e4a6b5c ]
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -144,7 +449,7 @@ jobs:
           git checkout -q --detach f747346c023f06e91b0315a123297a56b37e3a47
           git apply --whitespace=nowarn "$RUNNER_TEMP/p_1075.patch"
           git add -A && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 3d41d2f8f60c55f2f4dd71e9e50cd7057e4a6b5c ]
+          [ "$(git write-tree)" = 6b1d15790eed6587ba0f13e53acff30a3df14ca3 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -171,5 +476,8 @@ jobs:
           }
           red 'after a stop at a bound the tab says what the person does, en' 'start the agent after the reset'
           red 'a signed-out account asks for the sign-in once, en' 'Sign in to the account again and start the agent yourself.'
+          red 'the link beside the ceiling opens the place to change it, en' 'Change the ceiling'
+          red 'the link beside the share opens the place to change it, en' 'Change the limit'
+          red 'the link beside the overflow opens the place to change it, en' 'Change the maximum'
           red "own link is the only one to sign in, en" 'Sign in to the account again and start the agent yourself.'
           [ "$bad" = 0 ]
