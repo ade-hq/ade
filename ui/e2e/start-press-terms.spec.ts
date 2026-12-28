@@ -194,7 +194,6 @@ async function clickAfterBlur(button: Locator, change: () => Promise<void>) {
 }
 
 async function expectNoRequest(page: Page, operation: string, before = 0) {
-  // The submit handler can await a read before it sends the launch.
   await page.evaluate(
     () =>
       new Promise<void>((resolve) =>
