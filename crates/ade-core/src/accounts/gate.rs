@@ -950,21 +950,23 @@ fn can_ask_limits(row: &AccountRecord) -> bool {
             .is_some()
 }
 
-/// Only a paid press needs an offer when nobody can refresh an old undated full sample.
+/// The question about such a window gives the time of its reading.
 fn stale_undated_full(service: &Service, row: &AccountRecord, at: i64) -> bool {
-    !can_ask_limits(row)
-        && !fresh_for_press(service, row, at)
+    !fresh_for_press(service, row, at)
         && full_window(row, at, false).is_none()
         && used_up(row, at).is_some()
 }
 
+/// A used-up window without a reset holds a press at any age while a question can bring a newer
+/// answer. Where nobody can ask, an old one holds only a press that may cost money.
 fn full_window_for_press(
     service: &Service,
     row: &AccountRecord,
     at: i64,
 ) -> Option<AccountLimitGate> {
     let allow_undated = fresh_for_press(service, row, at)
-        || full_limit_may_charge(service, row) && !can_ask_limits(row);
+        || can_ask_limits(row)
+        || full_limit_may_charge(service, row);
     full_window(row, at, allow_undated)
 }
 
