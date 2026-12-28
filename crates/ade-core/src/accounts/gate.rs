@@ -148,6 +148,11 @@ impl Gates {
         self.asked() && !matches!(self, Self::Asked | Self::AskedOnOwn)
     }
 
+    /// An agent asked. Its word is no yes to work past the plan.
+    fn by_an_agent(self) -> bool {
+        matches!(self, Self::Asked | Self::AskedOnOwn)
+    }
+
     pub(crate) fn direct_press(self) -> bool {
         matches!(self, Self::Pressed | Self::PressedWithUnknown)
     }
@@ -829,7 +834,9 @@ fn asked_checks(
 }
 
 /// A stop that no answer has followed leaves the vendor's limit unknown for a person's press, and
-/// the yes of the person takes that away again.
+/// the yes of the person takes that away again. A start that an agent asked for is held by that stop
+/// and by a window known as used up, with a plan of accounts as without one, unless the person has
+/// allowed paid work there.
 fn judge_by_stop(
     service: &Service,
     store: &Store,
@@ -839,12 +846,35 @@ fn judge_by_stop(
     gates: Gates,
     found: &mut Vec<Check>,
 ) -> std::result::Result<(), StoreError> {
-    if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, project)? {
+    if allows_paid_work(service, store, row, project, gates)? {
+        return Ok(());
+    }
+    let full = (gates.by_an_agent() && row.account.kind == AccountKind::Subscription)
+        .then(|| full_window_for_press(service, row, at))
+        .flatten();
+    let held = match full {
+        Some(full) => Some(full),
+        None => unanswered_stop(service, store, row, at, gates)?.map(|stop| {
+            // A person is asked whatever the stop says. An agent is told until when it holds.
+            let reset = stop.stop.resets_at.filter(|_| gates.by_an_agent());
+            AccountLimitGate {
+                resets_at: reset.map(timestamp),
+                ..gate(if reset.is_some() {
+                    LimitGateState::At
+                } else {
+                    LimitGateState::Unknown
+                })
+            }
+        }),
+    };
+    if let Some(gate) = held
+        && !in_sandbox(store, project)?
+    {
         found.retain(|check| check.kind != GateKind::VendorLimit);
         found.push(Check {
             kind: GateKind::VendorLimit,
             limit: 100,
-            gate: gate(LimitGateState::Unknown),
+            gate,
         });
     }
     if let Gates::PressedAtUnknown(press) = gates
@@ -855,6 +885,24 @@ fn judge_by_stop(
         found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
     }
     Ok(())
+}
+
+/// The person has allowed paid work after the limit on this account in this project (control.md 5.4),
+/// and such work is possible, so no limit of the vendor holds a start that an agent asked for. A plan
+/// of accounts keeps its limits.
+fn allows_paid_work(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    gates: Gates,
+) -> std::result::Result<bool, StoreError> {
+    let Some(project) = project.filter(|_| gates.by_an_agent()) else {
+        return Ok(false);
+    };
+    Ok(full_limit_may_charge(service, row)
+        && crate::control::consent::in_force(store, project, &row.account.id)?
+        && project_plan(store, store.project(project)?.as_ref(), None)?.is_none())
 }
 
 /// What a person is asked about after a stop: the stop and the last answer that has numbers.
@@ -882,6 +930,9 @@ impl UnansweredStop {
 /// asked for before it say nothing of the room now, so a person's press asks once more and then,
 /// without an answer, the person decides. A window known as used up has its own question.
 /// Where nobody can ask, the person decides at once if work past the plan may cost money.
+/// A start that an agent asked for is held by it where such work may cost money. Without extra
+/// charges the agent would only stop again, so there it is held until a named reset alone, and only
+/// where no question can bring an answer.
 pub(crate) fn unanswered_stop(
     service: &Service,
     store: &Store,
@@ -889,12 +940,19 @@ pub(crate) fn unanswered_stop(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
-    if !gates.offers_unknown_confirmation()
+    let agent = gates.by_an_agent();
+    if !(agent || gates.offers_unknown_confirmation())
         || row.account.kind != AccountKind::Subscription
-        || !(row.reads_undated_limits()
-            || row.keeps_undated_limit() && full_limit_may_charge(service, row))
-        || full_limit_key(service, row)
-        || full_window_for_press(service, row, at).is_some()
+    {
+        return Ok(None);
+    }
+    let charges = full_limit_may_charge(service, row);
+    let counts = if agent {
+        row.keeps_undated_limit() && (charges || !row.reads_undated_limits())
+    } else {
+        row.reads_undated_limits() || row.keeps_undated_limit() && charges
+    };
+    if !counts || full_limit_key(service, row) || full_window_for_press(service, row, at).is_some()
     {
         return Ok(None);
     }
@@ -919,6 +977,7 @@ pub(crate) fn unanswered_stop(
     });
     Ok(stop
         .filter(|stop| !shows_room(stop.since))
+        .filter(|stop| !agent || charges || stop.resets_at.is_some())
         .map(|stop| UnansweredStop { stop, numbers_at }))
 }
 
@@ -1588,7 +1647,11 @@ impl Service {
                 if let Some(refusal) = full_press_refusal(self, &row, at, gates) {
                     return Err(refusal);
                 }
-                if first && gates.checks_full_window() && refresh_full_before_press(self, &row, at)
+                let allowed =
+                    allows_paid_work(self, &store, &row, project, gates).map_err(store_error)?;
+                if first
+                    && (gates.checks_full_window() || gates.by_an_agent() && !allowed)
+                    && refresh_full_before_press(self, &row, at)
                 {
                     drop(store);
                     first = false;
@@ -1596,6 +1659,7 @@ impl Service {
                     continue;
                 }
                 if !asked_after_stop
+                    && !allowed
                     && let Some(stop) =
                         unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
                 {
