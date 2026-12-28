@@ -2459,6 +2459,9 @@ export function RoleTabHeader(props: {
       run={(event) => {
         const pressed = startPress.take(event);
         closeMenu();
+        // A pointer released over a newly laid out or remounted button did
+        // not press this Start. Keyboard activation still has detail zero.
+        if (props.stoppedStartMount && event.detail && !pressed) return;
         if (pressed) {
           const live = startTerms(true);
           if (

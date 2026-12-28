@@ -7683,6 +7683,92 @@ test(
 );
 
 test(
+  "ADE-1092 the narrow pane waits for measurement and keeps Start focus on resize",
+  {
+    annotation: [
+      stoppedCardChargeCoverage,
+      {
+        type: "why-widths",
+        description:
+          "Resize across the stopped card's own width breakpoint and retain focus.",
+      },
+    ],
+  },
+  async ({ page }) => {
+    await page.addInitScript(() => {
+      const observe = ResizeObserver.prototype.observe;
+      ResizeObserver.prototype.observe = function (target, options) {
+        if (!target.matches(".stopped-role")) {
+          observe.call(this, target, options);
+          return;
+        }
+        window.addEventListener(
+          "measure-stopped-card",
+          () => {
+            if (target.isConnected) observe.call(this, target, options);
+          },
+          { once: true },
+        );
+      };
+    });
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "ru",
+      1200,
+      {
+        previews: byPlan,
+        unplanned: true,
+        noAccountsFeature: true,
+        terminal,
+        accounts: [legacyIncluded],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    const card = page.locator(".role-view-terminal .stopped-role");
+    const { start, output } = stoppedCardActions(page);
+    await expect(page.locator(".role-view-dialogue")).toBeVisible();
+    await expect(start).toBeDisabled();
+    await expect(output).toBeDisabled();
+    await start.evaluate((button: HTMLButtonElement) => button.click());
+    await output.evaluate((button: HTMLButtonElement) => button.click());
+    expect(await view.relaunches()).toEqual([]);
+    await expect(output).toHaveAttribute("aria-expanded", "false");
+
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("measure-stopped-card")),
+    );
+    await expect(start).toBeEnabled();
+    await expect(output).toBeEnabled();
+    expect(
+      await card.evaluate((element) => element.firstElementChild?.className),
+    ).toBe("stopped-role-actions");
+    expect((await stoppedButtonBox(start)).y).toBe(
+      (await stoppedButtonBox(output)).y,
+    );
+
+    await start.focus();
+    await page.setViewportSize({ width: 1920, height: 960 });
+    await expect(card.locator(" > :first-child")).toHaveClass(
+      "stopped-role-state",
+    );
+    await expect(start).toBeFocused();
+    const menu = page
+      .locator(".role-tab-header")
+      .getByRole("button", { name: view.role.more, exact: true });
+    await menu.focus();
+    await page.setViewportSize({ width: 1200, height: 960 });
+    await expect(card.locator(" > :first-child")).toHaveClass(
+      "stopped-role-actions",
+    );
+    await expect(menu).toBeFocused();
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
   "ADE-1021 opens a project terminal without a surcharge notice",
   { tag: "@webkit" },
   async ({ page }) => {
