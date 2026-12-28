@@ -352,6 +352,70 @@ fn an_unpriced_model_keeps_booking_complete_answers_at_the_highest_rate() {
 }
 
 #[test]
+fn a_repeated_unreserved_response_raises_its_charge_and_leaves_later_answers_readable() {
+    let (mut fixture, state, transcript) = paid_fixture(false);
+    append(&transcript, "first", 10_000, true);
+    append(&transcript, "first", 11_000, true);
+    let end = append(&transcript, "next", 5_000, true);
+    fixture
+        .store
+        .drain_claude(TERMINAL, &state, &transcript, true, end)
+        .unwrap();
+    let mut query = fixture
+        .store
+        .connection
+        .prepare("SELECT record_id, amount_minor FROM spending_charges ORDER BY record_id")
+        .unwrap();
+    let charges = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(charges, [("first".into(), 22), ("next".into(), 10)]);
+    assert_eq!(cursor(&fixture.store, &transcript.path) as u64, end);
+    assert_eq!(totals(&fixture.store), Totals { spent: 32, held: 0 });
+}
+
+#[test]
+fn folder_keys_and_prepaid_accounts_can_renew_a_hold_without_a_linked_slot() {
+    for kind in ["api_key", "prepaid"] {
+        for enabled in [true, false] {
+            let (mut fixture, state, transcript) = paid_fixture(true);
+            let db = &fixture.store.connection;
+            db.execute("UPDATE accounts SET kind = ?1, key_binding = NULL", [kind])
+                .unwrap();
+            db.execute(
+                "UPDATE account_spending SET enabled = ?1, key_slot = NULL",
+                [enabled],
+            )
+            .unwrap();
+            db.execute("UPDATE spending_holds SET key_slot = NULL", [])
+                .unwrap();
+            let end = append(&transcript, "answer", 10_000, true);
+            fixture
+                .store
+                .drain_claude(TERMINAL, &state, &transcript, false, end)
+                .unwrap();
+            let expected = (!enabled).then(|| ("key_spending_off".into(), "main".into()));
+            assert_eq!(
+                stopped(&fixture.store),
+                expected,
+                "{kind} enabled={enabled}"
+            );
+            assert_eq!(
+                totals(&fixture.store),
+                Totals {
+                    spent: 20,
+                    held: if enabled { 328 } else { 0 }
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn renewal_uses_the_current_task_while_the_answer_pays_under_the_previous_task() {
     let (mut fixture, state, transcript) = paid_fixture(true);
     let at = now();
@@ -502,6 +566,103 @@ fn a_transient_transcript_open_error_preserves_the_hold_and_recovers() {
             .unwrap()
             .had_open_failure(path)
     );
+}
+
+#[test]
+fn a_transcript_locked_at_exit_counts_as_spent_from_that_exit() {
+    let (mut fixture, mut state, transcript) = paid_fixture(true);
+    let end = append(&transcript, "answer", 10_000, true);
+    let saved = transcript.path.with_extension("saved");
+    fs::rename(&transcript.path, &saved).unwrap();
+    fs::create_dir(&transcript.path).unwrap();
+    state.usage_ends.insert(transcript.path.clone(), end);
+
+    let ended = now();
+    let result = fixture
+        .store
+        .reconcile_observed_usage(TERMINAL, &state, true, ended)
+        .unwrap();
+    assert_eq!(unresolved_at(&fixture.store), Some(ended));
+    assert!(!result.waiting_for_paid_file);
+    assert!(result.unreadable);
+    assert_eq!(
+        totals(&fixture.store),
+        Totals {
+            spent: 164,
+            held: 0
+        }
+    );
+    assert_eq!(cursor(&fixture.store, &transcript.path), 0);
+
+    fs::remove_dir(&transcript.path).unwrap();
+    fs::rename(saved, &transcript.path).unwrap();
+    fixture
+        .store
+        .reconcile_observed_usage(TERMINAL, &state, true, ended)
+        .unwrap();
+    assert_eq!(
+        totals(&fixture.store),
+        Totals {
+            spent: 184,
+            held: 0
+        }
+    );
+    assert_eq!(cursor(&fixture.store, &transcript.path) as u64, end);
+}
+
+#[test]
+fn the_first_open_failure_in_recovery_counts_as_spent_from_the_saved_exit() {
+    let (mut fixture, mut state, transcript) = paid_fixture(true);
+    let end = append(&transcript, "answer", 10_000, true);
+    fs::remove_file(&transcript.path).unwrap();
+    fs::create_dir(&transcript.path).unwrap();
+    state.usage_ends.insert(transcript.path, end);
+    state.confirmation = Some(Confirmation::Confirmed(
+        crate::claude::SessionStartEvidence {
+            generation: 1,
+            source: crate::claude::StartSource::Startup,
+            session_id: SESSION.into(),
+            transcript_path: None,
+        },
+    ));
+    let ended = now() - 60_000;
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE generations SET state = 'ended', ended_at = ?1, end_reason = 'core_crash',
+                launch = json_set(launch, '$.adapter', json(?2))",
+            params![ended, serde_json::to_string(&state).unwrap()],
+        )
+        .unwrap();
+    fixture
+        .store
+        .connection
+        .execute("UPDATE spending_holds SET created_at = ?1", [ended - 1])
+        .unwrap();
+
+    fixture.store.recover_claude().unwrap();
+    assert_eq!(unresolved_at(&fixture.store), Some(ended));
+    assert_eq!(
+        totals(&fixture.store),
+        Totals {
+            spent: 164,
+            held: 0
+        }
+    );
+    assert_eq!(
+        stopped(&fixture.store),
+        Some(("spend_unread".into(), "main".into()))
+    );
+}
+
+fn unresolved_at(store: &Store) -> Option<Millis> {
+    store
+        .connection
+        .query_row("SELECT unresolved_at FROM spending_holds", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
 }
 
 #[test]
