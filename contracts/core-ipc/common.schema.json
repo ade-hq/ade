@@ -107,6 +107,14 @@
     },
     "DetailsByCode": {
       "description": "The details each v1 code carries (section 2.9); used by ErrorV1 and bye.",
+      "properties": {
+        "details": {
+          "properties": {
+            "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
+            "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" }
+          }
+        }
+      },
       "allOf": [
         {
           "if": { "properties": { "code": { "const": "not_idle" } } },
@@ -3352,6 +3360,29 @@
         "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
       },
       "additionalProperties": false
+    },
+    "FullLimitOffer": {
+      "description": "A refusal offers a confirmed start on the named account at a known full limit.",
+      "type": "object",
+      "required": ["read_at"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/Timestamp" },
+        "may_charge_extra": { "type": "boolean" },
+        "stale_undated": { "type": "boolean" },
+        "fresh": { "type": "boolean" },
+        "paid_elsewhere": { "description": "Only on a Codex Resume when the exact conversation's payer differs or cannot be verified.", "$ref": "#/$defs/PaidElsewhere" }
+      }
+    },
+    "UnknownLimitOffer": {
+      "description": "A refusal offers a confirmed start on the named account at an unknown vendor limit.",
+      "type": "object",
+      "required": ["offer_id", "account_name", "may_charge_extra"],
+      "properties": {
+        "offer_id": { "$ref": "#/$defs/Uuid7" },
+        "account_name": { "type": "string" },
+        "may_charge_extra": { "type": "boolean" },
+        "paid_elsewhere": { "description": "Only on a Codex Resume when the exact conversation's payer differs or cannot be verified.", "$ref": "#/$defs/PaidElsewhere" }
+      }
     },
     "ConfirmUnknownLimit": {
       "description": "The owner or paired phone confirmed one named account's unknown vendor limit for this start. See accounts.md 4.4.",

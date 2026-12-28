@@ -6781,7 +6781,12 @@ export type Common_Grant = {
 
 export type Common_ErrorCodeSyntax = string;
 
-export type Common_DetailsByCode = unknown &
+export type Common_DetailsByCode = {
+  details?: {
+    confirm_full_limit?: Common_FullLimitOffer;
+    confirm_unknown_limit?: Common_UnknownLimitOffer;
+  };
+} & unknown &
   unknown &
   unknown &
   unknown &
@@ -8805,6 +8810,21 @@ export type Common_Scope =
   | {
       kind: "requester";
     };
+
+export type Common_FullLimitOffer = {
+  read_at: Common_Timestamp;
+  may_charge_extra?: boolean;
+  stale_undated?: boolean;
+  fresh?: boolean;
+  paid_elsewhere?: Common_PaidElsewhere;
+};
+
+export type Common_UnknownLimitOffer = {
+  offer_id: Common_Uuid7;
+  account_name: string;
+  may_charge_extra: boolean;
+  paid_elsewhere?: Common_PaidElsewhere;
+};
 
 export type Envelope_stream_event_base = {
   t: "evt";

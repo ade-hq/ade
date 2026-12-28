@@ -2405,6 +2405,23 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
+        let resume = adoption
+            .as_ref()
+            .and_then(|source| source.binding.as_ref())
+            .or_else(|| past.as_ref().map(|source| &source.binding));
+        let history = resume
+            .filter(|binding| binding.client == AccountClient::Codex)
+            .and_then(|binding| {
+                let account = adoption
+                    .as_ref()
+                    .map(|source| source.account_id.as_str())
+                    .or_else(|| args.resume_past.as_ref()?.account_id.as_deref())?;
+                Some((
+                    binding.id.as_deref()?,
+                    account,
+                    location.cwd.as_path().to_owned(),
+                ))
+            });
         let mut launch = plan_start(
             service,
             role,
@@ -2419,10 +2436,7 @@ impl Manager {
                     .as_deref()
                     .or(args.prompt.as_deref())
                     .or(stored_prompt.as_deref()),
-                resume: adoption
-                    .as_ref()
-                    .and_then(|source| source.binding.as_ref())
-                    .or_else(|| past.as_ref().map(|s| &s.binding)),
+                resume,
                 gated: true,
                 gates_judged: false,
                 limit_check: antigravity
@@ -2434,7 +2448,15 @@ impl Manager {
             },
             past.as_ref(),
             task_start.as_ref().map(|task| &task.args),
-        )?;
+        )
+        .map_err(|cause| {
+            let Some((session, source, cwd)) = history else {
+                return cause;
+            };
+            note_codex_offer_payer(service, store, cause, |_, account| {
+                (source == account).then_some((session.to_owned(), cwd))
+            })
+        })?;
         route::shown(
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
@@ -2567,10 +2589,31 @@ impl Manager {
                         } else {
                             cause
                         };
-                        return Err(service
+                        let cause = service
                             .accounts
                             .unknown_limits
-                            .issue(service, store, receipt, args, cause));
+                            .issue(service, store, receipt, args, cause);
+                        if args.session != AdapterSessionMode::Resume
+                            || args
+                                .client
+                                .is_some_and(|client| client != AccountClient::Codex)
+                        {
+                            return Err(cause);
+                        }
+                        return Err(note_codex_offer_payer(
+                            service,
+                            store,
+                            cause,
+                            |db, account| {
+                                let role = live_role(db, &args.role_id).ok()?;
+                                codex_role_conversation(
+                                    db,
+                                    &role,
+                                    account,
+                                    Some(args.expect_generation),
+                                )
+                            },
+                        ));
                     }
                     #[cfg(test)]
                     self.pass_choice();
@@ -5616,29 +5659,79 @@ pub(crate) fn resolved_codex_payer(
     }
     let (role_id, project_id) = (args.role_id.as_deref()?, args.project_id.as_deref()?);
     let account_id = resolved.account_id.as_str();
-    let (account, session, row) = {
+    let (account, session, cwd) = {
         let shared = service.store_handle()?;
         let store = shared.lock().expect("store poisoned");
         let role = store.role(role_id).ok()??;
-        if role.removed_at.is_some() || role.project_id != project_id {
+        if role.project_id != project_id {
             return None;
         }
-        let binding = verified_binding(&role).ok()?;
-        if binding.client != AccountClient::Codex || !binding.resumable {
-            return None;
-        }
-        let row = role_terminal(&store, &role).ok()?;
-        if resume_source(&store, &row, binding).ok()?.as_deref() != Some(account_id) {
-            return None;
-        }
-        (store.account(account_id).ok()??, binding.id.clone()?, row)
+        let (session, cwd) = codex_role_conversation(&store, &role, account_id, None)?;
+        (store.account(account_id).ok()??, session, cwd)
     };
-    super::moves::paid_elsewhere(
-        service,
-        &account,
-        Some(&session),
-        row.cwd_canonical.as_path(),
-    )
+    super::moves::paid_elsewhere(service, &account, Some(&session), &cwd)
+}
+
+fn codex_role_conversation(
+    store: &Store,
+    role: &AdapterRole,
+    account: &str,
+    generation: Option<u64>,
+) -> Option<(String, PathBuf)> {
+    if role.removed_at.is_some() {
+        return None;
+    }
+    let binding = verified_binding(role).ok()?;
+    if binding.client != AccountClient::Codex || !binding.resumable {
+        return None;
+    }
+    let row = role_terminal(store, role).ok()?;
+    if generation.is_some_and(|expected| row.generation != expected)
+        || resume_source(store, &row, binding).ok()?.as_deref() != Some(account)
+    {
+        return None;
+    }
+    Some((binding.id.clone()?, row.cwd_canonical.as_path().to_owned()))
+}
+
+/// An offer can warn about the exact conversation's payer independently of the account's credits.
+fn note_codex_offer_payer(
+    service: &Service,
+    store: &SharedStore,
+    mut refusal: Failure,
+    conversation: impl FnOnce(&Store, &str) -> Option<(String, PathBuf)>,
+) -> Failure {
+    if refusal.admitted {
+        return refusal;
+    }
+    let Some(offer) = ["confirm_full_limit", unknown_limit::FIELD]
+        .into_iter()
+        .find(|key| refusal.details.get(*key).is_some_and(Value::is_object))
+    else {
+        return refusal;
+    };
+    let Some(id) = refusal.details.get("account_id").and_then(Value::as_str) else {
+        return refusal;
+    };
+    let history = {
+        let store = store.lock().expect("store poisoned");
+        store
+            .account(id)
+            .ok()
+            .flatten()
+            .filter(|row| row.account.client == AccountClient::Codex)
+            .and_then(|account| Some((account, conversation(&store, id)?)))
+    };
+    if let Some((account, (session, cwd))) = history
+        && let Some(payer) = super::moves::paid_elsewhere(service, &account, Some(&session), &cwd)
+        && let Some(offer) = refusal
+            .details
+            .get_mut(offer)
+            .and_then(Value::as_object_mut)
+    {
+        offer.insert("paid_elsewhere".into(), json!(payer));
+    }
+    refusal
 }
 
 pub(super) fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {
