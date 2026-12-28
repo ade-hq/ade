@@ -918,9 +918,20 @@ async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
-    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let (core, client, mut owner, pair) = if has_a_probe() {
+        let (mut core, _vendor, owner, pair) = fixture().await;
+        let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+        (core, client, owner, pair)
+    } else {
+        let mut core = looks_often("");
+        fs::create_dir_all(core.service().platform.paths.home()).unwrap();
+        // Registration introduces Claude here. Give those readers the release flag too.
+        let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        (core, client, owner, pair)
+    };
     let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["crash"], 0).await;
     five_hour(&core, &pair.first, (100, reset), now());
