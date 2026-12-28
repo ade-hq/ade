@@ -208,7 +208,9 @@ export function deliveryLabel(message: TaskMessage): string | null {
   const delivery = message.delivery;
   if (!delivery) return null;
   if (delivery.state === "queued")
-    return detail.delivery.queued[delivery.reach];
+    return delivery.kept
+      ? detail.delivery.kept[delivery.kept]
+      : detail.delivery.queued[delivery.reach];
   return detail.delivery[delivery.state];
 }
 

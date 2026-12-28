@@ -1,6 +1,6 @@
 # What waits for the person
 
-One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `unread` therefore comes only to a connection with the feature `unread_wait` (core-ipc.md 2.7); any other gets such a tab without `waits`, as before the reason existed. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
+One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `unread` therefore comes only to a connection with the feature `unread_wait` (core-ipc.md 2.7); any other gets such a tab without `waits`, as before the reason existed. So does `payer_changed` with `payer_changed_wait`. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
 
 Questions by mail, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md). So does a question that the agents did not answer among themselves, and a role that does not read what happened to its tasks: both reach the person by the steps of tasks.md 3.6, with a row and one notice, or, for a role that does not read, with the row alone while its tab already waits for the person.
 
@@ -12,7 +12,7 @@ A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?, paid_
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
 - `obstacle` comes only with `limit_reset`: why adehq did not restart the agent of a terminal by itself (recovery.md, a terminal: a restart), or `sign_in_unanswered` where the client of a dialogue did not say who pays. It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
-- `paid_elsewhere` comes with `limit_reset` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. With `limit_reset` in a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
+- `paid_elsewhere` comes with `limit_reset`, `payer_changed` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. With `limit_reset` in a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
 - `by_room` comes only with `limit_reset`, as `true`: no announced reset is over, the account's own answer showed room (recovery.md, room). A reader that does not know it says that the limit has reset.
 
 Where a key pays, `limit_reset` keeps the words of `metered`. For the rest the row says one of these, whole:
@@ -42,6 +42,7 @@ The first that holds is the tab's wait.
 | `limit_reset` | the client still runs in `at_limit`, the limit is proved to have reset, and the core does not make the agent go on: a terminal that it could not restart by itself, a role without the recovery switch, or a line that was held back or did not arrive (recovery.md, a role that stands at its limit). It goes when a turn starts or the person writes | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
+| `payer_changed` | another payer than the plan came during the agent's work, so letters and events begin no turn there (accounts.md 1.7), also while none waits yet. It goes when the plan pays again or a person lets the agent go on | the change: two letters and two looks at the same payer keep it, the next change has another |
 | `unread` | the agent has stood idle for 60 s with a letter that nobody has read, and nothing will wake it for it, see below | the state's start or the letter's, whichever is later |
 | `try_failed` | the tab does not run, the one try after an announced reset did not start (recovery.md, "Limits and resets"), no agent got the letter about it, no wait for a new reset has been stored since, the account is not on hold and no person has stopped the agent. It goes when the agent starts again | the generation |
 
@@ -90,6 +91,14 @@ The task's row and the letter to the PM still speak of a reset: the record of a 
 | Row of a waiting list | «{role}: попытка не удалась, запустите агента» | "{role}: the try failed, start the agent" |
 | Project card | «попытка не удалась, запустите агента» | "the try failed, start the agent" |
 
+`payer_changed` has no words of its own for why: the small line of its row is the sentence of the tab (core-ipc.md 4.5.17). A client that only does not say who is signed in makes no such wait at first. When it has been silent for half an hour, each tab where a letter or an event waits for its answer has one, without `paid_elsewhere`, and the person is told once for the account. It goes by itself with the answer, when the person lets the agent go on or when nothing waits there any more. The half hour counts from when the first question ended without an answer. Once five minutes have passed since the last one ended so, it begins anew, and a restart of the core forgets it, since no session outlives the core. The notice has the title «{agent}, {project}» and opens the agent's tab, where the person decides.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Row of a waiting list | «{role}: работа может идти не по подписке, решите, продолжать ли» | "{role}: work may not be on the subscription, decide whether to go on" |
+| Project card | «работа может идти не по подписке» | "work may not be on the subscription" |
+| Notice | «Работа может идти не по подписке: решите, продолжать ли агенту» | "Work may not be on the subscription: decide whether the agent goes on" |
+
 `unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. For a running PM or lead the person sees the wait. For a worker or reviewer its recipient is first the dispatcher of the open assignment, then the project's PM, then the person (tasks.md 3.6). A dispatcher or PM can receive it with a live generation, and a CLI dispatcher can receive it while its mailbox is open. If the one already told becomes unreachable while the letter still lies unread, the person sees the wait on the next look. With `paid_elsewhere` the person sees it for every role, since only a person ends it. Duty keeps its existing behavior. A strictness-only letter to a worker or reviewer is excluded. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
 
 | The agent | The wait begins |
@@ -97,7 +106,7 @@ The task's row and the letter to the PM still speak of a reset: the record of a 
 | Codex: nothing wakes it | when its turn has been over for 60 s. With a letter that comes later, at once |
 | Claude Code, Qwen Code and Antigravity in a terminal: their open `ade event wait` does | when the role is `deaf` (tasks.md 3.3). Never while the wait is open |
 | OpenCode: the core's line does | 60 s after the letter, the end of the turn or the person's last action there, whichever was last. Also when the core sends no line, as after the person's Escape |
-| a managed dialogue of Claude Code: a turn that the core starts does | 60 s after the letter or the end of the turn |
+| a managed dialogue of Claude Code: a turn that the core starts does | 60 s after the letter or the end of the turn. Never while the letter waits only because the client does not say who pays: writing to the agent would not help |
 
 A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear. A project's single agent receives no team task mail. Its tab keeps the immediate queued-mail mark, and the Overview has no unread wait for it.
 

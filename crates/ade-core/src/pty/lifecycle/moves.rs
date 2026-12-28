@@ -20,7 +20,7 @@ use crate::{
     accounts::{
         billing_route,
         gate::Gates,
-        moves::{BillingCheck, TargetRequest, no_plan_pays, skipped},
+        moves::{BillingCheck, Payers, TargetRequest, no_plan_pays, skipped},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -360,6 +360,29 @@ pub(in crate::pty) fn has_another_payer(
 ) -> bool {
     billing_environment(service, row.account.client)
         .map_or(true, |env| service.has_another_payer(row, cwd, &env))
+}
+
+/// All that names another payer than the plan there, by the settings and by the client. As
+/// `paid_elsewhere`, it asks nobody and does not take the store.
+pub(in crate::pty) fn payers(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> Payers {
+    let client = row.account.client;
+    if matches!(
+        client,
+        AccountClient::Antigravity | AccountClient::OpenCode2
+    ) {
+        return if row.account.has_no_plan() {
+            Payers::by_kind()
+        } else {
+            Payers::default()
+        };
+    }
+    billing_environment(service, client)
+        .map(|env| service.payers(row, cwd, &env))
+        .unwrap_or_default()
 }
 
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form

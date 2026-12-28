@@ -1986,6 +1986,27 @@ export const en = {
       stop: "Stop",
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
+      /** The payer changed while the agent worked (docs/contracts/accounts.md 1.7). */
+      lettersHeld: {
+        program: "The agent's program",
+        byKey: (program: string) =>
+          `${program} reports an API key: work may be billed to it, not to the subscription.`,
+        // A key in the settings is no proof that it pays.
+        byNamedKey:
+          "The settings name an API key: work may be billed to it, not to the subscription.",
+        byToken:
+          "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it.",
+        unanswered: (program: string) =>
+          `${program} does not say who is signed in. adehq will ask again.`,
+        wait: "Letters and events for the agent are waiting.",
+        ownCommand:
+          "The agent's background command is still running; it may go on by itself after it.",
+        ownWork:
+          "The agent's background work is still running; it may go on by itself after it.",
+        goOn: "Go on anyway",
+        going: "Going on…",
+        failed: "That did not work, press again.",
+      },
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
       onSpare: (reason: string) => `Still on the spare account: ${reason}.`,
       returnDelay: {
@@ -2253,6 +2274,8 @@ export const en = {
         ended: roleState.ended,
         unknown: "State unknown",
       },
+      /** At rest, until the person decides who may pay. */
+      waitsForDecision: "Waiting",
     },
     past: {
       session: "Session",
@@ -2377,6 +2400,7 @@ export const en = {
         limit_room: "The limit has room again, write to the agent",
         limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
+        payer_changed: "Work may not be on the subscription",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -2983,6 +3007,8 @@ export const en = {
     limitRefused: (role: string) =>
       `${role}: the limit refused again, write to the agent`,
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
+    payerChanged: (role: string) =>
+      `${role}: work may not be on the subscription, decide whether to go on`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /**
@@ -3768,6 +3794,11 @@ export const en = {
           stopped: "agent stopped, will read it after start",
           owner: "for you",
         } satisfies Record<Delivery["reach"], string>,
+        kept: {
+          key: "waiting: the agent’s work may be billed to an API key",
+          unknown: "waiting: it is not known who pays for the agent’s work",
+          asking: "waiting: adehq is asking who pays for the agent’s work",
+        },
         delivered: "delivered",
         acked: "read",
         failed: "not delivered",
@@ -5029,6 +5060,7 @@ export const en = {
         limit_room: "the limit has room again, needs a message",
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
+        payer_changed: "work may not be on the subscription",
         unread: "has unread messages",
       },
     },

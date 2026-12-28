@@ -369,6 +369,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   limit_reset: TerminalIcon,
   unread: InboxIcon,
   try_failed: TerminalIcon,
+  payer_changed: TerminalIcon,
 };
 
 /**
@@ -398,7 +399,10 @@ export function AgentRow(
           icon={<Icon />}
           title={title()}
           // What to do is its last word.
-          whole={props.wait.reason === "unread"}
+          whole={
+            props.wait.reason === "unread" ||
+            props.wait.reason === "payer_changed"
+          }
           where={[
             props.undatedLimitCount === undefined ? props.project : undefined,
             // Where the title says it, no reason under it says it again.

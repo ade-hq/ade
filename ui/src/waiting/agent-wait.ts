@@ -7,6 +7,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
+import { heldLine } from "../core/letters-held";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
 
@@ -38,10 +39,11 @@ export function undatedTabLine(
     : text.tab(program);
 }
 
-const titles: Record<
+// Read at each call, since the person can change the language.
+const titles = (): Record<
   Exclude<Common_Waits["reason"], "move_blocked">,
   (role: string, letters: number) => string
-> = {
+> => ({
   permission: strings.waiting.asksPermission,
   question: strings.waiting.asksAnswer,
   hooks_question: strings.waiting.asksAboutHooks,
@@ -51,7 +53,8 @@ const titles: Record<
   limit_reset: strings.waiting.limitReset,
   unread: strings.waiting.idleUnread,
   try_failed: strings.waiting.tryFailed,
-};
+  payer_changed: strings.waiting.payerChanged,
+});
 
 /** Nobody can say who pays there: the whole sentence, with what to do. */
 export function payerUnknown(wait: Common_Waits): string | undefined {
@@ -89,7 +92,7 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
-  return titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+  return titles()[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
 }
 
 /** A letter that adehq does not hand over, since the plan does not pay there. */
@@ -107,6 +110,8 @@ export function waitReason(
       ? strings.waiting.undatedLimit.adviceWithoutReader(program)
       : strings.waiting.undatedLimit.advice(program);
   }
+  // The line of the tab, word for word.
+  if (wait.reason === "payer_changed") return heldLine(wait, client);
   if (keptLetter(wait))
     return payerUnknown(wait) ?? strings.waiting.payer.letterByKey;
   const unknown =
@@ -114,10 +119,12 @@ export function waitReason(
   return unknown ?? restartObstacle(wait, client);
 }
 
-/** The title where no small line stands under it: a kept letter says why there too. */
+/** The title where no small line stands under it: what keeps the letters is said there too. */
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   if (undatedLimitWait(wait))
     return undatedTabLine(wait, terminal.agent?.client ?? "codex");
   const title = waitTitle(terminal, wait);
-  return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
+  return keptLetter(wait) || wait.reason === "payer_changed"
+    ? `${title}. ${waitReason(wait, terminal.agent?.client)}`
+    : title;
 }
