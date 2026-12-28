@@ -29,11 +29,11 @@ import { AnswerForm } from "../team/TaskParts";
 import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
 import { moveBlockedText } from "../core/moves";
-import { agentWait, waitReason, waitSentence } from "../waiting/agent-wait";
+import { agentWait, rowReason, waitSentence } from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
 import {
-  groupUndatedLimitWaits,
+  groupAccountWaits,
   oldestFirst,
   useWaiting,
   waitsSince,
@@ -173,7 +173,7 @@ export function WaitingCard(props: {
   onOpen: (taskId: string) => void;
 }) {
   const waits = () =>
-    groupUndatedLimitWaits(
+    groupAccountWaits(
       oldestFirst(
         (props.terminals ?? []).filter((terminal) => agentWait(terminal)),
         waitsSince.permissions,
@@ -318,17 +318,15 @@ export function WaitingCard(props: {
                         <button
                           type="button"
                           class="ov-row ov-waiting-row ov-agent-wait"
-                          data-undated-limit={
-                            row().undatedLimitCount === undefined
-                              ? undefined
-                              : ""
+                          data-account-wait={
+                            row().accountWaits === undefined ? undefined : ""
                           }
                           onClick={() => props.onTerminal?.(row().id)}
                         >
                           <QuestionIcon />
                           <span class="ov-row-main">
                             <Show
-                              when={row().undatedLimitCount}
+                              when={row().accountWaits}
                               fallback={
                                 <KeyText text={waitSentence(row(), wait())} />
                               }
@@ -343,9 +341,7 @@ export function WaitingCard(props: {
                                       : row().title}
                                   </strong>
                                   <br />
-                                  <span>
-                                    {waitReason(wait(), row().agent?.client)}
-                                  </span>
+                                  <span>{rowReason(row(), wait())}</span>
                                 </>
                               )}
                             </Show>
