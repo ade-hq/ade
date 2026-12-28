@@ -88,8 +88,7 @@ async fn reopen_after_a_silent_stop(resets_at: Option<i64>) -> (Core, Account, W
     assert_stopped(&close(&mut owner).await, &[&worker]);
     let saved = {
         let store = core.service().store_handle().unwrap();
-        let saved = store.lock().unwrap().restore_list().unwrap().unwrap();
-        saved
+        store.lock().unwrap().restore_list().unwrap().unwrap()
     };
     assert_eq!(saved.roles.len(), 1, "{saved:?}");
     let stop = saved.roles[0].limit.as_ref().unwrap();
