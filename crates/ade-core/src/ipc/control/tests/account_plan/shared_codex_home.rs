@@ -641,15 +641,20 @@ async fn codex_payer_at_a_limit(full: bool) {
     let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
     let (_pm, mut args, session) =
         stopped_session(&core, &mut owner, &launches, &account, &project).await;
-    assert_eq!(
-        core.db()
-            .execute(
-                "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
-                [&project],
-            )
-            .unwrap(),
-        1
-    );
+    let without_plan = || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
+                    [&project],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    if full {
+        without_plan();
+    }
     args.as_object_mut().unwrap().remove("by_plan");
     args["account_id"] = json!(account.id);
     ok(&owner
@@ -672,6 +677,14 @@ async fn codex_payer_at_a_limit(full: bool) {
     let payer = &ok(&shown)["paid_elsewhere"];
     assert_eq!(payer, &json!({"kind":"way"}), "{shown}");
 
+    if !full {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"possible"}),
+            )
+            .await);
+    }
     let at = now() - FIVE_HOURS;
     account.reading_at(&core, 20, at + FIVE_HOURS, at);
     let mut limits = json!({"rateLimits":{
@@ -714,8 +727,10 @@ async fn codex_payer_at_a_limit(full: bool) {
         1
     );
     drop(db);
-    let free_resume = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
-    answers.push((free_resume, &Value::Null));
+    let verified = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    answers.push((verified, &Value::Null));
 
     assert!(
         launches.try_recv().is_err(),
@@ -726,11 +741,30 @@ async fn codex_payer_at_a_limit(full: bool) {
         assert_eq!(answer["error"]["admitted"], false, "{answer}");
         assert!(details[offer].is_object(), "expected {offer}: {answer}");
         assert_eq!(details["account_id"], account.id, "{answer}");
-        assert_ne!(details[offer]["may_charge_extra"], true, "{answer}");
+        assert_eq!(
+            details[offer]["may_charge_extra"]
+                .as_bool()
+                .unwrap_or(false),
+            !full,
+            "{answer}"
+        );
         assert_eq!(
             &details[offer]["paid_elsewhere"], expected,
             "the limit offer must show the conversation payer: {answer}"
         );
+    }
+    if !full {
+        without_plan();
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"none"}),
+            )
+            .await);
+        args["session"] = json!("new");
+        let free = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        assert_account(ok(&free), &account);
+        assert_ne!(launches.recv_timeout(BOUND).unwrap().session, session);
     }
 }
 
