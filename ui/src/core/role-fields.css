@@ -62,8 +62,8 @@
 }
 
 .role-field-row
-  .dropdown[data-has-footer]:not(.model-default-named)
-  .dropdown-value {
+  .dropdown[data-has-footer]
+  .dropdown-value:not(:has(> .model-label-name)) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

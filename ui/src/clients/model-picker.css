@@ -193,10 +193,17 @@
   text-overflow: ellipsis;
 }
 
-/* A named default is read whole, however narrow its field is, as the account is (ADE-853). */
-.model-default-named .dropdown-value {
+/* Let the name move to the next line as a unit. A name wider than the
+   field itself can then wrap within its own box. */
+.model-label-name {
+  display: inline-block;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dropdown-value:has(> .model-label-name) {
   overflow: visible;
   text-overflow: clip;
   white-space: normal;
-  overflow-wrap: anywhere;
 }

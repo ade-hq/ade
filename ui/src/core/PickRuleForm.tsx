@@ -433,6 +433,13 @@ function RuleRow(props: {
               class={model() ? undefined : "pick-rule-placeholder"}
               value={model() ? listedModel(model()) : ""}
               options={modelOptions()}
+              renderLabel={(option) =>
+                option.value.startsWith("model:") ? (
+                  <span class="model-label-name">{option.label}</span>
+                ) : (
+                  option.label
+                )
+              }
               disabled={controlsLocked() || source === "no-client"}
               describedBy={describe() ?? describeSuggestions()}
               onOpen={() => {

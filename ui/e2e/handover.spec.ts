@@ -4,6 +4,7 @@
 // and keeps the handover in `sessionStorage`, so a reload reads the same step.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { expectModelLabel } from "./support/model-label";
 import type {
   Common_Account,
   Common_AdapterHandover,
@@ -359,6 +360,7 @@ type Setup = FixtureBuild & {
   worktreeSandbox?: WorktreeSandbox;
   liveCatalog?: boolean;
   managedClaude?: boolean;
+  longClaudeName?: boolean;
   secondAccountId: string;
   passiveCodexCatalog?: boolean;
   legacyClaudeCatalog?: boolean;
@@ -379,6 +381,7 @@ function handoverBridge({
   worktreeSandbox,
   liveCatalog,
   managedClaude,
+  longClaudeName,
   secondAccountId,
   passiveCodexCatalog,
   legacyClaudeCatalog,
@@ -516,7 +519,18 @@ function handoverBridge({
     return {
       default_model: valid ? model : null,
       models: valid
-        ? [{ id: model, output_micros_per_mtok: null, efforts }]
+        ? [
+            { id: model, output_micros_per_mtok: null, efforts },
+            ...(longClaudeName
+              ? [
+                  {
+                    id: "claude-opus-5-6[1m]",
+                    output_micros_per_mtok: null,
+                    efforts,
+                  },
+                ]
+              : []),
+          ]
         : [],
       efforts: [],
       catalog: {
@@ -1280,6 +1294,7 @@ async function start(
     accounts?: Common_Account[];
     liveCatalog?: boolean;
     managedClaude?: boolean;
+    longClaudeName?: boolean;
     passiveCodexCatalog?: boolean;
     legacyClaudeCatalog?: boolean;
   } = {},
@@ -1301,6 +1316,7 @@ async function start(
     worktreeSandbox: options.worktreeSandbox,
     liveCatalog: options.liveCatalog,
     managedClaude: options.managedClaude,
+    longClaudeName: options.longClaudeName,
     secondAccountId,
     passiveCodexCatalog: options.passiveCodexCatalog,
     legacyClaudeCatalog: options.legacyClaudeCatalog,
@@ -1384,6 +1400,7 @@ test("Replace shows the plan model for a continuation without a saved account ch
     await expect(value).toHaveCSS("text-overflow", "clip");
     await expect(value).toHaveCSS("white-space", "normal");
     await fitsWidth(page, width);
+    await expectModelLabel(model, "Claude Opus 5.6");
     await capture(form, info.outputPath(`resume-model-${width}.png`), true);
   }
   const label = await model.innerText();
@@ -1420,6 +1437,15 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
     .getByRole("radio", { name: "Новая сессия с передачей контекста" })
     .check();
   await expect(model).toHaveText("По умолчанию");
+  const viewport = page.viewportSize()!;
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ ...viewport, width });
+    await capture(
+      form,
+      info.outputPath(`fresh-model-pending-${width}.png`),
+      true,
+    );
+  }
   await holdManagedPlan(page, false);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.6");
   await choose(form, "Усилие", /^Среднее$/);
@@ -1428,6 +1454,11 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
   const submit = form.getByRole("button", { name: "Заменить", exact: true });
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
+  await page.setViewportSize({ ...viewport, width: 390 });
+  await expectModelLabel(model, "Claude Opus 5.6");
+  await capture(form, info.outputPath("fresh-model-390.png"), true);
+  await page.setViewportSize(viewport);
+  await expectModelLabel(model, "Claude Opus 5.6");
   await capture(form, info.outputPath("fresh-model-1440.png"), true);
   await submit.click();
   await expect
@@ -1445,6 +1476,48 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
   expect(label).toBe("По умолчанию · Claude Opus 5.6");
   await shot(page, {
     path: info.outputPath("after-replace.png"),
+    animations: "disabled",
+  });
+});
+
+test("@webkit Replace fits a longer Claude name after an explicit model change", async ({
+  page,
+}, info) => {
+  await start(page, 1440, {
+    managedClaude: true,
+    terminals: [idle],
+    longClaudeName: true,
+  });
+  const form = await openPanel(await singleAgent(page));
+  await form
+    .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+    .check();
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+    "Вторая подписка",
+  );
+  await choose(form, "Модель", /^Claude Opus 5\.6 \(1M\)$/);
+  const model = form.getByRole("combobox", { name: "Модель", exact: true });
+  await expect(model).toHaveText("Claude Opus 5.6 (1M)");
+  const viewport = page.viewportSize()!;
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ ...viewport, width });
+    await expectModelLabel(model, "Claude Opus 5.6 (1M)");
+    await fitsWidth(page, width);
+    await capture(
+      form,
+      info.outputPath(`explicit-claude-model-${width}.png`),
+      true,
+    );
+  }
+  await form.getByRole("button", { name: "Заменить", exact: true }).click();
+  await expect
+    .poll(async () => (await requests(page)).at(-1))
+    .toMatchObject({
+      op: "agent.relaunch",
+      args: { session: "new", model: "claude-opus-5-6[1m]" },
+    });
+  await shot(page, {
+    path: info.outputPath("explicit-claude-model-after-replace.png"),
     animations: "disabled",
   });
 });

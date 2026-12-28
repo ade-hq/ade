@@ -16,6 +16,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { expectModelLabel } from "./support/model-label";
 import { pressInPlace } from "./support/press";
 import {
   addLateAnswers,
@@ -1405,7 +1406,7 @@ for (const language of ["en", "ru"] as const) {
 
 test("requires resolving manual model IDs before saving a dirty policy", async ({
   page,
-}) => {
+}, info) => {
   const text = labels.en;
   const policy = shortPolicy();
   const editor = await open(page, "en", "valid", {
@@ -1517,6 +1518,16 @@ test("requires resolving manual model IDs before saving a dirty policy", async (
   await second.getByRole("button", { name: "Use model ID" }).click();
   await expect(input).toHaveCount(0);
   await expect(model).toHaveText(literal);
+  await expect(second.getByRole("combobox", { name: text.effort })).toHaveText(
+    "Chosen by adehq",
+  );
+  const viewport = page.viewportSize()!;
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ ...viewport, width });
+    await expectModelLabel(model, literal);
+    await capture(page, info, `manual-model-effort-reset-${width}`, second);
+  }
+  await page.setViewportSize(viewport);
   await choose(
     second.getByRole("combobox", { name: text.strengthComparison }),
     text.weaker,

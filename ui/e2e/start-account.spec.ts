@@ -28,6 +28,7 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { expectModelLabel } from "./support/model-label";
 import {
   addLateAnswers,
   answerIsLate,
@@ -3558,6 +3559,7 @@ for (const width of [390, 1440]) {
       await page.getByRole("option").first().click();
       await expect(line).toHaveCount(0);
       await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
+      await expectModelLabel(model, "GPT-5.6");
       await model.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
@@ -3573,6 +3575,13 @@ for (const width of [390, 1440]) {
         .getByRole("option", { name: planned.label, exact: true })
         .click();
       await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.5"));
+      await expectModelLabel(model, "GPT-5.5");
+      await model.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(
+          `ade-1140-other-account-saved-model-${width}.png`,
+        ),
+      });
 
       const catalogues = await receivedTimes(page, "account.model_options");
       await account.click();
@@ -3640,6 +3649,7 @@ for (const width of [390, 1440]) {
       "text-overflow",
       "clip",
     );
+    await expectModelLabel(model, "GPT-5.5");
     await model.scrollIntoViewIfNeeded();
     await shot(page, {
       path: info.outputPath(`ade-1140-account-default-${width}.png`),

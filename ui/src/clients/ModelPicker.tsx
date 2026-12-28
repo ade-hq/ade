@@ -288,10 +288,14 @@ export function ModelPicker(props: {
     props.planned || props.plan || props.launchOrder
       ? undefined
       : defaultModel();
-  const defaultLabel = () => {
+  const defaultModelName = () => {
     const model = namedDefault();
-    const name =
-      props.plan?.name ?? (model ? defaultName(models(), model) : undefined);
+    return (
+      props.plan?.name ?? (model ? defaultName(models(), model) : undefined)
+    );
+  };
+  const defaultLabel = () => {
+    const name = defaultModelName();
     return name ? text.namedDefault(name) : text.default;
   };
   const defaultAccountLabel = () => {
@@ -384,11 +388,6 @@ export function ModelPicker(props: {
       <div class="single-agent-field">
         <label for={modelId}>{text.model}</label>
         <Dropdown
-          class={
-            selection() === "" && (props.plan?.name || namedDefault())
-              ? "model-default-named"
-              : undefined
-          }
           id={modelId}
           label={text.model}
           fullValueTitle={props.roleLayout}
@@ -443,16 +442,28 @@ export function ModelPicker(props: {
           anchored={props.anchored}
           value={selection()}
           renderLabel={(option, place) => {
-            if (option.value !== "") return option.label;
-            if (place === "field") return defaultLabel();
-            const origin = defaultOrigin();
-            return origin ? (
+            if (option.value === other) return option.label;
+            if (option.value)
+              return <span class="model-label-name">{option.label}</span>;
+            const name = defaultModelName();
+            const origin = place === "row" ? defaultOrigin() : undefined;
+            return (
               <>
-                {`${defaultLabel()}, `}
-                {originLabel(origin)}
+                {name ? (
+                  <>
+                    {text.namedDefault("")}
+                    <span class="model-label-name">{name}</span>
+                  </>
+                ) : (
+                  text.default
+                )}
+                {origin && (
+                  <>
+                    {", "}
+                    {originLabel(origin)}
+                  </>
+                )}
               </>
-            ) : (
-              option.label
             );
           }}
           options={[
