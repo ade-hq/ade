@@ -181,6 +181,57 @@ fn stopped(store: &Store) -> Option<(String, String)> {
 }
 
 #[test]
+fn gateway_and_transcript_observations_charge_the_same_answer_once() {
+    use crate::store::spending::{Hold, Line};
+
+    let (mut fixture, state, transcript) = paid_fixture(false);
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE generations SET launch = json_set(launch, '$.spending_gateway', json('true'))
+             WHERE terminal_id = ?1 AND n = 1",
+            [TERMINAL],
+        )
+        .unwrap();
+    let hold = Hold {
+        line: Line {
+            terminal_id: TERMINAL,
+            generation: 1,
+            id: "gateway-answer",
+        },
+        account_id: ACCOUNT,
+        key_slot: Some(SLOT),
+        project_id: Some("project-1"),
+        task_id: None,
+        model: MODEL,
+        amount_minor: 164,
+        created_at: now(),
+    };
+    assert!(
+        fixture
+            .store
+            .reserve_gateway(&hold, "claude_code")
+            .unwrap()
+            .is_none()
+    );
+    fixture
+        .store
+        .finish_gateway(&hold, "claude_code", Some(20), false, now())
+        .unwrap();
+    let end = append(&transcript, "transcript-answer", 10_000, true);
+    for _ in 0..2 {
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(usage_count(&fixture.store, "gateway-answer"), 1);
+        assert_eq!(usage_count(&fixture.store, "transcript-answer"), 1);
+        assert_eq!(totals(&fixture.store), Totals { spent: 20, held: 0 });
+    }
+}
+
+#[test]
 fn complete_responses_after_an_unresolved_record_still_book_without_renewing() {
     let (mut fixture, state, transcript) = paid_fixture(true);
     append(&transcript, "unfinished", 100, false);
