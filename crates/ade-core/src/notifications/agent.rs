@@ -306,32 +306,46 @@ impl Agent {
                 service
                     .pty
                     .look_for_wait(service, &mut store, &self.terminal, &adapter, at);
-            let (shown, silent) = if let Some(reading) = &reading
-                && reading.wait.reason == WaitReason::Unread
-            {
-                // Only a person ends it where the payer keeps the letters from the agent.
-                let recipient = match &reading.wait.paid_elsewhere {
-                    Some(_) => Ok(UnreadRecipient::Owner),
-                    None => mail::unread_recipient(&store, &adapter, &reading.queued, at),
-                };
-                if let Ok(recipient) = recipient {
-                    let shown = matches!(recipient, UnreadRecipient::Owner);
-                    // Its notice has a time of its own.
-                    let tells = service.pty.tells_unread(
-                        service,
-                        &mut store,
-                        (&self.terminal, &adapter),
-                        reading,
-                        recipient,
-                        at,
+            let (shown, silent) =
+                if let Some(reading) = &reading
+                    && reading.wait.reason == WaitReason::Unread
+                {
+                    // Only a person ends it where the payer keeps the letters from the agent.
+                    let recipient = match &reading.wait.paid_elsewhere {
+                        Some(_) => Ok(UnreadRecipient::Owner),
+                        None => mail::unread_recipient(&store, &adapter, &reading.queued, at),
+                    };
+                    if let Ok(recipient) = recipient {
+                        let shown = matches!(recipient, UnreadRecipient::Owner);
+                        // Its notice has a time of its own.
+                        let tells = service.pty.tells_unread(
+                            service,
+                            &mut store,
+                            (&self.terminal, &adapter),
+                            reading,
+                            recipient,
+                            at,
+                        );
+                        (shown, !tells)
+                    } else {
+                        (false, true)
+                    }
+                } else if let Some(reading) = &reading
+                    && reading.wait.id.starts_with(waits::UNDATED_LIMIT_WAIT)
+                {
+                    // The account handoff covers other undated waits. Claim the ordinary notice
+                    // under the same store lock so the handoff never counts this stop twice.
+                    let tells = reading.immediate_undated_notice.as_ref().is_some_and(
+                        |(account, limit)| {
+                            store
+                                .claim_immediate_undated_notice(account, &self.terminal, limit)
+                                .unwrap_or(false)
+                        },
                     );
-                    (shown, !tells)
+                    (true, !tells)
                 } else {
-                    (false, true)
-                }
-            } else {
-                (reading.is_some(), false)
-            };
+                    (reading.is_some(), false)
+                };
             (
                 adapter,
                 reading.map(|reading| reading.wait),

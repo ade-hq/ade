@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     sync::{Weak, mpsc},
     time::Instant,
 };
@@ -109,7 +110,6 @@ pub(crate) struct Evidence {
     sign_in: Option<SignInScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_wait: Option<RecoveryWait>,
-    /// Presence records the handoff notice, even when this client has no quota reader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) undated_limit_wait: Option<UndatedLimitWait>,
 }
@@ -128,9 +128,19 @@ pub(crate) struct RecoveryWait {
     pub(crate) notified: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UndatedLimitWait {
     pub(crate) due_at: Option<i64>,
+    // An older record was only created by the handoff.
+    #[serde(default = "undated_handoff_started")]
+    pub(crate) handed_off: bool,
+    /// The notified stop of each terminal, by its original generation and time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) told: BTreeMap<String, (u64, i64)>,
+}
+
+fn undated_handoff_started() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

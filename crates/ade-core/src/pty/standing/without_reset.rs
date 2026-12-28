@@ -44,26 +44,31 @@ pub(super) fn look(
                 continue;
             };
             let notice = if notify {
+                let untold = store.undated_handoff_recipients(&account, &waits)?;
                 for wait in &waits {
                     if let Some(row) = store.terminal(&wait.terminal)? {
                         let _ = service.pty.publish_updated(service, &store, row);
                     }
                 }
-                let single = if waits.len() == 1 {
-                    store
-                        .role_record(&first.role, false)?
-                        .zip(store.project(&first.project)?)
-                        .map(|(role, project)| (role.shown_title().to_owned(), project.name))
+                if let Some(first) = untold.first() {
+                    let single = if untold.len() == 1 {
+                        store
+                            .role_record(&first.role, false)?
+                            .zip(store.project(&first.project)?)
+                            .map(|(role, project)| (role.shown_title().to_owned(), project.name))
+                    } else {
+                        None
+                    };
+                    Some((
+                        record.account.client,
+                        untold.len(),
+                        single,
+                        first.terminal.clone(),
+                        first.project.clone(),
+                    ))
                 } else {
                     None
-                };
-                Some((
-                    record.account.client,
-                    waits.len(),
-                    single,
-                    first.terminal.clone(),
-                    first.project.clone(),
-                ))
+                }
             } else {
                 None
             };

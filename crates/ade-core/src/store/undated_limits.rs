@@ -16,6 +16,7 @@ pub(crate) struct UndatedLimitWait {
     pub(crate) project: String,
     pub(crate) role: String,
     pub(crate) since: Millis,
+    pub(crate) generation: u64,
 }
 
 impl AccountRecord {
@@ -109,11 +110,31 @@ impl Store {
                     project,
                     role,
                     since: limit.since,
+                    generation: limit.generation,
                 });
             }
         }
         waits.sort_by(|a, b| (a.since, &a.terminal).cmp(&(b.since, &b.terminal)));
         Ok(waits)
+    }
+
+    /// Claim the ordinary notice before the account handoff can count this stop.
+    pub(crate) fn claim_immediate_undated_notice(
+        &self,
+        account: &str,
+        terminal: &str,
+        limit: &CarriedLimit,
+    ) -> Result<bool, StoreError> {
+        let mut wait = self
+            .undated_limit_account_wait(account)?
+            .unwrap_or_default();
+        let stop = (limit.generation, limit.since);
+        if wait.told.get(terminal) == Some(&stop) {
+            return Ok(false);
+        }
+        wait.told.insert(terminal.to_owned(), stop);
+        self.write_undated_limit_wait(account, &wait)?;
+        Ok(true)
     }
 
     /// The first account claim also admits its single handoff notice.
@@ -123,34 +144,72 @@ impl Store {
         at: Millis,
         next: Option<Millis>,
     ) -> Result<Option<bool>, StoreError> {
-        let wait = self.undated_limit_handoff(account)?;
-        if wait.as_ref().is_some_and(|wait| match (wait.due_at, next) {
-            (None, None) => true,
-            (Some(due), Some(_)) => due > at,
-            _ => false,
-        }) {
+        let mut wait = self
+            .undated_limit_account_wait(account)?
+            .unwrap_or_default();
+        if wait.handed_off
+            && match (wait.due_at, next) {
+                (None, None) => true,
+                (Some(due), Some(_)) => due > at,
+                _ => false,
+            }
+        {
             return Ok(None);
         }
+        let notify = !wait.handed_off;
+        wait.due_at = next;
+        wait.handed_off = true;
+        self.write_undated_limit_wait(account, &wait)?;
+        Ok(Some(notify))
+    }
+
+    /// Record the stops the account notice covers, and return those not already told.
+    pub(crate) fn undated_handoff_recipients<'wait>(
+        &self,
+        account: &str,
+        waiting: &'wait [UndatedLimitWait],
+    ) -> Result<Vec<&'wait UndatedLimitWait>, StoreError> {
+        let Some(mut wait) = self.undated_limit_account_wait(account)? else {
+            return Ok(Vec::new());
+        };
+        let mut untold = Vec::new();
+        for stop in waiting {
+            let key = (stop.generation, stop.since);
+            if wait.told.insert(stop.terminal.clone(), key) != Some(key) {
+                untold.push(stop);
+            }
+        }
+        self.write_undated_limit_wait(account, &wait)?;
+        Ok(untold)
+    }
+
+    fn write_undated_limit_wait(
+        &self,
+        account: &str,
+        wait: &AccountWait,
+    ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE accounts SET extra_charge_evidence =
                 json_set(COALESCE(extra_charge_evidence, '{}'), '$.undated_limit_wait', json(?2))
              WHERE id = ?1",
-            params![account, to_json(&AccountWait { due_at: next })?],
+            params![account, to_json(wait)?],
         )?;
-        Ok(Some(wait.is_none()))
+        Ok(())
     }
 
     pub(crate) fn undated_limit_due(&self, account: &str) -> Result<Option<Millis>, StoreError> {
         Ok(self
-            .undated_limit_handoff(account)?
+            .undated_limit_account_wait(account)?
             .and_then(|wait| wait.due_at))
     }
 
     pub(crate) fn undated_limit_handed_off(&self, account: &str) -> Result<bool, StoreError> {
-        Ok(self.undated_limit_handoff(account)?.is_some())
+        Ok(self
+            .undated_limit_account_wait(account)?
+            .is_some_and(|wait| wait.handed_off))
     }
 
-    fn undated_limit_handoff(&self, account: &str) -> Result<Option<AccountWait>, StoreError> {
+    fn undated_limit_account_wait(&self, account: &str) -> Result<Option<AccountWait>, StoreError> {
         Ok(read_one(
             &self.connection,
             "SELECT json_extract(extra_charge_evidence, '$.undated_limit_wait') AS wait

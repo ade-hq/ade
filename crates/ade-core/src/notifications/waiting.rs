@@ -238,13 +238,6 @@ impl Notifications {
         who: (&str, &str),
         terminal: &str,
     ) {
-        if wait
-            .id
-            .starts_with(crate::agents::waits::UNDATED_LIMIT_WAIT)
-        {
-            // The account-wide notice covers this wait and all its other roles.
-            return;
-        }
         let link = service.remote.wait_link(terminal, &wait.id);
         let address = remote::wait_address(terminal, &wait.id);
         self.tell(service, Asks::of(wait), who, link, address);
