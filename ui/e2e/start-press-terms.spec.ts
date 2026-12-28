@@ -204,6 +204,17 @@ async function expectNoRequest(page: Page, operation: string, before = 0) {
   expect(count, "changed terms were accepted").toBe(before);
 }
 
+async function expectFreshPress(
+  button: Locator,
+  operation: string,
+  before = 0,
+) {
+  const page = button.page();
+  await button.click();
+  await expect.poll(() => sentTimes(page, operation)).toBe(before + 1);
+  await expectNoRequest(page, operation, before + 1);
+}
+
 async function changePlan(
   page: Page,
   next: Result<"account.plan.preview">,
@@ -308,6 +319,7 @@ test.describe("ADE-1096 start terms", () => {
         await expect(row.getByText(/Sonnet 4\.6/i)).toBeVisible();
       });
       await expectNoRequest(page, "agent.start");
+      await expectFreshPress(button, "agent.start");
     },
   );
 
@@ -343,6 +355,7 @@ test.describe("ADE-1096 start terms", () => {
         await expect(warning).toBeVisible();
       });
       await expectNoRequest(page, "agent.start");
+      await expectFreshPress(button, "agent.start");
     },
   );
 
@@ -403,6 +416,7 @@ test.describe("ADE-1096 start terms", () => {
           await expect(form.getByText(/Sonnet 4\.6/i).first()).toBeVisible();
         });
         await expectNoRequest(page, "agent.start");
+        await expectFreshPress(button, "agent.start");
       },
     );
   }
@@ -437,6 +451,7 @@ test.describe("ADE-1096 start terms", () => {
           ({ op }) => op === "agent.handover_confirm",
         ),
       ).toEqual([]);
+      await expectFreshPress(button, "agent.relaunch");
     },
   );
 
@@ -496,6 +511,7 @@ test.describe("ADE-1096 start terms", () => {
         await expect(button).toHaveText(accountText.startByPlan(third.label));
       });
       await expectNoRequest(page, "agent.relaunch", before);
+      await expectFreshPress(button, "agent.relaunch", before);
     },
   );
 });
@@ -708,6 +724,10 @@ for (const single of [true, false]) {
         await expect(next).toHaveAttribute("aria-pressed", "true");
       });
       await expectNoRequest(page, single ? "agent.start" : "terminal.create");
+      await expectFreshPress(
+        button,
+        single ? "agent.start" : "terminal.create",
+      );
     },
   );
 }
@@ -888,6 +908,7 @@ for (const continuing of [false, true]) {
         await expect(warning).toBeVisible();
       });
       await expectNoRequest(page, "project.create", before);
+      await expectFreshPress(button, "project.create", before);
     },
   );
 }
