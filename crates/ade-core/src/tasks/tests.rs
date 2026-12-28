@@ -2947,7 +2947,7 @@ fn verify_ci_after_rebase(stacked: bool) {
                         Some(_) => "different_head",
                     };
                     println!(
-                        "ADE-1015 CLOSE state={state} task_head={task_head} git_head={git_head} closing_read={closing_read} original={original} rebased={rebased}"
+                        "ADE-1015 CLOSE state={state} task_head={task_head} git_head={git_head} closing_read={closing_read} original={original} rebased={failed_head}"
                     );
                 },
             )
