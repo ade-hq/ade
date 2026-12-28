@@ -13,7 +13,7 @@ for line in (out / "window.log").read_text().splitlines():
         print(line)
 
 frames = []
-for line in (out / "core.log").read_text().splitlines():
+for line in (out / "core-counters.log").read_text().splitlines():
     if line.startswith("ADE-1120 SENT "):
         frames.append(tuple(map(int, line.removeprefix("ADE-1120 SENT ").split())))
     else:

@@ -11,11 +11,19 @@ core_pid=
 weston_pid=
 window_pid=
 cleanup() {
+  local result=$?
   for pid in "$window_pid" "$core_pid" "$weston_pid"; do
     [[ -n $pid ]] || continue
     kill "$pid" 2>/dev/null || true
   done
-  # Signals go to the processes started below. Their runner owns the sandbox.
+  if [[ -f "$work/core.log" ]]; then
+    cp -- "$work/core.log" "$out/core.log" || true
+    tail -n 16 "$out/core.log" || true
+  fi
+  if [[ -f "$work/window.log" ]]; then
+    grep -E '^ADE_E2E (ADE-1120 |finished|fail script)' "$work/window.log" >"$out/window.log" || true
+  fi
+  return "$result"
 }
 trap cleanup EXIT
 
@@ -89,6 +97,6 @@ exit_code=0
 wait "$window_pid" || exit_code=$?
 window_pid=
 grep -E '^ADE_E2E (ADE-1120 |finished)' "$work/window.log" >"$out/window.log" || true
-grep -E '^ADE-1120 (SENT |LOCK |RESIZE )' "$work/core.log" >"$out/core.log" || true
+grep -E '^ADE-1120 (SENT |LOCK |RESIZE )' "$work/core.log" >"$out/core-counters.log" || true
 /usr/bin/python3 "$fixture/summarize.py" "$out"
 ((exit_code == 0)) && grep -q '^ADE_E2E finished failures=0$' "$out/window.log"
