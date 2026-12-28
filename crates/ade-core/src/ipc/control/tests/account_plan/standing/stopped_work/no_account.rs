@@ -607,7 +607,7 @@ async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
                     "overage": account.overage,
                     "sign_in": {"state": account.sign_in.state},
                     "kind": account.kind,
-                    "payer": account.payer(),
+                    "payer": format!("{:?}", account.payer()),
                 })
             })
         });

@@ -17,8 +17,6 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    outputs:
-      compile: ${{ steps.clippy.outcome }}
     defaults: &shell
       run:
         shell: bash
@@ -61,8 +59,7 @@ jobs:
 
   macos:
     name: macOS limit tab beside standing recovery
-    needs: linux
-    if: ${{ !cancelled() && needs.linux.outputs.compile == 'success' }}
+    if: github.repository == 'ade-hq/ade'
     runs-on: macos-15
     timeout-minutes: 50
     defaults: *shell
