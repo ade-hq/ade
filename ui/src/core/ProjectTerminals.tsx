@@ -698,8 +698,9 @@ export function createProjectTerminals(
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
         const cost = refusal.mayChargeExtra
-          ? ((refusal.kind === "full" ? accountCostHint(account) : undefined) ??
-            strings.core.launchAccount.overageStart)
+          ? ((refusal.kind === "full"
+              ? accountCostHint(account, "full-limit")
+              : undefined) ?? strings.core.launchAccount.overageStart)
           : undefined;
         if (!mounted || client() !== connected || projectId() !== project)
           return undefined;

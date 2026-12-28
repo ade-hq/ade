@@ -159,6 +159,7 @@ export function HandoverPanel(props: {
   /** The refusal offers a start by the plan, which is the form's one bright button then. */
   planOffered?: boolean;
   onClose: () => void;
+  onAccountChange: () => void;
   onSubmit: (request: HandoverSubmit) => void;
   ref?: (form: HTMLFormElement) => void;
 }) {
@@ -219,15 +220,22 @@ export function HandoverPanel(props: {
   const clientLine = () => clientAtLimit(atLimit(), pickedClient(), false);
   const [picked, setPicked] = fields.picked;
   const pickAccount = (id: string) => {
+    if (id !== picked()) props.onAccountChange();
     setListed(id);
     setPicked(id);
   };
+  const followsOwnAccount = () =>
+    !props.sandbox &&
+    planMode() === "none" &&
+    sameClient() &&
+    picked() === undefined;
   const account = () =>
     planned()
       ? picked() ||
         shownAccount(launch.preview(), picked() === "") ||
         (sameClient() ? (props.currentAccount() ?? "") : "")
-      : listed() || (sole()?.id ?? "");
+      : (followsOwnAccount() ? props.currentAccount() : listed()) ||
+        (sole()?.id ?? "");
   /**
    * The account the estimate is asked for. It says whether the session can go on, and the plan's
    * account follows from that, so for the same client it is the session's own one until a pick.
@@ -249,6 +257,7 @@ export function HandoverPanel(props: {
 
   const chooseClient = (next: Common_AccountClient) => {
     if (next === client()) return;
+    props.onAccountChange();
     setClient(next);
     const back = next === current();
     setListed(back ? (props.currentAccount() ?? "") : "");
@@ -839,7 +848,7 @@ export function HandoverPanel(props: {
           ? { expect_account_id: unread }
           : shownArgs(shown);
   };
-  const cloudWarning = press.hold(() => {
+  const fallbackCost = press.hold(() => {
     if (local() || legacyWords()?.cost) return;
     const plan = planAccount();
     const id =
@@ -848,15 +857,16 @@ export function HandoverPanel(props: {
           shownLegacy()?.resolution.binding.account_id ||
           (sameClient() ? props.currentAccount() : defaultAccount()?.id)
         : (plan.account_id ?? plan.expect_account_id);
-    return antigravityCloudWarning(
-      props.controls
-        .accounts()
-        ?.list()
-        .find((row) => row.id === id),
-    );
+    const row = props.controls
+      .accounts()
+      ?.list()
+      .find((entry) => entry.id === (followsOwnAccount() ? account() : id));
+    return followsOwnAccount()
+      ? accountCostHint(row)
+      : antigravityCloudWarning(row);
   });
   const accountHintId = createUniqueId();
-  const cloudWarningId = createUniqueId();
+  const fallbackCostId = createUniqueId();
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
@@ -1062,6 +1072,7 @@ export function HandoverPanel(props: {
               checked={local()}
               disabled={props.controls.busy()}
               onChange={(enabled) => {
+                props.onAccountChange();
                 setLocal(enabled);
                 setDestination(undefined);
               }}
@@ -1416,9 +1427,9 @@ export function HandoverPanel(props: {
           </div>
         )}
       </Show>
-      <Show when={cloudWarning()}>
+      <Show when={fallbackCost()}>
         {(line) => (
-          <p id={cloudWarningId} class="role-launch-cost">
+          <p id={fallbackCostId} class="role-launch-cost">
             {line()}
           </p>
         )}
@@ -1431,7 +1442,7 @@ export function HandoverPanel(props: {
           aria-describedby={
             [
               !submitWhy() && legacyWords() ? accountHintId : undefined,
-              cloudWarning() ? cloudWarningId : undefined,
+              fallbackCost() ? fallbackCostId : undefined,
               submitLine() ? ids.submitWhy : undefined,
             ]
               .filter(Boolean)

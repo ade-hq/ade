@@ -134,7 +134,6 @@ import {
 } from "./handover";
 import {
   accountCostHint,
-  antigravityCloudWarning,
   accountName,
   changedAccount,
   createLaunchPreview,
@@ -209,6 +208,7 @@ const text = strings.terminal.role;
 
 /** How long a new billing warning stands before a press under it counts. */
 const WARNING_STANDS_MS = 500;
+const PAYER_REPLY_MS = 5_000;
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
@@ -676,14 +676,19 @@ export function RoleTabHeader(props: {
       onSettled(() => {
         if (here?.() !== false)
           focusQuietly(
-            cost || resolve || readConfirmCloudWarning()
+            cost || resolve || readConfirmCost()
               ? confirmCancel
               : confirmButton,
           );
       });
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
-    if (props.controls.busy()) return;
+    if (
+      props.controls.busy() ||
+      payerPending() ||
+      readConfirmCost() !== confirmCost()
+    )
+      return;
     if (action.here?.() === false) {
       setPending(undefined);
       return;
@@ -698,7 +703,6 @@ export function RoleTabHeader(props: {
       return;
     }
     const named = confirmationAccount();
-    if (action.resolve && !named) return;
     if (action.checksCharges?.()) setConfirmedCharge(true);
     else setPending(undefined);
     action.run(action.target, named);
@@ -780,55 +784,70 @@ export function RoleTabHeader(props: {
     named?: ShownResolution;
   }>();
   createEffect(
-    () => ({ ask: pending()?.resolve, actions: props.controls.accounts() }),
-    ({ ask, actions }) => {
+    () => pending()?.resolve,
+    (ask) => {
       setConfirmLookup(undefined);
-      if (!ask || !actions) return;
+      if (!ask) return;
+      const actions = untrack(props.controls.accounts);
+      if (!actions) {
+        setConfirmLookup({ ask });
+        return;
+      }
       let active = true;
+      const finish = (named?: ShownResolution) => {
+        if (!active) return;
+        active = false;
+        clearTimeout(timer);
+        setConfirmLookup({ ask, named });
+      };
+      const timer = setTimeout(() => finish(), PAYER_REPLY_MS);
       void actions.resolve(ask.request).then(
         (resolution) => {
-          if (!active) return;
-          if (
+          const expected = ask.request.account_id;
+          finish(
             hasBinding(resolution) &&
-            resolution.binding.client === ask.request.client
-          )
-            setConfirmLookup({ ask, named: { ...ask, resolution } });
-          else setConfirmLookup({ ask });
+              resolution.binding.client === ask.request.client &&
+              (!expected || resolution.binding.account_id === expected)
+              ? { ...ask, resolution }
+              : undefined,
+          );
         },
-        () => {
-          if (active) setConfirmLookup({ ask });
-        },
+        () => finish(),
       );
       return () => {
         active = false;
+        clearTimeout(timer);
       };
     },
   );
+  const payerPending = () => {
+    const ask = pending()?.resolve;
+    return Boolean(ask && confirmLookup()?.ask !== ask);
+  };
   const readConfirmationAccount = () => {
     const result = confirmLookup();
     return result?.ask === pending()?.resolve ? result?.named : undefined;
   };
   const confirmationAccount = press.hold(readConfirmationAccount);
-  const readConfirmCloudWarning = () => {
+  const readConfirmCost = () => {
+    const action = pending();
     const actions = props.controls.accounts();
     const named = readConfirmationAccount();
-    return antigravityCloudWarning(
-      named
-        ? liveResolution(named.resolution, actions).account
-        : actions
-            ?.list()
-            .find((account) => account.id === pending()?.accountId),
-    );
+    if (named)
+      return accountCostHint(liveResolution(named.resolution, actions).account);
+    if (action?.resolve)
+      return payerPending()
+        ? undefined
+        : strings.core.launchAccount.maybePaidStart;
+    const account = actions?.list().find((row) => row.id === action?.accountId);
+    return account ? accountCostHint(account) : action?.cost;
   };
-  const confirmCloudWarning = press.hold(readConfirmCloudWarning);
+  const confirmCost = press.hold(readConfirmCost);
   const confirmAccountLine = press.hold(() => {
-    const action = pending();
     const named = confirmationAccount();
-    if (named) return resolutionLine(named.resolution, named.session);
-    if (!action?.resolve) return action?.account;
-    return confirmLookup()?.ask === action.resolve
-      ? strings.terminal.single.limitsNoAnswer
-      : strings.terminal.single.limitsLoading;
+    return named
+      ? resolutionLine(named.resolution, named.session)
+      : pending()?.account;
   });
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
@@ -1517,25 +1536,30 @@ export function RoleTabHeader(props: {
   const confirmationLookup = (
     session: LaunchSession,
     client: ResolveLaunch["client"],
-    accountId?: string,
-  ) =>
-    accountPlan.mode() === "none" &&
-    !local() &&
-    !props.sandbox &&
-    client === "antigravity" &&
-    !accountId &&
-    // A plain resume can have no registered source. Resolving a default could
-    // name an account the core cannot use for that session.
-    (session !== "resume" || Boolean(resumeAccount()))
-      ? {
-          session,
-          request: {
-            client,
-            project_id: props.controls.projectId(),
-            role_id: agent().role_id,
-          },
-        }
-      : undefined;
+    accountId: string | undefined,
+    payerKnown: boolean,
+  ) => {
+    // A resume without a registered source must not acquire the launch-order default.
+    const id =
+      accountId ?? (session === "resume" ? resumeAccount() : undefined);
+    const needsCloudAccount =
+      client === "antigravity" && !accountId && accountPlan.mode() === "none";
+    if (
+      props.sandbox ||
+      (payerKnown && !needsCloudAccount) ||
+      (!id && (session === "resume" || accountPlan.mode() !== "none"))
+    )
+      return undefined;
+    return {
+      session,
+      request: {
+        client,
+        project_id: props.controls.projectId(),
+        role_id: agent().role_id,
+        ...(!needsCloudAccount && id && { account_id: id }),
+      },
+    };
+  };
   /** Restart the role on the account shown at the press, whatever a confirmation takes. */
   const relaunches =
     (
@@ -1576,15 +1600,36 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
-      const accountId = shown.account_id ?? shown.expect_account_id;
-      const lookup = confirmationLookup(
-        session,
-        session === "resume"
+      const plannedClient = preview?.choice?.applies
+        ? preview.choice.client
+        : preview?.next?.client;
+      const client =
+        plannedClient ??
+        (session === "resume"
           ? agent().session.client
           : (props.controls.savedModel(agent().role_id).client ??
-              agent().client),
-        accountId,
-      );
+            agent().client));
+      const accountId = shown.account_id ?? shown.expect_account_id;
+      const payerId =
+        accountId ?? (session === "resume" ? resumeAccount() : undefined);
+      const resolvedPayer = sessionCostAccount(session);
+      const costAccount = local()
+        ? undefined
+        : (props.controls
+            .accounts()
+            ?.list()
+            .find((row) => row.id === payerId && row.client === client) ??
+          (resolvedPayer?.client === client &&
+          (payerId === undefined || resolvedPayer.id === payerId)
+            ? resolvedPayer
+            : undefined));
+      const expectedAccount =
+        !local() && !props.sandbox && props.terminal.state === "running"
+          ? (payerId ?? costAccount?.id)
+          : undefined;
+      const lookup = local()
+        ? undefined
+        : confirmationLookup(session, client, accountId, Boolean(costAccount));
       const chargeAccount = () =>
         pressChargeAccount(
           launchPreviews[session].preview(),
@@ -1601,13 +1646,13 @@ export function RoleTabHeader(props: {
           (at, named) => {
             const checking = chargeAccount();
             chargeProgress.begin(Boolean(checking), checking);
+            const expected =
+              named?.resolution.binding.account_id ?? expectedAccount;
             props.controls.relaunch(
               {
                 ...shown,
                 ...at,
-                ...(named && {
-                  expect_account_id: named.resolution.binding.account_id,
-                }),
+                ...(expected && { expect_account_id: expected }),
               },
               props.rosterStart ? true : undefined,
               undefined,
@@ -1616,9 +1661,12 @@ export function RoleTabHeader(props: {
           },
           undefined,
           account,
-          sessionCost(session),
+          accountCostHint(costAccount) ??
+            (!lookup && !costAccount && !local() && !props.sandbox
+              ? strings.core.launchAccount.maybePaidStart
+              : undefined),
           () => Boolean(chargeAccount()),
-          accountId,
+          local() ? undefined : (payerId ?? costAccount?.id),
           lookup,
         ),
       );
@@ -1859,9 +1907,14 @@ export function RoleTabHeader(props: {
           }),
         },
       };
-    const send = (at: RoleTarget, named?: ShownResolution) => {
+    const send = (
+      at: RoleTarget,
+      named?: ShownResolution,
+      expectedAccount?: string,
+    ) => {
       const args = { ...request.args, ...at };
-      if (named) args.expect_account_id = named.resolution.binding.account_id;
+      const expected = named?.resolution.binding.account_id ?? expectedAccount;
+      if (expected) args.expect_account_id = expected;
       const resolution = named ?? request.resolution;
       if (request.pack) {
         setReplaced(at.expect_generation);
@@ -1899,23 +1952,40 @@ export function RoleTabHeader(props: {
       return;
     }
     if (request.interrupts) {
+      const session = request.args.session;
       const accountId =
         request.args.account_id ?? request.args.expect_account_id;
-      const session = request.args.session;
+      const payerId =
+        accountId ?? (session === "resume" ? resumeAccount() : undefined);
       const client =
         request.args.client ??
         (session === "resume" ? agent().session.client : agent().client);
+      const known = Boolean(
+        request.resolution ||
+        request.accountCost ||
+        props.controls
+          .accounts()
+          ?.list()
+          .some((row) => row.id === payerId && row.client === client),
+      );
       const lookup = request.args.local
         ? undefined
-        : confirmationLookup(session, client, accountId);
+        : confirmationLookup(session, client, accountId, known);
+      const expectedAccount =
+        request.args.local || props.sandbox || request.args.account_id
+          ? undefined
+          : payerId;
       guarded(
         strings.handover.submit,
-        send,
+        (at, named) => send(at, named, expectedAccount),
         undefined,
         request.accountLine,
-        request.accountCost,
+        request.accountCost ??
+          (!lookup && !known && !request.args.local && !props.sandbox
+            ? strings.core.launchAccount.maybePaidStart
+            : undefined),
         undefined,
-        accountId,
+        payerId,
         lookup,
       )();
     } else send(target());
@@ -2593,7 +2663,7 @@ export function RoleTabHeader(props: {
                 : text.confirmDetail(action().label))}
           </p>
           <Show when={confirmAccountLine()}>{(line) => <p>{line()}</p>}</Show>
-          <Show when={confirmCloudWarning() ?? action().cost}>
+          <Show when={confirmCost()}>
             {(line) => (
               <p id={confirmCloudId} class="role-launch-cost">
                 {line()}
@@ -2605,16 +2675,14 @@ export function RoleTabHeader(props: {
             class="danger"
             ref={(element) => (confirmButton = element)}
             aria-describedby={
-              confirmCloudWarning() || action().cost
+              confirmCost()
                 ? `${confirmNoteId} ${confirmCloudId}`
                 : confirmNoteId
             }
-            disabled={Boolean(
-              busyReason() || (action().resolve && !confirmationAccount()),
-            )}
+            disabled={Boolean(busyReason() || payerPending())}
             onClick={() => confirm(action())}
           >
-            {confirmedCharge() && chargeProgress.active()
+            {payerPending() || (confirmedCharge() && chargeProgress.active())
               ? strings.core.launchAccount.checkingCharges
               : text.confirmYes(action().label)}
           </button>
@@ -3505,6 +3573,7 @@ export function RoleTabHeader(props: {
                 planOffered={pressedForm() && planOffered()}
                 onClose={() => closeOptions()}
                 onSubmit={replace}
+                onAccountChange={() => setPending(undefined)}
                 ref={(element) => (optionsForm = element)}
               />
             </Match>

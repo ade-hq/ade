@@ -39,10 +39,16 @@ const libraryParts = [
     beside: ["claude_adapter", "ade_cli"],
   },
 ];
-// On macOS these run with the loopback alone, and every other library test without it, in the build
-// closer to the released one. `git::tests::cleanup` starts no core and reaches no code that the
-// loopback changes; `ipc::websocket` exists only with it. Linux runs both builds whole.
-const macOSLoopbackPaths = ["git::tests::cleanup", "ipc::websocket"];
+// On macOS these library tests run in the loopback job, and the workspace job runs the rest.
+// The account-plan fixtures use local IPC. The loopback WebSocket listener, notice-link capture,
+// hook routing override, and fault injection are inactive in those fixtures. Both builds use
+// the same payer, extra-charge, and move decisions. Linux and Windows cover both builds.
+const macOSLoopbackPaths = [
+  "git::tests::cleanup",
+  "ipc::websocket",
+  ...standingPaths,
+  "ipc::control::tests::account_plan::paid_sign_in::",
+];
 const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
 const isBeside = ({ beside }, { name, kind }) =>
   kind.includes("test") && beside.includes(name);
