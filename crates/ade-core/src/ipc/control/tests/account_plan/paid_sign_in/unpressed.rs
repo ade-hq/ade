@@ -1327,6 +1327,7 @@ async fn a_start_that_is_asked_for_again_while_the_client_is_silent_starts_one_a
             let answer = again.read().await;
             let asked = asked_who(account) - before;
             println!("{road:?}, the same operation {same}: asked {asked}, {answer}");
+            assert_eq!(asked, 1, "{road:?}, the same operation {same}");
             if same {
                 assert_account(ok(&answer), account);
             } else {

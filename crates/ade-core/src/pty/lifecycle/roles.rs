@@ -1718,6 +1718,7 @@ impl Manager {
         }
         // Another start of the same agent waits for this one. One of another agent does not: the
         // project's order is given back while a client is asked.
+        let operations = self.project_role_operations(&args.project_id);
         let own_turn = self.role_turn(&args.project_id, &args.role.key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
         // The vendor read must finish before the project, repository or tab is locked.
@@ -1768,7 +1769,6 @@ impl Manager {
         } else {
             None
         };
-        let operations = self.project_role_operations(&args.project_id);
         let order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
         let past = args
