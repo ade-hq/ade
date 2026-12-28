@@ -1,0 +1,95 @@
+name: ADE-1092 palette round two
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-palette-round-two"]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Page types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check page and browser case types
+        run: bun run types
+
+  browsers:
+    name: ${{ matrix.engine }} · ${{ matrix.arm }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        arm: ["1/4", "2/4", "3/4", "4/4", control]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      ARM: ${{ matrix.arm }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *deps
+      - name: Restore the product before the palette change
+        if: matrix.arm == 'control'
+        run: |
+          git fetch --no-tags origin 4cc462e6629b36112ea3c4c0f029406ff4558d51
+          git restore --source=4cc462e6629b36112ea3c4c0f029406ff4558d51 -- ui/src/core/RoleTabHeader.tsx
+      - name: Build the page
+        run: bun run build
+      - name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the whole start-account file by shard
+        if: matrix.arm != 'control'
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts \
+            --project="$ENGINE" --shard="$ARM" \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee palette.log
+          grep -Eq '(^|[^0-9])[1-9][0-9]* passed' palette.log
+      - name: Prove the named palette starts fail without the redirect
+        if: matrix.arm == 'control'
+        run: |
+          set +e
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts \
+            --project="$ENGINE" --grep 'ADE-1092 (palette payer|palette New session at the limit)' \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee palette.log
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 1
+          grep -Eq '(^|[^0-9])5 failed' palette.log
+          grep -Eq '(^|[^0-9])1 passed' palette.log
+          test "$(grep -c 'Error: The palette cannot accept a charge warning' palette.log)" -eq 4
+          test "$(grep -c 'Error: The palette cannot start at the limit without a payer answer' palette.log)" -eq 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-palette-${{ matrix.engine }}-${{ strategy.job-index }}
+          path: palette.log
+          retention-days: 3
