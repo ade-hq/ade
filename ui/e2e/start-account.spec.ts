@@ -7288,6 +7288,7 @@ test(
   "ADE-1092 a plan cost change during the press requires a new Start press",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    await addLateAnswers(page);
     const account = legacyIncluded;
     const terminal = legacyStopped(false);
     const view = await open(
