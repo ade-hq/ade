@@ -505,6 +505,8 @@ impl Manager {
             gated
         };
         if gated {
+            #[cfg(test)]
+            let _caller = crate::accounts::limits::ClaudeProbeCaller::enter("periodic");
             let _ = service.read_account_limits(account);
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
         }

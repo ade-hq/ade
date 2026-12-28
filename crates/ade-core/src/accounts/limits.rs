@@ -35,6 +35,35 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
     claude_usage::unavailable(row)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static CLAUDE_PROBE_CALLER: std::cell::Cell<Option<&'static str>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+/// Test trace only. The question runs on another thread, so its caller is captured before spawn.
+#[cfg(test)]
+pub(crate) struct ClaudeProbeCaller(Option<&'static str>);
+
+#[cfg(test)]
+impl ClaudeProbeCaller {
+    pub(crate) fn enter(caller: &'static str) -> Self {
+        Self(CLAUDE_PROBE_CALLER.replace(Some(caller)))
+    }
+
+    pub(super) fn current() -> &'static str {
+        CLAUDE_PROBE_CALLER.get().unwrap_or("other")
+    }
+}
+
+#[cfg(test)]
+impl Drop for ClaudeProbeCaller {
+    fn drop(&mut self) {
+        CLAUDE_PROBE_CALLER.set(self.0);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LimitRead {
     pub(super) fresh: Option<String>,
@@ -327,12 +356,16 @@ impl Service {
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
+        #[cfg(test)]
+        let _caller = ClaudeProbeCaller::enter("standing");
         self.read_limits(id, Beside::Standing)
     }
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
     pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<Option<String>> {
+        #[cfg(test)]
+        let _caller = ClaudeProbeCaller::enter("start");
         let mut read = LimitRead::default();
         self.read_limits_with(id, Beside::Start, &mut read, None)?;
         Ok(read.fresh)
@@ -402,6 +435,8 @@ impl Service {
         id: &str,
         waiting: Option<super::recovery_payer::Waiting>,
     ) -> (bool, Option<i64>) {
+        #[cfg(test)]
+        let _caller = ClaudeProbeCaller::enter("recovery_charges");
         let sent = Arc::new(AtomicBool::new(false));
         let mut read = LimitRead {
             waiting,

@@ -516,7 +516,11 @@ fn route_key(row: &AccountRecord) -> String {
 /// What a client has to say before an attempt can go on. It can take a quarter of a minute, so it
 /// is asked while no lock is held, and the attempt then begins anew.
 enum Question {
-    Limits(String),
+    Limits {
+        account: String,
+        #[cfg(test)]
+        caller: &'static str,
+    },
     Charges(Box<duty::ChargeLook>),
     Route(Box<RouteQuestion>),
 }
@@ -595,7 +599,13 @@ impl Heard {
             })
         };
         match question {
-            Question::Limits(account) => {
+            Question::Limits {
+                account,
+                #[cfg(test)]
+                caller,
+            } => {
+                #[cfg(test)]
+                let _caller = crate::accounts::limits::ClaudeProbeCaller::enter(caller);
                 self.limits = true;
                 let _ = service.read_limits_for_recovery(&account, waiting(&account));
             }
@@ -1552,7 +1562,11 @@ impl Manager {
                 && service.extra_charges_need_reading(&account)
                 && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
             {
-                heard.open = Some(Question::Limits(source.clone()));
+                heard.open = Some(Question::Limits {
+                    account: source.clone(),
+                    #[cfg(test)]
+                    caller: "recovery_charge_refresh",
+                });
                 return Ok(Attempt::busy(source));
             }
         }
@@ -1646,7 +1660,11 @@ impl Manager {
                 || gate::needs_full_answer(&account, now())
                 || unknown_gate(&account)?)
         {
-            heard.open = Some(Question::Limits(account.account.id.clone()));
+            heard.open = Some(Question::Limits {
+                account: account.account.id.clone(),
+                #[cfg(test)]
+                caller: "recovery_quota",
+            });
             return Ok(Attempt::busy(source));
         }
         // Nobody can ask this account: once the reset that was announced for it has passed, that

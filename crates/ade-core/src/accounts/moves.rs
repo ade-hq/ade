@@ -945,6 +945,8 @@ impl Service {
         codex: CodexBilling<'_>,
         route: OwnRecoveryRoute,
     ) -> std::result::Result<bool, RouteFailure> {
+        #[cfg(test)]
+        let _caller = super::limits::ClaudeProbeCaller::enter("recovery_payer");
         let start = match route {
             OwnRecoveryRoute::Again => Start::Again,
             OwnRecoveryRoute::AfterOtherReset => Start::Unpressed {

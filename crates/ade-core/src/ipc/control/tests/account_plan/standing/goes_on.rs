@@ -710,6 +710,7 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     let (mut core, vendor, mut owner, pair) = extra_usage::with_extra_usage().await;
     // Leave fresh billing evidence so a quota read can only be required for recovery.
     extra_usage::extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
+    dated_charge_snapshot(&core, &pair.first, "after charge seed");
     let next_reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (100, next_reset), Told::Ago(0));
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
@@ -722,7 +723,10 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     waits_with(&core, &role, "limit").await;
     assert_eq!(recovery(&core, &role, "wait_due_at"), Some(next_reset));
     client.leaves(&core);
+    dated_charge_snapshot(&core, &pair.first, "after the first client left");
+    print_stays_counts("first", &client);
 
+    let trace_before_replacement = core.trace.0.lock().unwrap().len();
     let client = Stays::install(&mut core, (vendor_used, next_reset), Told::ExtraUsageOff);
     let service = core.service();
     // The old reader's in-memory proof would make Claude reuse the synthetic reading.
@@ -735,8 +739,13 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
         .account(&pair.first.id)
         .unwrap()
         .unwrap();
+    let needs_reading = service.extra_charges_need_reading(&account);
+    if needs_reading {
+        print_stays_counts("second before recovery", &client);
+        print_dated_charge_trace(&core, &pair.first, "before recovery", &account);
+    }
     assert!(
-        !service.extra_charges_need_reading(&account),
+        !needs_reading,
         "the client must have a fresh answer about extra charges before recovery"
     );
     {
@@ -815,6 +824,14 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
         two_looks(&core).await;
         assert_no_launch(&core);
     }
+    dated_charge_snapshot(&core, &pair.first, "after recovery");
+    print_stays_counts("second after recovery", &client);
+    let expected_caller = if room_after_reset {
+        crate::accounts::recovery_payer::scoped().then_some("recovery_payer")
+    } else {
+        Some("recovery_quota")
+    };
+    assert_dated_callers(&core, &pair.first, trace_before_replacement, expected_caller);
     let asked = client.asked.load(Ordering::SeqCst);
     if room_after_reset {
         assert_eq!(
@@ -828,7 +845,90 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
             "pre-stop room needs one new recovery quota question"
         );
     }
+    assert_eq!(client.received.load(Ordering::SeqCst), asked);
     client.leaves(&core);
+}
+
+fn assert_dated_callers(core: &Core, account: &Account, from: usize, caller: Option<&str>) {
+    let questions: Vec<_> = core.trace.0.lock().unwrap()[from..]
+        .iter()
+        .filter_map(|event| match event.stage {
+            Stage::Core(stage @ ("probe_launch_attempt" | "probe_frame_sent")) => {
+                Some((stage, event.tag.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let matches = match (caller, questions.as_slice()) {
+        (None, []) => true,
+        (Some(caller), [("probe_launch_attempt", attempt), ("probe_frame_sent", frame)]) => {
+            let prefix = format!("{}/", account.id);
+            attempt == frame
+                && attempt
+                    .strip_prefix(&prefix)
+                    .and_then(|tag| tag.split_once('/'))
+                    .is_some_and(|(question, actual)| {
+                        question.parse::<usize>().is_ok() && actual == caller
+                    })
+        }
+        _ => false,
+    };
+    println!("dated recovery caller: expected {caller:?}, observed {questions:?}");
+    assert!(matches, "dated recovery asked by an unexpected caller");
+}
+
+fn print_stays_counts(instance: &str, client: &Stays) {
+    println!(
+        "Stays {instance}: asked {}, received {}",
+        client.asked.load(Ordering::SeqCst),
+        client.received.load(Ordering::SeqCst),
+    );
+}
+
+fn dated_charge_snapshot(core: &Core, account: &Account, phase: &str) {
+    let row = store(core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    print_dated_charge_trace(core, account, phase, &row);
+}
+
+fn print_dated_charge_trace(
+    core: &Core,
+    account: &Account,
+    phase: &str,
+    row: &crate::store::AccountRecord,
+) {
+    let at = now();
+    let observation = row.charges.evidence.program;
+    let quota_age = row
+        .account
+        .limits
+        .as_ref()
+        .and_then(|limits| limits.age_ms(at));
+    let prefix = format!("{}/", account.id);
+    let trace = core.trace.0.lock().unwrap();
+    let events: Vec<_> = trace
+        .iter()
+        .filter_map(|event| {
+            let Stage::Core(mark) = event.stage else {
+                return None;
+            };
+            let detail = if event.tag == account.id {
+                ""
+            } else {
+                event.tag.strip_prefix(&prefix)?
+            };
+            Some((event.at.as_millis(), mark, detail.to_owned()))
+        })
+        .collect();
+    drop(trace);
+    println!(
+        "{phase}: charges {observation:?}, age_ms {:?}, quota_age_ms {quota_age:?}, trace {events:?}",
+        observation.map(|answer| at - answer.at),
+    );
 }
 
 /// An agent in adehq's dialogue gets the line only once its session is proved, and the account is
