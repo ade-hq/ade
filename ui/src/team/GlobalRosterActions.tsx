@@ -1,4 +1,11 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  onCleanup,
+  onSettled,
+} from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { useControlActions } from "../core/ApprovalRows";
 import {
@@ -12,7 +19,11 @@ import {
 } from "../core/ProjectTerminals";
 import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
-import { ManagedLaunchNotice } from "../core/RoleTabHeader";
+import {
+  ManagedLaunchNotice,
+  RoleAction,
+  createRoleStartLine,
+} from "../core/RoleTabHeader";
 import { StartForm } from "../core/SingleAgent";
 import { closeWhenStarted } from "../core/sent-role";
 import { createRoleDraft, type RoleDraft } from "../core/start-draft";
@@ -37,10 +48,73 @@ import { rosterTargetHref } from "./roster-target";
 
 const text = strings.team.global;
 
-/** Why the stopped role of this row did not start again, right under its button. */
+export function RowStart(props: {
+  controls: ProjectTerminalActions;
+  terminal: Common_Terminal;
+  sandbox?: true;
+  accountId?: string;
+  onNextAccount: (line: string | undefined) => void;
+}) {
+  const line = createRoleStartLine({
+    get controls() {
+      return props.controls;
+    },
+    get terminal() {
+      return props.terminal;
+    },
+    get sandbox() {
+      return props.sandbox;
+    },
+    get startRefused() {
+      return Boolean(
+        props.controls.operationError() &&
+          props.controls.roleRefusal(
+            "agent.relaunch",
+            props.terminal.agent?.role_id ?? "",
+          ),
+      );
+    },
+  });
+  createEffect(
+    () => {
+      const account = line.selectedAccount();
+      return account &&
+        account.id !== props.accountId &&
+        !line.hasChargeDisclosure()
+        ? account.line
+        : undefined;
+    },
+    props.onNextAccount,
+  );
+  onCleanup(() => props.onNextAccount(undefined));
+  const label = () =>
+    props.terminal.state === "exited" && !line.hasChargeDisclosure()
+      ? strings.terminal.role.start
+      : line.action.label;
+  const checkingCharges = () => {
+    const launch = props.controls.attemptedLaunch();
+    return (
+      launch?.op === "agent.relaunch" &&
+      launch.args.role_id === props.terminal.agent?.role_id &&
+      props.controls.checkingCharges()
+    );
+  };
+  return (
+    <div
+      class="global-roster-relaunch"
+      data-checking-charges={checkingCharges() ? "" : undefined}
+    >
+      <RoleAction {...line.action} label={label()} />
+      {line.checkCharges()}
+    </div>
+  );
+}
+
+/** The full refusal and its follow-up actions belong to the pressed row. */
 export function RowRefusal(props: {
   controls: ProjectTerminalActions;
   terminal: Common_Terminal;
+  progressInState: boolean;
 }) {
   const refusal = () =>
     props.controls.roleRefusal(
@@ -50,10 +124,21 @@ export function RowRefusal(props: {
   const answer = createAnswerView(refusal, () =>
     props.controls.action.running(),
   );
-  const launch = () => props.controls.managedLaunchFor(props.terminal);
+  const launch = () => {
+    const managed = props.controls.managedLaunchFor(props.terminal);
+    return props.progressInState &&
+      managed?.state === "preparing" &&
+      !managed.instead
+      ? undefined
+      : managed;
+  };
   return (
     <Show when={launch() || (props.controls.operationError() && refusal())}>
-      <div class="press-answer" ref={answer.place}>
+      <div
+        class="press-answer global-roster-refusal"
+        data-progress-in-state={props.progressInState ? "" : undefined}
+        ref={answer.place}
+      >
         <Show
           when={launch()}
           fallback={<StartError controls={props.controls} error={refusal()} />}
@@ -68,7 +153,10 @@ export function RowRefusal(props: {
   );
 }
 
-export function RosterOperation(props: { controls: ProjectTerminalActions }) {
+export function RosterOperation(props: {
+  controls: ProjectTerminalActions;
+  progressInState?: boolean;
+}) {
   // The controls are of this project's place in the list alone: whatever runs
   // on them was pressed here, and is answered here or in a role's row.
   const inRow = () =>
@@ -84,19 +172,21 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
   );
   return (
     <>
-      <ManagedLaunchNotice controls={props.controls} answer={answer} />
-      <Show
-        when={
-          !props.controls.managedPreparing() &&
-          !props.controls.checkingCharges() &&
-          !props.controls.awaitingFullLimit()
-        }
-      >
-        <Progress
-          action={props.controls.action}
-          what={strings.terminal[props.controls.activity()]}
-          late={props.controls.startLate()}
-        />
+      <Show when={!props.progressInState}>
+        <ManagedLaunchNotice controls={props.controls} answer={answer} />
+        <Show
+          when={
+            !props.controls.managedPreparing() &&
+            !props.controls.checkingCharges() &&
+            !props.controls.awaitingFullLimit()
+          }
+        >
+          <Progress
+            action={props.controls.action}
+            what={strings.terminal[props.controls.activity()]}
+            late={props.controls.startLate()}
+          />
+        </Show>
       </Show>
       <Show when={!inRow() && props.controls.operationError()}>
         {(error) => (

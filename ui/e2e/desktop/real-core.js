@@ -502,6 +502,14 @@
       );
       await shellOutput("Trust this folder?");
     });
+    if (globalThis.ADE_E2E_TASKS)
+      await check(
+        `the Overview PM sends a model through its status line at ${width}px`,
+        async () => {
+          command(await shellInput(), "ade1145-report-overview-model");
+          await shellOutput("ADE1145 status line sent");
+        },
+      );
     // The Projects section link keeps the selected project open. Go back to
     // the list before the task path tries to open alpha on a phone.
     history.back();
@@ -535,6 +543,22 @@
       );
       return group ? all("a.agent-row", group).filter(shown) : [];
     };
+    if (globalThis.ADE_E2E_TASKS)
+      await check(
+        `the common roster receives the Overview PM's model at ${width}px`,
+        async () => {
+          await until("the Overview PM's model", () => {
+            const model = rowsOf("Overview team")
+              .find((row) => nameOf(row) === "ПМ")
+              ?.querySelector(".agent-row-model");
+            return (
+              shown(model) &&
+              model.title === "claude-opus-4-8" &&
+              text(model) === "Claude Opus 4.8"
+            );
+          });
+        },
+      );
     await check(
       `«Агенты» lists both teams' roles and quiet's line at ${width}px`,
       async () => {

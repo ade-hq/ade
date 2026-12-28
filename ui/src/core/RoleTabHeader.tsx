@@ -443,7 +443,7 @@ function FailedRead(props: { text: string; again?: () => void }) {
   );
 }
 
-export function RoleTabHeader(props: {
+type RoleTabHeaderProps = {
   /** The rosters show only the stopped role's start action. */
   startOnly?: boolean;
   rosterStart?: string;
@@ -483,7 +483,45 @@ export function RoleTabHeader(props: {
   /** The Dialogue in view beside this header asks for the Codex setup itself. */
   codexNoticeShown?: boolean;
   accountPlan?: ReturnType<typeof useRoleAccountPlan>;
-}) {
+};
+
+export function RoleTabHeader(props: RoleTabHeaderProps) {
+  const { header, startLine } = createRoleTab(props);
+  if (header !== undefined) return header;
+  const line = startLine();
+  return (
+    <>
+      <RoleAction {...line.action} />
+      {line.checkCharges()}
+    </>
+  );
+}
+
+/** The guarded start action and the account it shows before the press. */
+export function createRoleStartLine(
+  props: Pick<
+    RoleTabHeaderProps,
+    "terminal" | "controls" | "sandbox" | "startRefused"
+  >,
+) {
+  return createRoleTab({
+    startOnly: true,
+    get terminal() {
+      return props.terminal;
+    },
+    get controls() {
+      return props.controls;
+    },
+    get sandbox() {
+      return props.sandbox;
+    },
+    get startRefused() {
+      return props.startRefused;
+    },
+  }).startLine();
+}
+
+function createRoleTab(props: RoleTabHeaderProps) {
   const heading = createUniqueId();
   const local = () =>
     props.controls.savedModel(props.terminal.agent!.role_id).local;
@@ -1680,6 +1718,12 @@ export function RoleTabHeader(props: {
       },
     };
   };
+  const chargeAccount = (session: LaunchSession) =>
+    pressChargeAccount(
+      launchPreviews[session].preview(),
+      props.controls.accounts()?.list(),
+      session === "resume" ? agent().client : undefined,
+    );
   /** Restart the role on the account shown at the press, whatever a confirmation takes. */
   const relaunches =
     (
@@ -1770,12 +1814,6 @@ export function RoleTabHeader(props: {
               Boolean(costAccount),
               checkConversation,
             );
-      const chargeAccount = () =>
-        pressChargeAccount(
-          launchPreviews[session].preview(),
-          props.controls.accounts()?.list(),
-          session === "resume" ? agent().client : undefined,
-        );
       const account =
         accountPlan.mode() === "none" && !resolution
           ? undefined
@@ -1784,7 +1822,7 @@ export function RoleTabHeader(props: {
         guarded(
           label,
           (at, named, planAccount) => {
-            const checking = chargeAccount();
+            const checking = chargeAccount(session);
             chargeProgress.begin(Boolean(checking), checking);
             const expected =
               named?.resolution.binding.account_id ??
@@ -1807,7 +1845,7 @@ export function RoleTabHeader(props: {
             (!lookup && !costAccount && !local() && !props.sandbox
               ? strings.core.launchAccount.maybePaidStart
               : undefined),
-          () => Boolean(chargeAccount()),
+          () => Boolean(chargeAccount(session)),
           local() ? undefined : (payerId ?? costAccount?.id),
           lookup,
           codexResume
@@ -2449,69 +2487,98 @@ export function RoleTabHeader(props: {
       </Show>
     </>
   );
-  const startAction = () => (
-    <RoleAction
-      label={
-        startChecksCharges()
-          ? strings.core.launchAccount.checkingCharges
-          : props.startOnly && !props.rosterStart
-            ? startsResume()
-              ? text.resume
-              : text.newSession
-            : text.start
-      }
-      freshEnter
-      accessibleName={props.rosterStart}
-      icon={<PlayIcon />}
-      hint={props.startOnly ? startHint() : undefined}
-      hintNote={props.startOnly ? startCost() : undefined}
-      hintNoteId={props.startOnly ? startCostId : undefined}
-      reason={managedFallback() ? undefined : startReason()}
-      hideReason={
+  const startActionProps = (): Parameters<typeof RoleAction>[0] => ({
+    get label() {
+      return startChecksCharges()
+        ? strings.core.launchAccount.checkingCharges
+        : props.startOnly && !props.rosterStart
+          ? startsResume()
+            ? text.resume
+            : text.newSession
+          : text.start;
+    },
+    freshEnter: true,
+    get accessibleName() {
+      return props.rosterStart;
+    },
+    icon: <PlayIcon />,
+    get hint() {
+      return props.startOnly ? startHint() : undefined;
+    },
+    get hintNote() {
+      return props.startOnly ? startCost() : undefined;
+    },
+    get hintNoteId() {
+      return props.startOnly ? startCostId : undefined;
+    },
+    get reason() {
+      return managedFallback() ? undefined : startReason();
+    },
+    get hideReason() {
+      return (
         (startProgress() || startChecksCharges()) && startReason() === text.busy
+      );
+    },
+    get keepFocus() {
+      return Boolean(props.rosterStart) && busyWith() === "busy";
+    },
+    get describedBy() {
+      return props.startOnly
+        ? startCost()
+          ? undefined
+          : cost.descriptionId()
+        : [
+            limitNote()?.describes ? limitNoteId : undefined,
+            managedFallback() ? managedNoteId : undefined,
+            startHint() ? startAccountId : undefined,
+            cost.descriptionId(),
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined;
+    },
+    get showReason() {
+      return props.startOnly;
+    },
+    onPointerDown: press.begin,
+    run: closeThen(() => {
+      const fallback = managedFallback();
+      if (fallback) {
+        fallback();
+        return;
       }
-      keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
-      describedBy={
-        props.startOnly
-          ? startCost()
-            ? undefined
-            : cost.descriptionId()
-          : [
-              limitNote()?.describes ? limitNoteId : undefined,
-              managedFallback() ? managedNoteId : undefined,
-              startHint() ? startAccountId : undefined,
-              cost.descriptionId(),
-            ]
-              .filter(Boolean)
-              .join(" ") || undefined
-      }
-      showReason={props.startOnly}
-      onPointerDown={press.begin}
-      run={closeThen(() => {
-        const fallback = managedFallback();
-        if (fallback) {
-          fallback();
-          return;
-        }
-        const session = startSession();
-        relaunches(
-          session === "resume" ? text.resume : text.newSession,
-          session,
-          undefined,
-          () => Boolean(startHint()),
-        )();
-      })}
-      primary
-      compact
-    />
-  );
-  if (props.startOnly)
-    return (
-      <>
-        {startAction()}
-        {checkChargesAction()}
-      </>
-    );
+      const session = startSession();
+      relaunches(
+        session === "resume" ? text.resume : text.newSession,
+        session,
+        undefined,
+        () => Boolean(startHint()),
+      )();
+    }),
+    primary: true,
+    compact: true,
+  });
+  const startLine = () => ({
+    action: startActionProps(),
+    checkCharges: checkChargesAction,
+    selectedAccount() {
+      const line = startHint();
+      if (!line || startReason()) return undefined;
+      const session = startSession();
+      const choice = launchPreviews[session].preview()?.choice;
+      if (choice?.applies && choice.reason) return undefined;
+      const shown = shownNow(session, resolutions[session].shown());
+      const id = shown.account_id ?? shown.expect_account_id;
+      return id ? { id, line } : undefined;
+    },
+    hasChargeDisclosure() {
+      const session = startSession();
+      return Boolean(
+        startChecksCharges() || sessionCost(session) || chargeAccount(session),
+      );
+    },
+  });
+  if (props.startOnly) return { startLine };
+  const startAction = () => <RoleAction {...startActionProps()} />;
   // «Выбрать другой аккаунт» of a refused start opens the list of accounts.
   createEffect(
     () => props.controls.accountAsked() === agent().role_id,
@@ -3196,7 +3263,7 @@ export function RoleTabHeader(props: {
       <Show when={!folded()}>{roleNotes()}</Show>
     </div>
   );
-  return (
+  const header = (
     <section
       class="role-tab-header"
       tabindex={-1}
@@ -4060,6 +4127,7 @@ export function RoleTabHeader(props: {
       {props.launchers}
     </section>
   );
+  return { header, startLine };
 }
 
 export function RoleAction(props: {

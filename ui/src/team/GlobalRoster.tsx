@@ -39,9 +39,9 @@ import {
   type ProjectTerminalActions,
 } from "../core/ProjectTerminals";
 import { DeafMark } from "../core/DeafMark";
-import { RoleTabHeader, roleStateLabel } from "../core/RoleTabHeader";
+import { roleStateLabel } from "../core/RoleTabHeader";
 import { UnreadMail } from "../core/UnreadMail";
-import { plainModel, roleModel, rosterModel } from "../core/roster-model";
+import { globalRosterModel, roleModel } from "../core/roster-model";
 import { createWaitingLaunch } from "../core/waiting-launch";
 import {
   ProjectsSourceContext,
@@ -61,6 +61,7 @@ import {
   ProjectWithoutRoles,
   RosterOperation,
   RowRefusal,
+  RowStart,
   StandaloneAgents,
 } from "./GlobalRosterActions";
 import { ChevronRight } from "./icons";
@@ -110,7 +111,9 @@ function RosterRow(props: {
   /** What a card says of the account: it has no column names. `alone`: of the model too. */
   onCard?: { line: string; alone: boolean };
   accountMissing: boolean;
+  nextAccount?: string;
   state: string;
+  progress?: { line: string; late?: string };
   task: RoleTask | null | undefined;
   /** What the agent does without a task: the demo's activity. */
   activity: string;
@@ -192,12 +195,42 @@ function RosterRow(props: {
               </>
             )}
           </Show>
+          <Show when={props.nextAccount}>
+            {(line) => (
+              <span class="global-roster-next-account" title={line()}>
+                {line()}
+              </span>
+            )}
+          </Show>
         </span>
-        <span class="agent-row-state" title={props.state}>
-          <span class="agent-state" data-tone={props.tone}>
-            <span class="state-dot" aria-hidden="true" />
-            <span>{props.state}</span>
-          </span>
+        <span
+          class="agent-row-state"
+          title={
+            props.progress
+              ? [props.progress.line, props.progress.late]
+                  .filter(Boolean)
+                  .join(" ")
+              : props.state
+          }
+        >
+          <Show
+            when={props.progress}
+            fallback={
+              <span class="agent-state" data-tone={props.tone}>
+                <span class="state-dot" aria-hidden="true" />
+                <span>{props.state}</span>
+              </span>
+            }
+          >
+            {(progress) => (
+              <span class="core-progress" role="status">
+                {progress().line}
+                <Show when={progress().late}>
+                  {(late) => <span class="core-progress-late"> {late()}</span>}
+                </Show>
+              </span>
+            )}
+          </Show>
         </span>
         <span class="agent-row-task" title={taskText() || undefined}>
           <Show
@@ -330,6 +363,7 @@ function CoreTabRow(props: {
   href: (roleId: string) => string;
   projectTitle: string;
   sandbox?: true;
+  progressInState: boolean;
 }) {
   const agent = () => props.terminal.agent!;
   const now = createMinuteClock(() => Boolean(props.terminal.background));
@@ -337,9 +371,48 @@ function CoreTabRow(props: {
     props.controls,
     () => props.terminal,
   );
+  const [nextAccount, setNextAccount] = createSignal<string>();
   const recovery = useRoleRecovery(() => agent().role_id);
   const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
-  const gaveUp = () => comesBack(props.terminal, recovery())?.kind === "failed";
+  const back = () => comesBack(props.terminal, recovery())?.kind;
+  const canStart = () =>
+    (props.terminal.state === "lost" || props.terminal.state === "exited") &&
+    back() !== "waiting" &&
+    back() !== "starting" &&
+    props.controls.roleAvailable();
+  const model = createMemo(() =>
+    globalRosterModel(agent(), props.terminal.state === "running"),
+  );
+  const managed = () => props.controls.managedLaunchFor(props.terminal);
+  const refused = () => {
+    const launch = managed();
+    return (
+      (launch && launch.state !== "preparing") ||
+      props.controls.roleRefusal("agent.relaunch", agent().role_id)
+    );
+  };
+  const progress = () => {
+    const controls = props.controls;
+    if (!props.progressInState) return undefined;
+    const launch = managed();
+    const composer = strings.terminal.dialogue.composer;
+    const line =
+      launch?.state === "preparing"
+        ? launch.instead
+          ? composer.downloading
+          : composer.preparing
+        : strings.core.working(
+            strings.terminal[controls.activity()].replace(/…$/, ""),
+            controls.action.phase(),
+          );
+    return {
+      line,
+      late:
+        launch?.state === "preparing" && launch.instead
+          ? undefined
+          : controls.startLate(),
+    };
+  };
   return (
     <>
       <RosterRow
@@ -347,43 +420,43 @@ function CoreTabRow(props: {
         projectTitle={props.projectTitle}
         roleId={agent().role_id}
         name={props.terminal.title}
-        tone={rosterTone(props.terminal, recovery())}
+        tone={refused() ? "danger" : rosterTone(props.terminal, recovery())}
         client={agent().client}
-        model={rosterModel(agent())}
-        modelId={plainModel(agent().model) ?? null}
+        model={model().label}
+        modelId={model().id}
         account={
           local()
             ? strings.terminal.single.local.source
             : (account() ?? text.noAccount)
         }
         accountMissing={!local() && !bound()}
-        state={roleStateLabel(props.terminal, recovery(), now())}
+        nextAccount={nextAccount()}
+        state={
+          refused()
+            ? strings.projectRun.startFailed
+            : roleStateLabel(props.terminal, recovery(), now())
+        }
+        progress={progress()}
         unreadMail={props.terminal.unread_mail}
         unreadMailCount={props.terminal.unread_mail_count}
         terminal={props.terminal}
         task={props.task}
         activity=""
       />
-      <Show
-        when={
-          (props.terminal.state === "lost" || gaveUp()) &&
-          props.controls.roleAvailable()
-        }
-      >
-        <div class="global-roster-relaunch">
-          <RoleTabHeader
-            terminal={props.terminal}
-            controls={props.controls}
-            sandbox={props.sandbox}
-            startOnly
-            startRefused={Boolean(
-              props.controls.operationError() &&
-              props.controls.roleRefusal("agent.relaunch", agent().role_id),
-            )}
-          />
-        </div>
+      <Show when={canStart()}>
+        <RowStart
+          terminal={props.terminal}
+          controls={props.controls}
+          sandbox={props.sandbox}
+          accountId={bound()}
+          onNextAccount={setNextAccount}
+        />
       </Show>
-      <RowRefusal controls={props.controls} terminal={props.terminal} />
+      <RowRefusal
+        controls={props.controls}
+        terminal={props.terminal}
+        progressInState={props.progressInState}
+      />
     </>
   );
 }
@@ -455,6 +528,32 @@ function CoreGroup(props: {
   const titleId = createUniqueId();
   const projectId = props.project.id;
   const controls = createProjectTerminals(props.core, () => projectId);
+  const runningRelaunch = () => {
+    const launch = controls.attemptedLaunch();
+    return launch?.op === "agent.relaunch" && controls.action.running()
+      ? launch
+      : undefined;
+  };
+  // Keep one place for progress throughout a launch that checks charges or asks
+  // about the limit, including after the check or question clears.
+  const chargeFlow = createMemo<ReturnType<typeof runningRelaunch>>(
+    (previous) => {
+      const launch = runningRelaunch();
+      return previous === launch ||
+        controls.checkingCharges() ||
+        controls.awaitingFullLimit()
+        ? launch
+        : undefined;
+    },
+  );
+  const progressRole = createMemo(() => {
+    const launch = runningRelaunch();
+    if (!launch || launch === chargeFlow()) return undefined;
+    const id = launch.args.role_id;
+    return controls.terminals().some(({ agent }) => agent?.role_id === id)
+      ? id
+      : undefined;
+  });
   const roster = createCoreRoster(
     controls,
     () => props.core.liveRoles?.(projectId) ?? null,
@@ -511,6 +610,7 @@ function CoreGroup(props: {
                     href={props.href}
                     projectTitle={titleId}
                     sandbox={props.project.sandbox}
+                    progressInState={progressRole() === item().agent?.role_id}
                   />
                 </li>
               )}
@@ -540,7 +640,10 @@ function CoreGroup(props: {
               </li>
             </Show>
           </Group>
-          <RosterOperation controls={controls} />
+          <RosterOperation
+            controls={controls}
+            progressInState={progressRole() !== undefined}
+          />
         </Show>
       }
     >

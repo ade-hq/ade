@@ -1509,6 +1509,13 @@ for (const { width, height } of [
       await addCore(page, paymentRoles, {
         projects: [payments, quiet],
         tasks: [paymentTask],
+        terminals: paymentRoles.slice(0, 2).map((spec) => {
+          const terminal = terminalOf(spec)!;
+          return {
+            ...terminal,
+            agent: { ...terminal.agent!, observed_model: spec.model },
+          };
+        }),
       });
       await openAgents(page, "/?section=agents");
       const paymentsGroup = group(page, "Платёжный шлюз");
