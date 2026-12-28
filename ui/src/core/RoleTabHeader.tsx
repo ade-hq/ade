@@ -685,7 +685,8 @@ export function RoleTabHeader(props: {
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (
       props.controls.busy() ||
-      payerPending() ||
+      checkingPayer() ||
+      readConfirmationAccount() !== confirmationAccount() ||
       readConfirmCost() !== confirmCost()
     )
       return;
@@ -824,6 +825,8 @@ export function RoleTabHeader(props: {
     const ask = pending()?.resolve;
     return Boolean(ask && confirmLookup()?.ask !== ask);
   };
+  const shownPayerPending = press.hold(payerPending);
+  const checkingPayer = () => payerPending() || shownPayerPending();
   const readConfirmationAccount = () => {
     const result = confirmLookup();
     return result?.ask === pending()?.resolve ? result?.named : undefined;
@@ -843,6 +846,10 @@ export function RoleTabHeader(props: {
     return account ? accountCostHint(account) : action?.cost;
   };
   const confirmCost = press.hold(readConfirmCost);
+  createEffect(readConfirmCost, (cost, previous) => {
+    if (cost && cost !== previous && document.activeElement === confirmButton)
+      focusQuietly(confirmCancel);
+  });
   const confirmAccountLine = press.hold(() => {
     const named = confirmationAccount();
     return named
@@ -1951,12 +1958,15 @@ export function RoleTabHeader(props: {
       );
       return;
     }
+    const session = request.args.session;
+    const accountId = request.args.account_id ?? request.args.expect_account_id;
+    const payerId =
+      accountId ?? (session === "resume" ? resumeAccount() : undefined);
+    const expectedAccount =
+      request.args.local || props.sandbox || request.args.account_id
+        ? undefined
+        : payerId;
     if (request.interrupts) {
-      const session = request.args.session;
-      const accountId =
-        request.args.account_id ?? request.args.expect_account_id;
-      const payerId =
-        accountId ?? (session === "resume" ? resumeAccount() : undefined);
       const client =
         request.args.client ??
         (session === "resume" ? agent().session.client : agent().client);
@@ -1971,10 +1981,6 @@ export function RoleTabHeader(props: {
       const lookup = request.args.local
         ? undefined
         : confirmationLookup(session, client, accountId, known);
-      const expectedAccount =
-        request.args.local || props.sandbox || request.args.account_id
-          ? undefined
-          : payerId;
       guarded(
         strings.handover.submit,
         (at, named) => send(at, named, expectedAccount),
@@ -1988,7 +1994,7 @@ export function RoleTabHeader(props: {
         payerId,
         lookup,
       )();
-    } else send(target());
+    } else send(target(), undefined, expectedAccount);
   };
   const openMenu = () => {
     // A role that starts gets the actions of a running one. For a stopped
@@ -2679,10 +2685,10 @@ export function RoleTabHeader(props: {
                 ? `${confirmNoteId} ${confirmCloudId}`
                 : confirmNoteId
             }
-            disabled={Boolean(busyReason() || payerPending())}
+            disabled={Boolean(busyReason() || checkingPayer())}
             onClick={() => confirm(action())}
           >
-            {payerPending() || (confirmedCharge() && chargeProgress.active())
+            {checkingPayer() || (confirmedCharge() && chargeProgress.active())
               ? strings.core.launchAccount.checkingCharges
               : text.confirmYes(action().label)}
           </button>

@@ -8151,6 +8151,114 @@ for (const paid of [true, false]) {
   );
 }
 
+test(
+  "89b a new charge warning moves focus from Restart to Cancel",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Focus and Enter must follow the changed terms in both engines.",
+    },
+  },
+  async ({ page }) => {
+    const account: Common_Account = { ...planned, overage: "none" };
+    await addLateAnswers(page);
+    const view = await open(page, "en", 800, {
+      accounts: [own, account],
+      previews: { ...byPlan, new: preview(account, "start") },
+    });
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.role.newSession, exact: true })
+      .click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const accept = question.getByRole("button", {
+      name: view.role.confirmYes(view.role.newSession),
+      exact: true,
+    });
+    const cancel = question.getByRole("button", {
+      name: view.role.cancel,
+      exact: true,
+    });
+    await expect(accept).toBeFocused();
+    await publishEvent(page, "account.updated", 800, {
+      account: { ...account, overage: "possible" },
+    });
+    await expect(
+      question.getByText(view.words.overagePossible(account.label), {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(cancel, "A changed cost moves focus to Cancel").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+for (const focus of ["Restart", "elsewhere"] as const) {
+  test(
+    `89b a changed charge warning with focus on ${focus}`,
+    {
+      annotation: {
+        type: "why-engines",
+        description: "Both engines must preserve or move focus as appropriate.",
+      },
+    },
+    async ({ page }) => {
+      const account: Common_Account = { ...planned, overage: "possible" };
+      await addLateAnswers(page);
+      const view = await open(page, "en", 800, {
+        accounts: [own, account],
+        previews: { ...byPlan, new: preview(account, "start") },
+      });
+      await view.openMenu();
+      await view.menu
+        .getByRole("button", { name: view.role.newSession, exact: true })
+        .click();
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const accept = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
+        exact: true,
+      });
+      const cancel = question.getByRole("button", {
+        name: view.role.cancel,
+        exact: true,
+      });
+      const elsewhere = page.locator(".role-tab-more");
+      await expect(
+        question.getByText(view.words.overagePossible(account.label), {
+          exact: true,
+        }),
+      ).toBeVisible();
+      const focused = focus === "Restart" ? accept : elsewhere;
+      await focused.focus();
+      await expect(focused).toBeFocused();
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...account, overage: "unknown" },
+      });
+      await expect(
+        question.getByText(view.words.overageUnknown(account.label), {
+          exact: true,
+        }),
+      ).toBeVisible();
+      if (focus === "Restart") {
+        await expect(cancel).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(question).toHaveCount(0);
+      } else {
+        await expect(elsewhere).toBeFocused();
+        await cancel.click();
+      }
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
 for (const answer of ["before", "after"] as const) {
   test(
     `89b restart charges: payer answer ${answer} the press`,
@@ -10051,6 +10159,129 @@ test(
     ).toHaveCount(0);
     await expect(confirm).toBeEnabled();
     expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
+  "89b a press that begins while charges are checked cannot restart",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Disabled buttons route pointer input differently in Chromium and WebKit.",
+    },
+  },
+  async ({ page }) => {
+    const free: Common_Account = {
+      ...antigravitySubscription,
+      id: "01a254bc-f780-7004-8004-5eed00000490",
+      overage: "none",
+    };
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page, free);
+    await holdAnswers(page, "account.resolve");
+    const question = await paletteRelaunch(page, "new");
+    const checking = question.getByRole("button", {
+      name: view.words.checkingCharges,
+      exact: true,
+    });
+    await answerIsLate(page);
+    await expect(checking).toBeDisabled();
+    await answerWith(page, "account.resolve", resolvedLaunch(free, "role"));
+    const before = await receivedTimes(page, "account.resolve");
+    const button = await checking.boundingBox();
+    if (!button) throw new Error("The charge check has no pointer target");
+    await page.mouse.move(
+      button.x + button.width / 2,
+      button.y + button.height / 2,
+    );
+    await page.mouse.down();
+    try {
+      await releaseAnswers(page);
+      await expect
+        .poll(() => receivedTimes(page, "account.resolve"))
+        .toBeGreaterThan(before);
+      await expect(
+        checking,
+        "The checking button stays disabled during the press",
+      ).toBeDisabled();
+    } finally {
+      await page.mouse.up();
+    }
+    expect(await view.relaunches()).toEqual([]);
+    await question
+      .getByRole("button", { name: view.role.confirmYes(view.role.newSession) })
+      .click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: free.id }]);
+  },
+);
+
+test(
+  "89b a question opened during a press checks charges before confirming",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "A pointer held across a keyboard action must block confirmation.",
+    },
+  },
+  async ({ page }) => {
+    const free: Common_Account = {
+      ...antigravitySubscription,
+      id: "01a254bc-f780-7004-8004-5eed00000490",
+      overage: "none",
+    };
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page, free);
+    await view.openMenu();
+    await holdAnswers(page, "account.resolve");
+    const menuButton = view.menu.getByRole("button", {
+      name: view.role.newSession,
+      exact: true,
+    });
+    const target = await menuButton.boundingBox();
+    if (!target) throw new Error("The restart menu has no pointer target");
+    await page.mouse.move(
+      target.x + target.width / 2,
+      target.y + target.height / 2,
+    );
+    await page.mouse.down();
+    const question = page.locator(".core-confirm");
+    const yes = question.locator("button.danger");
+    try {
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", {
+        name: ru.shell.palette.title,
+      });
+      const label = ru.actions.labels.roleRestart;
+      await palette.getByRole("combobox").fill(label);
+      await expect(
+        palette.getByRole("option", { name: label, exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("Enter");
+      await answerIsLate(page);
+      await expect(
+        yes,
+        "A question opened during a press cannot confirm",
+      ).toBeDisabled();
+      await expect(yes).toHaveText(view.words.checkingCharges);
+      await page.locator(".role-tab-header").focus();
+      await yes.press("Enter");
+      await yes.dispatchEvent("click");
+      expect(await view.relaunches()).toEqual([]);
+    } finally {
+      await page.mouse.move(1, 1);
+      await page.mouse.up();
+    }
+    await answerWith(page, "account.resolve", resolvedLaunch(free, "role"));
+    await releaseAnswers(page);
+    await expect(yes).toHaveText(view.role.confirmYes(view.role.newSession));
+    await yes.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: free.id }]);
   },
 );
 

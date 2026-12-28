@@ -229,7 +229,7 @@ export function HandoverPanel(props: {
     planMode() === "none" &&
     sameClient() &&
     picked() === undefined;
-  const account = () =>
+  const account = (): string =>
     planned()
       ? picked() ||
         shownAccount(launch.preview(), picked() === "") ||
@@ -400,146 +400,13 @@ export function HandoverPanel(props: {
     const choice = launch.preview()?.choice;
     return choice?.applies ? choice.account_id : "";
   };
-  const shownOption = () => (planned() ? (picked() ?? unpicked()) : account());
+  const shownOption = () =>
+    planned() ? (picked() ?? unpicked()) : shownAccountId();
 
-  const readOptions = createModelOptions(props.controls.accounts, () =>
-    props.sandbox
-      ? undefined
-      : {
-          client: client(),
-          account_id: account() || undefined,
-          project_id: props.controls.projectId(),
-          role_id: agent().role_id,
-        },
-  );
-  const modelOptions = heldModelOptions(readOptions, press.hold);
-  const recoveryScope = createMemo(
-    () => ({
-      client: client(),
-      account: account(),
-      project: props.controls.projectId(),
-      role: agent().role_id,
-      terminal: props.terminal.id,
-      generation: props.terminal.generation,
-      connection: props.controls.client(),
-      actions: props.controls.accounts(),
-    }),
-    {
-      // A status update replaces the terminal snapshot, not the review target.
-      equals: (a, b) =>
-        a.client === b.client &&
-        a.account === b.account &&
-        a.project === b.project &&
-        a.role === b.role &&
-        a.terminal === b.terminal &&
-        a.generation === b.generation &&
-        a.connection === b.connection &&
-        a.actions === b.actions,
-    },
-  );
-  const catalog = () => modelOptions.options()?.catalog;
-  // The negotiated profile reasons join the generated union with the core change.
-  const catalogError = (): string | null | undefined => catalog()?.error;
-  const recoveryAccount = () => {
-    if (client() !== "codex" || catalogError() !== "profile_changed") return;
-    const id = catalog()?.account_id;
-    if (!id || (account() && id !== account())) return;
-    return accounts().find((row) => row.id === id);
-  };
-  const [attemptedProfiles, setAttemptedProfiles] = createSignal(
-    new Map<string, { label: string; status: "pending" | "registered" }>(),
-  );
-  const [attemptedScope, setAttemptedScope] =
-    createSignal<ReturnType<typeof recoveryScope>>();
-  const [freshRegistrations, setFreshRegistrations] = createSignal(
-    new Set<string>(),
-  );
-  const recovering = (id: string) => attemptedProfiles().get(id)?.status;
-  const hasProfileAlternative = () => {
-    const affected = catalog()?.account_id ?? account();
-    return accounts().some(
-      (row) => row.id !== affected && mayStart(row) && !recovering(row.id),
-    );
-  };
-  const freshRegistration = () => freshRegistrations().has(estimated());
-  const selectRegistration = (id: string) => {
-    if (!accounts().some((row) => row.id === id)) return;
-    pickAccount(id);
-    onSettled(() => document.getElementById(ids.account)?.focus());
-  };
-
-  // The core's estimate for the target, asked when it changes, at most once
-  // per 500 ms (handover.md 4.2).
-  const target = createMemo(
-    (): Common_AdapterHandoverTarget =>
-      local()
-        ? { session: "new", client: "open_code2", local: destination() }
-        : {
-            session: "new",
-            client: client(),
-            ...(estimated() ? { account_id: estimated() } : {}),
-            ...(!props.sandbox && model() ? { model: model() } : {}),
-            ...(!props.sandbox && effort() ? { effort: effort() } : {}),
-          },
-    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
-  );
   const [answered, setAnswered] = createSignal<Previewed>({
     state: "loading",
   });
   const previewed = press.hold(answered);
-  let last:
-    | { client: Common_AdapterHandoverTarget["client"]; preview: Preview }
-    | undefined;
-  let lastAsked = 0;
-  let asked = 0;
-  // «Повторить запрос» after a refused estimate asks again for the same target.
-  const [retries, setRetries] = createSignal(0);
-  createEffect(
-    () => ({
-      target: target(),
-      // A server not checked yet and none at all give the same target.
-      local: local(),
-      retry: retries(),
-      client: props.controls.client(),
-      // The note's chances change with the agent's state (handover.md 2.5).
-      state: `${props.terminal.generation}:${props.terminal.state}:${agent().state}:${agent().idle_confirmed_at}`,
-    }),
-    ({ target, client: connected }) => {
-      const turn = ++asked;
-      if (local() && !target.local) {
-        setAnswered({ state: "loading" });
-        return;
-      }
-      if (!connected) {
-        setAnswered({ state: "failed" });
-        return;
-      }
-      setAnswered({
-        state: "loading",
-        last: last && last.client === target.client ? last.preview : undefined,
-      });
-      const wait = Math.max(0, lastAsked + 500 - Date.now());
-      const timer = setTimeout(() => {
-        lastAsked = Date.now();
-        connected
-          .request("agent.handover_pack", {
-            role_id: agent().role_id,
-            target,
-          })
-          .then((result) => {
-            if (turn !== asked) return;
-            if (isPreview(result)) {
-              last = { client: target.client, preview: result };
-              setAnswered({ state: "ready", preview: result });
-            } else setAnswered({ state: "failed" });
-          })
-          .catch(() => {
-            if (turn === asked) setAnswered({ state: "failed" });
-          });
-      }, wait);
-      return () => clearTimeout(timer);
-    },
-  );
   // While the next estimate is on its way the fields keep the last one, so
   // the choices neither move nor flip; «Заменить» waits for the new one.
   const preview = () => {
@@ -547,6 +414,11 @@ export function HandoverPanel(props: {
     if (shown.state === "ready") return shown.preview;
     return shown.state === "loading" ? shown.last : undefined;
   };
+
+  const [freshRegistrations, setFreshRegistrations] = createSignal(
+    new Set<string>(),
+  );
+  const freshRegistration = () => freshRegistrations().has(estimated());
 
   // «Продолжить эту сессию»: what the core says, or the header's own check
   // while the core has not answered.
@@ -601,6 +473,136 @@ export function HandoverPanel(props: {
       planAsked(),
     ],
   });
+  const readOptions = createModelOptions(props.controls.accounts, () =>
+    props.sandbox
+      ? undefined
+      : {
+          client: client(),
+          account_id: account() || undefined,
+          project_id: props.controls.projectId(),
+          role_id: agent().role_id,
+        },
+  );
+  const modelOptions = heldModelOptions(readOptions, press.hold);
+  const recoveryScope = createMemo(
+    () => ({
+      client: client(),
+      account: account(),
+      project: props.controls.projectId(),
+      role: agent().role_id,
+      terminal: props.terminal.id,
+      generation: props.terminal.generation,
+      connection: props.controls.client(),
+      actions: props.controls.accounts(),
+    }),
+    {
+      // A status update replaces the terminal snapshot, not the review target.
+      equals: (a, b) =>
+        a.client === b.client &&
+        a.account === b.account &&
+        a.project === b.project &&
+        a.role === b.role &&
+        a.terminal === b.terminal &&
+        a.generation === b.generation &&
+        a.connection === b.connection &&
+        a.actions === b.actions,
+    },
+  );
+  const catalog = () => modelOptions.options()?.catalog;
+  // The negotiated profile reasons join the generated union with the core change.
+  const catalogError = (): string | null | undefined => catalog()?.error;
+  const recoveryAccount = () => {
+    if (client() !== "codex" || catalogError() !== "profile_changed") return;
+    const id = catalog()?.account_id;
+    if (!id || (account() && id !== account())) return;
+    return accounts().find((row) => row.id === id);
+  };
+  const [attemptedProfiles, setAttemptedProfiles] = createSignal(
+    new Map<string, { label: string; status: "pending" | "registered" }>(),
+  );
+  const [attemptedScope, setAttemptedScope] =
+    createSignal<ReturnType<typeof recoveryScope>>();
+  const recovering = (id: string) => attemptedProfiles().get(id)?.status;
+  const hasProfileAlternative = () => {
+    const affected = catalog()?.account_id ?? account();
+    return accounts().some(
+      (row) => row.id !== affected && mayStart(row) && !recovering(row.id),
+    );
+  };
+  const selectRegistration = (id: string) => {
+    if (!accounts().some((row) => row.id === id)) return;
+    pickAccount(id);
+    onSettled(() => document.getElementById(ids.account)?.focus());
+  };
+
+  // The core's estimate for the target, asked when it changes, at most once
+  // per 500 ms (handover.md 4.2).
+  const target = createMemo(
+    (): Common_AdapterHandoverTarget =>
+      local()
+        ? { session: "new", client: "open_code2", local: destination() }
+        : {
+            session: "new",
+            client: client(),
+            ...(estimated() ? { account_id: estimated() } : {}),
+            ...(!props.sandbox && model() ? { model: model() } : {}),
+            ...(!props.sandbox && effort() ? { effort: effort() } : {}),
+          },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  let last:
+    | { client: Common_AdapterHandoverTarget["client"]; preview: Preview }
+    | undefined;
+  let lastAsked = 0;
+  let asked = 0;
+  // «Повторить запрос» after a refused estimate asks again for the same target.
+  const [retries, setRetries] = createSignal(0);
+  createEffect(
+    () => ({
+      target: target(),
+      // A server not checked yet and none at all give the same target.
+      local: local(),
+      retry: retries(),
+      client: props.controls.client(),
+      // The note's chances change with the agent's state (handover.md 2.5).
+      state: `${props.terminal.generation}:${props.terminal.state}:${agent().state}:${agent().idle_confirmed_at}`,
+    }),
+    ({ target, client: connected }) => {
+      const turn = ++asked;
+      if (local() && !target.local) {
+        setAnswered({ state: "loading" });
+        return;
+      }
+      if (!connected) {
+        setAnswered({ state: "failed" });
+        return;
+      }
+      setAnswered({
+        state: "loading",
+        last: last && last.client === target.client ? last.preview : undefined,
+      });
+      const wait = Math.max(0, lastAsked + 500 - Date.now());
+      const timer = setTimeout(() => {
+        lastAsked = Date.now();
+        connected
+          .request("agent.handover_pack", {
+            role_id: agent().role_id,
+            target,
+          })
+          .then((result) => {
+            if (turn !== asked) return;
+            if (isPreview(result)) {
+              last = { client: target.client, preview: result };
+              setAnswered({ state: "ready", preview: result });
+            } else setAnswered({ state: "failed" });
+          })
+          .catch(() => {
+            if (turn === asked) setAnswered({ state: "failed" });
+          });
+      }, wait);
+      return () => clearTimeout(timer);
+    },
+  );
   // ADE-550: what «Как у клиента» means for the replacement that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -673,11 +675,13 @@ export function HandoverPanel(props: {
       ? strings.accounts.plan.paused
       : line({ ...shown, choice: null });
   });
-  const accountMoves = () =>
-    sameClient() &&
-    Boolean(account()) &&
-    Boolean(props.currentAccount()) &&
-    account() !== props.currentAccount();
+  const accountMoves = () => {
+    const selected = account();
+    const current = props.currentAccount();
+    return sameClient() && !!selected && !!current && selected !== current;
+  };
+  const shownAccountId = press.hold(account);
+  const shownAccountMoves = press.hold(accountMoves);
   const modelChanged = () => sameClient() && model() !== chosenModel();
   const contextLines = (): string[] => {
     if (fresh()) return [];
@@ -687,7 +691,8 @@ export function HandoverPanel(props: {
       else if (client() === "qwen_code" || client() === "antigravity")
         lines.push(text.lines.unchecked(strings.accounts.clients[client()]));
     }
-    if (accountMoves()) lines.push(text.lines.move, text.lines.moveChecked);
+    if (shownAccountMoves())
+      lines.push(text.lines.move, text.lines.moveChecked);
     return lines;
   };
 
@@ -827,12 +832,13 @@ export function HandoverPanel(props: {
         : undefined,
   });
   const shownLegacy = press.hold(legacy.shown);
-  const legacyWords = () =>
+  const readLegacyWords = (shown: ReturnType<typeof legacy.shown>) =>
     describeResolution(
-      shownLegacy()?.resolution,
+      shown?.resolution,
       fresh() ? "new" : "resume",
       model().trim(),
     );
+  const legacyWords = () => readLegacyWords(shownLegacy());
   const planAccount = (): Pick<
     HandoverSubmit["args"],
     "account_id" | "expect_account_id" | "by_plan"
@@ -848,27 +854,50 @@ export function HandoverPanel(props: {
           ? { expect_account_id: unread }
           : shownArgs(shown);
   };
-  const fallbackCost = press.hold(() => {
-    if (local() || legacyWords()?.cost) return;
+  const readFallbackCost = (
+    shown: ReturnType<typeof legacy.shown>,
+    legacyCost: string | undefined,
+  ) => {
+    if (local() || legacyCost) return;
     const plan = planAccount();
     const id =
       planMode() === "none"
-        ? ((fresh() || accountMoves()) && account()) ||
-          shownLegacy()?.resolution.binding.account_id ||
+        ? ((fresh() || shownAccountMoves()) && shownAccountId()) ||
+          shown?.resolution.binding.account_id ||
           (sameClient() ? props.currentAccount() : defaultAccount()?.id)
         : (plan.account_id ?? plan.expect_account_id);
     const row = props.controls
       .accounts()
       ?.list()
-      .find((entry) => entry.id === (followsOwnAccount() ? account() : id));
+      .find(
+        (entry) => entry.id === (followsOwnAccount() ? shownAccountId() : id),
+      );
     return followsOwnAccount()
       ? accountCostHint(row)
       : antigravityCloudWarning(row);
-  });
+  };
+  const fallbackCost = press.hold(() =>
+    readFallbackCost(shownLegacy(), legacyWords()?.cost),
+  );
   const accountHintId = createUniqueId();
   const fallbackCostId = createUniqueId();
   const send = () => {
     if (submitWhy()) return;
+    if (
+      !local() &&
+      (account() !== shownAccountId() || accountMoves() !== shownAccountMoves())
+    )
+      return;
+    const interrupts = running() && chosenWhen() === "now";
+    if (!local() && !interrupts) {
+      const live = legacy.shown();
+      const cost = readLegacyWords(live)?.cost;
+      if (
+        cost !== legacyWords()?.cost ||
+        readFallbackCost(live, cost) !== fallbackCost()
+      )
+        return;
+    }
     // A pause that came during the press is drawn after it.
     if (!local() && isPaused(launch.preview()) && !isPaused(shownLaunch()))
       return;
@@ -911,8 +940,8 @@ export function HandoverPanel(props: {
             ...(sameClient() && !planned() ? {} : { client: client() }),
             ...(planMode() !== "none"
               ? planAccount()
-              : account()
-                ? { account_id: account() }
+              : shownAccountId()
+                ? { account_id: shownAccountId() }
                 : {}),
             ...choice,
             ...wait,
@@ -927,8 +956,8 @@ export function HandoverPanel(props: {
             session: "resume",
             ...(planMode() !== "none"
               ? planAccount()
-              : accountMoves()
-                ? { account_id: account() }
+              : shownAccountMoves()
+                ? { account_id: shownAccountId() }
                 : {}),
             ...choice,
             ...wait,
@@ -942,7 +971,7 @@ export function HandoverPanel(props: {
     props.onSubmit({
       args,
       pack: fresh(),
-      interrupts: running() && chosenWhen() === "now",
+      interrupts,
       resolution,
       accountLine: legacyWords()?.line,
       accountCost,
