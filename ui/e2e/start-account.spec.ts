@@ -12534,6 +12534,8 @@ for (const reply of ["known", "error", "timeout"] as const) {
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
       const question = await paletteRelaunch(page, "new");
       await answerIsLate(page);
+      console.log("Payer pending", await question.ariaSnapshot());
+      console.log("Resolve requests", await sentTimes(page, op));
       const checking = question.getByRole("button", {
         name: view.words.checkingCharges,
         exact: true,
@@ -12545,6 +12547,8 @@ for (const reply of ["known", "error", "timeout"] as const) {
       if (reply === "timeout") await page.clock.fastForward(5000);
       else await releaseAnswers(page);
       await page.clock.resume();
+      console.log("Payer after wait", await question.ariaSnapshot());
+      console.log("Resolve requests", await sentTimes(page, op));
       const warning =
         reply === "known"
           ? ru.core.antigravityRoute.warning

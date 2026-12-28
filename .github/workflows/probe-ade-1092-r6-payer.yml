@@ -1,0 +1,81 @@
+name: ADE-1092 round-six payer diagnosis
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-r6-payer-diagnostic"]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Page types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check page and browser case types
+        run: bun run types
+
+  browsers:
+    name: ${{ matrix.engine }} · ${{ matrix.suite.name }} · ${{ matrix.suite.shard }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        suite:
+          - { name: diagnosis, shard: "1/1" }
+          - { name: controls, shard: "1/1" }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      SUITE: ${{ matrix.suite.name }}
+      SHARD: ${{ matrix.suite.shard }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *deps
+      - name: Restore the page before the mends
+        if: matrix.suite.name == 'controls'
+        run: git restore --source=d37b13e63 -- ui/src/core/RoleTabHeader.tsx ui/src/dialogue/dialogue.css ui/src/shell/press.ts
+      - name: Build the page
+        run: bun run build
+      - name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the browser cases
+        run: bash .github/scripts/probe-ade-1092-r6-payer.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-${{ matrix.engine }}-${{ matrix.suite.name }}-${{ strategy.job-index }}
+          path: |
+            browser.log
+            artifacts/browser/**/error-context.md
+            artifacts/browser/**/ru-1440-stopped-refusal.png
+          retention-days: 7
