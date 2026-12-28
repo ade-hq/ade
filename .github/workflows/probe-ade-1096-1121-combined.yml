@@ -1,4 +1,4 @@
-name: ADE-1096 and ADE-1121 launch terms and cost disclosures
+name: ADE-1121 Dialogue refusal placement
 
 on:
   push:
@@ -30,10 +30,10 @@ jobs:
       - run: bun run types
 
   browser:
-    name: Disclosures, chooser and Start (${{ matrix.engine }})
+    name: Dialogue refusal and launch suites (${{ matrix.engine }})
     needs: types
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -45,41 +45,121 @@ jobs:
       - *node
       - *bun
       - *install
-      - run: bun run build
-      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
-      - name: Whole cost disclosure spec with 390 and 1440 frames
+      - &browser
+        run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Both widths refuse in the wrong place on 427bea43b
+        run: |
+          base=427bea43bc25f1dfd25cdc5d01e7608f65e79cd1
+          paths=(ui/src/core/ProjectTerminals.tsx ui/src/dialogue/dialogue.css)
+          git fetch --depth=1 origin "$base"
+          trap 'git restore --source=HEAD -- "${paths[@]}"' EXIT
+          git restore --source="$base" -- "${paths[@]}"
+          bun run types
+          bun run build
+          mkdir -p artifacts/control
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/artifacts/control-result.json"
+          if node node_modules/@playwright/test/cli.js test 'start-cost-disclosure\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=2 \
+            --grep='Enable Dialogue and Start each show their own refusal at' \
+            --output=artifacts/control --trace=retain-on-failure --reporter=line,json; then
+            echo 'The old product did not fail the placement cases.'
+            exit 1
+          fi
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import assert from 'node:assert/strict';
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE));
+          const specs = (suite) => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(specs)];
+          const cases = report.suites.flatMap(specs);
+          assert.equal(cases.length, 2);
+          assert.deepEqual(cases.map(({ title }) => title.split(' ').at(-1)).sort(), ['1440', '390']);
+          for (const { title, tests } of cases) {
+            assert.equal(tests.length, 1, title);
+            assert.equal(tests[0].results.length, 1, title);
+            const [result] = tests[0].results;
+            assert.equal(result.status, 'failed', title);
+            assert.equal(result.errors.length, 1, title);
+            assert.match(result.errors[0].message, /the Enable Dialogue refusal belongs to the dialogue panel/, title);
+            console.log(`${title}: failed at the expected assertion on 427bea43b`);
+          }
+          JS
+      - id: build
+        name: Build the product
+        if: ${{ !cancelled() }}
+        run: bun run build
+      - name: Whole cost disclosure spec and refusal frames
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           node node_modules/@playwright/test/cli.js test 'start-cost-disclosure\.spec\.ts$' \
             --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=3 \
             --output=artifacts/disclosure --trace=retain-on-failure --reporter=line
-      - name: Both account chooser focus cases and 390 frames
-        if: ${{ !cancelled() }}
+      - name: Whole Start, role tab, refusal and handover specs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
-            --config=ui/playwright.config.ts --project="$ENGINE" \
-            --grep='focuses the account field and accepts a late answer without starting' \
-            --retries=0 --workers=1 --output=artifacts/chooser --trace=retain-on-failure --reporter=line
-      - name: Save disclosure and chooser frames
+          status=0
+          for spec in start-account role-tab refusal-in-view handover; do
+            echo "::group::$spec"
+            node node_modules/@playwright/test/cli.js test "/${spec}\.spec\.ts$" \
+              --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=4 \
+              --output="artifacts/$spec" --trace=retain-on-failure --reporter=line || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - name: Save refusal frames and browser results
         if: always()
         uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-1096-1121-frames-${{ matrix.engine }}
+          name: ade-1121-dialogue-refusal-${{ matrix.engine }}
           path: |
+            artifacts/control*
             artifacts/disclosure
-            artifacts/chooser
-          if-no-files-found: error
+            artifacts/start-account
+            artifacts/role-tab
+            artifacts/refusal-in-view
+            artifacts/handover
+          if-no-files-found: ignore
           retention-days: 7
-      - name: Whole start-account spec
-        if: ${{ !cancelled() }}
+
+  phone:
+    name: Whole phone Single Agent (${{ matrix.engine }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - run: bun run build
+      - *browser
+      - name: Build and run the existing Single Agent phone suite
+        shell: bash
         run: |
-          node node_modules/@playwright/test/cli.js test 'start-account\.spec\.ts$' \
-            --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=4 \
-            --output=artifacts/start-account --trace=retain-on-failure --reporter=line
-      - name: Save start-account failure traces
-        if: failure()
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          mkdir -p "$PWD/.tmp"
+          export TMPDIR="$PWD/.tmp"
+          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$(git rev-parse HEAD)" \
+            cargo build --locked -p ade-core --features test-loopback --bin ade-core
+          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
+          fixture="$CARGO_TARGET_DIR/debug/examples/phone-core"
+          core="$CARGO_TARGET_DIR/debug/ade-core"
+          version="$("$core" --version)"
+          build_id="${version#ade-core }"
+          bash scripts/build-phone.sh "$build_id"
+          node ui/e2e-phone/run.mjs "$fixture" "$ENGINE" "$build_id" "$core" single-agent
+      - name: Save phone results
+        if: always()
         uses: *upload
         with:
-          name: ade-1096-1121-start-account-${{ matrix.engine }}
-          path: artifacts/start-account
+          name: ade-1096-1121-phone-${{ matrix.engine }}
+          path: artifacts/phone
           if-no-files-found: ignore
           retention-days: 7

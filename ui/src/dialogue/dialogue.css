@@ -664,6 +664,7 @@
   max-block-size: max(14rem, calc(100dvh - 24rem));
 }
 
+.dialogue-enable-actions,
 .managed-composer,
 .managed-approval {
   display: grid;

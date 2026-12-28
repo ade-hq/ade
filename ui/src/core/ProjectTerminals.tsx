@@ -7,6 +7,7 @@ import {
   createUniqueId,
   lazy,
   onSettled,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { createChangeEffect } from "../on-change";
@@ -224,6 +225,8 @@ function StoppedCard(props: {
   );
 }
 
+type DialogueLaunch = { planned: boolean };
+
 type ManagedLaunch =
   | {
       op: "agent.start";
@@ -231,7 +234,11 @@ type ManagedLaunch =
       /** What the form that started it does once the role runs. */
       onSuccess?: (result: Result<"agent.start">) => void;
     }
-  | { op: "agent.relaunch"; args: Args<"agent.relaunch"> };
+  | {
+      op: "agent.relaunch";
+      args: Args<"agent.relaunch">;
+      dialogue?: DialogueLaunch;
+    };
 
 /** A replacement or its answer on its way to the core, or the last refusal. */
 type HandoverWork = {
@@ -391,6 +398,34 @@ export function createProjectTerminals(
       clearRosterAttempt();
     },
   };
+  /** Enable Dialogue owns its answer, including the next account offered by the core. */
+  const failedDialogueLaunch = createMemo(() => {
+    const launch = managedLaunch();
+    const refusal = roleRefused();
+    if (
+      launch?.op !== "agent.relaunch" ||
+      !launch.dialogue ||
+      refusal?.op !== launch.op ||
+      refusal.roleId !== launch.args.role_id ||
+      action.error() !== refusal.error
+    )
+      return;
+    return {
+      args: launch.args,
+      planned: launch.dialogue.planned,
+      accounts: untrack(() => core.accounts()?.list()),
+      error: refusal.error,
+    };
+  });
+  function dialogueRefusalFor(tab: Common_Terminal | undefined) {
+    const failed = failedDialogueLaunch();
+    if (
+      failed &&
+      tab?.agent?.role_id === failed.args.role_id &&
+      tab.generation === failed.args.expect_generation
+    )
+      return failed;
+  }
   const [chargeCheck, setChargeCheck] = createSignal<() => boolean>();
   const checkingCharges = () => action.running() && Boolean(chargeCheck()?.());
   const client = () => core.terminalClient();
@@ -451,7 +486,11 @@ export function createProjectTerminals(
       };
   }
 
-  function managedLaunchFor(tab?: Common_Terminal, roster?: true) {
+  function managedLaunchFor(
+    tab?: Common_Terminal,
+    roster?: true,
+    dialogue?: true,
+  ) {
     const launch = managedLaunch();
     if (!launch) return;
     if (launch.op === "agent.start") {
@@ -463,7 +502,8 @@ export function createProjectTerminals(
       return;
     }
     const refusal = managedRefusal();
-    if (action.running()) {
+    if (action.running() && !refusal) {
+      if (dialogue) return;
       if (launch.op === "agent.start") return { state: "preparing" } as const;
       // Review B11 (lead 12:1x, 13:4x): while the copy is being fetched, the
       // role's «Запустить» starts it in the terminal at once. A new role has
@@ -474,7 +514,12 @@ export function createProjectTerminals(
         run: () => startInTerminalNow(relaunch, roster),
       } as const;
     }
-    if (!refusal) return;
+    if (
+      !refusal ||
+      Boolean(dialogue) !==
+        Boolean(launch.op === "agent.relaunch" && launch.dialogue)
+    )
+      return;
     return {
       state: refusal.reason,
       failure: refusal.failure,
@@ -490,6 +535,8 @@ export function createProjectTerminals(
           ? () => {
               if (launch.op === "agent.start") {
                 mutateRole(launch.op, launch.args, launch.onSuccess);
+              } else if (launch.dialogue) {
+                relaunchFromDialogue(launch.args, launch.dialogue.planned);
               } else {
                 relaunch(launch.args, roster);
               }
@@ -590,7 +637,9 @@ export function createProjectTerminals(
       : undefined;
   };
   const operationError = () =>
-    managedRefusal() || goOnRefusal() ? null : action.error();
+    managedRefusal() || goOnRefusal() || failedDialogueLaunch()
+      ? null
+      : action.error();
   /**
    * ADE-643: the role whose open replacement form made the last press. The form stands over the
    * page, on a phone over all of it, and shows the refusal itself.
@@ -649,6 +698,7 @@ export function createProjectTerminals(
     instead?: GivesPlace,
     roster?: true,
     resolution?: ShownResolution,
+    dialogue?: DialogueLaunch,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -672,7 +722,7 @@ export function createProjectTerminals(
             tab.agent?.notes.includes("managed_dialogue"),
         ))
     ) {
-      setManagedLaunch({ op, args });
+      setManagedLaunch({ op, args, dialogue });
     }
     if (op === "agent.relaunch" && "role_id" in args)
       setRelaunchActivity(args.role_id);
@@ -743,6 +793,23 @@ export function createProjectTerminals(
       undefined,
       roster,
       resolution,
+    );
+  }
+
+  function relaunchFromDialogue(
+    args: Args<"agent.relaunch">,
+    planned: boolean,
+  ) {
+    mutateRole(
+      "agent.relaunch",
+      args,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      { planned },
     );
   }
 
@@ -1011,7 +1078,8 @@ export function createProjectTerminals(
       const refused = roleRefused();
       return refused?.op === op &&
         refused.roleId === roleId &&
-        action.error() === refused.error
+        action.error() === refused.error &&
+        !failedDialogueLaunch()
         ? refused.error
         : undefined;
     },
@@ -1064,6 +1132,10 @@ export function createProjectTerminals(
     roleTab,
     mutateRole,
     managedLaunchFor,
+    managedDialogueLaunchFor: (tab?: Common_Terminal) =>
+      managedLaunchFor(tab, undefined, true),
+    dialogueRefusalFor,
+    relaunchFromDialogue,
     managedPreparing,
     moveAccount,
     moved,
@@ -1267,22 +1339,15 @@ export function ProjectTerminals(props: {
     client() && !props.controls.elsewhere()
       ? text.role.busy
       : text.role.disconnected;
-  const [dialogueRefusal, setDialogueRefusal] = createSignal<{
-    terminalId: string;
-    generation: number;
-    account: string | null;
-    planned: boolean;
-    accounts: readonly Common_Account[] | undefined;
-    error: CoreError;
-  }>();
-  const currentDialogueRefusal = () => {
-    const tab = terminal();
-    const refusal = dialogueRefusal();
-    return refusal &&
-      tab?.id === refusal.terminalId &&
-      tab.generation === refusal.generation
-      ? refusal
-      : undefined;
+  const dialogueRefusal = () => props.controls.dialogueRefusalFor(terminal());
+  const dialogueAnswer = createAnswerView(
+    () => dialogueRefusal()?.error,
+    action.running,
+    { marked: true, error: action.error },
+  );
+  const dialogueControls = {
+    ...props.controls,
+    managedLaunchFor: props.controls.managedDialogueLaunchFor,
   };
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
@@ -1292,16 +1357,26 @@ export function ProjectTerminals(props: {
       const role = tab?.agent?.role_id;
       return role && props.controls.savedModel(role).local ? undefined : tab;
     },
-    refusal: () =>
-      currentDialogueRefusal()?.error ?? props.controls.operationError(),
+    refusal: () => dialogueRefusal()?.error ?? props.controls.operationError(),
   });
   const dialogueCostId = createUniqueId();
   const dialogueUnavailableId = createUniqueId();
   const dialogueRefusedAccount = () => {
-    const refusal = currentDialogueRefusal();
-    return refusal && accountPlan.enabled() === refusal.planned
-      ? refusal
-      : undefined;
+    const refusal = dialogueRefusal();
+    if (
+      !refusal ||
+      accountPlan.enabled() !== refusal.planned ||
+      !(refusal.error instanceof CoreError)
+    )
+      return;
+    const failure = details(refusal.error);
+    if (
+      failure.reason === "account_changed" &&
+      typeof refusal.args.expect_account_id === "string" &&
+      failure.expected_account_id === refusal.args.expect_account_id &&
+      (typeof failure.account_id === "string" || failure.account_id === null)
+    )
+      return { ...refusal, account: failure.account_id, error: refusal.error };
   };
   const dialogueAccountId = () => {
     const refusal = dialogueRefusedAccount();
@@ -2005,11 +2080,7 @@ export function ProjectTerminals(props: {
                   : undefined
               }
               holdStoppedNotes={stoppedPress.hold}
-              // Enable Dialogue can receive a new offer independently of Start.
-              startRefused={
-                Boolean(startRefusal()) &&
-                startRefusal() !== currentDialogueRefusal()?.error
-              }
+              startRefused={Boolean(startRefusal())}
               onScreen={managed() ? undefined : showScreen}
               task={props.taskOf?.(activeAtMount.agent!.role_id)}
               places={props.places}
@@ -2580,81 +2651,102 @@ export function ProjectTerminals(props: {
                       />
                     )}
                   </Show>
-                  <Show when={canEnableDialogue(current())}>
-                    <button
-                      type="button"
-                      class="quiet managed-enable"
-                      disabled={busy() || dialogueBlocked()}
-                      aria-describedby={
-                        dialogueBlocked()
-                          ? dialogueUnavailableId
-                          : dialogueChargeHint()
-                            ? dialogueCostId
-                            : undefined
-                      }
-                      onPointerDown={enableDialoguePress.begin}
-                      onKeyDown={enableDialoguePress.key}
-                      onClick={(event) => {
-                        if (
-                          !enableDialoguePress.accept(event) ||
-                          busy() ||
-                          dialogueBlocked()
-                        )
-                          return;
-                        const tab = current();
-                        if (!tab.agent) return;
-                        const roleId = tab.agent.role_id;
-                        const account = dialogueAccountId();
-                        const planned = accountPlan.enabled();
-                        props.controls.mutateRole(
-                          "agent.relaunch",
-                          {
-                            role_id: roleId,
-                            expect_generation: tab.generation,
-                            session: "resume",
-                            managed: true,
-                            ...(account ? { expect_account_id: account } : {}),
-                          },
-                          undefined,
-                          () => {
-                            const error = props.controls.roleRefusal(
-                              "agent.relaunch",
-                              roleId,
-                            );
-                            const failure = details(error);
+                  <Show
+                    when={canEnableDialogue(current()) || dialogueRefusal()}
+                  >
+                    <div
+                      class="dialogue-enable-actions"
+                      ref={dialogueAnswer.place}
+                    >
+                      <Show when={canEnableDialogue(current())}>
+                        <button
+                          type="button"
+                          class="quiet managed-enable"
+                          disabled={busy() || dialogueBlocked()}
+                          aria-describedby={
+                            dialogueBlocked()
+                              ? dialogueUnavailableId
+                              : dialogueChargeHint()
+                                ? dialogueCostId
+                                : undefined
+                          }
+                          onPointerDown={enableDialoguePress.begin}
+                          onKeyDown={enableDialoguePress.key}
+                          onClick={(event) => {
                             if (
-                              !account ||
-                              !(error instanceof CoreError) ||
-                              failure.reason !== "account_changed" ||
-                              failure.expected_account_id !== account ||
-                              (typeof failure.account_id !== "string" &&
-                                failure.account_id !== null)
+                              !enableDialoguePress.accept(event) ||
+                              busy() ||
+                              dialogueBlocked()
                             )
                               return;
-                            setDialogueRefusal({
-                              terminalId: tab.id,
-                              generation: tab.generation,
-                              account: failure.account_id,
-                              planned,
-                              accounts: props.controls.accounts()?.list(),
-                              error,
-                            });
-                          },
-                        );
-                      }}
-                    >
-                      {strings.terminal.dialogue.composer.enable}
-                    </button>
-                    <Show when={dialogueBlocked()}>
-                      <p id={dialogueUnavailableId} class="muted" role="status">
-                        {strings.accounts.plan.noCandidate}
-                      </p>
-                    </Show>
-                    <LaunchCostLine
-                      account={dialogueCostAccount()}
-                      id={dialogueCostId}
-                      named={namedDialogueCharge()}
-                    />
+                            const tab = current();
+                            if (!tab.agent) return;
+                            const roleId = tab.agent.role_id;
+                            const account = dialogueAccountId();
+                            dialogueAnswer.pressed();
+                            props.controls.relaunchFromDialogue(
+                              {
+                                role_id: roleId,
+                                expect_generation: tab.generation,
+                                session: "resume",
+                                managed: true,
+                                ...(account
+                                  ? { expect_account_id: account }
+                                  : {}),
+                              },
+                              accountPlan.enabled(),
+                            );
+                          }}
+                        >
+                          {strings.terminal.dialogue.composer.enable}
+                        </button>
+                      </Show>
+                      <Show when={dialogueRefusal()}>
+                        {(refused) => (
+                          <Show
+                            when={dialogueControls.managedLaunchFor(current())}
+                            fallback={
+                              <StartError
+                                controls={props.controls}
+                                error={refused().error}
+                                texts={moveErrorText}
+                                attempted={props.controls.attemptedLaunch()}
+                                byPlan={(plan) => {
+                                  dialogueAnswer.pressed();
+                                  props.controls.relaunchFromDialogue(
+                                    { ...refused().args, ...plan },
+                                    accountPlan.enabled(),
+                                  );
+                                }}
+                              />
+                            }
+                          >
+                            <div onClick={dialogueAnswer.again}>
+                              <ManagedLaunchNotice
+                                controls={dialogueControls}
+                                terminal={current()}
+                              />
+                            </div>
+                          </Show>
+                        )}
+                      </Show>
+                      <Show when={canEnableDialogue(current())}>
+                        <Show when={dialogueBlocked()}>
+                          <p
+                            id={dialogueUnavailableId}
+                            class="muted"
+                            role="status"
+                          >
+                            {strings.accounts.plan.noCandidate}
+                          </p>
+                        </Show>
+                        <LaunchCostLine
+                          account={dialogueCostAccount()}
+                          id={dialogueCostId}
+                          named={namedDialogueCharge()}
+                        />
+                      </Show>
+                    </div>
                   </Show>
                 </DialoguePane>
                 {/* The stopped notes can grow as the account is read. Keep
