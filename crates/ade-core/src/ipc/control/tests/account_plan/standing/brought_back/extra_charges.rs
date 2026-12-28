@@ -186,10 +186,14 @@ async fn the_person_answers(core: &Core, pair: &Pair, proposal: &Value) {
     ok(&given);
 }
 
-fn is_the_answer(answer: &Value, what: &str) {
+/// The open wait has brought the person's answer to this proposal, and nothing else.
+fn is_the_answer(answer: &Value, proposal: &Value, what: &str) {
     let met = ok(answer);
     assert_eq!(met["state"], "met", "{what}: {answer}");
-    let verdict = &met["met"][0]["message"]["proposal_verdict"];
+    let messages = met["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{what}: {answer}");
+    let verdict = &messages[0]["proposal_verdict"];
+    assert_eq!(&verdict["proposal_id"], proposal, "{what}: {answer}");
     assert_eq!(verdict["option_id"], "approve", "{what}: {answer}");
 }
 
@@ -206,7 +210,7 @@ async fn the_answer_of_the_person_comes_whatever_the_account_charges_extra() {
         the_person_answers(&core, &pair, &proposal).await;
         let what = format!("the answer of the person, extra charges {overage}");
         let answer = in_time(&mut open, &what).await;
-        is_the_answer(&answer, overage);
+        is_the_answer(&answer, &proposal, overage);
     }
 }
 
@@ -260,7 +264,7 @@ async fn a_silent_client_there_holds_an_open_wait_with_its_line() {
         let answer = in_time(&mut hears, "the letter after the answer of the client").await;
         assert_eq!(ok(&answer)["state"], "met", "{overage}: {answer}");
         let answer = in_time(&mut asked, "the person after the answer of the client").await;
-        is_the_answer(&answer, overage);
+        is_the_answer(&answer, &proposal, overage);
     }
 }
 
