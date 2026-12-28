@@ -1,0 +1,7 @@
+//! The loopback transport for linked-key clients. There is no upstream route until
+//! request admission and settlement are connected to it.
+mod listener;
+mod pass;
+
+pub use listener::{BindError, Gateway};
+pub use pass::{Binding, Pass, PassError, PassRecord, Passes};

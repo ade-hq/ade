@@ -26,16 +26,24 @@ fn installation() -> (TempDir, Arc<dyn Paths>) {
 
 fn binding(generation: u64) -> Binding {
     Binding {
-        terminal_id: Uuid::new_v4(),
+        terminal_id: Uuid::now_v7(),
         generation,
-        account_id: Uuid::new_v4(),
+        account_id: Uuid::now_v7(),
     }
+}
+
+fn client_tls(gateway: &Gateway) -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(gateway.certificate().to_vec().into()).unwrap();
+    rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 fn client(gateway: &Gateway) -> Client {
     Client::builder()
         .no_proxy()
-        .tls_certs_only([reqwest::Certificate::from_der(gateway.certificate()).unwrap()])
+        .tls_backend_preconfigured(client_tls(gateway))
         .timeout(DEADLINE)
         .build()
         .unwrap()
@@ -59,7 +67,7 @@ async fn only_the_current_generation_can_use_its_pass() {
     let original = binding(1);
     let (pass, _) = gateway.passes().issue(original).unwrap();
     let other_account = Binding {
-        account_id: Uuid::new_v4(),
+        account_id: Uuid::now_v7(),
         ..original
     };
     assert!(gateway.passes().issue(other_account).is_err());
@@ -110,15 +118,7 @@ async fn only_the_current_generation_can_use_its_pass() {
 async fn rejects_a_missing_pass_without_waiting_for_the_body() {
     let (_home, paths) = installation();
     let gateway = Arc::new(Gateway::bind(paths.as_ref()).await.unwrap());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(gateway.certificate().to_vec().into()).unwrap();
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let tls = client_tls(&gateway);
     let server = serve(Arc::clone(&gateway));
     let mut connection = TlsConnector::from(Arc::new(tls))
         .connect(
@@ -164,11 +164,11 @@ async fn same_installation_reattaches_only_the_original_live_binding() {
     let record = serde_json::from_slice(&saved).unwrap();
     for wrong in [
         Binding {
-            account_id: Uuid::new_v4(),
+            account_id: Uuid::now_v7(),
             ..original
         },
         Binding {
-            terminal_id: Uuid::new_v4(),
+            terminal_id: Uuid::now_v7(),
             ..original
         },
         Binding {
@@ -224,7 +224,7 @@ async fn an_occupied_address_cannot_read_the_request_or_move_the_gateway() {
         .send()
         .await;
     assert!(response.is_err());
-    occupied.await.unwrap();
+    timeout(DEADLINE, occupied).await.unwrap().unwrap();
     let rebound = Gateway::bind(paths.as_ref()).await.unwrap();
     assert_eq!(rebound.address(), address);
 }
