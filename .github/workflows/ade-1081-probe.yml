@@ -1,0 +1,70 @@
+name: ADE-1081 project account wait rows probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1081-account-rows]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Browser (${{ matrix.half }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [fixed, control]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the project rows from the case-only commit
+        if: matrix.half == 'control'
+        run: |
+          git fetch --depth=1 origin a730fe750aeb6f9feb540ae7a0aa928f9867c448
+          git restore --source=a730fe750aeb6f9feb540ae7a0aa928f9867c448 -- \
+            ui/src/overview/WaitingCard.tsx ui/src/overview/overview.css \
+            ui/src/waiting/WaitingOverview.tsx ui/src/waiting/WaitingRows.tsx \
+            ui/src/waiting/agent-wait.ts ui/src/waiting/waiting.ts
+          git diff --stat
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the page
+        run: bun run build
+      - name: Pull the pinned browser image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Prove the old project action placement fails
+        if: matrix.half == 'control'
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          bun run e2e:browser ui/e2e/undated-limit.spec.ts --project=chromium --project=webkit --workers=2 \
+            --grep 'project groups undated limits' 2>&1 | tee artifacts/browser.log
+      - name: Check the wait rows and capture the Russian project frame
+        if: matrix.half == 'fixed'
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          bun run e2e:browser ui/e2e/undated-limit.spec.ts ui/e2e/agent-waits.spec.ts ui/e2e/notice-press.spec.ts \
+            ui/e2e/overview-summary.spec.ts \
+            --project=chromium --project=webkit --workers=2 2>&1 | tee artifacts/browser.log
+      - name: Upload browser logs and frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1081-account-rows-${{ matrix.half }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
