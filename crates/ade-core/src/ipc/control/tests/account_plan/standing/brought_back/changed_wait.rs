@@ -330,23 +330,22 @@ pub(super) fn limit_is_handed_off(core: &Core, role: &Role) {
     (service.pty).test_look_at_undated_limits(&service, limit.since + 30 * MINUTE);
 }
 
-/// Events: another payer is known, and then the agent meets a limit without a date. Nothing works there
+/// Events: the settings name a key, and then the agent meets a limit without a date. Nothing works there
 /// and nothing is paid, so its row is the limit, while the tab keeps the line of the payer. The limit
-/// ends, and the same change of the payer is the row again.
+/// ends, and the same change of the payer is the row again. An account whose client itself names a key
+/// has no plan, and so no such limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
-    let (core, vendor, mut owner, pair) = fixture().await;
+    let (core, _vendor, mut owner, pair) = fixture().await;
     let mut role = at_rest(&core, &mut owner, &pair).await;
     let _open = waits(&core, &role, 60_000).await;
-    client_names(&vendor, &mut owner, &pair, "api_key").await;
+    let file = Names::Key.written(&core, &pair.first);
     later(&core, 2 * MINUTE);
     letter(&core, &pair, &role);
     let known = row_that(&core, &role, true).await;
     assert_eq!(known["reason"], "payer_changed", "the scene: {known}");
-    assert_eq!(known["paid_elsewhere"]["kind"], "key", "the scene: {known}");
+    Names::Key.is_named(&known["paid_elsewhere"], &file);
 
-    // Its client says nothing of the limits, so no reading ends this one.
-    *vendor.five_hour.lock().unwrap() = None;
     meets_its_limit(&core, &mut role).await;
     limit_is_handed_off(&core, &role);
     let row = row_that(&core, &role, true).await;
