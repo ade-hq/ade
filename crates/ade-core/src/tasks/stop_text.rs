@@ -11,7 +11,7 @@ use crate::{
     wire::{
         accounts::{AccountMoveSkip, ClientVersion, LimitGateKind, MoveAsked, MoveSkipReason},
         tasks::{
-            TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
+            TaskReviewPart, TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
             TaskWorkerEndedReason,
         },
     },
@@ -138,7 +138,7 @@ pub(crate) struct StopText<'a> {
     /// The decision recorded for an agent that does not go on.
     pub(crate) move_refusal: Option<&'a str>,
     /// The round and the subject, when the stopped work is a review.
-    pub(crate) review: Option<(u64, Option<&'a TaskSubject>)>,
+    pub(crate) review: Option<(u64, Option<&'a TaskSubject>, Option<&'a TaskReviewPart>)>,
     pub(crate) failed_start: Option<&'a str>,
 }
 
@@ -161,17 +161,24 @@ impl StopText<'_> {
             text.push_str(failed_start);
         }
         match &self.review {
-            Some((round, Some(subject))) => text.push_str(&format!(
+            Some((round, Some(subject), _)) => text.push_str(&format!(
                 " Review round {round} of {} is not finished.",
                 match subject {
                     TaskSubject::Commit { head, .. } => head.as_str(),
                     TaskSubject::Report { .. } => "the report",
                 }
             )),
-            Some((round, None)) => {
+            Some((round, None, _)) => {
                 text.push_str(&format!(" Review round {round} is not finished."));
             }
             None => {}
+        }
+        if let Some((_, _, Some(part))) = self.review {
+            let _ = write!(
+                text,
+                " Part {} of {}: {}.",
+                part.position, part.total, part.scope
+            );
         }
         text.push_str(&format!("\nSince {}.", clock(self.since, recorded)));
         if let Some(until) = self

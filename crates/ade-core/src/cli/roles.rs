@@ -105,6 +105,8 @@ impl Write {
                         "--continues",
                         "--cause",
                         "--same-maker",
+                        "--review-part",
+                        "--review-plan",
                     ],
                     &["--main", "--dialogue"],
                 )?;
@@ -164,9 +166,16 @@ impl Write {
                     })
                     .transpose()?;
                 if task.is_none()
-                    && ["--for", "--continues", "--cause", "--same-maker"]
-                        .iter()
-                        .any(|flag| options.has(flag))
+                    && [
+                        "--for",
+                        "--continues",
+                        "--cause",
+                        "--same-maker",
+                        "--review-part",
+                        "--review-plan",
+                    ]
+                    .iter()
+                    .any(|flag| options.has(flag))
                 {
                     return Err(Failure::usage("Assignment flags require --task"));
                 }

@@ -1,0 +1,522 @@
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{TaskFault, invalid, returns};
+use crate::{
+    git::{self, ReviewManifest},
+    ipc::{error, internal},
+    store::{
+        Store, StoreError,
+        tasks::{Reviews, TaskRecord},
+    },
+    supervisor::Service,
+    wire::tasks::{
+        TaskAssignArgs, TaskErrorCode, TaskFixVerification, TaskIndependence, TaskReviewPart,
+        TaskReviewPartSpec, TaskReviewProgress, TaskReviewReceipt, TaskSubject, TaskSubjectRef,
+        TaskVerdict,
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Scope {
+    spec: TaskReviewPartSpec,
+    files: ReviewManifest,
+}
+
+impl Scope {
+    fn read(spec: TaskReviewPartSpec, files: &ReviewManifest) -> Self {
+        let files = files
+            .iter()
+            .filter(|(path, _)| includes(&spec, path))
+            .map(|(path, change)| (path.clone(), change.clone()))
+            .collect();
+        Self { spec, files }
+    }
+
+    fn holds(&self, files: &ReviewManifest) -> bool {
+        self.files
+            .iter()
+            .all(|(path, digest)| files.get(path) == Some(digest))
+            && files
+                .keys()
+                .filter(|path| includes(&self.spec, path))
+                .count()
+                == self.files.len()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Carried {
+    scope: Scope,
+    receipt_id: String,
+}
+
+/// Admission evidence belongs to the assignment, including on resume and restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Slot {
+    pub(crate) opening: i64,
+    pub(crate) number: u64,
+    pub(crate) subject: TaskSubject,
+    pub(crate) independence: TaskIndependence,
+    selected: Option<String>,
+    plan: Vec<Scope>,
+    carried: Vec<Carried>,
+}
+
+impl Slot {
+    pub(crate) fn part(&self) -> Option<TaskReviewPart> {
+        let selected = self.selected.as_ref()?;
+        let (index, scope) = self
+            .plan
+            .iter()
+            .enumerate()
+            .find(|(_, scope)| &scope.spec.id == selected)?;
+        Some(TaskReviewPart {
+            id: scope.spec.id.clone(),
+            scope: scope.spec.scope.clone(),
+            paths: scope.spec.paths.clone(),
+            position: index as u64 + 1,
+            total: self.plan.len() as u64,
+        })
+    }
+
+    pub(crate) fn selected_paths(&self) -> Option<impl Iterator<Item = String> + '_> {
+        let scope = self
+            .plan
+            .iter()
+            .find(|scope| Some(&scope.spec.id) == self.selected.as_ref())?;
+        Some(scope.files.keys().cloned())
+    }
+
+    pub(crate) fn split(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    pub(crate) fn covers(&self, files: &ReviewManifest, verified: &[&str]) -> bool {
+        let scopes = self
+            .plan
+            .iter()
+            .chain(self.carried.iter().map(|part| &part.scope));
+        scopes
+            .clone()
+            .all(|scope| verified.contains(&scope.spec.id.as_str()) || scope.holds(files))
+            && files
+                .keys()
+                .all(|path| scopes.clone().any(|scope| includes(&scope.spec, path)))
+    }
+
+    pub(crate) fn outcome<'a>(
+        &self,
+        journal: &'a Reviews,
+        subject: &TaskSubject,
+        manifest: impl FnOnce() -> Result<ReviewManifest, TaskFault>,
+    ) -> Result<RoundOutcome<'a>, TaskFault> {
+        let Some(parts) = self.evidence(journal) else {
+            return Ok(RoundOutcome {
+                reason: Some("parts_pending"),
+                parts: Vec::new(),
+            });
+        };
+        let parts = parts
+            .into_iter()
+            .map(|(receipt, carried)| {
+                let verification = journal
+                    .verification(receipt)
+                    .filter(|check| check.subject == *subject);
+                PartOutcome {
+                    receipt,
+                    verification,
+                    carried: carried || self.subject != *subject,
+                }
+            })
+            .collect::<Vec<_>>();
+        let verified = parts
+            .iter()
+            .filter(|part| part.verification.is_some())
+            .filter_map(|part| part.receipt.part.as_ref().map(|part| part.id.as_str()))
+            .collect::<Vec<_>>();
+        let covers = self.subject == *subject
+            || match (&self.subject, subject) {
+                (TaskSubject::Commit { .. }, TaskSubject::Commit { .. }) => {
+                    self.covers(&manifest()?, &verified)
+                }
+                _ => false,
+            };
+        let reason = if !covers {
+            Some("stale")
+        } else if parts
+            .iter()
+            .any(|part| part.receipt.verdict == TaskVerdict::Changes && part.verification.is_none())
+        {
+            Some("changes")
+        } else {
+            None
+        };
+        Ok(RoundOutcome { reason, parts })
+    }
+
+    pub(crate) fn progress<'a>(
+        &self,
+        receipts: impl IntoIterator<Item = &'a TaskReviewReceipt>,
+    ) -> Option<TaskReviewProgress> {
+        self.split().then(|| TaskReviewProgress {
+            round: self.number,
+            declared: self.plan.len() as u64,
+            submitted: receipts
+                .into_iter()
+                .filter(|receipt| {
+                    receipt.budget_round == Some(self.number)
+                        && receipt.part.is_some()
+                        && crate::store::tasks::millis(&receipt.at)
+                            .is_ok_and(|at| at >= self.opening)
+                })
+                .count() as u64,
+        })
+    }
+
+    pub(crate) fn evidence<'a>(
+        &self,
+        journal: &'a Reviews,
+    ) -> Option<Vec<(&'a TaskReviewReceipt, bool)>> {
+        let mut covered = Vec::with_capacity(self.plan.len() + self.carried.len());
+        for scope in &self.plan {
+            let receipt = journal.receipts.iter().rev().find(|receipt| {
+                receipt.budget_round == Some(self.number)
+                    && receipt
+                        .part
+                        .as_ref()
+                        .is_some_and(|part| part.id == scope.spec.id)
+                    && crate::store::tasks::millis(&receipt.at).is_ok_and(|at| at >= self.opening)
+            })?;
+            covered.push((receipt, false));
+        }
+        for carried in &self.carried {
+            let receipt = journal
+                .receipts
+                .iter()
+                .find(|receipt| receipt.id == carried.receipt_id)?;
+            covered.push((receipt, true));
+        }
+        covered.sort_by_key(|(receipt, _)| receipt.round);
+        Some(covered)
+    }
+}
+
+pub(crate) struct RoundOutcome<'a> {
+    pub(crate) reason: Option<&'static str>,
+    pub(crate) parts: Vec<PartOutcome<'a>>,
+}
+
+pub(crate) struct PartOutcome<'a> {
+    pub(crate) receipt: &'a TaskReviewReceipt,
+    pub(crate) verification: Option<&'a TaskFixVerification>,
+    pub(crate) carried: bool,
+}
+
+impl PartOutcome<'_> {
+    pub(crate) fn independence(&self, journal: &Reviews) -> Option<TaskIndependence> {
+        journal
+            .slots
+            .iter()
+            .find(|(id, _)| id == &self.receipt.assignment_id)
+            .map(|(_, slot)| slot.independence)
+    }
+}
+
+fn includes(spec: &TaskReviewPartSpec, path: &str) -> bool {
+    spec.paths.iter().any(|entry| {
+        if entry.ends_with('/') {
+            path.starts_with(entry)
+        } else {
+            path == entry
+        }
+    })
+}
+
+fn validate_plan(
+    plan: &[TaskReviewPartSpec],
+    selected: &str,
+    commit: bool,
+) -> Result<(), TaskFault> {
+    const POINTER: &str = "/args/review_plan";
+    if !(1..=4).contains(&plan.len()) {
+        return Err(invalid(
+            POINTER,
+            "Declare between one and four review parts",
+        ));
+    }
+    if !plan.iter().any(|part| part.id == selected) {
+        return Err(invalid(
+            "/args/review_part",
+            "Choose a part declared in this round",
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut scopes = BTreeSet::new();
+    for part in plan {
+        if part.id.is_empty()
+            || part.id.len() > 64
+            || !part
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || part.scope.trim().is_empty()
+            || part.scope.len() > 512
+            || part.scope.contains(['\r', '\n'])
+            || !ids.insert(&part.id)
+            || !scopes.insert(part.scope.trim())
+        {
+            return Err(invalid(
+                POINTER,
+                "Give each review part a separate ID and one-line scope",
+            ));
+        }
+        if commit == part.paths.is_empty()
+            || part.paths.iter().any(|path| {
+                path.contains(['\0', '\n', '\r'])
+                    || path
+                        .strip_suffix('/')
+                        .unwrap_or(path)
+                        .split('/')
+                        .any(|segment| matches!(segment, "" | "." | ".."))
+            })
+        {
+            return Err(invalid(
+                POINTER,
+                "Use repository-relative paths for a commit and no paths for a report",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn manifest(
+    service: &Service,
+    checkout: Option<&returns::Checkout>,
+    subject: Option<&TaskSubject>,
+) -> Result<ReviewManifest, TaskFault> {
+    match subject {
+        Some(TaskSubject::Commit { base, head }) => {
+            let path = checkout
+                .ok_or_else(returns::git_unavailable)?
+                .path(service)?;
+            manifest_at(&service.git, path, base, head)
+        }
+        _ => Ok(ReviewManifest::new()),
+    }
+}
+
+pub(crate) fn manifest_at(
+    git: &git::GitRunner,
+    path: &std::path::Path,
+    base: &str,
+    head: &str,
+) -> Result<ReviewManifest, TaskFault> {
+    git::review_manifest(git, path, base, head).map_err(|_| returns::git_unavailable())
+}
+
+fn available(slots: &[(String, Slot)], current: &Slot, part: &str) -> bool {
+    current.plan.iter().any(|scope| scope.spec.id == part)
+        && !slots.iter().any(|(_, slot)| {
+            slot.number == current.number && slot.selected.as_deref() == Some(part)
+        })
+}
+
+pub(crate) fn joins_round(
+    store: &Store,
+    task: &TaskRecord,
+    subject: &TaskSubjectRef,
+    selected: Option<&str>,
+) -> Result<bool, StoreError> {
+    let Some(selected) = selected else {
+        return Ok(false);
+    };
+    let slots = store.task_review_slots(&task.summary.id, Some(task.opened_at))?;
+    Ok(slots.last().is_some_and(|(_, slot)| {
+        let same = match (&slot.subject, subject) {
+            (TaskSubject::Commit { head, .. }, TaskSubjectRef::Commit { head: offered }) => {
+                head == offered
+            }
+            (
+                TaskSubject::Report { report_id, .. },
+                TaskSubjectRef::Report { report_id: offered },
+            ) => report_id == offered,
+            _ => false,
+        };
+        same && available(&slots, slot, selected)
+    }))
+}
+
+pub(crate) fn admit(
+    store: &Store,
+    task: &TaskRecord,
+    args: &TaskAssignArgs,
+    subject: &TaskSubject,
+    files: Option<&ReviewManifest>,
+    max_rounds: u64,
+    independence: TaskIndependence,
+) -> Result<Slot, TaskFault> {
+    let slots = store
+        .task_review_slots(&task.summary.id, Some(task.opened_at))
+        .map_err(|_| internal())?;
+    let latest = slots.last().map(|(_, slot)| slot);
+    let same = latest.filter(|slot| slot.subject == *subject);
+    if let (Some(current), Some(part)) = (same, args.review_part.as_deref())
+        && available(&slots, current, part)
+    {
+        if args
+            .review_plan
+            .as_ref()
+            .is_some_and(|plan| !plan.iter().eq(current.plan.iter().map(|scope| &scope.spec)))
+        {
+            return Err(invalid(
+                "/args/review_plan",
+                "This round's review plan has already been set",
+            ));
+        }
+        return Ok(Slot {
+            selected: Some(part.into()),
+            independence,
+            ..current.clone()
+        });
+    }
+
+    if let (Some(current), Some(part)) = (same, args.review_part.as_deref())
+        && args.review_plan.is_none()
+        && !current.plan.iter().any(|scope| scope.spec.id == part)
+    {
+        return Err(invalid(
+            "/args/review_part",
+            "Choose a part declared in this round",
+        ));
+    }
+    let number = store
+        .task_used_review_rounds(task)
+        .map_err(|_| internal())?
+        + 1;
+    if number > max_rounds {
+        return Err(error(
+            TaskErrorCode::RoundLimit.into(),
+            "The task has used its review rounds",
+            false,
+            json!({"round":number,"max_rounds":max_rounds}),
+        ));
+    }
+
+    let mut slot = Slot {
+        opening: task.opened_at,
+        number,
+        subject: subject.clone(),
+        independence,
+        selected: args.review_part.clone(),
+        plan: Vec::new(),
+        carried: Vec::new(),
+    };
+    let Some(part) = slot.selected.as_deref() else {
+        if args.review_plan.is_some() {
+            return Err(invalid(
+                "/args/review_part",
+                "Choose a part from the review plan",
+            ));
+        }
+        return Ok(slot);
+    };
+    let definitions = match (&args.review_plan, same) {
+        (Some(plan), _) => plan.clone(),
+        (None, Some(current)) => current
+            .plan
+            .iter()
+            .map(|scope| scope.spec.clone())
+            .collect(),
+        (None, None) => {
+            return Err(invalid(
+                "/args/review_plan",
+                "Declare the review parts for this version",
+            ));
+        }
+    };
+    let commit = matches!(subject, TaskSubject::Commit { .. });
+    validate_plan(&definitions, part, commit)?;
+    let files = files.ok_or_else(internal)?;
+    slot.plan = definitions
+        .into_iter()
+        .map(|spec| Scope::read(spec, files))
+        .collect();
+
+    if commit {
+        let mut required: BTreeSet<_> = files.keys().map(String::as_str).collect();
+        if let Some(previous) = latest.filter(|previous| previous.split()) {
+            let journal = store
+                .task_reviews(&task.summary.id)
+                .map_err(|_| internal())?;
+            for scope in previous
+                .plan
+                .iter()
+                .chain(previous.carried.iter().map(|item| &item.scope))
+            {
+                required.extend(
+                    scope
+                        .files
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|path| !files.contains_key(*path)),
+                );
+                let touched = slot.plan.iter().any(|next| {
+                    next.spec.id == scope.spec.id
+                        || scope.files.keys().any(|path| includes(&next.spec, path))
+                });
+                if touched || !scope.holds(files) {
+                    continue;
+                }
+                let approved = previous.approval(scope, &journal);
+                if let Some(receipt) = approved {
+                    slot.carried.push(Carried {
+                        scope: scope.clone(),
+                        receipt_id: receipt.id.clone(),
+                    });
+                }
+            }
+        }
+        let missing = required.into_iter().find(|path| {
+            !slot
+                .plan
+                .iter()
+                .chain(slot.carried.iter().map(|part| &part.scope))
+                .any(|scope| includes(&scope.spec, path))
+        });
+        if let Some(path) = missing {
+            return Err(invalid(
+                "/args/review_plan",
+                &format!("Name a review part for {path}"),
+            ));
+        }
+    }
+    Ok(slot)
+}
+
+impl Slot {
+    fn approval<'a>(&self, scope: &Scope, journal: &'a Reviews) -> Option<&'a TaskReviewReceipt> {
+        if let Some(carried) = self
+            .carried
+            .iter()
+            .find(|part| part.scope.spec.id == scope.spec.id)
+        {
+            return journal
+                .receipts
+                .iter()
+                .find(|receipt| receipt.id == carried.receipt_id);
+        }
+        journal.receipts.iter().rev().find(|receipt| {
+            receipt.budget_round == Some(self.number)
+                && receipt.verdict == TaskVerdict::Approve
+                && receipt
+                    .part
+                    .as_ref()
+                    .is_some_and(|part| part.id == scope.spec.id)
+                && receipt.subject == self.subject
+                && crate::store::tasks::millis(&receipt.at).is_ok_and(|at| at >= self.opening)
+        })
+    }
+}

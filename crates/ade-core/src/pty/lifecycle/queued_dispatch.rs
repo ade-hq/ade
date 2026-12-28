@@ -333,6 +333,8 @@ impl Manager {
             note: entry.args.note.clone(),
             continues: entry.args.continues.clone(),
             same_maker: entry.args.same_maker.clone(),
+            review_plan: entry.args.review_plan.clone(),
+            review_part: entry.args.review_part.clone(),
         };
         // After the approval's state: a stop does not refuse a task that still waits for it.
         first.holds(&before).map_err(ended_since)?;
@@ -367,6 +369,13 @@ impl Manager {
         } else {
             (None, None)
         };
+        let review_manifest = args
+            .review_part
+            .as_ref()
+            .map(|_| {
+                crate::tasks::review_parts::manifest(service, checkout.as_ref(), subject.as_ref())
+            })
+            .transpose()?;
         let checks = strictness::checks_of_task(service, shared, &args.task_id);
         let prompt = {
             let store = shared.lock().expect("store poisoned");
@@ -379,6 +388,7 @@ impl Manager {
                 &row,
                 subject.clone(),
                 review_pool.as_ref(),
+                review_manifest.as_ref(),
                 checks,
             )?
             .prompt
@@ -427,6 +437,7 @@ impl Manager {
             subject,
             prompt: prompt.clone(),
             review_pool,
+            review_manifest,
             checks,
             queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
         });

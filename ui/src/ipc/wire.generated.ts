@@ -3631,6 +3631,8 @@ export type Common_sprint_complete_args = {
 };
 
 export type Common_task_dispatch_args = {
+  review_part?: Common_TaskReviewPartId;
+  review_plan?: Common_TaskReviewPartSpec[];
   task_id: Common_Uuid7;
   to: Common_TaskHolder;
   purpose: "lead" | "work" | "review";
@@ -4839,6 +4841,8 @@ export type Common_ControlStart = {
 };
 
 export type Common_task_assign_args = {
+  review_part?: Common_TaskReviewPartId;
+  review_plan?: Common_TaskReviewPartSpec[];
   task_id: Common_Uuid7;
   purpose: "lead" | "work" | "review";
   note?: Common_TaskText;
@@ -6184,6 +6188,7 @@ export type Common_TaskSummary = {
   report_id: Common_Uuid7 | null;
   stacked_on: Common_Uuid7 | null;
   review: {
+    parts?: Common_TaskReviewProgress;
     rounds_used: number;
     max_rounds: number;
     verdict: "approve" | "changes" | null;
@@ -6379,6 +6384,14 @@ export type Common_SprintStayingTask = {
   title: string;
   status: Common_TaskBoardStatus;
   reason: "done" | "archived";
+};
+
+export type Common_TaskReviewPartId = string;
+
+export type Common_TaskReviewPartSpec = {
+  id: Common_TaskReviewPartId;
+  scope: string;
+  paths: string[];
 };
 
 export type Common_TaskText = string;
@@ -8301,6 +8314,12 @@ export type Common_TaskBoard = {
 
 export type Common_TaskPurpose = "plan" | "lead" | "work" | "review";
 
+export type Common_TaskReviewProgress = {
+  round: number;
+  declared: number;
+  submitted: number;
+};
+
 export type Common_TaskCiStanding = {
   state: "not_started" | "no_change" | "approval";
   check: string;
@@ -8345,6 +8364,8 @@ export type Common_TaskActor =
     };
 
 export type Common_TaskAssignment = {
+  budget_round?: number;
+  part?: Common_TaskReviewPart;
   id: Common_Uuid7;
   task_id: Common_Uuid7;
   parent_id: Common_Uuid7 | null;
@@ -8365,6 +8386,8 @@ export type Common_TaskAssignment = {
 };
 
 export type Common_TaskReviewReceipt = {
+  budget_round?: number;
+  part?: Common_TaskReviewPart;
   id: Common_Uuid7;
   task_id: Common_Uuid7;
   assignment_id: Common_Uuid7;
@@ -9163,6 +9186,14 @@ export type Common_ControlSameMaker = {
   title: string;
   vendors: Common_TaskVendor[];
   why: string;
+};
+
+export type Common_TaskReviewPart = {
+  id: Common_TaskReviewPartId;
+  scope: string;
+  paths: string[];
+  position: number;
+  total: number;
 };
 
 export type Common_TaskSubject =

@@ -1,5 +1,5 @@
 use super::{
-    super::{ci_receipts, coverage, independence},
+    super::{ci_receipts, coverage, independence, review_parts},
     Input, TaskFault,
 };
 use crate::{
@@ -336,6 +336,27 @@ impl Member {
                 let clean = self.worktree_item(service)?;
                 let files = if !policy.require_files_named {
                     CheckItem::skip(FilesNamed)
+                } else if let Some(slot) = self
+                    .journal
+                    .latest_slot(&self.task)
+                    .filter(|slot| slot.split())
+                {
+                    if let Some(parts) = slot.evidence(&self.journal) {
+                        let unnamed = parts.iter().any(|(receipt, _)| {
+                            receipt
+                                .files
+                                .as_ref()
+                                .is_none_or(|files| files.unnamed_count > 0)
+                        });
+                        CheckItem::reason(FilesNamed, unnamed.then_some("unnamed")).receipts(
+                            parts
+                                .iter()
+                                .map(|(receipt, _)| receipt.id.clone())
+                                .collect(),
+                        )
+                    } else {
+                        CheckItem::skip(FilesNamed)
+                    }
                 } else {
                     let files = if let Some(text) = &self.review_text {
                         Some(coverage::report_files(
@@ -423,6 +444,67 @@ impl Member {
         policy: TaskIndependence,
         subject: &TaskSubject,
     ) -> Result<(CheckItem, CheckItem, Vec<TaskMergeMemberCoveredByItem>), TaskFault> {
+        if let Some(slot) = self
+            .journal
+            .latest_slot(&self.task)
+            .filter(|slot| slot.split())
+        {
+            let round = slot.outcome(&self.journal, subject, || {
+                let TaskSubject::Commit { base, head } = subject else {
+                    return Err(internal());
+                };
+                let repo = git.ok_or_else(git_unavailable)?;
+                review_parts::manifest_at(repo.runner, repo.path, base, head)
+            })?;
+            let receipts: Vec<_> = round
+                .parts
+                .iter()
+                .map(|part| part.receipt.id.clone())
+                .collect();
+            let authors = independence::Authors::new(&self.authors);
+            let reason = round.parts.iter().find_map(|part| {
+                independence::review_reason(
+                    part.independence(&self.journal).unwrap_or(policy),
+                    &authors,
+                    part.receipt,
+                )
+            });
+            let approved =
+                CheckItem::reason(ReviewApproved, round.reason).receipts(receipts.clone());
+            let independent = if receipts.is_empty() {
+                CheckItem::skip(ReviewIndependent)
+            } else {
+                CheckItem::reason(ReviewIndependent, reason).receipts(receipts)
+            };
+            let mut covered = Vec::new();
+            if round.reason != Some("stale") {
+                use TaskMergeMemberCoveredByItemHow::{Carried, Same};
+                use TaskMergeMemberCoveredByItemKind::{FixVerification, Review};
+                for part in &round.parts {
+                    covered.push(TaskMergeMemberCoveredByItem {
+                        receipt_id: part.receipt.id.clone(),
+                        kind: Review,
+                        how: if part.carried && part.verification.is_none() {
+                            Carried
+                        } else {
+                            Same
+                        },
+                    });
+                }
+                covered.extend(
+                    round
+                        .parts
+                        .into_iter()
+                        .filter_map(|part| part.verification)
+                        .map(|verification| TaskMergeMemberCoveredByItem {
+                            receipt_id: verification.id.clone(),
+                            kind: FixVerification,
+                            how: Same,
+                        }),
+                );
+            }
+            return Ok((approved, independent, covered));
+        }
         if policy == TaskIndependence::None {
             return Ok((
                 CheckItem::skip(ReviewApproved),

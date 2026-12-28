@@ -494,6 +494,7 @@ pub(super) struct TaskStart {
     pub(super) subject: Option<crate::wire::tasks::TaskSubject>,
     pub(super) prompt: String,
     pub(super) review_pool: Option<crate::tasks::independence::Pool>,
+    pub(super) review_manifest: Option<crate::git::ReviewManifest>,
     /// As the brief was written, so that writing it again gives the same text.
     pub(super) checks: bool,
     pub(super) queued: Option<(String, String)>,
@@ -2204,6 +2205,8 @@ impl Manager {
                         ));
                     };
                     Ok(Some(ReviewInput {
+                        review_part: task_args.review_part.clone(),
+                        continuing: false,
                         task_id: task_args.task_id.clone(),
                         reviewer: TaskHolder::Role {
                             role_id: role.id.clone(),
@@ -2374,6 +2377,17 @@ impl Manager {
                 } else {
                     None
                 };
+                let review_manifest = args
+                    .review_part
+                    .as_ref()
+                    .map(|_| {
+                        crate::tasks::review_parts::manifest(
+                            service,
+                            checkout.as_ref(),
+                            subject.as_ref(),
+                        )
+                    })
+                    .transpose()?;
                 let review_pool =
                     if args.purpose == TaskDispatchPurpose::Review && args.same_maker.is_some() {
                         let holder = crate::wire::tasks::TaskHolder::Role {
@@ -2419,6 +2433,7 @@ impl Manager {
                     &proposed,
                     subject.clone(),
                     review_pool.as_ref(),
+                    review_manifest.as_ref(),
                     checks,
                 )?;
                 Ok::<_, Failure>(TaskStart {
@@ -2427,6 +2442,7 @@ impl Manager {
                     subject,
                     prompt: planned.prompt,
                     review_pool,
+                    review_manifest,
                     checks,
                     queued: None,
                 })
@@ -4451,6 +4467,7 @@ impl Manager {
                     &row,
                     start.subject.clone(),
                     start.review_pool.as_ref(),
+                    start.review_manifest.as_ref(),
                     start.checks,
                 )?;
                 if planned.prompt != start.prompt {
@@ -6236,6 +6253,7 @@ pub(super) fn task_dispatch_for_start(
     terminal: &TerminalRecord,
     subject: Option<crate::wire::tasks::TaskSubject>,
     review_pool: Option<&crate::tasks::independence::Pool>,
+    review_manifest: Option<&crate::git::ReviewManifest>,
     checks: bool,
 ) -> Result<crate::tasks::chain::DispatchPlan> {
     use crate::{tasks::chain, wire::tasks::TaskHolder};
@@ -6253,6 +6271,7 @@ pub(super) fn task_dispatch_for_start(
             launch: Some(terminal),
             subject,
             review_pool,
+            review_manifest,
             checks,
             at: now(),
         },

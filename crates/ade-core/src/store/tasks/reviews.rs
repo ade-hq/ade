@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::tasks::*;
+use crate::{tasks::review_parts::Slot, wire::tasks::*};
 use std::collections::BTreeMap;
 
 pub(super) fn put_review(
@@ -89,6 +89,7 @@ pub(super) fn put_same_maker(
 
 #[derive(Default)]
 pub(crate) struct Reviews {
+    pub(crate) slots: Vec<(String, Slot)>,
     pub(crate) receipts: Vec<TaskReviewReceipt>,
     pub(crate) findings: Vec<TaskFinding>,
     pub(crate) verifications: Vec<TaskFixVerification>,
@@ -96,10 +97,39 @@ pub(crate) struct Reviews {
 }
 
 impl Reviews {
+    pub(crate) fn latest_slot(&self, task: &TaskRecord) -> Option<&Slot> {
+        self.slots
+            .iter()
+            .rev()
+            .find(|(_, slot)| slot.opening == task.opened_at)
+            .map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn rounds_used(&self, task: &TaskRecord) -> u64 {
+        let explicit = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.opening == task.opened_at)
+            .map(|(_, slot)| slot.number)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let legacy = self
+            .receipts
+            .iter()
+            .filter(|receipt| {
+                receipt.budget_round.is_none()
+                    && millis(&receipt.at).is_ok_and(|at| at >= task.opened_at)
+            })
+            .count();
+        (explicit + legacy) as u64
+    }
+
     pub(crate) fn latest<'a>(&'a self, task: &TaskRecord) -> Option<&'a TaskReviewReceipt> {
-        self.receipts
-            .last()
-            .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at))
+        let slot = self.latest_slot(task);
+        self.receipts.last().filter(|receipt| {
+            millis(&receipt.at).is_ok_and(|at| at >= task.opened_at)
+                && slot.is_none_or(|slot| receipt.budget_round == Some(slot.number))
+        })
     }
 
     pub(crate) fn verification(&self, review: &TaskReviewReceipt) -> Option<&TaskFixVerification> {
@@ -111,6 +141,23 @@ impl Reviews {
 }
 
 impl Store {
+    pub(crate) fn task_review_slots(
+        &self,
+        id: &str,
+        opened_at: Option<Millis>,
+    ) -> Result<Vec<(String, Slot)>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT id, review_slot FROM task_assignments
+             WHERE task_id = ?1 AND review_slot IS NOT NULL
+               AND (?2 IS NULL OR json_extract(review_slot, '$.opening') = ?2)
+             ORDER BY json_extract(review_slot, '$.opening'),
+                      json_extract(review_slot, '$.number'), started_at, id",
+            params![id, opened_at],
+            |row| Ok((row.get("id")?, from_json(row, "review_slot")?)),
+        )
+    }
+
     pub(crate) fn task_has_reviews(&self, task_id: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM review_receipts WHERE task_id = ?1)",
@@ -120,16 +167,24 @@ impl Store {
     }
 
     pub(crate) fn task_reviews(&self, task_id: &str) -> Result<Reviews, StoreError> {
+        let slots = self.task_review_slots(task_id, None)?;
         let receipts = read_many(
             &self.connection,
             "SELECT r.*, p.sha256, p.bytes, p.text IS NOT NULL AS kept FROM review_receipts r
              JOIN task_reports p ON p.id = r.report_id WHERE r.task_id = ?1 ORDER BY r.round",
             [task_id],
             |row| {
+                let assignment_id: String = row.get("assignment_id")?;
+                let slot = slots
+                    .iter()
+                    .find(|(id, _)| *id == assignment_id)
+                    .map(|(_, slot)| slot);
                 Ok(TaskReviewReceipt {
                     id: row.get("id")?,
                     task_id: task_id.into(),
-                    assignment_id: row.get("assignment_id")?,
+                    assignment_id,
+                    budget_round: slot.map(|slot| slot.number),
+                    part: slot.and_then(Slot::part),
                     round: unsigned(row.get("round")?)?,
                     subject: from_json(row, "subject")?,
                     by: from_json(row, "by_actor")?,
@@ -206,6 +261,7 @@ impl Store {
         let mut receipts: Vec<_> = by_id.into_values().collect();
         receipts.sort_by_key(|receipt| receipt.round);
         Ok(Reviews {
+            slots,
             receipts,
             findings: result.into_values().collect(),
             verifications: read_many(

@@ -356,6 +356,8 @@ fn holder(role: &str) -> TaskHolder {
 /// One work assignment. Its only generation ran models of these makers.
 fn work(vendors: &[TaskVendor]) -> TaskAssignment {
     TaskAssignment {
+        budget_round: None,
+        part: None,
         id: TASK.into(),
         task_id: TASK.into(),
         parent_id: None,
@@ -1868,6 +1870,8 @@ fn review_inputs(reviewer: &str) -> Inputs {
         head: "aaaa".into(),
     };
     let review = ReviewInput {
+        review_part: None,
+        continuing: false,
         task_id: TASK.into(),
         subject,
         reviewer: holder(reviewer),

@@ -58,17 +58,25 @@ pub(super) fn report_files(
     report: &str,
 ) -> Result<TaskReviewReceiptFiles, TaskFault> {
     let diff = git::review_diff(git, path, base, head).map_err(|_| git_unavailable())?;
-    let changed = diff.paths.len() as u64;
-    let unnamed: Vec<_> = diff
-        .paths
-        .into_iter()
-        .filter(|path| !names(report, path))
+    Ok(named_paths(diff.paths.into_iter(), report))
+}
+
+pub(super) fn named_paths(
+    paths: impl Iterator<Item = String>,
+    report: &str,
+) -> TaskReviewReceiptFiles {
+    let mut changed = 0;
+    let unnamed: Vec<_> = paths
+        .filter(|path| {
+            changed += 1;
+            !names(report, path)
+        })
         .collect();
-    Ok(TaskReviewReceiptFiles {
+    TaskReviewReceiptFiles {
         changed,
         unnamed_count: unnamed.len() as u64,
         unnamed,
-    })
+    }
 }
 
 fn names(report: &str, path: &str) -> bool {

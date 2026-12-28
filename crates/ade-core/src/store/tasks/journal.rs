@@ -9,6 +9,7 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
+    ReviewSlot(String, Box<crate::tasks::review_parts::Slot>),
     Assign(Box<TaskAssignment>),
     /// The step an assignment was given out under (strictness.md 8).
     Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
@@ -125,6 +126,12 @@ pub(in crate::store) fn apply(
                     ],
                 )?;
                 attach_active_generation(connection, &assignment.id, role, at)?;
+            }
+            TaskWrite::ReviewSlot(id, slot) => {
+                connection.execute(
+                    "UPDATE task_assignments SET review_slot = ?2 WHERE id = ?1",
+                    params![id, to_json(slot.as_ref())?],
+                )?;
             }
             TaskWrite::Strictness(id, step) => {
                 connection.execute(

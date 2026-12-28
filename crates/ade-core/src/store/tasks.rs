@@ -527,8 +527,14 @@ impl Store {
                         })
                     },
                 )?;
+                let slot: Option<crate::tasks::review_parts::Slot> =
+                    optional_json(row, "review_slot")?;
                 Ok(TaskAssignment {
                     id,
+                    budget_round: slot.as_ref().map(|slot| slot.number),
+                    part: slot
+                        .as_ref()
+                        .and_then(crate::tasks::review_parts::Slot::part),
                     task_id: task_id.into(),
                     parent_id: row.get("parent_id")?,
                     holder,
@@ -1132,7 +1138,12 @@ impl Store {
 
     pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
         unsigned(self.connection.query_row(
-            "SELECT count(*) FROM review_receipts WHERE task_id = ?1 AND at >= ?2",
+            "SELECT
+               (SELECT count(DISTINCT json_extract(review_slot, '$.number'))
+                FROM task_assignments WHERE task_id = ?1 AND json_extract(review_slot, '$.opening') = ?2)
+               + (SELECT count(*) FROM review_receipts r WHERE r.task_id = ?1 AND r.at >= ?2
+                  AND NOT EXISTS (SELECT 1 FROM task_assignments a
+                                  WHERE a.id = r.assignment_id AND a.review_slot IS NOT NULL))",
             params![task.summary.id, task.opened_at],
             |row| row.get::<_, i64>(0),
         )?)

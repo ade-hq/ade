@@ -193,6 +193,7 @@ impl Promotion<'_> {
             row,
             None,
             None,
+            None,
             checks,
         )?;
         Ok((
@@ -202,6 +203,7 @@ impl Promotion<'_> {
                 subject: None,
                 prompt: planned.prompt,
                 review_pool: None,
+                review_manifest: None,
                 checks,
                 queued: None,
             }),
@@ -219,6 +221,7 @@ pub(super) fn recheck_task(store: &Store, launch: &RoleLaunch, start: &TaskStart
         &mut task,
         &launch.role,
         &launch.row,
+        None,
         None,
         None,
         start.checks,

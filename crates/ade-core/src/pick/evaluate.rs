@@ -615,6 +615,8 @@ pub struct ReviewInput {
     pub task_id: String,
     /// The subject the dispatch verified against the checkout or the report.
     pub subject: TaskSubjectRef,
+    pub review_part: Option<String>,
+    pub continuing: bool,
     pub reviewer: TaskHolder,
     pub same_maker: Option<TaskSameMaker>,
     pub excluded_makers: Vec<TaskVendor>,
@@ -725,9 +727,16 @@ impl Snapshot {
                 let max_rounds = (task.max_review_rounds)
                     .or_else(|| policy.as_ref().map(|policy| policy.max_review_rounds));
                 let spent = store.task_used_review_rounds(&task)?;
+                let joining = review.continuing
+                    || crate::tasks::review_parts::joins_round(
+                        store,
+                        &task,
+                        &review.subject,
+                        review.review_part.as_deref(),
+                    )?;
                 Some(Review {
                     refusal: review_refusal(&task, &review.subject).or(max_rounds
-                        .is_some_and(|max| spent >= max)
+                        .is_some_and(|max| !joining && spent >= max)
                         .then_some("round_limit")),
                     independence: policy
                         .map_or(TaskIndependence::Vendor, |policy| policy.independence),

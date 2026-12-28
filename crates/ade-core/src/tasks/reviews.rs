@@ -56,20 +56,7 @@ impl ReviewDispatch<'_> {
         policy: &TaskPolicy,
         assignments: &[TaskAssignment],
         at: Millis,
-    ) -> Result<(u64, Option<TaskSameMaker>), TaskFault> {
-        let round = store
-            .task_used_review_rounds(task)
-            .map_err(|_| internal())?
-            + 1;
-        let max_rounds = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
-        if round > max_rounds {
-            return Err(error(
-                TaskErrorCode::RoundLimit.into(),
-                "The task has used its review rounds",
-                false,
-                json!({"round":round, "max_rounds":max_rounds}),
-            ));
-        }
+    ) -> Result<Option<TaskSameMaker>, TaskFault> {
         let vendors = self.vendors();
         let authors = Authors::new(assignments);
         let Some(reason) = authors.reason(policy.independence, self.to, &vendors) else {
@@ -79,7 +66,7 @@ impl ReviewDispatch<'_> {
                     "The reviewer meets the independence policy",
                 ));
             }
-            return Ok((round, None));
+            return Ok(None);
         };
         if reason == "same_vendor"
             && let Some(args) = self.same_maker
@@ -94,7 +81,7 @@ impl ReviewDispatch<'_> {
                 .pool
                 .ok_or_else(|| chain::conflict("changed"))?
                 .exception(store, caller, task, &authors, vendors, &args.why, at)?;
-            return Ok((round, Some(exception)));
+            return Ok(Some(exception));
         }
         Err(independence::refusal(
             policy.independence,
@@ -188,10 +175,14 @@ pub(crate) fn files(
     checkout: Option<&Checkout>,
     subject: &TaskSubject,
     report: &str,
+    slot: Option<&super::review_parts::Slot>,
 ) -> Result<Option<TaskReviewReceiptFiles>, TaskFault> {
     match subject {
         TaskSubject::Report { .. } => Ok(None),
         TaskSubject::Commit { base, head } => {
+            if let Some(paths) = slot.and_then(super::review_parts::Slot::selected_paths) {
+                return Ok(Some(coverage::named_paths(paths, report)));
+            }
             let path = checkout
                 .ok_or_else(returns::git_unavailable)?
                 .path(service)?;
@@ -262,16 +253,25 @@ pub(crate) fn submit(
     at: Millis,
 ) -> Result<(TaskMutation, TaskResult), TaskFault> {
     let (assignment, subject) = submitting(caller, task, assignments, &args.of)?;
-    let reviews = store
+    let mut reviews = store
         .task_reviews(&task.summary.id)
         .map_err(|_| internal())?;
     let policy = policy(store, task)?;
+    let slot = reviews
+        .slots
+        .iter()
+        .find(|(id, _)| id == &assignment.id)
+        .map(|(_, slot)| slot.clone());
+    let independence = slot
+        .as_ref()
+        .filter(|slot| slot.split())
+        .map_or(policy.independence, |slot| slot.independence);
     let authors = Authors::new(assignments);
     let vendors = independence::makers(&assignment.generations);
-    let reason = authors.reason(policy.independence, &assignment.holder, &vendors);
+    let reason = authors.reason(independence, &assignment.holder, &vendors);
     if reason.is_some_and(|reason| reason != "same_vendor" || assignment.same_maker_id.is_none()) {
         return Err(independence::refusal(
-            policy.independence,
+            independence,
             &vendors,
             &authors.vendors,
             &[],
@@ -297,6 +297,8 @@ pub(crate) fn submit(
         task_id: task.summary.id.clone(),
         assignment_id: assignment.id.clone(),
         round,
+        budget_round: assignment.budget_round,
+        part: assignment.part.clone(),
         subject: subject.clone(),
         by: by.clone(),
         vendors,
@@ -315,8 +317,14 @@ pub(crate) fn submit(
     } else {
         "changes"
     };
+    let part = review.part.as_ref().map_or_else(String::new, |part| {
+        format!(
+            ", part {} of {} ({})",
+            part.position, part.total, part.scope
+        )
+    });
     let notice = format!(
-        "{} review {}: {verdict} {}",
+        "{} review {}{part}: {verdict} {}",
         task.summary.key,
         round,
         review.finding_ids.join(" ")
@@ -358,10 +366,17 @@ pub(crate) fn submit(
         .as_ref()
         .and_then(|id| assignments.iter().find(|item| item.id == *id));
     chain::project_holder(task, parent, chain::working(store, parent)?);
-    let rounds = store
-        .task_used_review_rounds(task)
-        .map_err(|_| internal())?
-        + 1;
+    let rounds = reviews.rounds_used(task) + u64::from(slot.is_none());
+    reviews.receipts.push(review.clone());
+    let split = slot.as_ref().filter(|slot| slot.split());
+    let covers = covers
+        && split.is_none_or(|slot| {
+            slot.evidence(&reviews).is_some_and(|parts| {
+                parts
+                    .iter()
+                    .all(|(receipt, _)| receipt.verdict == TaskVerdict::Approve)
+            })
+        });
     set_summary(
         &mut task.summary,
         rounds,
@@ -370,6 +385,9 @@ pub(crate) fn submit(
         covers,
         false,
     );
+    if let Some(summary) = task.summary.review.as_mut() {
+        summary.parts = split.and_then(|slot| slot.progress(&reviews.receipts));
+    }
     let mut response = record::result(task, Some(assignment.id.clone()));
     response.receipt_id = Some(id);
     Ok((mutation, response))
@@ -514,6 +532,7 @@ fn ancestor(
 #[derive(PartialEq, Eq)]
 pub(crate) struct VerifyEvidence {
     review: TaskReviewReceipt,
+    slot: Option<super::review_parts::Slot>,
     from: TaskSubject,
     cause: TaskFixVerificationCause,
     failed: Option<FailedCheck>,
@@ -545,15 +564,28 @@ pub(crate) fn verify_evidence(
     let reviews = store
         .task_reviews(&task.summary.id)
         .map_err(|_| internal())?;
-    let review = reviews
-        .latest(task)
-        .filter(|review| review.id == args.review_id)
-        .ok_or_else(|| {
-            invalid(
-                "/args/review_id",
-                "Choose the latest review of this opening",
-            )
-        })?;
+    let slot = reviews.latest_slot(task).filter(|slot| slot.split());
+    let review = if let Some(slot) = slot {
+        slot.evidence(&reviews).and_then(|parts| {
+            parts.into_iter().find_map(|(receipt, carried)| {
+                (!carried && receipt.id == args.review_id).then_some(receipt)
+            })
+        })
+    } else {
+        reviews
+            .latest(task)
+            .filter(|review| review.id == args.review_id)
+    }
+    .ok_or_else(|| {
+        invalid(
+            "/args/review_id",
+            if slot.is_some() {
+                "Choose a review in the latest complete round"
+            } else {
+                "Choose the latest review of this opening"
+            },
+        )
+    })?;
     let previous = reviews.verification(review);
     let from = previous.map_or(&review.subject, |verification| &verification.subject);
     let accepted = previous.is_some() || review.verdict == TaskVerdict::Approve;
@@ -642,6 +674,7 @@ pub(crate) fn verify_evidence(
     };
     Ok(VerifyEvidence {
         review: review.clone(),
+        slot: slot.cloned(),
         from: from.clone(),
         cause,
         failed,
@@ -695,6 +728,7 @@ pub(crate) fn verify(
 ) -> Result<(TaskMutation, TaskResult), TaskFault> {
     let VerifyEvidence {
         review,
+        slot,
         from,
         cause,
         failed,
@@ -715,6 +749,22 @@ pub(crate) fn verify(
         task.summary.head.as_deref(),
     )?;
     check_ref(&subject, &args.of)?;
+    if let Some(slot) = slot
+        && subject != slot.subject
+    {
+        let review_part = review.part.as_ref().ok_or_else(internal)?;
+        if !matches!(subject, TaskSubject::Commit { .. })
+            || !slot.covers(
+                &super::review_parts::manifest(service, checkout, Some(&subject))?,
+                &[review_part.id.as_str()],
+            )
+        {
+            return Err(invalid(
+                "/args/of",
+                "Start a new round for changed files outside this review part",
+            ));
+        }
+    }
     let (size, outside) = if matches!(subject, TaskSubject::Commit { .. }) {
         let checkout = checkout.ok_or_else(returns::git_unavailable)?;
         coverage::fix_diff(
@@ -802,7 +852,9 @@ pub(crate) fn verify(
             ..Default::default()
         },
     );
-    set_summary(&mut task.summary, *rounds, *max_rounds, review, true, true);
+    if slot.is_none() {
+        set_summary(&mut task.summary, *rounds, *max_rounds, review, true, true);
+    }
     let mut response = record::result(task, None);
     response.receipt_id = Some(id);
     Ok((mutation, response))
@@ -932,6 +984,7 @@ pub(crate) fn set_summary(
         max_rounds,
         accepted_by,
         covers,
+        parts: None,
         verdict: Some(match review.verdict {
             TaskVerdict::Approve => TaskReviewSummaryVerdict::Approve,
             TaskVerdict::Changes => TaskReviewSummaryVerdict::Changes,
@@ -947,23 +1000,78 @@ pub(crate) fn summarize(
     report: Option<TaskSubject>,
     policy: &TaskPolicy,
 ) {
+    let max_rounds = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
+    let rounds = reviews.rounds_used(task);
+    let current = offered(service, checkout, report, task.summary.head.as_deref()).ok();
+    if let Some(slot) = reviews.latest_slot(task).filter(|slot| slot.split()) {
+        let outcome = current.as_ref().and_then(|subject| {
+            slot.outcome(reviews, subject, || {
+                super::review_parts::manifest(service, checkout, Some(subject))
+            })
+            .ok()
+        });
+        let accepted = outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.reason.is_none());
+        let verified = outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.parts.iter().any(|part| part.verification.is_some()));
+        let last = reviews
+            .latest(task)
+            .filter(|review| review.budget_round == Some(slot.number));
+        if let Some(last) = last {
+            set_summary(
+                &mut task.summary,
+                rounds,
+                max_rounds,
+                last,
+                accepted,
+                verified,
+            );
+            if let Some(summary) = task.summary.review.as_mut() {
+                if accepted {
+                    summary.verdict = Some(TaskReviewSummaryVerdict::Approve);
+                } else if outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.reason == Some("changes"))
+                {
+                    summary.verdict = Some(TaskReviewSummaryVerdict::Changes);
+                }
+                summary.parts = slot.progress(&reviews.receipts);
+            }
+        } else {
+            task.summary.review = Some(TaskReviewSummary {
+                rounds_used: rounds,
+                max_rounds,
+                accepted_by: None,
+                covers: false,
+                verdict: None,
+                parts: slot.progress(&reviews.receipts),
+            });
+        }
+        return;
+    }
     let Some(review) = reviews.latest(task) else {
+        if rounds > 0 {
+            task.summary.review = Some(TaskReviewSummary {
+                rounds_used: rounds,
+                max_rounds,
+                accepted_by: None,
+                covers: false,
+                verdict: None,
+                parts: None,
+            });
+        }
         return;
     };
     let verification = reviews.verification(review);
     let evidence = verification.map_or(&review.subject, |verification| &verification.subject);
-    let current = offered(service, checkout, report, task.summary.head.as_deref()).ok();
     let repo = checkout
         .and_then(|checkout| checkout.path(service).ok())
         .map(|path| (&service.git, path));
     let covers = current.as_ref().is_some_and(|current| {
         coverage::coverage(repo, evidence, current).is_ok_and(|value| value != Coverage::Stale)
     });
-    let rounds = reviews
-        .receipts
-        .iter()
-        .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at))
-        .count() as u64;
     set_summary(
         &mut task.summary,
         rounds,
@@ -997,5 +1105,6 @@ pub(crate) fn summarize_closed(task: &mut TaskRecord, policy: &TaskPolicy) {
         }),
         accepted_by,
         covers: accepted_by.is_some(),
+        parts: None,
     });
 }

@@ -790,10 +790,13 @@ fn tell_record(
         TaskHolder::Cli { .. } => None,
     };
     let review = if assignment.purpose == TaskPurpose::Review {
-        let round = store
-            .task_review_round(&task.summary.id)
-            .map_err(|_| internal())?;
-        Some((round, assignment.subject.as_ref()))
+        let round = match assignment.budget_round {
+            Some(round) => round,
+            None => store
+                .task_review_round(&task.summary.id)
+                .map_err(|_| internal())?,
+        };
+        Some((round, assignment.subject.as_ref(), assignment.part.as_ref()))
     } else {
         None
     };
