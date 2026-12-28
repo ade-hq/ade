@@ -3,7 +3,7 @@
 use ade_platform::Signal;
 
 use super::{
-    holds::{hold, lift, store},
+    holds::{hold, lift},
     *,
 };
 use crate::pty::tests_hook;
