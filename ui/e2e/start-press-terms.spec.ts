@@ -26,6 +26,7 @@ import {
   answerWith,
   holdAnswers,
   publishEvent,
+  receivedTimes,
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
@@ -551,8 +552,17 @@ function resolution(account: Common_Account): Result<"account.resolve"> {
 }
 
 test.describe("ADE-1096 outside review controls", () => {
-  async function openRoleForm(page: Page) {
-    await setup(page, { terminals: [], roles: [], planPreviews: {} });
+  async function openRoleForm(page: Page, holdResolve = false) {
+    await setup(
+      page,
+      {
+        terminals: [],
+        roles: [],
+        planPreviews: {},
+        ...(holdResolve ? { accounts: [chargeable, alternative] } : {}),
+      },
+      holdResolve ? "account.resolve" : undefined,
+    );
     await page.goto(`/?project=${teamId}&tab=agents`);
     await answerWith(page, "account.resolve", {
       ...resolution(original),
@@ -777,6 +787,80 @@ test.describe("ADE-1096 outside review controls", () => {
         form.getByRole("combobox", { name: ru.handover.account, exact: true }),
       ).toContainText(original.label);
       await checkHeldEnterInModel(form, "agent.relaunch");
+    },
+  );
+
+  async function releaseWithNamedDefault(form: Locator, button: Locator) {
+    const page = form.page();
+    const before = await sentTimes(page, "agent.start");
+    const pointer = {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      bubbles: true,
+    };
+    await button.dispatchEvent("pointerdown", { ...pointer, buttons: 1 });
+    const late = resolution(chargeable);
+    await answerWith(page, "account.resolve", {
+      ...late,
+      binding: { ...late.binding, resolved_by: "client_default" },
+    } satisfies Result<"account.resolve">);
+    await releaseAnswers(page);
+    await expect
+      .poll(() => receivedTimes(page, "account.resolve"))
+      .toBeGreaterThan(0);
+    await button.dispatchEvent("pointerup", pointer);
+    await clickFromPointer(button);
+    await expectNoRequest(page, "agent.start", before);
+    await expect(
+      form.getByRole("combobox", { name: ru.terminal.single.account }),
+    ).toContainText(chargeable.label);
+    await expectFreshPress(button, "agent.start", before);
+  }
+
+  test(
+    "a role form can start after five seconds of silence from account.resolve",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page, true);
+      const start = form.locator('button[type="submit"]');
+      await answerIsLate(page);
+      await expect(start).toBeDisabled();
+      await expect(
+        start,
+        "Start opens after the five-second account wait",
+      ).toBeEnabled({
+        timeout: 6_500,
+      });
+      expect(await receivedTimes(page, "account.resolve")).toBe(0);
+      await expectFreshPress(start, "agent.start");
+      const requests = (await controlRequests(page)).filter(
+        ({ op }) => op === "agent.start",
+      );
+      expect(requests[0]?.args).not.toHaveProperty("expect_account_id");
+      await releaseWithNamedDefault(form, start);
+    },
+  );
+
+  test(
+    "a silent account.resolve does not disable the single-agent form",
+    engines,
+    async ({ page }) => {
+      await setup(
+        page,
+        { planPreviews: {}, accounts: [chargeable, alternative] },
+        "account.resolve",
+      );
+      await page.goto(`/?project=${singleId}&tab=overview`);
+      await page
+        .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+        .click();
+      const form = page.locator(".single-agent-start:visible");
+      const start = form.locator('button[type="submit"]');
+      await answerIsLate(page);
+      await expect(start).toBeEnabled();
+      expect(await receivedTimes(page, "account.resolve")).toBe(0);
+      await releaseWithNamedDefault(form, start);
     },
   );
 });
