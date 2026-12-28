@@ -1,0 +1,120 @@
+name: ADE-1087 pressed resume probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1087-question-times]
+
+permissions:
+  contents: read
+
+env:
+  RUST_BACKTRACE: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  pressed-resume:
+    name: Clippy, standing cases and usage timing control
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and Ubuntu build libraries
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --lib --tests --features test-loopback,sandbox -- -D warnings
+      - name: Run the core library standing group
+        run: |
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox ipc::control::tests::account_plan::standing::
+      - name: Prove that the old assertion prints a question between count and press
+        run: |
+          set -euo pipefail
+          case='ipc::control::tests::account_plan::standing::beside::a_pressed_resume_renews_expired_charge_evidence_on_its_own_account'
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          scene = Path("crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs")
+          source = scene.read_text()
+          start = source.index("async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account()")
+          mark = "    let before = vendor.asked_of(&pair.first);\n"
+          at = source.index(mark, start) + len(mark)
+          insertion = """    assert_eq!(before, 1, "control expects the single seed question");
+              tokio::time::sleep(Duration::from_millis(2)).await;
+              let service = core.service();
+              service.accounts.limits.age_beside(MINUTE);
+              let control_vendor = vendor.clone();
+              let control_id = pair.first.id.clone();
+              let control_home = pair.first.home.clone();
+              tokio::task::spawn_blocking(move || {
+                  wait_blocking("the planted usage question", || {
+                      let _ = service.read_limits_for_start(&control_id);
+                      control_vendor.asked.lock().unwrap().iter()
+                          .filter(|home| **home == control_home).count() > before
+                  });
+              })
+              .await
+              .unwrap();
+              assert_eq!(vendor.asked_of(&pair.first), before + 1, "control must ask exactly once");
+              // The extra read answered, but the press still has expired evidence to renew.
+              under_lock(&core, || {
+                  assert_eq!(
+                      core.db()
+                          .execute(
+                              "UPDATE accounts SET extra_charge_evidence = json_set(
+                                   extra_charge_evidence, '$.program.at', ?1
+                               ) WHERE id = ?2",
+                              params![at, pair.first.id],
+                          )
+                          .unwrap(),
+                      1
+                  );
+              });
+              core.service().accounts.limits.age_beside(MINUTE);
+              tokio::time::sleep(Duration::from_millis(2)).await;
+          """
+          scene.write_text(source[:at] + insertion + source[at:])
+          PYTHON
+          if cargo test --locked -p ade-core --lib --features test-loopback,sandbox "$case" -- --exact --nocapture 2>&1 | tee control.log; then
+            echo 'The count unexpectedly passed with three questions'
+            exit 1
+          fi
+          grep -F "test $case ... FAILED" control.log
+          grep -Eq '^[[:space:]]*left: 3$' control.log
+          grep -Eq '^[[:space:]]*right: 2$' control.log
+          python3 - <<'PYTHON'
+          import re
+          from pathlib import Path
+
+          output = Path("control.log").read_text()
+          times = {}
+          for at, event in re.findall(r"(?m)^(\d+) ms (test\.(?:claude_get_usage|pressed_resume\.(?:count|press|reply)))$", output):
+              times.setdefault(event, []).append(int(at))
+          first, extra, own = times["test.claude_get_usage"]
+          count, = times["test.pressed_resume.count"]
+          press, = times["test.pressed_resume.press"]
+          reply, = times["test.pressed_resume.reply"]
+          assert first <= count < extra < press <= own <= reply, times
+          print(f"Usage timing proved: {first} <= {count} < {extra} < {press} <= {own} <= {reply} ms")
+          PYTHON
