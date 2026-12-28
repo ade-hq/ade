@@ -826,7 +826,6 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
         crate::wire::agents::AdapterVerification::Verified
     );
     assert!(!binding.resumable, "the last drain had no rollout");
-    fs::rename(&hidden, &rollout).unwrap();
     put_thread(
         &account.home.join("state_5.sqlite"),
         &launch.session,
@@ -838,6 +837,23 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
             json!({"account_id":account.id,"overage":"none"}),
         )
         .await);
+    args["session"] = json!("resume");
+    let resolve = json!({
+        "project_id":project, "role_id":args["role_id"], "client":"codex", "account_id":account.id,
+    });
+    let mut picker = directory_test_picker(&core).await;
+    let missing = picker.req("account.resolve", resolve.clone()).await;
+    assert!(ok(&missing).get("paid_elsewhere").is_none(), "{missing}");
+    let refused = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "not_resumable", "{refused}");
+    assert_eq!(refused["error"]["details"]["reason"], "missing", "{refused}");
+    assert!(launches.try_recv().is_err());
+
+    fs::rename(&hidden, &rollout).unwrap();
+    let preview = picker.req("account.resolve", resolve).await;
+    assert_eq!(ok(&preview)["binding"]["account_id"], account.id, "{preview}");
     let reset = now() + FIVE_HOURS;
     account.reading(&core, 100, reset);
     fs::write(
@@ -851,7 +867,6 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
     )
     .unwrap();
 
-    args["session"] = json!("resume");
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     let details = &refused["error"]["details"];
     assert_eq!(refused["error"]["admitted"], false, "{refused}");
@@ -862,6 +877,11 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
         offer["paid_elsewhere"],
         json!({"kind":"way"}),
         "the route's full-limit offer must name the restored conversation's payer: {refused}"
+    );
+    assert_eq!(
+        ok(&preview)["paid_elsewhere"],
+        offer["paid_elsewhere"],
+        "the preview must name the same payer for the restored rollout: {preview}; {refused}"
     );
     assert!(launches.try_recv().is_err());
 }
