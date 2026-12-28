@@ -179,10 +179,15 @@ impl Upstream {
             },
             CacheLifetime::Long => model.rates.clone(),
         };
+        let replayed = request
+            .prior
+            .as_ref()
+            .filter(|prior| !request.after_compaction && prior.model == model.id)
+            .map(|prior| prior.replayed_prefix);
         let input_terms = RequestInput {
             model: model.id,
             after_compaction: request.after_compaction,
-            countable: prepared.countable.as_deref(),
+            countable: prepared.countable(replayed),
             prior: request.prior,
         };
         let terminal_id = request.binding.terminal_id.to_string();

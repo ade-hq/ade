@@ -9,7 +9,8 @@ use crate::gateway::{
 pub(super) struct Prepared {
     pub(super) body: Value,
     pub(super) count: Value,
-    pub(super) countable: Option<Vec<u8>>,
+    canonical: Vec<u8>,
+    last_opaque_end: Option<usize>,
     pub(super) output: Option<u64>,
     pub(super) lifetime: CacheLifetime,
 }
@@ -35,14 +36,8 @@ impl Prepared {
             }
         }
         let input = &body[model.provider.input_field()];
-        let mut exact_count_only = false;
-        inspect(input, &mut exact_count_only)?;
+        let (canonical, last_opaque_end) = canonical_input(&count, model.provider.input_field())?;
         let count = Value::Object(count);
-        let countable = if exact_count_only {
-            None
-        } else {
-            Some(serde_json::to_vec(&count).map_err(|_| Failure::TooLarge)?)
-        };
         let output = fields
             .get(model.provider.output_field())
             .filter(|value| !value.is_null())
@@ -66,10 +61,24 @@ impl Prepared {
         Ok(Self {
             body,
             count,
-            countable,
+            canonical,
+            last_opaque_end,
             output,
             lifetime,
         })
+    }
+
+    pub(super) fn countable(&self, replayed: Option<&[u8]>) -> Option<&[u8]> {
+        if let Some(last_opaque_end) = self.last_opaque_end {
+            let replayed = replayed?;
+            if replayed.len() < last_opaque_end
+                || !replayed.ends_with(b"\n")
+                || !self.canonical.starts_with(replayed)
+            {
+                return None;
+            }
+        }
+        Some(&self.canonical)
     }
 }
 
@@ -189,46 +198,78 @@ fn transport_field(name: &str, provider: Provider) -> bool {
     }
 }
 
-fn inspect(value: &Value, exact_count_only: &mut bool) -> Result<(), Failure> {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                inspect(item, exact_count_only)?;
+impl Model<'_> {
+    /// The adapter reconstructs the effective input and exact answer replay
+    /// of the previous billed request. Keep this framing in memory only.
+    pub fn replay_prefix(&self, replayed: Value) -> Result<Vec<u8>, Failure> {
+        Ok(Prepared::new(replayed, self)?.canonical)
+    }
+}
+
+fn canonical_input(
+    count: &Map<String, Value>,
+    field: &str,
+) -> Result<(Vec<u8>, Option<usize>), Failure> {
+    let Some(items) = count.get(field).and_then(Value::as_array) else {
+        let bytes = serde_json::to_vec(count).map_err(|_| Failure::TooLarge)?;
+        return Ok((bytes, None));
+    };
+    let header: Map<_, _> = count
+        .iter()
+        .filter(|(key, _)| key.as_str() != field)
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut bytes = serde_json::to_vec(&header).map_err(|_| Failure::TooLarge)?;
+    bytes.push(b'\n');
+    let mut last_opaque_end = None;
+    for item in items {
+        serde_json::to_writer(&mut bytes, item).map_err(|_| Failure::TooLarge)?;
+        bytes.push(b'\n');
+        if opaque_content(item)? {
+            last_opaque_end = Some(bytes.len());
+        }
+    }
+    Ok((bytes, last_opaque_end))
+}
+
+fn opaque_content(value: &Value) -> Result<bool, Failure> {
+    if let Some(items) = value.as_array() {
+        let mut opaque = false;
+        for item in items {
+            opaque |= opaque_content(item)?;
+        }
+        return Ok(opaque);
+    }
+    match value["type"].as_str() {
+        Some("reasoning" | "compaction" | "thinking" | "redacted_thinking") => Ok(true),
+        Some("image" | "document") => {
+            let source = &value["source"];
+            if matches!(source["type"].as_str(), Some("url" | "file")) {
+                Err(Failure::TooLarge)
+            } else {
+                Ok(true)
             }
         }
-        Value::Object(fields) => {
-            if ["file_id", "file_url"]
-                .iter()
-                .any(|name| !value[*name].is_null())
-                || value["type"] == "item_reference"
-                || value["type"] == "url"
+        Some("input_image" | "input_file" | "input_audio") => {
+            if !value["file_id"].is_null()
+                || !value["file_url"].is_null()
                 || value["image_url"]
                     .as_str()
                     .is_some_and(|url| !url.starts_with("data:"))
             {
                 return Err(Failure::TooLarge);
             }
-            if matches!(
-                value["type"].as_str(),
-                Some(
-                    "reasoning"
-                        | "compaction"
-                        | "input_image"
-                        | "input_file"
-                        | "input_audio"
-                        | "image"
-                        | "document"
-                )
-            ) {
-                *exact_count_only = true;
-            }
-            for item in fields.values() {
-                inspect(item, exact_count_only)?;
-            }
+            Ok(true)
         }
-        _ => {}
+        Some("item_reference") => Err(Failure::TooLarge),
+        Some("tool_result" | "message") => opaque_content(&value["content"]),
+        Some("function_call_output" | "custom_tool_call_output") => {
+            opaque_content(&value["output"])
+        }
+        None if value.get("role").is_some() => opaque_content(&value["content"]),
+        // An ordinary client tool call's arguments or input are tool data.
+        _ => Ok(false),
     }
-    Ok(())
 }
 
 fn long_breakpoint(value: &Value) -> bool {
