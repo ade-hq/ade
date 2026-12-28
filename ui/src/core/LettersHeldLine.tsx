@@ -1,6 +1,8 @@
 import { Show, createSignal } from "solid-js";
+import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { heldLine } from "./letters-held";
 import { RoleAction, dropRepeatedEnter } from "./RoleTabHeader";
@@ -16,6 +18,17 @@ export function LettersHeldLine(props: {
   stop: { label: string; reason: string | undefined; run: () => void };
 }) {
   const held = () => props.terminal.letters_held;
+  /** Its account in «Настройки», where only a new sign-in brings the letters. */
+  const signInHref = () => {
+    const { accounts, agent } = props.terminal;
+    const account =
+      held()?.signed_out &&
+      accounts?.find(({ client }) => client === agent?.client);
+    return (
+      account &&
+      `${settingsHref("accounts")}#${accountSettingsId(account.account_id)}`
+    );
+  };
   /** adehq cannot hold the turn that the end of the agent's own background work begins. */
   const ownWork = () => {
     if (!waitsForDecision(props.terminal)) return undefined;
@@ -75,6 +88,15 @@ export function LettersHeldLine(props: {
             <Show when={ownWork()}> {ownWork()}</Show>
             <Show when={failed() === now().id}> {text.failed}</Show>
           </p>
+          <Show when={signInHref()}>
+            {(href) => (
+              <RoleAction
+                label={strings.accounts.plan.signIn}
+                run={(event) => followInApp(event, href())}
+                compact
+              />
+            )}
+          </Show>
           <Show when={props.client?.welcome.features.includes("letters_held")}>
             <RoleAction
               label={text.goOn}

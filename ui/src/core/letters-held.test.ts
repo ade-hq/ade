@@ -60,3 +60,30 @@ test("the line names what pays and says that letters and events wait", () => {
     flush();
   }
 });
+
+test("the line says that nobody is signed in, or that the sign-in has expired", () => {
+  const before = language();
+  const cases = {
+    nobody: {
+      ru: "В аккаунт Claude Code никто не вошёл. Письма и события для агента ждут, пока вы не войдёте.",
+      en: "Nobody is signed in to the Claude Code account. Letters and events for the agent wait until you sign in.",
+    },
+    expired: {
+      ru: "Вход в аккаунт Claude Code истёк. Письма и события для агента ждут, пока вы не войдёте.",
+      en: "The sign-in to the Claude Code account has expired. Letters and events for the agent wait until you sign in.",
+    },
+  };
+  try {
+    for (const now of ["ru", "en"] as const) {
+      setLanguage(now);
+      flush();
+      for (const why of ["nobody", "expired"] as const)
+        expect(heldLine({ signed_out: why }, "claude_code")).toBe(
+          cases[why][now],
+        );
+    }
+  } finally {
+    setLanguage(before);
+    flush();
+  }
+});

@@ -7,10 +7,17 @@ import type {
 import { strings } from "../strings";
 
 export function heldLine(
-  { paid_elsewhere: payer }: Pick<Common_LettersHeld, "paid_elsewhere">,
+  {
+    paid_elsewhere: payer,
+    signed_out: signedOut,
+  }: Pick<Common_LettersHeld, "paid_elsewhere" | "signed_out">,
   client: Common_AccountClient | undefined,
 ): string {
   const text = strings.terminal.role.lettersHeld;
+  if (signedOut)
+    return text.signedOut[signedOut](
+      strings.accounts.clients[client ?? "claude_code"],
+    );
   const program = client ? strings.accounts.clients[client] : text.program;
   const why = () => {
     // Silence is no change of the payer, so nobody is named.

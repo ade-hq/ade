@@ -6,6 +6,7 @@ import type {
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import {
+  accounts,
   addControlCore,
   ago,
   controlRequests,
@@ -29,6 +30,11 @@ const words = {
       "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит. Письма и события для агента ждут.",
     silent:
       "Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
+    nobody:
+      "В аккаунт Claude Code никто не вошёл. Письма и события для агента ждут, пока вы не войдёте.",
+    expired:
+      "Вход в аккаунт Claude Code истёк. Письма и события для агента ждут, пока вы не войдёте.",
+    signIn: "Войти в аккаунт",
     command:
       "Фоновая команда агента ещё идёт, после неё он может продолжить сам.",
     card: "работа может идти не по подписке",
@@ -45,6 +51,11 @@ const words = {
       "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it. Letters and events for the agent are waiting.",
     silent:
       "Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
+    nobody:
+      "Nobody is signed in to the Claude Code account. Letters and events for the agent wait until you sign in.",
+    expired:
+      "The sign-in to the Claude Code account has expired. Letters and events for the agent wait until you sign in.",
+    signIn: "Sign in",
     command:
       "The agent's background command is still running; it may go on by itself after it.",
     card: "work may not be on the subscription",
@@ -62,6 +73,16 @@ const held = {
   },
   token: { id: "payer:1:1", since: ago(4), paid_elsewhere: { kind: "way" } },
   silent: { id: "payer_unanswered:1:7", since: ago(4) },
+  nobody: {
+    id: "payer_unanswered:1:7:nobody",
+    since: ago(4),
+    signed_out: "nobody",
+  },
+  expired: {
+    id: "payer_unanswered:1:7:expired",
+    since: ago(4),
+    signed_out: "expired",
+  },
 } as const satisfies Record<string, Common_LettersHeld>;
 
 async function open(
@@ -190,6 +211,34 @@ for (const language of ["ru", "en"] as const) {
       await expect(card, "the project's card").toContainText(text.card);
     },
   );
+  for (const kind of ["nobody", "expired"] as const) {
+    test(
+      `the line leads to the sign-in of the account, ${kind} ${language}`,
+      {
+        tag: "@chromium",
+        annotation: {
+          type: "why-languages",
+          description: "each language has lines and buttons of its own",
+        },
+      },
+      async ({ page }, info) => {
+        const { line, button } = await open(page, held[kind], [language, 390]);
+        await expect(line.locator("p")).toHaveText(text[kind]);
+        const buttons = [text.signIn, text.goOn, text.stop].map(button);
+        for (const each of buttons) await expect(each).toBeVisible();
+        await inSight(line, buttons);
+        await shot(page, {
+          animations: "disabled",
+          path: info.outputPath(`letters-held-${kind}-${language}-390.png`),
+        });
+        await button(text.signIn).click();
+        await expect(
+          page.locator(`#account-${accounts[0]!.id}`),
+          "the account in the settings",
+        ).toBeInViewport();
+      },
+    );
+  }
   for (const kind of ["key", "settings", "token", "silent"] as const) {
     test(
       `the line offers to go on and to stop, ${kind} ${language}`,

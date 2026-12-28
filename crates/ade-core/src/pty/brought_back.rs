@@ -36,7 +36,7 @@ use crate::{
         common::{CoreState, ErrorCode, Principal},
         events::SubscriptionData,
         tasks::{TaskMailKept, TaskMailUpdatedData},
-        terminals::{LettersHeld, Terminal},
+        terminals::{LettersHeld, SignedOut, Terminal},
     },
 };
 
@@ -110,6 +110,7 @@ impl Read {
             id: format!("payer:{generation}:{}", self.changes),
             since: timestamp(self.since),
             paid_elsewhere: self.elsewhere.clone(),
+            signed_out: None,
         })
     }
 }
@@ -381,17 +382,33 @@ fn held(
         None => read.elsewhere.is_some(),
     };
     drop(read);
-    let (since, _) = service.pty.silence(service, row)?;
+    let silence = service.pty.silence(service, row)?;
     (!goes_on && !service.pty.plan_pays(service, row)).then(|| LettersHeld {
-        id: unanswered(generation, since),
-        since: timestamp(since),
+        id: silence.id(generation),
+        since: timestamp(silence.since),
         paid_elsewhere: None,
+        signed_out: silence.signed_out,
     })
 }
 
-/// The line about a client that has said nothing since then.
-fn unanswered(generation: u64, since: i64) -> String {
-    format!("payer_unanswered:{generation}:{since}")
+/// Since when a client has not said who pays, about which sign-in, and whether it has said that
+/// nobody is signed in.
+struct Silence {
+    since: i64,
+    about: SignedIn,
+    signed_out: Option<SignedOut>,
+}
+
+impl Silence {
+    /// Each of its lines on the tab has its own, so that a press answers only for the one it was at.
+    fn id(&self, generation: u64) -> String {
+        let why = match self.signed_out {
+            None => "",
+            Some(SignedOut::Nobody) => ":nobody",
+            Some(SignedOut::Expired) => ":expired",
+        };
+        format!("payer_unanswered:{generation}:{}{why}", self.since)
+    }
 }
 
 impl Running {
@@ -558,6 +575,8 @@ struct Question {
     paid: Option<(i64, SignedIn)>,
     /// Since when it has not said who pays, and for which sign-in.
     silent: Option<(i64, SignedIn)>,
+    /// It has said meanwhile that nobody is signed in there.
+    signed_out: Option<SignedOut>,
     /// When it last did not.
     silent_at: Option<i64>,
     /// The person has been told of this silence.
@@ -569,9 +588,8 @@ enum Said {
     Plan(SignedIn),
     /// Another payer, and it has a name.
     Another(SignedIn),
-    /// It did not answer, could not be asked, or nobody is signed in. The tab says that it is not
-    /// known who pays.
-    Nothing(SignedIn),
+    /// It did not answer, could not be asked, or nobody is signed in. The tab says so.
+    Nothing(SignedIn, Option<SignedOut>),
 }
 
 impl Question {
@@ -581,15 +599,16 @@ impl Question {
 
     /// The client has said nothing again about this sign-in, or has answered. Whether the tabs have
     /// something new to say.
-    fn hears(&mut self, silence: Option<SignedIn>) -> bool {
+    fn hears(&mut self, silence: Option<SignedIn>, signed_out: Option<SignedOut>) -> bool {
         let before = self.silent.take();
+        let other = std::mem::replace(&mut self.signed_out, signed_out) != signed_out;
         let goes_on = (before.as_ref())
             .filter(|(_, about)| self.is_silent_still() && silence.as_ref() == Some(about))
             .map(|(since, _)| *since);
         self.silence_told &= goes_on.is_some();
         self.silent_at = silence.is_some().then(now);
         self.silent = silence.map(|about| (goes_on.unwrap_or_else(now), about));
-        self.silent != before
+        other || self.silent != before
     }
 
     fn is_silent_still(&self) -> bool {
@@ -686,12 +705,18 @@ impl Manager {
 
     /// Since when the client has not said who pays, where the sign-in that it was asked about is still
     /// the one in the folder. Of another one nobody has asked it yet.
-    fn silence(&self, service: &Service, row: &AccountRecord) -> Option<(i64, SignedIn)> {
+    fn silence(&self, service: &Service, row: &AccountRecord) -> Option<Silence> {
         let questions = self.questions.0.lock().expect("questions poisoned");
-        let silent = questions.get(&row.account.id)?.silent.clone()?;
+        let question = questions.get(&row.account.id)?;
+        let (since, about) = question.silent.clone()?;
+        let signed_out = question.signed_out;
         drop(questions);
         let there = SignedIn::before(row, service.sign_in_mark(row));
-        Some(silent).filter(|(_, about)| *about == there)
+        (about == there).then_some(Silence {
+            since,
+            about,
+            signed_out,
+        })
     }
 
     /// A silence about a sign-in that is gone is over, and the tabs no longer say it.
@@ -709,7 +734,7 @@ impl Manager {
             if self.silence(service, &row).is_none() {
                 let mut questions = self.questions.0.lock().expect("questions poisoned");
                 if let Some(question) = questions.get_mut(&account) {
-                    question.hears(None);
+                    question.hears(None, None);
                 }
                 drop(questions);
                 self.payers_changed();
@@ -752,8 +777,8 @@ impl Manager {
             if shown.paid_elsewhere.is_some() {
                 return Some(SignedIn::before(&row, service.sign_in_mark(&row)));
             }
-            let (since, about) = self.silence(service, &row)?;
-            (unanswered(process.generation, since) == args.id).then_some(about)
+            let silence = self.silence(service, &row)?;
+            (silence.id(process.generation) == args.id).then_some(silence.about)
         });
         let Some(signed_in) = signed_in else {
             return Err(error(
@@ -875,6 +900,7 @@ impl Manager {
             let question = questions.entry(account.clone()).or_default();
             let said = question.settles();
             (question.about, question.paid) = (None, None);
+            let mut signed_out = None;
             let silence = match answer {
                 Said::Plan(signed_in) => {
                     question.paid = Some((now(), signed_in));
@@ -884,9 +910,12 @@ impl Manager {
                     question.about = Some(signed_in);
                     None
                 }
-                Said::Nothing(about) => Some(about),
+                Said::Nothing(about, why) => {
+                    signed_out = why;
+                    Some(about)
+                }
             };
-            let turned = question.hears(silence);
+            let turned = question.hears(silence, signed_out);
             drop(questions);
             self.reads_the_payer_again();
             if turned {
@@ -1048,9 +1077,9 @@ impl Manager {
         let before = service.sign_in_mark(&row);
         Some(match pays_now(service, &row, tab.cwd_canonical.as_path()) {
             PaysNow::Plan => Said::Plan(SignedIn::answered(service, &row, before)),
-            PaysNow::Untold => {
+            PaysNow::Untold(signed_out) => {
                 service.trace("changed_payer.unanswered");
-                Said::Nothing(SignedIn::before(&row, before))
+                Said::Nothing(SignedIn::before(&row, before), signed_out)
             }
             PaysNow::Another => {
                 service.trace("changed_payer.unpaid");

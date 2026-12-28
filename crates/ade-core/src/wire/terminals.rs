@@ -126,14 +126,21 @@ pub struct Waits {
     pub by_room: bool,
 }
 
+wire_enum!(SignedOut { Nobody, Expired });
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LettersHeld {
     /// Stays while this one change lasts. `agent.go_on` names it.
     pub id: String,
     pub since: Timestamp,
-    /// What pays there now, or hides who pays. Absent: the client does not answer that.
+    /// What pays there now, or hides who pays. Absent: the client does not answer that, or
+    /// `signed_out` says why there is no payer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_elsewhere: Option<PaidElsewhere>,
+    /// The client did answer: nobody is signed in there, or the sign-in has expired. It waits for a
+    /// new sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<SignedOut>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

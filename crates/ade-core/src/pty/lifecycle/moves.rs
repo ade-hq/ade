@@ -335,8 +335,9 @@ pub(in crate::pty) fn pays_now(
     row: &crate::store::AccountRecord,
     cwd: &Path,
 ) -> PaysNow {
-    billing_environment(service, row.account.client)
-        .map_or(PaysNow::Untold, |env| service.pays_now(row, cwd, &env))
+    billing_environment(service, row.account.client).map_or(PaysNow::Untold(None), |env| {
+        service.pays_now(row, cwd, &env)
+    })
 }
 
 /// What adehq itself reads of who pays in place of the plan for the session that is open on the
