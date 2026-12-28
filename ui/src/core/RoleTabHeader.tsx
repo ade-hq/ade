@@ -4137,6 +4137,8 @@ export function RoleAction(props: {
   accessibleName?: string;
   shortLabel?: string;
   reason?: string;
+  /** Disable the row temporarily without replacing a lasting explanation. */
+  busyDescription?: string;
   /** Greyed for a reason said elsewhere, which `describedBy` names. */
   unavailable?: boolean;
   /** Keeps a running action focusable until its row can move focus. */
@@ -4195,14 +4197,17 @@ export function RoleAction(props: {
     (props.shortLabel || (props.compact && props.icon)
       ? props.label
       : undefined);
+  const busyId = createUniqueId();
   const description = () =>
-    [
-      line() ? reason : undefined,
-      hintNote() ? hintNoteId() : undefined,
-      props.describedBy,
-    ]
-      .filter(Boolean)
-      .join(" ") || undefined;
+    props.busyDescription
+      ? busyId
+      : [
+          line() ? reason : undefined,
+          hintNote() ? hintNoteId() : undefined,
+          props.describedBy,
+        ]
+          .filter(Boolean)
+          .join(" ") || undefined;
   return (
     <div class="role-tab-action">
       <button
@@ -4213,11 +4218,14 @@ export function RoleAction(props: {
         }}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
         title={
+          props.busyDescription ??
           (drawn() || props.hideReason ? undefined : props.reason) ??
           accessibleLabel()
         }
         aria-label={accessibleLabel()}
-        disabled={!props.keepFocus && disabled()}
+        disabled={
+          Boolean(props.busyDescription) || (!props.keepFocus && disabled())
+        }
         aria-disabled={props.keepFocus && disabled() ? "true" : undefined}
         aria-describedby={description()}
         aria-expanded={
@@ -4229,12 +4237,17 @@ export function RoleAction(props: {
         }
         onPointerDown={props.onPointerDown}
         onClick={(event) => {
-          if (!disabled()) props.run?.(event);
+          if (!props.busyDescription && !disabled()) props.run?.(event);
         }}
       >
         {props.icon}
         <span class="role-action-label">{props.shortLabel ?? props.label}</span>
       </button>
+      <Show when={props.busyDescription}>
+        <span class="visually-hidden" id={busyId}>
+          {props.busyDescription}
+        </span>
+      </Show>
       <Show when={line() || (!props.compact && kept())}>
         <small
           id={reason}

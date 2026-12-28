@@ -2,6 +2,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   onSettled,
@@ -76,22 +77,7 @@ export function RowStart(props: {
       );
     },
   });
-  createEffect(() => {
-    const account = line.selectedAccount();
-    return account &&
-      account.id !== props.accountId &&
-      !line.hasChargeDisclosure()
-      ? {
-          label: accountName(props.controls.accounts(), account.id),
-          title: account.line,
-        }
-      : undefined;
-  }, props.onNextAccount);
-  onCleanup(() => props.onNextAccount(undefined));
-  const label = () =>
-    props.terminal.state === "exited" && !checkingCharges()
-      ? strings.terminal.role.start
-      : line.action.label;
+  const busy = () => line.action.reason === strings.terminal.role.busy;
   const checkingCharges = () => {
     const launch = props.controls.attemptedLaunch();
     return (
@@ -100,12 +86,51 @@ export function RowStart(props: {
       props.controls.checkingCharges()
     );
   };
+  const presentation = () => {
+    const account = line.selectedAccount();
+    return {
+      generation: props.terminal.generation,
+      next:
+        account && account.id !== props.accountId && !line.hasChargeDisclosure()
+          ? {
+              label: accountName(props.controls.accounts(), account.id),
+              title: account.line,
+            }
+          : undefined,
+      label:
+        props.terminal.state === "exited" && !checkingCharges()
+          ? strings.terminal.role.start
+          : line.action.label,
+      reason: busy() ? undefined : line.action.reason,
+      hint: line.action.hint,
+      note: line.action.hintNote,
+    };
+  };
+  // Retain only the words. The live action still controls the press.
+  const view = createMemo((last?: ReturnType<typeof presentation>) =>
+    busy() &&
+    !checkingCharges() &&
+    last &&
+    last.generation === props.terminal.generation
+      ? last
+      : presentation(),
+  );
+  createEffect(() => view().next, props.onNextAccount);
+  onCleanup(() => props.onNextAccount(undefined));
   return (
     <div
       class="global-roster-relaunch"
       data-checking-charges={checkingCharges() ? "" : undefined}
     >
-      <RoleAction {...line.action} label={label()} />
+      <RoleAction
+        {...line.action}
+        label={view().label}
+        busyDescription={busy() ? strings.terminal.role.busy : undefined}
+        reason={view().reason}
+        hint={view().hint}
+        hintNote={view().note}
+        showReason={!busy() || Boolean(view().reason || view().note)}
+      />
       {line.checkCharges()}
     </div>
   );

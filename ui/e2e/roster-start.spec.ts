@@ -949,7 +949,46 @@ test("ADE-1145 the roster names the account the guarded Start selects", async ({
     ]);
 });
 
-test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
+test("ADE-1145 a lasting Start refusal stays visible beside its button", async ({
+  page,
+}, info) => {
+  const stoppedRole = stopped(1, "Разработчик", true);
+  const tab = {
+    ...stoppedRole,
+    restore_limit: { resets_at: null },
+    agent: { ...stoppedRole.agent, notes: ["lease_held"] },
+  } satisfies Common_Terminal;
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [includedAccount, ...accounts.slice(1)],
+      planPreviews: { [tab.agent.role_id]: planned },
+    },
+    "common list",
+  );
+  const action = page.locator(".global-roster .global-roster-relaunch");
+  const button = action.getByRole("button");
+  const reason = action
+    .locator(".role-action-reason")
+    .getByText(ru.terminal.role.leaseHeld, { exact: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleDescription(
+      ru.terminal.role.leaseHeld,
+    );
+    await expectWholeRowWords(reason);
+    await shot(page, {
+      path: info.outputPath(
+        `ade-1145-${info.project.name}-ru-${width}-lasting.png`,
+      ),
+      animations: "disabled",
+    });
+  }
+});
+
+test("ADE-1145 Start keeps the other rows and actions in place", async ({
   context,
 }, info) => {
   test.setTimeout(90_000);
@@ -1020,6 +1059,20 @@ test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
         });
       const next = (tab: Common_Terminal) =>
         item(tab).locator(".global-roster-next-account");
+      const positions = () =>
+        page.locator(".global-roster .roster-item").evaluateAll((rows) =>
+          rows.map((row) => {
+            const button = row
+              .querySelector(".global-roster-relaunch button")
+              ?.getBoundingClientRect();
+            return {
+              height: row.getBoundingClientRect().height,
+              x: button?.x,
+              y: button && button.y + window.scrollY,
+            };
+          }),
+        );
+      const before = new Map<number, Awaited<ReturnType<typeof positions>>>();
       const capture = async (
         phase: "ready" | "starting" | "started" | "refused",
       ) => {
@@ -1028,12 +1081,20 @@ test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
           if (phase === "ready") await expectWholeRowWords(next(changed));
           if (phase === "refused")
             await expectWholeRowWords(item(same).locator(".agent-row-state"));
-          if (
-            phase === "starting" &&
-            (viewport.width === 390 || viewport.width === 1440)
-          ) {
-            await expect(button(same)).toBeDisabled();
-            await expectWholeRowWords(reason);
+          if (phase === "ready") before.set(viewport.width, await positions());
+          if (phase === "starting") {
+            await expect(next(changed)).toContainText(selected.label);
+            await expect(
+              item(paid).getByText(
+                copy.core.launchAccount.overagePossible(overage.label),
+                { exact: true },
+              ),
+            ).toBeVisible();
+            await expect
+              .poll(positions, {
+                message: `row height and button position at ${viewport.width}px`,
+              })
+              .toEqual(before.get(viewport.width));
           }
           await shot(page, {
             path: info.outputPath(
@@ -1062,10 +1123,21 @@ test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
       await expect.poll(() => heldRelaunches(page)).toBe(1);
       await page.mouse.move(0, 0);
       await expect(button(same)).toBeDisabled();
-      const reason = item(same)
-        .locator(".role-tab-action > .role-action-reason")
-        .getByText(copy.terminal.role.busy, { exact: true });
-      await expectWholeRowWords(reason);
+      for (const tab of [changed, same, paid]) {
+        await expect(button(tab)).toBeDisabled();
+        await expect(button(tab)).toHaveAttribute(
+          "title",
+          copy.terminal.role.busy,
+        );
+        await expect(button(tab)).toHaveAccessibleDescription(
+          copy.terminal.role.busy,
+        );
+        await expect(
+          item(tab)
+            .locator(".role-action-reason")
+            .getByText(copy.terminal.role.busy, { exact: true }),
+        ).toHaveCount(0);
+      }
       await expect(button(same)).toHaveAccessibleDescription(
         copy.terminal.role.busy,
       );
