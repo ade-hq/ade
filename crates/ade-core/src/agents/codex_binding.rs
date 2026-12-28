@@ -278,8 +278,10 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             .and_then(|(_, code)| code.as_deref())
             .and_then(KeyBalanceKind::codex)
             .filter(|_| {
+                // Tool output can push the start beyond the display tail. A visible
+                // start must still belong to this completion.
                 turn.as_ref()
-                    .is_some_and(|(id, _)| payload["turn_id"].as_str() == Some(id.as_str()))
+                    .is_none_or(|(id, _)| payload["turn_id"].as_str() == Some(id.as_str()))
             });
         shown = Some(RolloutState {
             shown: next,
@@ -408,6 +410,9 @@ pub(crate) fn limit_prompt_at(
     if state.binding.session.verification != AdapterVerification::Verified {
         return Err("no_session_id");
     }
+    if state.uses_owned_key {
+        return Err("not_at_limit");
+    }
     let rollout = bound_rollout(state).ok_or("not_at_limit")?;
     let recorded = parse_limit_timestamp(&rollout.recorded).ok_or("not_at_limit")?;
     if rollout.shown == AdapterState::Running
@@ -497,18 +502,18 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> RolloutObservat
         }
         if state.uses_owned_key
             && let Some(kind) = rollout.key_balance
-            && let Some(started) = began
-            && let Some(ended) =
-                parse_limit_timestamp(&rollout.recorded).filter(|end| *end >= started && *end <= at)
+            && let Some(bound) = bound_at(state)
+            && let Some(ended) = parse_limit_timestamp(&rollout.recorded)
+            && (bound..=at).contains(&ended)
+            && rollout
+                .began
+                .is_none_or(|start| (bound..=ended).contains(&start))
         {
             observation.key_balance = Some((ended, kind));
         }
-        let shown = if observation.key_balance.is_some_and(|(ended, _)| {
-            state
-                .key_balance_refusal
-                .as_ref()
-                .is_some_and(|refusal| refusal.at == ended)
-        }) {
+        // Even when the entry changed and the refusal is discarded, a linked
+        // key's completion cannot put this generation at a subscription limit.
+        let shown = if state.uses_owned_key && rollout.usage_limit_completion {
             AdapterState::WaitingInput
         } else {
             rollout.shown
