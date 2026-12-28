@@ -1,0 +1,89 @@
+name: ADE-1120 guard review regressions
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1120-guard-r2]
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Check types before running the cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &setup
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check publishable source before printing diagnostics
+        run: node scripts/check-public.mjs
+      - name: Check fixture types
+        run: bun run types
+
+  units:
+    name: Guard unit cases on unmodified product
+    if: github.repository == 'ade-hq/ade'
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - *checkout
+      - *node
+      - *setup
+      - *deps
+      - name: Run the named guard unit file
+        run: |
+          mkdir -p artifacts
+          bun run test:ui ui/src/terminal/repair.test.ts 2>&1 | tee artifacts/unit.log
+      - &upload
+        name: Keep the raw results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1120-r2-${{ strategy.job-index }}-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser:
+    name: Browser cases on unmodified product / ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *setup
+      - *deps
+      - name: Build normal web assets
+        run: bun run build
+      - name: Install the selected browser
+        run: node node_modules/@playwright/test/cli.js install --with-deps "$PLAYWRIGHT_PROJECT"
+      - name: Run the new terminal spec
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test ui/e2e/terminal-repair.spec.ts \
+            --config=ui/playwright.config.ts --project="$PLAYWRIGHT_PROJECT" --retries=0 \
+            --reporter=list --output=artifacts/browser 2>&1 | tee artifacts/browser.log
+      - *upload
