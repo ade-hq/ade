@@ -201,10 +201,8 @@ async function expectNoRequest(page: Page, operation: string, before = 0) {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       ),
   );
-  expect(
-    await sentTimes(page, operation),
-    "the changed terms were never accepted",
-  ).toBe(before);
+  const count = await sentTimes(page, operation);
+  expect(count, "changed terms were accepted").toBe(before);
 }
 
 async function changePlan(
@@ -628,12 +626,14 @@ test(
       name: ru.terminal.single.adopt,
       exact: true,
     });
+    // A complete press on this button reaches the core. The fixture refuses
+    // it so the same confirmation remains available for the unmatched click.
+    await start.click();
+    await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+    await expect(start).toBeEnabled();
     await blur(page);
     await clickFromPointer(start);
-    await expectNoRequest(page, "agent.start");
-    await start.focus();
-    await page.keyboard.press("Enter");
-    await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+    await expectNoRequest(page, "agent.start", 1);
   },
 );
 
