@@ -842,6 +842,7 @@ export function ReviewRoundPermission(props: {
       props.task.status !== "merged" &&
       !props.task.board?.archived_at &&
       rounds?.opening &&
+      rounds.needsNewRound &&
       rounds.used >= rounds.max
       ? rounds
       : null;

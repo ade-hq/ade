@@ -448,6 +448,7 @@ export interface Task {
     max: number;
     opening?: string;
     roundGranted?: boolean;
+    needsNewRound?: boolean;
     partPlan?: { round: number; declared: number; submitted: number };
     verdict?: "approve" | "changes" | null;
   } | null;

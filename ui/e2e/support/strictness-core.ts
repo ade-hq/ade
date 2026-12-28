@@ -5,8 +5,10 @@ import type { Page } from "@playwright/test";
 import type {
   Common_Account,
   Common_StrictnessStep,
+  Common_TaskDetail,
   Common_TaskSummary,
   Common_strictness_get_result,
+  Common_task_update_args,
 } from "../../src/ipc/wire.generated";
 
 type Steps = {
@@ -17,6 +19,8 @@ type Steps = {
   asked: string[];
   /** Once set, the open tasks of every project, instead of the fake core's. */
   tasks?: Common_TaskSummary[];
+  reviewTask?: Common_TaskDetail;
+  grants: NonNullable<Common_task_update_args["allow_review_round"]>[];
   /** The branches that Git finds. */
   known: string[];
   /** What the page asked to set, in order. */
@@ -38,6 +42,7 @@ export const addSteps = (
   read: Common_strictness_get_result,
   known: string[],
   others: Record<string, Common_strictness_get_result> = {},
+  reviewTask?: Common_TaskDetail,
 ) =>
   page.addInitScript(
     (given) => {
@@ -60,6 +65,7 @@ export const addSteps = (
         ...given,
         asked: [],
         set: [],
+        grants: [],
         changed: (project_id) => publish("strictness.updated", { project_id }),
         publish,
         failing: false,
@@ -134,6 +140,25 @@ export const addSteps = (
             ),
             next: null,
           });
+        if (op === "task.get") return reply({ task: steps.reviewTask });
+        if (op === "task.update") {
+          const task = steps.reviewTask;
+          const grant = (args as Common_task_update_args).allow_review_round;
+          const review = task?.review;
+          if (
+            !task ||
+            !grant ||
+            !review ||
+            grant.opening !== review.opening ||
+            grant.rounds_used !== review.rounds_used ||
+            grant.max_rounds !== review.max_rounds
+          ) {
+            return refuse("conflict", { reason: "review_round_changed" });
+          }
+          steps.grants.push(grant);
+          review.round_granted = true;
+          return reply({ task });
+        }
         if (op === "strictness.get") {
           steps.asked.push(project_id);
           const tell = () =>
@@ -193,7 +218,16 @@ export const addSteps = (
               if (
                 op !== "strictness.get" &&
                 op !== "strictness.set" &&
-                !(op === "task.list" && steps.tasks)
+                !(op === "task.list" && steps.tasks) &&
+                !(
+                  steps.reviewTask &&
+                  ((op === "task.get" &&
+                    (given as { task?: { task_id?: string } }).task?.task_id ===
+                      steps.reviewTask.id) ||
+                    (op === "task.update" &&
+                      (given as Common_task_update_args).task_id ===
+                        steps.reviewTask.id))
+                )
               )
                 return invoke(command, args);
               setTimeout(() => answer(id, op, given));
@@ -203,8 +237,19 @@ export const addSteps = (
         },
       });
     },
-    { read, known, others },
+    { read, known, others, reviewTask },
   );
+
+/** The core returns a fresh review record on the next detail read. */
+export const putReviewTask = (page: Page, task: Common_TaskDetail) =>
+  page.evaluate((task) => {
+    const steps = (window as unknown as StepsWindow).ADE_STEPS;
+    steps.reviewTask = task;
+    steps.publish("task.updated", { task, event: null });
+  }, task);
+
+export const roundGrants = (page: Page) =>
+  page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.grants);
 
 /** What the page asked the core to set so far. */
 export const stepsSet = (page: Page) =>

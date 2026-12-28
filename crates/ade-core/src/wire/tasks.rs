@@ -350,6 +350,8 @@ pub struct TaskReviewProgress {
     pub round: u64,
     pub declared: u64,
     pub submitted: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_continue: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -262,7 +262,7 @@ pub(crate) fn submit(
         .iter()
         .find(|(id, _)| id == &assignment.id)
         .map(|(_, slot)| slot.clone());
-    let independence = reviews.independence(&assignment.id, policy.independence);
+    let independence = reviews.admitted_independence(&assignment.id, policy.independence);
     let authors = Authors::new(assignments);
     let vendors = independence::makers(&assignment.generations);
     let reason = authors.reason(independence, &assignment.holder, &vendors);
@@ -1002,9 +1002,13 @@ pub(crate) fn summarize(
     let max_rounds = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
     let rounds = reviews.rounds_used;
     let current = offered(service, checkout, report, task.summary.head.as_deref()).ok();
-    let parts = reviews
-        .latest_plan(task)
-        .and_then(|slot| slot.progress(&reviews.receipts));
+    let parts = reviews.latest_plan(task).and_then(|slot| {
+        let mut progress = slot.progress(&reviews.receipts)?;
+        progress.can_continue = current
+            .as_ref()
+            .is_some_and(|subject| slot.has_free_part(&reviews.slots, subject));
+        Some(progress)
+    });
     if let Some(slot) = reviews.latest_slot(task).filter(|slot| slot.split())
         && let Some(last) = reviews.latest(task)
     {

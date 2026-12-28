@@ -740,6 +740,31 @@ export function closeOf(
   };
 }
 
+function needsNewRound(
+  detail: Common_TaskDetail,
+  check: Common_TaskMergeCheck | null,
+): boolean {
+  const review = detail.review;
+  const independenceFailed = check?.members
+    .find((member) => member.task_id === detail.id)
+    ?.items.some(
+      (item) => item.name === "review_independent" && item.state === "fail",
+    );
+  const approved =
+    review?.covers &&
+    (review.verdict === "approve" || review.accepted_by === "lead") &&
+    !independenceFailed;
+  return Boolean(
+    review?.opening &&
+    (detail.head || detail.report_id) &&
+    !review.parts?.can_continue &&
+    !approved &&
+    !detail.assignments.some(
+      (item) => item.purpose === "review" && item.state === "open",
+    ),
+  );
+}
+
 /** The whole record of a task opened on screen. */
 export function detailTask(
   detail: Common_TaskDetail,
@@ -765,6 +790,10 @@ export function detailTask(
     detail.merge?.state === "merged" && detail.merge.items.some(withoutChecks);
   return {
     ...base,
+    rounds: base.rounds && {
+      ...base.rounds,
+      needsNewRound: needsNewRound(detail, parts.check),
+    },
     ciReason: mergedWithout ? "no_checks" : base.ciReason,
     activity: parts.events,
     queuedDispatches: detail.queued_dispatches,

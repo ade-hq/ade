@@ -70,6 +70,21 @@ impl CheckItem {
     fn reason(name: TaskMergeCheckItemName, reason: Option<&str>) -> Self {
         reason.map_or_else(|| Self::pass(name), |reason| Self::fail(name, reason))
     }
+    fn reviewer(reason: Option<&str>, policy: TaskIndependence) -> Self {
+        let mut item = Self::reason(ReviewIndependent, reason);
+        if reason.is_some() {
+            item.0.evidence.detail = Some(
+                match policy {
+                    TaskIndependence::Vendor => {
+                        "The task needs a reviewer from a different maker than every author."
+                    }
+                    _ => "The task needs a reviewer who did not write it.",
+                }
+                .into(),
+            );
+        }
+        item
+    }
     pub(super) fn commits(mut self, commits: Vec<String>) -> Self {
         if !commits.is_empty() {
             self.0.evidence.commits = Some(commits);
@@ -462,19 +477,16 @@ impl Member {
                 .map(|part| part.receipt.id.clone())
                 .collect();
             let authors = independence::Authors::new(&self.authors);
-            let reason = round.parts.iter().find_map(|part| {
-                independence::review_reason(
-                    part.independence(&self.journal).unwrap_or(policy),
-                    &authors,
-                    part.receipt,
-                )
-            });
+            let reason = round
+                .parts
+                .iter()
+                .find_map(|part| independence::review_reason(policy, &authors, part.receipt));
             let approved =
                 CheckItem::reason(ReviewApproved, round.reason).receipts(receipts.clone());
             let independent = if receipts.is_empty() {
                 CheckItem::skip(ReviewIndependent)
             } else {
-                CheckItem::reason(ReviewIndependent, reason).receipts(receipts)
+                CheckItem::reviewer(reason, policy).receipts(receipts)
             };
             let mut covered = Vec::new();
             if round.reason != Some("stale") {
@@ -558,13 +570,9 @@ impl Member {
         };
         let approved = CheckItem::reason(ReviewApproved, reason)
             .receipts(sources.iter().map(|(id, _, _)| (*id).clone()).collect());
-        let independent = CheckItem::reason(
-            ReviewIndependent,
-            independence::review_reason(
-                self.journal.independence(&review.assignment_id, policy),
-                &independence::Authors::new(&self.authors),
-                review,
-            ),
+        let independent = CheckItem::reviewer(
+            independence::review_reason(policy, &independence::Authors::new(&self.authors), review),
+            policy,
         )
         .receipts(vec![review.id.clone()]);
         let mut covered_by = Vec::new();

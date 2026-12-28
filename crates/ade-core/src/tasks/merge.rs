@@ -227,6 +227,14 @@ impl Input {
                 .evidence
                 .detail
                 .as_deref()
+                .or_else(|| {
+                    check
+                        .members
+                        .iter()
+                        .flat_map(|member| &member.items)
+                        .filter(|item| item.name == TaskMergeCheckItemName::ReviewIndependent)
+                        .find_map(|item| item.evidence.detail.as_deref())
+                })
                 .unwrap_or("The merge check does not pass");
             return Err(error(
                 TaskErrorCode::MergeRefused.into(),
