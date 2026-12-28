@@ -1,4 +1,4 @@
-name: ADE-1069 A2 version and recovery
+name: ADE-1069 A2 whole core
 
 on:
   push:
@@ -25,8 +25,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
         mode:
+          - native
           - loopback
-          - without-version
         include:
           - os: ubuntu-24.04
             platform: Linux
@@ -61,12 +61,14 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Prepare this proof arm
+      - name: Check the cases without running them
         env:
           PROBE_MODE: ${{ matrix.mode }}
-        run: node scripts/ci/ade-1069-a2-arm.mjs "$PROBE_MODE"
-      - name: Check the cases without running them
-        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$PROBE_MODE" != native ]]; then flags=(--features test-loopback,sandbox); fi
+          cargo clippy --locked -p ade-core --lib --tests "${flags[@]}" -- -D warnings
 
   cases:
     name: ${{ matrix.platform }} core (${{ matrix.mode }})
@@ -81,8 +83,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
         mode:
+          - native
           - loopback
-          - without-version
         include:
           - os: ubuntu-24.04
             platform: Linux
@@ -117,54 +119,26 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Prepare this proof arm
-        env:
-          PROBE_MODE: ${{ matrix.mode }}
-        run: node scripts/ci/ade-1069-a2-arm.mjs "$PROBE_MODE"
-      - name: Exercise the handover regression cases
-        if: matrix.mode == 'loopback'
-        run: |
-          set -euo pipefail
-          cases=(
-            a_handover_keeps_the_proof_through_a_slow_stop_and_pack
-            a_limit_recovery_waits_for_antigravity_and_starts_with_credits_off
-            recovery_waits_between_handover_questions_and_notifies_once_for_the_program
-            a_named_antigravity_handover_carries_the_version_into_successor_settings
-          )
-          prefix=ipc::control::tests::account_plan::failed_answers::launch_roads
-          failed=0
-          for name in "${cases[@]}"; do
-            log="ade-1069-$name.log"
-            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-              "$prefix::$name" -- --exact --nocapture 2>&1 | tee "$log" ||
-              ! grep -Eq '^test result: ok\. 1 passed; 0 failed;' "$log"; then
-              echo "::error::$name did not pass exactly one case"
-              failed=1
-            fi
-          done
-          exit "$failed"
-      - name: Require the regression at its own assertion
-        if: matrix.mode != 'loopback'
+      - name: Run every case of this core library build
         env:
           PROBE_MODE: ${{ matrix.mode }}
         run: |
-          set -euo pipefail
-          case "$PROBE_MODE" in
-            without-version)
-              name=a_named_antigravity_handover_carries_the_version_into_successor_settings
-              message='the Antigravity successor lost its versioned settings'
-              ;;
-            *) exit 2 ;;
-          esac
-          prefix=ipc::control::tests::account_plan::failed_answers::launch_roads
-          log="ade-1069-${PROBE_MODE}.log"
-          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-            "$prefix::$name" -- --exact --nocapture 2>&1 | tee "$log"; then
-            echo "::error::The control unexpectedly passed"
-            exit 1
+          set -uo pipefail
+          flags=()
+          if [[ "$PROBE_MODE" != native ]]; then flags=(--features test-loopback,sandbox); fi
+          log="ade-1069-core-$PROBE_MODE.log"
+          if cargo test --locked -p ade-core --no-fail-fast --lib "${flags[@]}" 2>&1 | tee "$log"; then
+            status=0
+          else
+            pipeline=("${PIPESTATUS[@]}")
+            status=${pipeline[0]}
+            if [[ ${pipeline[1]} != 0 ]]; then exit "${pipeline[1]}"; fi
           fi
-          grep -F "$message" "$log"
-          grep -Eq '^test result: FAILED\. 0 passed; 1 failed;' "$log"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node scripts/ci/ade-1069-core-results.mjs "$log" "$status"
+          else
+            test "$status" -eq 0 && grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          fi
       - name: Upload proof logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
