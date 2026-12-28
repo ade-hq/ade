@@ -1786,8 +1786,12 @@ async fn a_codex_limit_prompt_with_a_silent_successor(recover: bool) {
             },
         )
         .await;
-        crate::supervisor::duty::tick(&service);
-        let waiting = episode().expect("the stopped agent was handed to recovery");
+        // The stopped row can be visible before the core asks recovery to look again.
+        let waiting = wait("the stopped agent was handed to recovery", || {
+            crate::supervisor::duty::tick(&service);
+            episode()
+        })
+        .await;
         assert_eq!(
             waiting.wait_reason.as_deref(),
             Some("handover_unanswered_antigravity")
