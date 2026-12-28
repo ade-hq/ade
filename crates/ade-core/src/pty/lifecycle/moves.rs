@@ -2328,6 +2328,7 @@ impl Manager {
                     );
                 }
                 self.publish_updated(service, &store, current)?;
+                eprintln!("AUTO managed={managed_transition} stays={stays}");
                 if managed_transition && !stays {
                     let mode = store
                         .generation_sandbox(&row.id, row.generation)
@@ -2345,6 +2346,7 @@ impl Manager {
                             .is_some_and(|(running, expected)| {
                                 running.writer.stop_if_unchanged(expected.input)
                             });
+                    eprintln!("AUTO held={held} generation={generation}");
                     if held {
                         let mut adapter = adapter;
                         adapter.binding.gate_stop = Some(gate_stop);
@@ -2377,6 +2379,7 @@ impl Manager {
                         {
                             agent.gate_stopped(service, &Stopped::NoSuccessor, &after);
                         }
+                        eprintln!("AUTO account_wait_ok={}", waits.is_ok());
                         waits?;
                     }
                 }

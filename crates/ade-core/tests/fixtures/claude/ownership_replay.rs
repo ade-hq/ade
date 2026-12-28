@@ -740,14 +740,29 @@ fn approving_a_copy_does_not_approve_extra_charges() {
         json!({"account_id":setup.target,"overage":"possible"}),
     ));
     enable_automatic(&setup, true);
-    let skipped = poll("the automatic move reports its billing refusal", || {
+    assert_eq!(
+        setup.claude.launches(),
+        1,
+        "copy approval alone must never start a metered successor"
+    );
+    let bound = Instant::now() + BOUND;
+    let skipped = loop {
         let row = setup.fixture.mv_tab(&tab);
-        row["account_move_blocked"]["skipped"]
-            .as_array()?
-            .iter()
-            .find(|skip| skip["account_id"] == setup.target)
-            .cloned()
-    });
+        let skip = row["account_move_blocked"]["skipped"]
+            .as_array()
+            .and_then(|skips| skips.iter().find(|skip| skip["account_id"] == setup.target));
+        if let Some(skip) = skip {
+            break skip.clone();
+        }
+        if Instant::now() >= bound {
+            let stored = billing_timeout(&setup, tab.as_str().unwrap());
+            eprintln!("BILLING stored {stored}");
+            eprintln!("BILLING terminal.list {row}");
+            eprintln!("BILLING launches {}", setup.claude.launches());
+            panic!("timed out waiting for the automatic move reports its billing refusal");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(
         skipped["reason"], "metered",
         "copy approval must leave the billing refusal in place"
@@ -758,6 +773,39 @@ fn approving_a_copy_does_not_approve_extra_charges() {
         "copy approval alone must never start a metered successor"
     );
     assert_eq!(setup.fixture.mv_tab(&tab)["generation"], setup.generation());
+}
+
+/// One database snapshot from the synthetic scene, taken after the last terminal.list poll.
+fn billing_timeout(setup: &Setup, terminal: &str) -> String {
+    let db = setup.fixture.db();
+    db.query_row(
+        "SELECT json_object(
+            'source', ?2, 'target', ?3,
+            'terminal', (SELECT json_object('state', state, 'generation', generation,
+                'updated_at', updated_at, 'closed_at', closed_at)
+                FROM terminals WHERE id = ?1),
+            'blocks', (SELECT json_group_array(json_object('id', block_id,
+                'source', from_account_id, 'created_at', created_at, 'cleared_at', cleared_at,
+                'evidence', json(evidence), 'skipped', json(skipped)))
+                FROM account_move_blocks WHERE terminal_id = ?1),
+            'generations', (SELECT json_group_array(json_object('n', n, 'state', state,
+                'started_at', started_at, 'ended_at', ended_at, 'end_reason', end_reason,
+                'gate_stop', json_extract(launch, '$.adapter.binding.gate_stop')))
+                FROM generations WHERE terminal_id = ?1),
+            'held', (SELECT json_group_array(json_object('account_id', account_id,
+                'until_ms', until_ms, 'lifted_at', lifted_at))
+                FROM pick_holds WHERE account_id IN (?2, ?3)),
+            'end_marks', (SELECT json_group_array(json_object('generation', generation,
+                'stop_reason', stop_reason, 'at_limit', at_limit, 'recorded_at', recorded_at))
+                FROM recovery_marks WHERE terminal_id = ?1),
+            'account_wait', (SELECT json_group_array(json_object('generation', current_generation,
+                'state', state, 'cause', cause, 'account_id', account_id, 'wait_reason', wait_reason,
+                'wait_due_at', wait_due_at, 'reason', reason, 'closed_at', closed_at))
+                FROM recovery_episodes WHERE terminal_id = ?1))",
+        rusqlite::params![terminal, setup.source.as_str().unwrap(), setup.target.as_str().unwrap()],
+        |row| row.get(0),
+    )
+    .unwrap_or_else(|error| format!("snapshot query failed: {error}"))
 }
 
 #[test]

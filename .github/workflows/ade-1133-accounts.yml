@@ -1,4 +1,4 @@
-name: ADE-1133 recovery and billing traces
+name: ADE-1133 billing refusal visibility
 
 on:
   push:
@@ -19,7 +19,7 @@ env:
 
 jobs:
   cases:
-    name: Native recovery and automatic billing decisions
+    name: Native automatic billing and tab state
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -57,14 +57,6 @@ jobs:
             fi
             printf '%s: cargo=%s log=%s\n' "$label" "${statuses[0]}" "${statuses[1]}"
           }
-          run_case recovery-1 ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::an_agent_waiting_past_its_reset_on_accounts_that_cannot_be_asked_has_the_new_time --lib
-          run_case recovery-2 ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::the_try_after_the_announced_reset_can_go_on_in_a_new_session --lib
-          run_case recovery-3 ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::in_settings::the_return_waits_for_no_command_where_the_settings_name_another_payer --lib
-          run_case recovery-4 ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::the_return_to_the_first_account_waits_for_a_command_that_costs_nothing --lib
-          run_case recovery-5 ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_that_nobody_signs_in_for_ends_after_a_day_for_the_sign_in --lib
-          run_case recovery-6 ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_left_account_is_full_after_the_sign_in_has_the_time_in_its_record --lib
-          run_case recovery-7 ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_other_account_resets_by_itself_is_not_given_up_for_the_sign_in --lib
-          run_case recovery-8 ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_with_nowhere_to_go_waits_for_the_sign_in_and_is_promised_no_time --lib
           run_case billing-1 role_tabs::move_by_hand::ownership_replay::approving_a_copy_does_not_approve_extra_charges --test claude_adapter
           run_case billing-2 role_tabs::move_by_hand::ownership_replay::approving_a_copy_does_not_approve_extra_charges --test claude_adapter
           run_case billing-3 role_tabs::move_by_hand::ownership_replay::approving_a_copy_does_not_approve_extra_charges --test claude_adapter
