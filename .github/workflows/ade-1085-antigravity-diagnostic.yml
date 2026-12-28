@@ -1,0 +1,60 @@
+name: ADE-1085 Antigravity recovery diagnostic
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1085-antigravity-tab]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  forced-look:
+    name: Linux forced recovery look (${{ matrix.tree.name }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - name: main
+            ref: 179fe9c91948140eb70fbabd2bd6403017bae0f7
+          - name: ADE-1085
+            ref: a612b9c3b96171cc64da5940e324f0f755c14db9
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          ref: ${{ matrix.tree.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux test requirements
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Apply the test-only forced order
+        run: git apply ../probe/scripts/ci/ade-1085-antigravity-force.patch
+      - name: Compile the case
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+      - name: Force the look between the source edit and the tab list
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_waits_for_proof_from_its_only_antigravity_successor \
+            -- --exact --nocapture
