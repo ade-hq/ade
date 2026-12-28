@@ -575,10 +575,9 @@ pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
         None => None,
     };
     if end.is_none()
-        && service.accounts.limits.start_verdict(
-            account.as_ref().and_then(|row| row.account.limits.as_ref()),
-            at,
-        ) != LimitVerdict::Full
+        && account
+            .as_ref()
+            .is_none_or(|account| service.start_verdict_at(account, at) != LimitVerdict::Full)
     {
         return Ok(None);
     }
@@ -636,12 +635,11 @@ fn waiting_limit(
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
-        let limits = &service.accounts.limits;
-        match limits.start_verdict(account.account.limits.as_ref(), now()) {
+        let at = now();
+        match service.start_verdict_at(&account, at) {
             LimitVerdict::Room => return Ok(None),
             LimitVerdict::Full => {
-                let reading = account.account.limits.as_ref();
-                let reset = reading.and_then(|reading| limits.closed_until(reading));
+                let reset = service.start_closed_until(&account, at);
                 return Ok(Some(reset.map(timestamp)));
             }
             _ => {}

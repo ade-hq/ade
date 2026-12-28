@@ -210,7 +210,8 @@ impl Gates {
         let Self::PressedAtFull(confirmation) = self else {
             return false;
         };
-        (confirmation.confirm_extra_charge || !full_limit_may_charge(service, row))
+        row.vendor_off(now()).is_none()
+            && (confirmation.confirm_extra_charge || !full_limit_may_charge(service, row))
             && full_confirmation_reading(service, row)
                 .and_then(|reading| parse_limit_timestamp(&reading.read_at))
                 == Some(confirmation.read_at)
@@ -1330,7 +1331,8 @@ pub(crate) fn can_offer_full_confirmation(
     project: Option<&str>,
     at: i64,
 ) -> std::result::Result<bool, StoreError> {
-    if full_confirmation_reading(service, row).is_none()
+    if row.vendor_off(at).is_some()
+        || full_confirmation_reading(service, row).is_none()
         || full_window_for_press(service, row, at).is_none()
     {
         return Ok(false);
@@ -1493,7 +1495,7 @@ pub(super) fn full_limit_may_charge_with(
     row: &AccountRecord,
     antigravity: impl FnOnce() -> (Option<bool>, Option<bool>),
 ) -> bool {
-    row.account.is_metered()
+    row.may_charge(now())
         || row.account.client == AccountClient::Antigravity && {
             let (credits, cloud) = antigravity();
             credits.unwrap_or(true) || cloud.unwrap_or(true)
@@ -1567,7 +1569,8 @@ fn says_unaskable(
         }
         Some("vendor_limit_reached") if gates.offers_full_confirmation() => {
             let at = now();
-            if let Some(reading) = full_confirmation_reading(service, row)
+            if row.vendor_off(at).is_none()
+                && let Some(reading) = full_confirmation_reading(service, row)
                 && full_window_for_press(service, row, at).is_some()
             {
                 let mut confirmation = json!({"read_at": reading.read_at});

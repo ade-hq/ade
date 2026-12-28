@@ -179,30 +179,53 @@ impl Policy {
     }
 
     /// Whether a window takes no start, nor its own session back.
-    pub(crate) fn closed(&self, window: &AccountLimitWindow) -> bool {
-        window.reached || used(window).is_some_and(|used| self.full(Purpose::Start, used))
+    fn closed(&self, window: &AccountLimitWindow, proved_off: bool) -> bool {
+        window.reached
+            || used(window)
+                .is_some_and(|used| self.room_percent.full_for(Purpose::Start, used, proved_off))
     }
 
     /// When every window that takes no start has reset, if all of them say when.
-    pub(crate) fn closed_until(&self, reading: &AccountLimitReading) -> Option<i64> {
-        let closed = reading.windows.iter().filter(|window| self.closed(window));
+    pub(crate) fn closed_until(
+        &self,
+        reading: &AccountLimitReading,
+        proved_off: bool,
+    ) -> Option<i64> {
+        let closed = reading
+            .windows
+            .iter()
+            .filter(|window| self.closed(window, proved_off));
         let resets = closed.map(|window| parse_limit_timestamp(window.resets_at.as_deref()?));
         resets.collect::<Option<Vec<_>>>()?.into_iter().max()
     }
 
     /// The verdict by the start bound (accounts.md 4.2). The stored one goes by the move bound,
     /// so this compares the windows. `full` needs one window; `room` needs every one of them.
+    #[cfg(test)]
     pub(crate) fn start_verdict(
         &self,
         reading: Option<&AccountLimitReading>,
         at: i64,
+    ) -> LimitVerdict {
+        self.start_verdict_at(reading, at, false)
+    }
+
+    pub(crate) fn start_verdict_at(
+        &self,
+        reading: Option<&AccountLimitReading>,
+        at: i64,
+        proved_off: bool,
     ) -> LimitVerdict {
         let Some(reading) = reading
             .filter(|reading| reading.verdict_at(at, Some(self.fresh_ms)) != LimitVerdict::Unknown)
         else {
             return LimitVerdict::Unknown;
         };
-        if reading.windows.iter().any(|window| self.closed(window)) {
+        if reading
+            .windows
+            .iter()
+            .any(|window| self.closed(window, proved_off))
+        {
             return LimitVerdict::Full;
         }
         // The move bound can call a reading `full` before it looks at the rest of it.

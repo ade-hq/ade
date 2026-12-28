@@ -110,6 +110,10 @@ room. A saved 90 therefore keeps both at 90, the bound inside, and the 98 does n
 configuration without the key has two different bounds. The core never writes the default into the
 configuration, so an absent key stays absent.
 
+Fresh vendor evidence that subscription extra usage is off lifts the default start bound to
+the vendor stop. At 100% or a reported stop the window is closed. A saved bound and the 90% move
+bound still apply. A person's `possible` keeps the default reserve in force.
+
 The high-risk margin does not depend on either bound: at or above 90% no high-risk work starts,
 whatever is saved. The account's reserve, new worker room and ceiling narrow both. A session that
 returns to its own account is not chosen anew, so of these only the ceiling and the project's share
@@ -133,7 +137,7 @@ default, and `full`.
 
 | Reason | The slowdown | Step |
 | --- | --- | --- |
-| `no_room` | A window that is full by [the start bound](#the-two-bounds-of-room), by default from 98%, takes no start. | 5 |
+| `no_room` | A window that is full by [the start bound](#the-two-bounds-of-room) takes no start. The default bound is 98%, with the vendor-stop exception described above. | 5 |
 | `reserve_reached` | A window that has reached the account's `reserve_pct` takes no start. | 5 |
 | `new_worker_room` | A window within `new_worker_room_pct` of that stop takes no new session. | 5 |
 | `high_risk_margin` | A window at or above 90% takes no high-risk start, since a limit in the middle would leave that work half done. | 5 |

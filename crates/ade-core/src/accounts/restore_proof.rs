@@ -12,16 +12,14 @@ use std::{collections::HashMap, sync::Mutex};
 
 use super::{
     claude_usage::ProgramFile,
-    extra_usage::{Observation, ProgramAnswer, SignInScope},
+    extra_usage::{Observation, SignInScope},
     sign_in_mark::Mark,
 };
 use crate::{
     store::AccountRecord,
     supervisor::Service,
     wire::{
-        accounts::{
-            AccountClient, AccountKind, AccountOverage, ExtraChargeSource, Payer, SignInState,
-        },
+        accounts::{AccountClient, AccountKind, AccountOverage, Payer},
         usage::UsageNoneWhy,
     },
 };
@@ -48,23 +46,6 @@ fn person_says_possible(row: &AccountRecord) -> bool {
     row.charges.person(&row.account) == AccountOverage::Possible
 }
 
-fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observation> {
-    let account = &row.account;
-    if account.payer() != Payer::Plan
-        || account.sign_in.state != SignInState::SignedIn
-        || account.sign_in.method.as_deref() != Some("claude.ai")
-        || row.charges.contradicted
-        || person_says_possible(row)
-    {
-        return None;
-    }
-    row.charges.evidence.program.filter(|word| {
-        word.source == ExtraChargeSource::ClaudeUsage
-            && word.answer == ProgramAnswer::None
-            && word.fresh(at, service.accounts.limits.fresh_ms)
-    })
-}
-
 impl Service {
     /// Right before the question. It reads files, so the store is not held.
     pub(super) fn keep_word_on_charges(&self, row: AccountRecord, at: i64) {
@@ -74,14 +55,17 @@ impl Service {
             return;
         }
         let before = row.charges.evidence.program;
-        let said_off = said_off(self, &row, at).map(|word| SaidOff {
-            word,
-            given_for: ProgramFile::installed(&self.platform)
-                .filter(|program| program.unchanged_since(word.at))
-                .map(|program| (self.sign_in_mark(&row), program))
-                .filter(|(mark, _)| mark.unchanged_since(word.at)),
-            row: row.clone(),
-        });
+        let said_off = row
+            .vendor_off(at)
+            .filter(|_| !row.charges.contradicted)
+            .map(|word| SaidOff {
+                word,
+                given_for: ProgramFile::installed(&self.platform)
+                    .filter(|program| program.unchanged_since(word.at))
+                    .map(|program| (self.sign_in_mark(&row), program))
+                    .filter(|(mark, _)| mark.unchanged_since(word.at)),
+                row: row.clone(),
+            });
         let mut proofs = self
             .accounts
             .restore_proofs

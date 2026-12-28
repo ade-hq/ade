@@ -1492,11 +1492,7 @@ impl Manager {
                     duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
                 let mut blockers = Vec::new();
                 if service.start_verdict(&account) == LimitVerdict::Full {
-                    let limit = account
-                        .account
-                        .limits
-                        .as_ref()
-                        .and_then(|reading| service.accounts.limits.closed_until(reading));
+                    let limit = service.start_closed_until(&account, now());
                     blockers.push(("limit", limit.or(reset)));
                 }
                 blockers.extend(
@@ -1721,8 +1717,7 @@ impl Manager {
         // (recovery.md, account eligibility).
         let mut blockers: Vec<(&'static str, Option<i64>)> = Vec::new();
         if verdict == LimitVerdict::Full {
-            let reading = account.account.limits.as_ref();
-            let reset = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+            let reset = service.start_closed_until(&account, now());
             blockers.push(("limit", reset.or(recorded_reset)));
         }
         blockers.extend(

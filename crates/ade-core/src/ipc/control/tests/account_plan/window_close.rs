@@ -4,6 +4,7 @@ use super::*;
 
 mod after_reset;
 mod brought_back;
+mod vendor_cutoff;
 
 /// The close lets the requests under way go on for two seconds before it stops the agents.
 const NOT_YET: Duration = Duration::from_secs(1);

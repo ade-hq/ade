@@ -103,7 +103,7 @@ pub(crate) fn launch_reasons(
     project: &str,
     account: &crate::store::AccountRecord,
 ) -> Result<Vec<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
-    use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
+    use crate::wire::control::ControlApprovalReason;
     let client = account.account.client.definition();
     if account.account.kind != AccountKind::Subscription
         || account.account.payer() == Payer::Key
@@ -112,10 +112,10 @@ pub(crate) fn launch_reasons(
         return Ok(vec![ControlApprovalReason::ApiAccount]);
     }
     let mut reasons = Vec::new();
-    if account.account.overage != AccountOverage::None {
-        if !in_force(store, project, &account.account.id).map_err(|_| internal())? {
-            reasons.push(ControlApprovalReason::OverageAccount);
-        }
+    if account.may_charge(now())
+        && !in_force(store, project, &account.account.id).map_err(|_| internal())?
+    {
+        reasons.push(ControlApprovalReason::OverageAccount);
     }
     // A limit of the project does not hold a start on an account whose use cannot be measured, so
     // the person is asked before an agent's start (accounts.md 4.4). Both reasons stand on one

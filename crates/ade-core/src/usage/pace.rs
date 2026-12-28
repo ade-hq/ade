@@ -40,7 +40,7 @@ pub(super) fn add(
             // The Qwen console is for display: an account is chosen by the stored reading.
             && body.source == reading.source
         {
-            let mut account = plan_account(record, reading);
+            let mut account = plan_account(record, reading, rules.at);
             let current = |name: &str| {
                 (body.windows.iter())
                     .any(|window| window.name == name && window.state == UsageWindowState::Current)
@@ -82,12 +82,13 @@ pub(super) fn add(
 }
 
 /// The account as the choice sees it, without what belongs to one project.
-fn plan_account(record: &AccountRecord, reading: &AccountLimitReading) -> PlanAccount {
+fn plan_account(record: &AccountRecord, reading: &AccountLimitReading, at: i64) -> PlanAccount {
     PlanAccount {
         id: record.account.id.clone(),
         client: record.account.client,
         pool: Pool::Primary,
         unavailable: None,
+        vendor_off: record.vendor_off(at).is_some(),
         ceiling: record.account.limit_ceiling_percent,
         hold_until: None,
         starts: Vec::new(),

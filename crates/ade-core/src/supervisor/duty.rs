@@ -1970,8 +1970,7 @@ pub(crate) fn awaited_reset(
     episode: &Episode,
     row: &AccountRecord,
 ) -> Result<Option<i64>> {
-    let reading = row.account.limits.as_ref();
-    let closed = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+    let closed = service.start_closed_until(row, now());
     if closed.is_some() {
         return Ok(closed);
     }
@@ -2103,7 +2102,8 @@ fn read_since(
         return Ok(None);
     };
     let limits = &service.accounts.limits;
-    let verdict = limits.start_verdict(Some(reading), at);
+    let proved_off = row.vendor_off(now()).is_some();
+    let verdict = limits.start_verdict_at(Some(reading), at, proved_off);
     if verdict == LimitVerdict::Unknown {
         return Ok(None);
     }
@@ -2115,7 +2115,7 @@ fn read_since(
             .map(|(_, reset)| reset)
             .collect();
     if verdict == LimitVerdict::Full {
-        reached.push(limits.closed_until(reading));
+        reached.push(limits.closed_until(reading, proved_off));
     }
     let full = !reached.is_empty();
     let next = reached

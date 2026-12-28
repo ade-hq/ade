@@ -127,6 +127,7 @@ fn account(id: &str, client: AccountClient, pool: Pool) -> PlanAccount {
         client,
         pool,
         unavailable: None,
+        vendor_off: false,
         ceiling: None,
         hold_until: None,
         starts: Vec::new(),
