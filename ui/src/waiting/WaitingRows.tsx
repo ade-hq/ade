@@ -41,7 +41,12 @@ import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
 import { moveBlockedText, waitsForTry } from "../core/moves";
-import { refusedAgain, rowReason, waitTitle } from "./agent-wait";
+import {
+  refusedAgain,
+  rowReason,
+  undatedLimitWait,
+  waitTitle,
+} from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
@@ -416,7 +421,8 @@ export function AgentRow(
           ]}
           wide={
             Boolean(props.wait.paid_elsewhere) ||
-            props.wait.reason === "payer_changed"
+            props.wait.reason === "payer_changed" ||
+            undatedLimitWait(props.wait)
           }
           at={props.wait.since}
           action={

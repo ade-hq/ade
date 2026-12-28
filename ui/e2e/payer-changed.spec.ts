@@ -247,6 +247,16 @@ for (const width of [390, 1200] as const)
           "the short word of both projects",
         ).toHaveCount(2);
         await expect(page.locator("body")).not.toContainText(text.subscription);
+        if (width === 390) {
+          const wide = (id: string) =>
+            row(id)
+              .locator(".waiting-where")
+              .evaluate((shown) => shown.getBoundingClientRect().width);
+          expect(
+            await wide(limitTerminal),
+            "the words of the limit are as wide as those of the silence",
+          ).toBe(await wide(workerTerminal));
+        }
         await frame("group");
 
         await publishTerminal(page, worker);
