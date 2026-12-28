@@ -7398,6 +7398,138 @@ test(
 );
 
 test(
+  "ADE-1092 palette New session waits on a stopped resumable agent without a plan",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await page.clock.install();
+    const account = legacyIncluded;
+    const terminal = legacyStopped(true);
+    await addLateAnswers(page, "account.resolve");
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        accounts: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleRestart;
+    await palette.getByRole("combobox").fill(label);
+    const entry = palette.getByRole("option", { name: label, exact: true });
+    await entry.dispatchEvent("click");
+    await page.clock.runFor(500);
+    expect(
+      await view.relaunches(),
+      "Palette New session sends no launch before the payer answer",
+    ).toEqual([]);
+    await expect(entry).toBeDisabled();
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    await page.clock.resume();
+    await expect(entry).toBeEnabled();
+    await entry.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
+
+for (const mode of ["managed", "none"] as const) {
+  for (const reply of ["timeout", "error"] as const) {
+    for (const session of ["new", "resume"] as const) {
+      test(
+        `ADE-1092 stopped menu ${session} warns after ${reply} (${mode})`,
+        { annotation: stoppedCardChargeCoverage },
+        async ({ page }) => {
+          await page.clock.install();
+          const op =
+            mode === "managed" ? "account.plan.preview" : "account.resolve";
+          await addLateAnswers(page, op);
+          if (reply === "error") await refuseFromLoad(page, [op]);
+          const account = legacyIncluded;
+          const saved = legacyStopped(true);
+          const ended = {
+            ...saved,
+            agent: { ...saved.agent, state: "ended" },
+          } satisfies Common_Terminal;
+          // The Resume item is present when an open menu sees its agent stop.
+          const running = session === "resume";
+          const terminal = running
+            ? {
+                ...ended,
+                state: "running" as const,
+                exit: null,
+                agent: { ...ended.agent, state: "waiting_input" as const },
+              }
+            : ended;
+          const view = await open(
+            page,
+            "ru",
+            390,
+            {
+              previews: {
+                new: preview(account, "start"),
+                resume: preview(account, "resume"),
+              },
+              planOf: [account],
+              unplanned: mode === "none" ? true : undefined,
+              accounts: [account],
+              terminal,
+              roles: [savedLegacyRole(ended)],
+            },
+            "terminals",
+            running,
+          );
+          await view.openMenu();
+          if (running)
+            await publishEvent(page, "terminal.updated", 800, {
+              terminal: ended,
+            });
+          await answerIsLate(page);
+          await expect(stoppedCardActions(page).start).toBeVisible();
+          const item = view.menu.getByRole("button", {
+            name:
+              session === "resume"
+                ? view.role.restartSession
+                : view.role.newSession,
+            exact: true,
+          });
+          await expect(item).toBeDisabled();
+          expect(await view.relaunches()).toEqual([]);
+
+          if (reply === "error") await releaseAnswers(page);
+          else {
+            await page.clock.fastForward(5_000);
+            expect(await receivedTimes(page, op)).toBe(0);
+          }
+          await expect(
+            item,
+            "The stopped menu names the unknown cost before relaunch",
+          ).toHaveAccessibleDescription(view.words.maybePaidStart);
+          await expect(item).toBeEnabled();
+          await item.click();
+          await expect.poll(view.relaunches).toMatchObject([{ session }]);
+        },
+      );
+    }
+  }
+}
+
+test(
   "ADE-1092 the palette cannot start a stopped agent before the payer answer",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
