@@ -18,6 +18,7 @@ const copy = {
   ru: {
     two: "Агенты ждут: 2",
     three: "Агенты ждут: 3",
+    openTerminal: "Открыть терминал",
     list: "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента.",
     manualList:
       "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента.",
@@ -28,6 +29,7 @@ const copy = {
   en: {
     two: "Agents waiting: 2",
     three: "Agents waiting: 3",
+    openTerminal: "Open terminal",
     list: "The Claude Code limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab.",
     manualList:
       "The Claude Code limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab.",
@@ -139,12 +141,25 @@ for (const width of [390, 1200] as const) {
       const group = rows.filter({ hasText: words.two });
       await expect(group.getByText(words.two, { exact: true })).toBeVisible();
       await expect(group.getByText(words.list, { exact: true })).toBeVisible();
-      await expect(rows.getByText("Reviewer", { exact: true })).toBeVisible();
-      if (width === 390) {
-        const text = await group.locator(".ov-row-main").boundingBox();
-        const open = await group.locator(".ov-row-meta").boundingBox();
-        expect(open!.y).toBeGreaterThanOrEqual(text!.y + text!.height);
-        expect(open!.x).toBeCloseTo(text!.x, 0);
+      const reviewer = rows.filter({ hasText: "Reviewer" });
+      await expect(
+        reviewer.getByText("Reviewer", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        reviewer.getByText(words.list, { exact: true }),
+      ).toBeVisible();
+      for (const [row, title] of [
+        [group, words.two],
+        [reviewer, "Reviewer"],
+      ] as const) {
+        const text = await row.locator(".ov-row-main").boundingBox();
+        const open = await row
+          .getByText(words.openTerminal, { exact: true })
+          .boundingBox();
+        expect
+          .soft(open!.y, title)
+          .toBeGreaterThanOrEqual(text!.y + text!.height);
+        expect.soft(open!.x, title).toBeCloseTo(text!.x, 0);
       }
 
       if (language === "ru" && width === 390)
@@ -177,6 +192,7 @@ for (const width of [390, 1024, 1200] as const) {
       const card = page.locator("section.ov-agent-waiting:visible");
       const advice = card.locator(".ov-waiting-row .ov-row-main");
       await expect(card.getByText(words.tab, { exact: true })).toBeVisible();
+      await expect(card.getByText(solo.title, { exact: true })).toHaveCount(0);
       if (width !== 390)
         await expectAdviceFits(advice, "The advice with a reader fits");
 
