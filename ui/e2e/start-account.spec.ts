@@ -40,6 +40,7 @@ import {
   refuseNoMore,
   releaseAnswers,
   releaseNextAnswer,
+  resolutionRequests,
   sentTimes,
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
@@ -10763,6 +10764,7 @@ test(
       unplanned: true,
       resolves: true,
     });
+    const beforeMenu = await resolutionRequests(page);
     await view.openMenu();
     await answerIsLate(page);
     await answerWith(page, "account.resolve", {
@@ -10771,7 +10773,12 @@ test(
     });
     await releaseAnswers(page);
     await expect(view.menu).toContainText(codexPayerLine);
-    const openingReads = await sentTimes(page, "account.resolve");
+    const initial = await resolutionRequests(page);
+    console.info("Account resolutions at menu opening", {
+      beforeMenu,
+      initial,
+    });
+    const openingReads = initial.length;
     expect(openingReads).toBeGreaterThan(0);
     await expect
       .poll(() => receivedTimes(page, "account.resolve"))
