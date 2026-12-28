@@ -1,9 +1,8 @@
-//! Claude Code's documented billing failure, scoped to an adehq-linked key.
+//! An exhausted Anthropic key waits only in the generation using adehq's linked key.
 
 use super::*;
+use std::io::Write;
 
-// The hook category is public. The pinned client probe still needs to establish which hook
-// and transcript fields the exhausted-credit response produces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_billing_failure_waits_only_for_a_linked_key_account() {
     for linked in [false, true] {
@@ -13,11 +12,52 @@ async fn a_claude_billing_failure_waits_only_for_a_linked_key_account() {
         let mut owner = core.hello(core.owner_pid, None, &features).await.0;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let mut session = Session::start(&core, &mut owner, &pair, linked).await;
-        session.fails(&core, "billing_error").await;
+        session
+            .reports("UserPromptSubmit", json!({"prompt":"Review the change"}))
+            .await;
+        let prompt = wait("the admitted Claude prompt", || {
+            adapter(&core, session.terminal())?["last_prompt_submit"].as_i64()
+        })
+        .await;
+
+        // Real adehq with Claude Code 2.1.345 and 2.1.358 emitted these fields after the signed
+        // low-credit HTTP 400. Hosted run 52218408125, jobs 161478349103 and 161478349621.
+        let path = transcript(&session.launch);
+        let mut record = fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(
+            record,
+            "{}",
+            json!({
+                "type":"assistant",
+                "sessionId":session.launch.session,
+                "timestamp":timestamp(now().max(prompt)),
+                "uuid":Uuid::now_v7(),
+                "isSidechain":false,
+                "isApiErrorMessage":true,
+                "apiErrorStatus":400,
+                "error":"billing_error",
+                "message":{
+                    "role":"assistant",
+                    "content":[{"type":"text","text":"Credit balance too low"}]
+                }
+            })
+        )
+        .unwrap();
+        session
+            .reports("StopFailure", json!({"error":"billing_error"}))
+            .await;
+        wait("the admitted Claude billing failure", || {
+            let state = adapter(&core, session.terminal())?;
+            (state["turn"]["end"]["code"] == "billing_error").then_some(())
+        })
+        .await;
         let tab = session.tab(&mut owner).await;
         assert!(tab["key_sign_in_refusal"].is_null());
         if linked {
-            assert_eq!(tab["waits"]["reason"], "key_balance");
+            assert_eq!(
+                tab["waits"]["reason"], "key_balance",
+                "the measured Claude billing failure waits on the linked key account"
+            );
             assert_eq!(tab["key_balance_refusal"]["account_id"], pair.first.id);
         } else {
             assert_ne!(tab["waits"]["reason"], "key_balance");
