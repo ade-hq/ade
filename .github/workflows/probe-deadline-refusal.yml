@@ -1,0 +1,98 @@
+name: Deadline refusal carrier
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1124-deadline]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deadline:
+    name: Deadline guard and refusal (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux prerequisites
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox bun locales
+      - name: Restore locked Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Restore locked Bun downloads
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Build page assets for the full library
+        if: runner.os == 'Linux'
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Keep Linux test files in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Prepare Windows test files
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the guard, both mail refusals and the clock parser cases
+        id: focused
+        run: |
+          mkdir -p out
+          args=(--locked -p ade-core --features sandbox --lib)
+          result=0
+          for case in \
+            agents::introductions::tests::built_in_text_reaching_agents_has_no_cyrillic \
+            tasks::tests::mail::a_time_that_has_not_come_is_refused_from_a_role_and_not_from_the_owner \
+            tasks::tests::mail::the_deadline_hint_and_russian_schedule_can_be_sent; do
+            log="out/${case##*::}.log"
+            cargo test "${args[@]}" "$case" -- --exact 2>&1 | tee "$log" || result=1
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" || result=1
+          done
+          cargo test "${args[@]}" tasks::clock_claims::tests:: 2>&1 | tee out/clock-claims.log || result=1
+          grep -F 'test result: ok. 12 passed; 0 failed; 0 ignored;' out/clock-claims.log || result=1
+          exit "$result"
+      - name: Run the full core library once
+        if: ${{ !cancelled() && runner.os == 'Linux' && (steps.focused.outcome == 'success' || steps.focused.outcome == 'failure') }}
+        run: cargo test --locked -p ade-core --features sandbox --lib 2>&1 | tee out/core-library.log
+      - name: Keep the complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: deadline-refusal-${{ runner.os }}
+          path: out/
+          retention-days: 3
