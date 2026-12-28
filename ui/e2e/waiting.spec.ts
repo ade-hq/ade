@@ -361,6 +361,71 @@ test("the Overview names a question ahead of an older rejected-key wait", async 
   await expect.soft(summary).toContainText("ждёт ответа");
 });
 
+test("two Codex agents with an exhausted key share one account row", async ({
+  page,
+}) => {
+  const setup = nothingWaits();
+  const source = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const account = accounts.find(({ id }) => id === keyAccount)!;
+  const linked = {
+    ...account,
+    key: {
+      state: "stored",
+      added_at: account.created_at,
+      checked_at: account.created_at,
+    },
+  } as const;
+  const worker = {
+    ...source,
+    accounts: [
+      { account_id: account.id, client: "codex", resolved_by: "explicit" },
+    ],
+    agent: { ...source.agent!, client: "codex", state: "waiting_input" },
+  } satisfies Common_Terminal;
+  const reviewer = {
+    ...worker,
+    id: "01a254bc-f780-7041-8041-000000000104",
+    title: "Reviewer",
+    agent: { ...worker.agent, role_id: "01a254bc-f780-7041-8041-000000000105" },
+  } satisfies Common_Terminal;
+  setup.waiting.terminals = [worker, reviewer];
+  const linkedSetup = {
+    ...setup,
+    keyBalanceWait: true as const,
+    accounts: accounts.map((row) => (row.id === linked.id ? linked : row)),
+  };
+  await open(page, linkedSetup, { language: "en" });
+  await settled(page);
+
+  // The fixture sends the new wire shape while the product still has the old schema.
+  const atBalance = (terminal: Common_Terminal) =>
+    ({
+      ...terminal,
+      key_balance_refusal: { account_id: linked.id },
+      waits: {
+        id: `key_balance:${terminal.id}`,
+        reason: "key_balance",
+        since: terminal.agent!.state_since,
+      },
+    }) as unknown as Common_Terminal;
+  await publishTerminal(page, atBalance(worker));
+  await publishTerminal(page, atBalance(reviewer));
+
+  const waits = kind(page, "permissions").locator("[data-waiting]");
+  await expect(waits).toHaveCount(1);
+  await expect(waits).toContainText(
+    `Key balance or spending limit used up for “${linked.label}”`,
+  );
+  await publishTerminal(page, { ...worker, state: "exited", process: null });
+  await expect(waits).toHaveCount(1);
+  await waits.click();
+  await expect(page).toHaveURL(
+    new RegExp(`[?&]settings=accounts.*#account-${linked.id}$`),
+  );
+});
+
 test("a replaced Codex key leaves the idle worker's unread row in the Overview", async ({
   page,
 }) => {

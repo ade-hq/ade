@@ -1,0 +1,307 @@
+//! A Codex quota failure on a linked key is an account balance wait.
+
+use super::*;
+
+const BALANCE_WAIT: &str = "key_balance";
+const BALANCE_FEATURE: &str = "key_balance_wait";
+
+async fn quota_failure(scene: &Scene) {
+    scene
+        .closes(
+            "task_complete",
+            Value::Null,
+            json!({"codex_error_info":"usage_limit_exceeded"}),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_quota_failure_waits_for_the_linked_key_account() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+
+    let tab = scene.tab().await;
+    assert_eq!(
+        tab["waits"]["reason"], BALANCE_WAIT,
+        "an exhausted linked key waits for a person to fix its balance"
+    );
+    assert_eq!(tab["key_balance_refusal"]["account_id"], scene.account.id);
+    assert!(tab["restore_limit"].is_null());
+    assert!(tab["key_sign_in_refusal"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_subscription_quota_failure_stays_at_its_subscription_limit() {
+    let mut scene = Scene::for_payer(false, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+
+    let state = adapter(&scene.core, &scene.terminal).unwrap();
+    assert_eq!(state["binding"]["state"], "at_limit");
+    let tab = scene.tab().await;
+    assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
+    assert!(tab["key_balance_refusal"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_codex_rate_limit_on_a_linked_key_does_not_become_a_balance_wait() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    scene
+        .closes(
+            "task_complete",
+            Value::Null,
+            json!({"codex_error_info":"rate_limit_exceeded"}),
+        )
+        .await;
+
+    let state = adapter(&scene.core, &scene.terminal).unwrap();
+    assert_eq!(state["turn"]["end"]["outcome"], "failed");
+    assert_eq!(state["turn"]["end"]["code"], "rate_limit_exceeded");
+    assert_eq!(state["binding"]["state"], "waiting_input");
+    let tab = scene.tab().await;
+    assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
+    assert!(tab["key_balance_refusal"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_balance_wait_keeps_letters_in_the_queue() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    let (mut worker, _) = scene.core.capability(&scene.launch).await;
+    quota_failure(&scene).await;
+
+    let sent = scene
+        .owner
+        .mutation(
+            "mail.send",
+            json!({
+                "project_id":scene.project,
+                "to":{"kind":"role","role_id":scene.role},
+                "text":"Review this change"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let delivered = &ok(&sent)["message"]["delivery"];
+    assert_eq!(delivered["state"], "queued");
+    assert_eq!(
+        delivered["kept"], BALANCE_WAIT,
+        "the sender can see why the letter is waiting"
+    );
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]));
+    assert_eq!(scene.tab().await["unread_mail_count"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_linked_key_balance_wait_has_no_automatic_reset() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    reboot_policy(&mut scene.owner, &json!({"role":{"id":scene.role}})).await;
+    quota_failure(&scene).await;
+    let before = scene.tab().await;
+    assert_eq!(
+        before["waits"]["reason"], BALANCE_WAIT,
+        "a balance wait sets no subscription reset"
+    );
+
+    let id = scene.terminal["id"].as_str().unwrap();
+    let generation = scene.terminal["generation"].as_u64().unwrap();
+    assert!(
+        scene
+            .core
+            .service()
+            .pty
+            .asked(id, generation)
+            .reset
+            .is_none()
+    );
+    drop(scene.owner);
+    scene.core.restart();
+
+    wait("recovery held by the exhausted linked account", || {
+        let handle = scene.core.service().store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let episode = store.open_episode(&scene.role).ok()??;
+        (episode.wait_reason.as_deref() == Some(BALANCE_WAIT) && episode.attempts == 0)
+            .then_some(())
+    })
+    .await;
+    assert_no_launch(&scene.core);
+    let mut owner = scene.core.owner().await;
+    let list = owner.req("terminal.list", json!({})).await;
+    let tab = ok(&list)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == id)
+        .unwrap();
+    assert_eq!(tab["generation"], generation);
+    assert_eq!(tab["key_balance_refusal"]["account_id"], scene.account.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_codex_agents_on_one_exhausted_key_send_one_account_notice() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    drop(core.owner().await);
+    let features = [FEATURES, &[BALANCE_FEATURE]].concat();
+    let mut owner = core.hello(core.owner_pid, None, &features).await.0;
+    let project = core.project("codex-balance-notice");
+    let account = Account::create_codex(&mut owner, "Linked Codex").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+
+    let mut roles = Vec::new();
+    for role in ["worker", "reviewer"] {
+        let started = start_codex(&mut owner, &project, &account, role).await;
+        let terminal = started["terminal"].clone();
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, &terminal, &launch, false).await;
+        roles.push((terminal, launch));
+    }
+    key_without_limit::mark_key_without_limit(&core, &account);
+    let notices = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_key_balance"))
+            .count()
+    };
+    for (terminal, launch) in &roles {
+        mark_linked_launch(&core, terminal);
+        mark_handoff(&core, &account, terminal);
+        let path = account.home.join(format!(
+            "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+            launch.session
+        ));
+        close_turn(
+            &core,
+            terminal,
+            &path,
+            "task_complete",
+            Value::Null,
+            json!({"codex_error_info":"usage_limit_exceeded"}),
+        )
+        .await;
+        let list = owner.req("terminal.list", json!({})).await;
+        let tab = ok(&list)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == terminal["id"])
+            .unwrap();
+        assert_eq!(tab["waits"]["reason"], BALANCE_WAIT);
+        assert_eq!(tab["key_balance_refusal"]["account_id"], account.id);
+    }
+    wait("one notice for the exhausted linked account", || {
+        (notices() > 0).then_some(())
+    })
+    .await;
+    let service = core.service();
+    let initial = service.pty.limit_looks();
+    wait("two standing-account looks completed", || {
+        (service.pty.limit_looks() >= initial + 2).then_some(())
+    })
+    .await;
+    assert_eq!(notices(), 1, "both agents use the same linked account");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled() {
+    for (auto_move, target_key, target_reports_key, should_move) in [
+        (true, false, false, true),
+        (false, false, false, false),
+        (true, true, false, false),
+        (true, false, true, false),
+    ] {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_tick_ms = 50\nreading_min_interval_ms = 1\n",
+            None,
+        );
+        let launches = fake_codex(&core);
+        drop(core.owner().await);
+        let features = [FEATURES, &[BALANCE_FEATURE]].concat();
+        let mut owner = core.hello(core.owner_pid, None, &features).await.0;
+        let project = core.project("codex-balance-move");
+        let source = Account::create_codex(&mut owner, "Exhausted Codex key").await;
+        let target = Account::create_codex(&mut owner, "Fallback Codex").await;
+        for account in [&source, &target] {
+            account.catalogue(&["gpt-6.2-sol"]);
+            account.reading(&core, 20, now() + 60 * 60 * 1000);
+        }
+        let started = start_codex(&mut owner, &project, &source, "worker").await;
+        let terminal = &started["terminal"];
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&source, &launch);
+        prove_codex(&core, terminal, &launch, false).await;
+        mark_linked(&core, &source, terminal);
+        mark_handoff(&core, &source, terminal);
+
+        if target_key {
+            key_without_limit::mark_key_without_limit(&core, &target);
+        }
+        if target_reports_key {
+            fs::write(target.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+        }
+        plan(
+            &core,
+            &project,
+            &[(&source, None), (&target, None)],
+            &[],
+            auto_move,
+        );
+        let path = source.home.join(format!(
+            "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+            launch.session
+        ));
+        close_turn(
+            &core,
+            terminal,
+            &path,
+            "task_complete",
+            Value::Null,
+            json!({"codex_error_info":"usage_limit_exceeded"}),
+        )
+        .await;
+
+        if should_move {
+            let moved = wait("the exhausted key moved to the proven subscription", || {
+                terminal_generation(&core, terminal, 2)
+            })
+            .await;
+            let list = owner.req("terminal.list", json!({})).await;
+            let current = ok(&list)["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["id"] == moved["id"])
+                .unwrap();
+            assert!(
+                current["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|binding| binding["account_id"] == target.id)
+            );
+            assert!(current["key_balance_refusal"].is_null());
+        } else {
+            let service = core.service();
+            let initial = service.pty.limit_looks();
+            wait("two standing-account looks completed", || {
+                (service.pty.limit_looks() >= initial + 2).then_some(())
+            })
+            .await;
+            let list = owner.req("terminal.list", json!({})).await;
+            let current = ok(&list)["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["id"] == terminal["id"])
+                .unwrap();
+            assert_eq!(current["waits"]["reason"], BALANCE_WAIT);
+            assert_eq!(current["generation"], terminal["generation"]);
+            assert!(launches.try_recv().is_err());
+        }
+    }
+}
