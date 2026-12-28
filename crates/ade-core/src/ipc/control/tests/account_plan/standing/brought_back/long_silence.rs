@@ -2,7 +2,7 @@
 //! the account, and goes by itself (docs/contracts/accounts.md 1.7, waiting.md 2).
 use super::{
     changed_payer::{asked_who, changed_row, later, shown_row, some_looks},
-    changed_wait::{at_rest, at_rest_as, client_names, queued, waits},
+    changed_wait::{at_rest, at_rest_as, client_names, noted, queued, waits},
     lifted::{held, press, tab},
     *,
 };
@@ -86,7 +86,7 @@ async fn half_an_hour_of_silence_waits_for_the_person_until_the_client_answers()
     for role in [&first, &second] {
         let row = row_that(&core, role, false).await;
         assert_eq!(row, Value::Null, "a row after the answer");
-        assert_eq!(queued(&core, role), 0);
+        noted(&core, role).await;
     }
     assert_eq!(traced(&core, TOLD), 1, "told again");
 }
