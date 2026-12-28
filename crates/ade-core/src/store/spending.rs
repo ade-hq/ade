@@ -516,13 +516,14 @@ pub(crate) fn fund_next_response(
         return Err(StoreError::InvalidData("empty spending reservation"));
     }
     tx.execute(
-        "UPDATE spending_holds SET amount_minor = ?4
+        "UPDATE spending_holds SET amount_minor = ?4, task_id = ?5
          WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
         params![
             line.terminal_id,
             line.generation,
             line.id,
-            sqlite_integer(next.amount_minor)?
+            sqlite_integer(next.amount_minor)?,
+            next.task_id,
         ],
     )?;
     Ok(true)

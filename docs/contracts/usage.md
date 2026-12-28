@@ -337,6 +337,8 @@ Coverage says how many launches in the result's scope have recorded usage, per c
 
 Spending limits are specified in accounts 4.6 and are not available with key linking alone. Their enforcement uses an upper price and money set aside for the next answers of each line of work. The equivalent of 3.4 stays a lower bound for display and never proves room. The periods are rolling 24, 168 or 720 bucket hours for `day`, `week` and `month`. Spending caps use US dollars.
 
+For a line on a spending limit, the usage display includes complete, validated response records. The spending limit counts the full reservation while the response is still being written, even when the display has yet to show its tokens. The display uses the rates in 3.4 and keeps the first complete record for each response. The spending limit uses the upper price and increases the charge if a later complete record reports a higher cost.
+
 ### 3.8 Updates
 
 «Расход» and «Модели» subscribe to the topics `usage` and `terminals`, with `project_id` within a project's scope. They ask again, at most once per second:

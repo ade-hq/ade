@@ -41,6 +41,7 @@ const CURSOR_FLUSH: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, Default)]
 struct Drained {
     unreadable: bool,
+    waiting_for_paid_file: bool,
     /// Compactions of the verified session (control.md 7.4).
     compactions: u32,
 }
@@ -911,29 +912,47 @@ impl Store {
             return Ok(());
         }
         saved?;
+        let drained = self.reconcile_observed_usage(terminal, state, drain, now())?;
+        set_unreadable(state, unreadable || drained.unreadable);
+        // The last read of a generation has no hook to wait for.
+        if !drain && state.compaction_hooks {
+            self.follow_compactions(state, drained.compactions)?;
+        }
+        Ok(())
+    }
+
+    fn reconcile_observed_usage(
+        &mut self,
+        terminal: &str,
+        state: &Generation,
+        drain: bool,
+        at: Millis,
+    ) -> Result<Drained, StoreError> {
         let paid = PaidReader::read(
             &self.connection,
             terminal,
             sqlite_integer(state.generation)?,
         )?;
         let ended_at = if drain {
-            Some(now())
+            Some(at)
         } else {
-            paid.as_ref().and(state.turn.end.as_ref()).map(|end| end.at)
+            paid.as_ref()
+                .and(state.turn.end.as_ref())
+                .and_then(|end| paid_turn_end(end.at, at))
         };
-        let drained = self.drain_observed_usage(terminal, state, drain || ended_at.is_some())?;
-        let unresolved = match ended_at.filter(|_| paid.is_some() && state.profile.current()) {
-            Some(at) => {
-                self.end_paid_snapshots(terminal, state.generation, at, (!drain).then_some("main"))?
-            }
-            None => false,
-        };
-        set_unreadable(state, unreadable || drained.unreadable || unresolved);
-        // The last read of a generation has no hook to wait for.
-        if !drain && state.compaction_hooks {
-            self.follow_compactions(state, drained.compactions)?;
+        let mut drained =
+            self.drain_observed_usage(terminal, state, drain || ended_at.is_some())?;
+        if let Some(at) = ended_at
+            .filter(|_| paid.is_some() && state.profile.current() && !drained.waiting_for_paid_file)
+        {
+            drained.unreadable |= self.end_paid_snapshots(
+                terminal,
+                state.generation,
+                at,
+                (!drain).then_some("main"),
+            )?;
         }
-        Ok(())
+        Ok(drained)
     }
 
     /// Pairs the compactions just read with their hooks. One without a hook left the role without
@@ -1050,6 +1069,7 @@ impl Store {
             };
             let drained = self.drain_claude(terminal, state, &transcript, drain, *end)?;
             found.unreadable |= drained.unreadable;
+            found.waiting_for_paid_file |= drained.waiting_for_paid_file;
             // A subagent compacts its own context, and `/clear` leaves the earlier session's file.
             if state.binding.session.id.as_deref() == Some(id)
                 && Transcript::session_path(path).as_ref() == Some(path)
@@ -1060,9 +1080,9 @@ impl Store {
         Ok(found)
     }
 
-    fn retry_claude_usage(&mut self, terminal: &str, generation: u64) -> Result<(), StoreError> {
+    fn retry_claude_usage(&mut self, terminal: &str, generation: u64) -> Result<bool, StoreError> {
         let Some(mut state) = self.claude_generation(terminal, generation)? else {
-            return Ok(());
+            return Ok(false);
         };
         // Codex saves an observed end only while the generation owns the verified thread.
         if !state.usage_ends.is_empty()
@@ -1076,8 +1096,9 @@ impl Store {
             if state.binding.notes != before {
                 self.save_claude(terminal, &state)?;
             }
+            return Ok(drained.waiting_for_paid_file);
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(crate) fn recover_claude(&mut self) -> Result<(), StoreError> {
@@ -1108,8 +1129,9 @@ impl Store {
         };
         for (terminal, generation, at) in ended {
             let generation = unsigned(generation)?;
-            self.retry_claude_usage(&terminal, generation)?;
-            self.end_paid_snapshots(&terminal, generation, at, None)?;
+            if !self.retry_claude_usage(&terminal, generation)? {
+                self.end_paid_snapshots(&terminal, generation, at, None)?;
+            }
             if let Some(mut state) = self.claude_generation(&terminal, generation)?
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
@@ -1165,7 +1187,7 @@ impl Store {
             self.pending_cursors.remove(&key);
             return result.map(|_| Drained {
                 unreadable: true,
-                compactions: 0,
+                ..Drained::default()
             });
         }
         let flushed = self.flush_cursor(&key, drain, Instant::now());
@@ -1198,7 +1220,7 @@ impl Store {
             .map(unsigned)
             .transpose()?
             .map_or(observed_end, |b| b.min(observed_end));
-        let paid = PaidReader::read(&self.connection, terminal, sqlite_integer(generation)?)?;
+        let mut paid = PaidReader::read(&self.connection, terminal, sqlite_integer(generation)?)?;
         let line = Line {
             terminal_id: terminal,
             generation: sqlite_integer(generation)?,
@@ -1219,6 +1241,7 @@ impl Store {
             Ok(Drained {
                 unreadable,
                 compactions,
+                ..Drained::default()
             })
         };
         while cursor < end {
@@ -1234,13 +1257,18 @@ impl Store {
                 at,
             ) {
                 Ok(batch) => batch,
-                Err(_) => {
-                    if paid.is_some() {
+                Err(error) => {
+                    if let Some(paid) = &mut paid {
                         let tx = self
                             .connection
                             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                        spending::reader::unread(&tx, line, at)?;
+                        let final_failure = paid.failed_open(&tx, line, path, error.kind(), at)?;
                         tx.commit()?;
+                        return Ok(Drained {
+                            unreadable: final_failure,
+                            waiting_for_paid_file: !final_failure,
+                            compactions,
+                        });
                     }
                     return read(true, compactions);
                 }
@@ -1252,7 +1280,10 @@ impl Store {
             let mut changed_hours = Vec::new();
             let mut committed_cursor = false;
             let has_usage = batch.read_bytes != cursor && !batch.records.is_empty();
-            if has_usage || paid.is_some() && unreadable {
+            let saw_file_again = paid
+                .as_ref()
+                .is_some_and(|paid| paid.had_open_failure(path));
+            if has_usage || paid.is_some() && unreadable || saw_file_again {
                 let tx = if paid.is_some() {
                     self.connection
                         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
@@ -1291,15 +1322,15 @@ impl Store {
                         changed_hours.push(record.hour);
                     }
                     if let Some(paid) = &paid {
-                        let Some((amount_minor, next)) = paid.quote(&record)? else {
+                        let quote = paid.quote(&record)?;
+                        if quote.next.is_none() {
                             spending::reader::unread(&tx, line, at)?;
-                            continue;
-                        };
+                        }
                         let charge = ResponseCharge {
                             client,
                             session_id: &transcript.session_id,
                             record_id: &record.id,
-                            amount_minor,
+                            amount_minor: quote.cents,
                             at: record.at,
                         };
                         spending::reader::record(
@@ -1307,13 +1338,16 @@ impl Store {
                             line,
                             &record,
                             Some(&charge),
-                            Some(next),
+                            quote.next,
                             at,
                         )?;
                     }
                 }
                 if paid.is_some() && unreadable {
                     spending::reader::unread(&tx, line, at)?;
+                }
+                if saw_file_again && let Some(paid) = &mut paid {
+                    paid.clear_open_failure(&tx, line, path)?;
                 }
                 if !state.profile.current() {
                     tx.rollback()?;
@@ -1570,6 +1604,10 @@ fn has_unobserved_usage(state: &Generation) -> bool {
                     .subagents(state.binding.client)
                     .is_ok_and(|paths| paths.iter().any(|transcript| grew(&transcript.path)))
         })
+}
+
+fn paid_turn_end(ended_at: Millis, at: Millis) -> Option<Millis> {
+    (at.saturating_sub(ended_at) >= spending::reader::READ_GRACE_MS).then_some(ended_at)
 }
 
 fn set_unreadable(state: &mut Generation, unreadable: bool) {
