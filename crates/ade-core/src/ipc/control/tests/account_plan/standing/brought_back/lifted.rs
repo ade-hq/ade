@@ -905,7 +905,7 @@ async fn stands_unasked(core: &Core, owner: &mut Client, pair: &Pair, dialogue: 
 }
 
 /// The client takes its time over the question who is signed in, until this is sent.
-fn takes_long(vendor: &Arc<Vendor>) -> mpsc::Sender<Option<&'static str>> {
+pub(super) fn takes_long(vendor: &Arc<Vendor>) -> mpsc::Sender<Option<&'static str>> {
     let (holds, held) = mpsc::channel();
     let (answers, answer) = mpsc::channel();
     let vendor = vendor.clone();

@@ -13,6 +13,7 @@ mod extra_charges;
 mod lifted;
 mod long_silence;
 mod signed_out;
+mod signed_out_limits;
 
 fn letter(core: &Core, pair: &Pair, role: &Role) {
     let letter = NewMail {

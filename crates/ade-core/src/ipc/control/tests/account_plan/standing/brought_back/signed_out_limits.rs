@@ -1,0 +1,271 @@
+//! The limits and the word about extra charges are those of one sign-in. Once the client has said that
+//! it is over, both are gone, and after the next one they are read anew before the first letter comes
+//! (docs/contracts/accounts.md 1.7).
+use super::{
+    changed_payer::{asked_who, later, some_looks},
+    changed_wait::{at_rest, in_time, queued, still_open, waits},
+    extra_charges::{answers, line_of},
+    lifted::{held, signs_in_anew, takes_long},
+    signed_out::{OVER, without_a_sign_in},
+    *,
+};
+
+/// What adehq has stored: the state of the sign-in, how much of the five hours is used, and the extra
+/// charges.
+fn known(core: &Core, pair: &Pair) -> Value {
+    let row = "SELECT json_extract(a.sign_in, '$.state'), a.overage,
+                      (SELECT r.reading FROM account_readings r WHERE r.account_id = a.id)
+               FROM accounts a WHERE a.id = ?1";
+    let read = |row: &rusqlite::Row<'_>| {
+        let reading: Option<String> = row.get(2)?;
+        let reading: Value =
+            reading.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap());
+        Ok(json!({
+            "sign_in": row.get::<_, String>(0)?,
+            "charges": row.get::<_, String>(1)?,
+            "used": reading["windows"][0]["used_percent"],
+        }))
+    };
+    core.db().query_row(row, [&pair.first.id], read).unwrap()
+}
+
+/// The account has 60 percent used and no extra charges, by the person's word.
+async fn known_before(core: &Core, owner: &mut Client, pair: &Pair) {
+    five_hour(
+        core,
+        &pair.first,
+        (60, now() + 300 * MINUTE),
+        now() - 5 * MINUTE,
+    );
+    let none = json!({"account_id": pair.first.id, "overage": "none"});
+    ok(&owner.req("account.update", none).await);
+    let known = known(core, pair);
+    assert_eq!(known["used"], 60, "the scene: {known}");
+    assert_eq!(known["charges"], "none", "the scene: {known}");
+}
+
+/// Events: the person signs out, or the sign-in expires. Nothing of it is known any more. The same
+/// person signs in again: the new numbers are there once the letter begins a turn. The next letter asks
+/// no more than any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limits_are_read_anew_before_the_first_letter_after_a_sign_out() {
+    for (method, why) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        known_before(&core, &mut owner, &pair).await;
+        let scene = (&core, &*vendor, &pair);
+        let (mut open, line) = without_a_sign_in(scene, &role, method).await;
+        assert_eq!(line["signed_out"], why, "the scene: {line}");
+        let gone = known(&core, &pair);
+        assert_eq!(gone["used"], Value::Null, "{method}: old limits: {gone}");
+        assert_ne!(gone["sign_in"], "signed_in", "{method}: {gone}");
+
+        // The client goes on saying so, and that is asked with the letter and not once more.
+        let asked = asked_who(&vendor) + vendor.asked();
+        later(&core, 2 * MINUTE);
+        wait("the next question", || {
+            (asked_who(&vendor) + vendor.asked() > asked).then_some(())
+        })
+        .await;
+        some_looks().await;
+        let again = asked_who(&vendor) + vendor.asked() - asked;
+        assert_eq!(again, 1, "{method}: questions about a sign-in that is over");
+
+        vendor.says(7, now() + 300 * MINUTE);
+        signs_in_anew(&pair, "{ }");
+        answers(&vendor, None);
+        let asked = vendor.asked();
+        later(&core, 2 * MINUTE);
+        let what = format!("the letter after the new sign-in, {method}");
+        let answer = in_time(&mut open, &what).await;
+        let now_known = known(&core, &pair);
+        println!(
+            "{method}: {} questions, {now_known}",
+            vendor.asked() - asked
+        );
+        assert_eq!(ok(&answer)["state"], "met", "{method}: {answer}");
+        assert_eq!(now_known["sign_in"], "signed_in", "{method}: {now_known}");
+        assert_eq!(now_known["charges"], "unknown", "{method}: {now_known}");
+        // On Windows adehq has no question about the limits.
+        let new = if has_a_probe() { json!(7) } else { Value::Null };
+        assert_eq!(now_known["used"], new, "{method}: the turn began first");
+
+        let asked = vendor.asked();
+        later(&core, 2 * MINUTE);
+        let mut next = waits(&core, &role, 20_000).await;
+        letter(&core, &pair, &role);
+        ok(&in_time(&mut next, "the next letter").await);
+        let once = usize::from(has_a_probe());
+        assert_eq!(vendor.asked() - asked, once, "{method}: read once more");
+    }
+}
+
+/// Events: the sign-in expires, and another person signs in with a subscription that can charge extra.
+/// That is known before the first letter begins a turn, in place of the earlier "none".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_extra_charges_of_another_subscription_are_known_before_the_letter() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    known_before(&core, &mut owner, &pair).await;
+    let scene = (&core, &*vendor, &pair);
+    let (mut open, _) = without_a_sign_in(scene, &role, EXPIRED).await;
+
+    let mut said = vendor.extra_usage.lock().unwrap();
+    said.insert(pair.first.home.clone(), true);
+    drop(said);
+    signs_in_anew(&pair, "{ }");
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    let answer = in_time(&mut open, "the letter on another subscription").await;
+    let now_known = known(&core, &pair);
+    assert_eq!(ok(&answer)["state"], "met", "{answer}");
+    let charges = if has_a_probe() { "possible" } else { "unknown" };
+    assert_eq!(now_known["charges"], charges, "the turn began first");
+}
+
+/// Event: after the new sign-in the client gives no numbers that adehq can read. They stay unknown, and
+/// the letter comes all the same, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_comes_once_where_the_new_limits_cannot_be_read() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    known_before(&core, &mut owner, &pair).await;
+    let scene = (&core, &*vendor, &pair);
+    let (mut open, _) = without_a_sign_in(scene, &role, NOBODY).await;
+    // Without numbers its answer is unreadable.
+    signs_in_anew(&pair, "{ }");
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    let answer = in_time(&mut open, "the letter without new limits").await;
+    let now_known = known(&core, &pair);
+    let messages = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{answer}");
+    assert_eq!(now_known["used"], Value::Null, "{now_known}");
+    assert_eq!(now_known["charges"], "unknown", "{now_known}");
+    assert_eq!(queued(&core, &role), 0, "the letter still waits");
+}
+
+/// Events: the person has signed in again, and signs out while the limits are read. The letter is held
+/// with its line, and comes once after the next sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_lost_again_during_the_reading_loses_no_letter() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    known_before(&core, &mut owner, &pair).await;
+    let scene = (&core, &*vendor, &pair);
+    let (mut open, _) = without_a_sign_in(scene, &role, NOBODY).await;
+    vendor.says(7, now() + 300 * MINUTE);
+    // The first question names the plan, the second one is the reading.
+    let reading = vendor.asked() + 2;
+    *vendor.then.lock().unwrap() = Some((reading, Then::Nobody));
+    signs_in_anew(&pair, "{ }");
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    wait("the reading", || (vendor.asked() >= reading).then_some(())).await;
+    some_looks().await;
+    assert!(still_open(&core, &role), "a turn began without a sign-in");
+    assert_eq!(queued(&core, &role), 1, "the letter was taken");
+    let line = line_of(&core, &role).await;
+    assert_eq!(
+        line["signed_out"], "nobody",
+        "held without its line: {line}"
+    );
+
+    signs_in_anew(&pair, "{  }");
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    let answer = in_time(&mut open, "the letter after the next sign-in").await;
+    let messages = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{answer}");
+    assert_eq!(queued(&core, &role), 0, "the letter still waits");
+}
+
+/// Event: the person stops the agent while the limits are read. Nothing begins a turn there any more,
+/// and the letter stays in the mailbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_the_reading_wins() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    known_before(&core, &mut owner, &pair).await;
+    let scene = (&core, &*vendor, &pair);
+    let (_open, _) = without_a_sign_in(scene, &role, NOBODY).await;
+    vendor.says(7, now() + 300 * MINUTE);
+    let reading = vendor.asked() + 2;
+    *vendor.then.lock().unwrap() = Some((reading, Then::Silent));
+    signs_in_anew(&pair, "{ }");
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    wait("the reading", || (vendor.asked() >= reading).then_some(())).await;
+    some_looks().await;
+    assert!(still_open(&core, &role), "a turn began before the numbers");
+
+    let stop = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+        "grace_ms": 0});
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    *vendor.then.lock().unwrap() = None;
+    some_looks().await;
+    assert_eq!(
+        queued(&core, &role),
+        1,
+        "the letter went to a stopped agent"
+    );
+}
+
+/// Event: the plan pays as before, and a letter comes while the client is asked once more. It waits for
+/// that question only, with the one that began it, and no line comes on the tab meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_during_an_ordinary_question_waits_for_that_one_without_a_line() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    let mut open = waits(&core, &role, 60_000).await;
+    later(&core, 2 * MINUTE);
+    let answer = takes_long(&vendor);
+    letter(&core, &pair, &role);
+    some_looks().await;
+    letter(&core, &pair, &role);
+    for _ in 0..20 {
+        assert_eq!(held(&core, &role).await, Value::Null, "a line on the tab");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(still_open(&core, &role), "nobody was asked");
+    assert_eq!(queued(&core, &role), 2, "the scene");
+    answer.send(None).unwrap();
+    let come = in_time(&mut open, "both letters after the one question").await;
+    let messages = ok(&come)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{come}");
+    assert_eq!(held(&core, &role).await, Value::Null, "a line after it");
+}
+
+/// Events: after a sign-out somebody signs in, and the first question gets no answer. The letter waits
+/// as with any silence, and comes once the client answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_without_an_answer_after_a_sign_out_holds_nothing_for_good() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    let scene = (&core, &*vendor, &pair);
+    let (mut open, _) = without_a_sign_in(scene, &role, NOBODY).await;
+    signs_in_anew(&pair, "{ }");
+    answers(&vendor, Some("silent"));
+    let before = asked_who(&vendor);
+    later(&core, 2 * MINUTE);
+    wait("the question", || {
+        (asked_who(&vendor) > before).then_some(())
+    })
+    .await;
+    some_looks().await;
+    let line = line_of(&core, &role).await;
+    assert!(line["id"].is_string(), "held without a line: {line}");
+    assert_eq!(line["signed_out"], Value::Null, "{line}");
+
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    let come = in_time(&mut open, "the letter after the silence").await;
+    let messages = ok(&come)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{come}");
+}
