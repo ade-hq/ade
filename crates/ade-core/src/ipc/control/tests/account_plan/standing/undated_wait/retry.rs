@@ -318,6 +318,11 @@ async fn a_silent_undated_successor_is_checked_again_when_it_answers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_room_at_the_retry_keeps_the_interrupted_session() {
     let (scene, _owner) = Retry::new(false).await;
+    wait("the cut turn left no processes of its own", || {
+        let state = adapter(&scene.core, &scene.stopped[0]["terminal"])?;
+        (state["turn"]["end"]["processes"] == "nothing").then_some(())
+    })
+    .await;
     scene.first_refusal(Some("reading_full")).await;
     let before = scene.target_questions();
     scene.target_quota(20, Some(now() + 60 * MINUTE));
@@ -496,7 +501,7 @@ async fn unanswered_undated_charges_are_asked_again_at_the_half_hour() {
     ok(&owner
         .req(
             "account.update",
-            json!({"account_id":scene.target.id, "overage":"unknown"}),
+            json!({"account_id":scene.target.id, "overage":"unknown", "codex_top_up":"off"}),
         )
         .await);
     under_lock(&scene.core, || {
@@ -644,9 +649,12 @@ async fn a_silent_target_keeps_the_half_hour_beside_a_later_named_reset() {
         .unwrap();
     let skips: Vec<Value> = serde_json::from_str(&skips).unwrap();
     assert!(
-        skips
-            .iter()
-            .any(|skip| { skip["account_id"] == silent.id && skip["reason"] == "reading_unknown" })
+        skips.iter().any(|skip| {
+            skip["account_id"] == silent.id
+                && skip["reason"] == "reading_unknown"
+                && skip["explanation"].is_null()
+        }),
+        "the silent quota question explains the refusal: {skips:?}"
     );
     fs::remove_file(no_quota).unwrap();
     scene.target = silent;
@@ -655,6 +663,66 @@ async fn a_silent_target_keeps_the_half_hour_beside_a_later_named_reset() {
     scene.no_question_before(next - 1).await;
     scene.start_at(next).await;
     assert_eq!(scene.core.service().notifications.test_shown().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_target_with_independently_unknown_charges_still_shows_unchecked() {
+    let (scene, mut owner) = Retry::new(false).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":scene.target.id,"overage":"unknown","codex_top_up":"off"}),
+        )
+        .await);
+    under_lock(&scene.core, || {
+        assert_eq!(
+            scene
+                .core
+                .db()
+                .execute(
+                    "UPDATE accounts SET extra_charge_evidence =
+                        json_remove(extra_charge_evidence, '$.program') WHERE id = ?1",
+                    [&scene.target.id],
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            scene
+                .core
+                .db()
+                .execute(
+                    "DELETE FROM account_readings WHERE account_id = ?1",
+                    [&scene.target.id],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    {
+        let service = scene.core.service();
+        let store = service.store_handle().unwrap();
+        let row = store
+            .lock()
+            .unwrap()
+            .account(&scene.target.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.account.overage,
+            crate::wire::accounts::AccountOverage::Unknown
+        );
+        assert!(service.extra_charges_need_reading(&row));
+    }
+    fs::write(scene.target.home.join(TELLS_NO_LIMITS), "").unwrap();
+    let before = scene.quota_questions.load(Ordering::SeqCst);
+    scene
+        .first_refusal_with_explanation(Some("metered"), Some("unchecked_overage"))
+        .await;
+    assert!(
+        scene.quota_questions.load(Ordering::SeqCst) > before,
+        "the silent target was asked for quota"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

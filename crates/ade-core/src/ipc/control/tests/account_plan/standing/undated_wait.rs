@@ -111,7 +111,7 @@ async fn undated_claude_asks_on_due_slots_once_across_a_restart() {
         let UndatedPair {
             mut core,
             vendor,
-            owner,
+            mut owner,
             pair,
             roles,
             since,
@@ -135,6 +135,9 @@ async fn undated_claude_asks_on_due_slots_once_across_a_restart() {
         assert_eq!(count(), before + 2 * read, "the one-minute slot");
 
         let expected = if restart {
+            for role in &roles {
+                allow(&mut owner, role, "ade", &["reset"], 0).await;
+            }
             drop(roles);
             drop(owner);
             core.restart();

@@ -20,8 +20,8 @@ use crate::{
     },
     supervisor::timestamp,
     wire::accounts::{
-        AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, MoveSignal, MoveSkipExplanation,
-        MoveSkipReason,
+        AccountClient, AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, AccountOverage,
+        ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipExplanation, MoveSkipReason,
     },
 };
 
@@ -441,6 +441,7 @@ pub(in crate::pty) fn attempt(
     next.next_at = reset.unwrap_or(at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
     db.settle_undated_move(wait, &claim, next)
         .map_err(store_failure)?;
+    explain_unread_quota(&db, &mut skipped);
     if skipped.is_empty() {
         return Ok(());
     }
@@ -483,6 +484,34 @@ pub(in crate::pty) fn attempt(
         tab.project_id.clone(),
     );
     service.pty.publish_updated(service, &db, tab)
+}
+
+/// Use the quota refusal when the unread report left the last no-charge answer unconfirmed.
+/// This is applied after the billing and retry decisions have used the original skips.
+fn explain_unread_quota(db: &Store, skipped: &mut [AccountMoveSkip]) {
+    for skip in skipped {
+        if skip.reason == MoveSkipReason::Metered
+            && skip.explanation == Some(MoveSkipExplanation::UncheckedOverage)
+            && let Ok(Some(row)) = db.account(&skip.account_id)
+            && row.account.client == AccountClient::Codex
+            && row.account.overage == AccountOverage::Unknown
+            && row
+                .account
+                .limits
+                .is_some_and(|limits| limits.verdict == LimitVerdict::Unknown)
+            && row
+                .charges
+                .last_known_extra_charges()
+                .is_some_and(|answer| {
+                    answer.source == ExtraChargeSource::CodexCredits
+                        && answer.overage == AccountOverage::None
+                        && answer.check_failed
+                })
+        {
+            skip.reason = MoveSkipReason::ReadingUnknown;
+            skip.explanation = None;
+        }
+    }
 }
 
 /// A refused program can be asked at a later look. A locally blocked billing route can
