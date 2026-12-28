@@ -31,6 +31,8 @@ const words = {
     waits:
       "Ответ сохранён. Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
     given: "Ответ передан агенту.",
+    rests:
+      "Ответ сохранён. Агент прочитает его, когда вы ему напишете. Этот ход может быть платным.",
     choose: "Согласен",
     save: "Записать ответ",
     answer: "Ответить",
@@ -43,6 +45,8 @@ const words = {
     waits:
       "Your answer is saved. Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
     given: "The agent has your answer.",
+    rests:
+      "Your answer is saved. The agent will read it when you write to it. That turn may cost money.",
     choose: "Согласен",
     save: "Record verdict",
     answer: "Answer",
@@ -215,6 +219,32 @@ for (const language of ["ru", "en"] as const)
           ),
         });
         expect(await named(), "no line was read").toBeUndefined();
+      },
+    );
+    test(
+      `an agent that was only brought back reads it later, ${way[0]} ${language}`,
+      tags,
+      async ({ page }, info) => {
+        const { text, send, said } = await open(
+          page,
+          language,
+          way,
+          undefined,
+          { kept: "unknown" },
+        );
+        const take = (state: string) =>
+          shot(page, {
+            animations: "disabled",
+            path: info.outputPath(
+              `persons-answer-${state}-${way[0]}-${language}-390.png`,
+            ),
+          });
+        await send.click();
+        await expect(said, "what the person reads").toHaveText(text.rests);
+        await take("rests");
+        await waitingCore(page, "deliver", way[1]);
+        await expect(said, "it has come").toHaveText(text.given);
+        await take("given");
       },
     );
     test(

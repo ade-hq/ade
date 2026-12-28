@@ -586,7 +586,8 @@ export type WaitingFixture = {
   /** The owner's answer is stored and waits, for this reason (tasks.md 3.3). */
   answerWaits?: {
     kept: Common_TaskMailKept;
-    letters_held: Common_LettersHeld;
+    /** Left out for an agent that was only brought back with its window. */
+    letters_held?: Common_LettersHeld;
     /** It reaches the agent before the window has the reply. */
     given?: boolean;
     /** The reply comes only once `waitingCore(page, "release")` says so. */
