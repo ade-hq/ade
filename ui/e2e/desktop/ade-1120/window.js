@@ -237,6 +237,7 @@
         !document.querySelector("[data-core]"),
       30000,
     );
+    await click("Добавить alpha в adehq");
     (
       await waitFor("the scratch project", () =>
         all("#projects .project-item").find(
