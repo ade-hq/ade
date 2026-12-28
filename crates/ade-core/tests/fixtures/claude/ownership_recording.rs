@@ -4,12 +4,6 @@ use std::io::Write;
 
 use super::*;
 
-const BEFORE: &str = "ownership-before";
-const BEFORE_OTHER_ORG: &str = "ownership-before-other-org";
-const BEFORE_PRINT: &str = "ownership-before-print";
-const AFTER: &str = "ownership-after";
-const LEGACY: &str = "ownership-legacy";
-const OTHER_ORG: &str = "ownership-other-org";
 const BEFORE_LOGIN: &str = "before@example.invalid";
 const AFTER_LOGIN: &str = "after@example.invalid";
 const AFTER_ACCOUNT: &str = "00000000-0000-4000-8000-000000000003";
@@ -18,11 +12,12 @@ const MISMATCH: &str = "This session belongs to another account";
 const DISCLOSURE: &str = "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.";
 
 pub(super) fn identity(word: &str) -> (&'static str, &'static str, &'static str) {
-    match word {
-        BEFORE | BEFORE_OTHER_ORG | BEFORE_PRINT => (ACCOUNT, ORGANIZATION, BEFORE_LOGIN),
-        AFTER | LEGACY => (AFTER_ACCOUNT, AFTER_ORG, AFTER_LOGIN),
-        OTHER_ORG => (ACCOUNT, AFTER_ORG, BEFORE_LOGIN),
-        _ => (ACCOUNT, ORGANIZATION, "owner@example.invalid"),
+    if word.starts_with("ownership-before-") {
+        (ACCOUNT, ORGANIZATION, BEFORE_LOGIN)
+    } else if word.starts_with("ownership-after-") {
+        (AFTER_ACCOUNT, AFTER_ORG, AFTER_LOGIN)
+    } else {
+        (ACCOUNT, ORGANIZATION, "owner@example.invalid")
     }
 }
 
@@ -57,16 +52,22 @@ fn session_file(home: &Path, session: &str) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-fn transcript_shape(file: &Path, target: &str) -> Value {
-    let data = fs::read_to_string(file).unwrap();
+fn transcript_shape(file: &Path, target: &str, original_id: Option<&str>) -> Option<Value> {
+    let data = fs::read_to_string(file).ok()?;
     let (account, organization, _) = identity(target);
-    let rows: Vec<Value> = data
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("synthetic transcript JSONL"))
-        .collect();
+    let rows = data
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     let mut types = std::collections::BTreeMap::new();
     let mut owners = 0;
     let mut matching_owners = 0;
+    let mut branch_rows = 0;
+    let mut fork_rows = 0;
+    let mut copied_rows = 0;
+    let mut linked_copied_rows = 0;
     for row in &rows {
         if let Some(kind) = row["type"].as_str() {
             *types.entry(kind).or_insert(0) += 1;
@@ -76,9 +77,41 @@ fn transcript_shape(file: &Path, target: &str) -> Value {
                     matching_owners += 1;
                 }
             }
+            if let Some(original_id) = original_id {
+                if kind == "derived-from" {
+                    for origin in row["sessions"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|obj| obj.values())
+                    {
+                        if origin["type"] == "claude_code_session" && origin["id"] == original_id {
+                            match origin["via"].as_str() {
+                                Some("branch") => branch_rows += 1,
+                                Some("fork") => fork_rows += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if matches!(kind, "user" | "assistant") {
+                    copied_rows += 1;
+                    let from = &row["forkedFrom"];
+                    if from["sessionId"] == original_id
+                        && from["messageUuid"]
+                            .as_str()
+                            .is_some_and(|uuid| !uuid.is_empty())
+                    {
+                        linked_copied_rows += 1;
+                    }
+                }
+            }
         }
     }
-    json!({"row_types":types,"owner_rows":owners,"matching_owner_rows":matching_owners})
+    Some(json!({
+        "row_types":types, "owner_rows":owners, "matching_owner_rows":matching_owners,
+        "branch_rows":branch_rows, "fork_rows":fork_rows,
+        "message_rows":copied_rows, "linked_message_rows":linked_copied_rows,
+    }))
 }
 
 fn runtime(tab: &Value) -> Value {
@@ -235,21 +268,20 @@ fn key_at_dialog(
     panic!("the checked option never reached its expected row");
 }
 
-fn record(target: &str) {
+fn record(case: &str, manual: bool, telemetry: bool) {
     let service = stand_in();
-    let mut core = core();
-    let capture = Capture::new(target);
-    let before = if target == OTHER_ORG {
-        BEFORE_OTHER_ORG
+    let launcher = if telemetry {
+        "ADE_CLAUDE_RECORDING_TELEMETRY"
     } else {
-        BEFORE
+        "ADE_CLAUDE_RECORDING_NO_TELEMETRY"
     };
+    let vendor = std::env::var_os(launcher).expect("recording launcher");
+    let mut core = Core::start("claude", Path::new(&vendor));
+    let capture = Capture::new(case);
+    let before = &format!("ownership-before-{case}");
+    let target = &format!("ownership-after-{case}");
     let (first, first_home) = account(&mut core, before);
     let (second, second_home) = account(&mut core, target);
-    let (before_account, before_org, _) = identity(before);
-    let (after_account, after_org, _) = identity(target);
-    assert_ne!(before_org, after_org);
-    assert_eq!(before_account == after_account, target == OTHER_ORG);
     change_kept(&second_home, |kept| {
         kept[GIVEN] = json!(kept[GIVEN].as_i64().unwrap() - 600_000)
     });
@@ -262,7 +294,7 @@ fn record(target: &str) {
     let hook = json!([{"hooks":[{"type":"command","command":command}]}]);
     let settings = json!({
         "permissions":{"allow":[format!("Bash({WAIT})")]},
-        "hooks":{"SessionStart":hook,"SessionEnd":hook,"PreCompact":hook}
+        "hooks":{"SessionStart":hook,"SessionEnd":hook,"PreCompact":hook,"UserPromptSubmit":hook}
     });
     for word in [before, target] {
         service.treat(
@@ -274,14 +306,23 @@ fn record(target: &str) {
         );
     }
     let project = team(&mut core, "ownership", &[&first, &second], &settings);
+    if manual {
+        core.read("account.project.set", json!({
+            "project_id":project, "auto_move":false,
+            "allowed":[{"account_id":first,"spend_cap":null},{"account_id":second,"spend_cap":null}],
+        }));
+    }
     let tab = start(&mut core, &project, &first, "worker");
     let first_tab = wait("initial synthetic turn ended", || rests(&mut core, &tab, 1));
     let session = first_tab["agent"]["session"]["id"].as_str().unwrap();
     let source = session_file(&first_home, session).expect("the source has a persisted transcript");
+    let source_shape = transcript_shape(&source, before, None).expect("the source is readable");
+    assert!(source_shape["matching_owner_rows"].as_u64().unwrap() > 0);
     observation(
-        target,
+        case,
         "source",
-        json!({"role":runtime(&first_tab),"records":transcript_shape(&source, before),"hooks":hooks(&log)}),
+        json!({"manual":manual,"telemetry_disabled":!telemetry,"role":runtime(&first_tab),
+               "records":source_shape,"hooks":hooks(&log)}),
     );
     wait("source wait is open", || {
         (waits(&first_home) == 1).then_some(())
@@ -297,35 +338,85 @@ fn record(target: &str) {
     });
     capture.send(&mut core, &tab, "02-source-enter", "\r");
 
-    let moved = wait("the real automatic move launched its target", || {
+    if manual {
+        // The same limited source turn as in the automatic arm. The move goes through the
+        // person's IPC operation, which resumes the target without a continuation argument.
+        let mut limited_since = None;
+        wait(
+            "the source has stood at the limit for the manual move",
+            || {
+                capture.screen(&mut core, &tab, "03-before-manual-move");
+                let listed = core.tab(&tab);
+                if listed["agent"]["state"] != "at_limit"
+                    || listed["agent"]["limit"]["kind"] != "usage_limit"
+                {
+                    limited_since = None;
+                    return None;
+                }
+                let since = limited_since.get_or_insert_with(Instant::now);
+                (since.elapsed() >= Duration::from_secs(11)).then_some(())
+            },
+        );
+        let moved = core.write(
+            "account.move",
+            json!({
+                "terminal_id":tab, "expect_generation":1, "to_account_id":second,
+            }),
+        );
+        observation(case, "manual-move-receipt", json!({"move":moved["move"]}));
+    }
+    let moved = wait("the real move launched its target", || {
         capture.screen(&mut core, &tab, "03-wait-for-target");
         let listed = core.tab(&tab);
         (listed["generation"] == 2 && listed["accounts"][0]["account_id"] == second)
             .then_some(listed)
     });
-    observation(
-        target,
-        "target-started",
-        json!({"role": runtime(&moved), "hooks":hooks(&log)}),
-    );
-    let screen = wait("the ownership title or a completed turn", || {
-        let screen = capture.screen(&mut core, &tab, "04-before-ownership-choice");
-        let seen = screen.lines().any(|line| line.trim() == MISMATCH);
-        (seen || rests(&mut core, &tab, 2).is_some() && !service.turns(target, "Go on").is_empty())
-            .then_some(screen)
+    let pinned_resume = format!("--resume\0{session}\0");
+    let target_home = format!("CLAUDE_CONFIG_DIR={}\0", second_home.display());
+    let (has_text_arg, telemetry_disabled) = wait("the target resumed the source id", || {
+        capture.screen(&mut core, &tab, "03-target-process");
+        let pid = *processes(&pinned_resume, &target_home).first()?;
+        let argv = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let env = fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let has_text_arg = argv.split(|&byte| byte == 0).any(|arg| arg == b"--");
+        let telemetry_disabled = env
+            .split(|&byte| byte == 0)
+            .any(|v| v == b"DISABLE_TELEMETRY=1");
+        Some((has_text_arg, telemetry_disabled))
     });
+    observation(
+        case,
+        "target-started",
+        json!({"role":runtime(&moved),"hooks":hooks(&log),
+               "continuation_argument":has_text_arg,"telemetry_disabled":telemetry_disabled}),
+    );
+    assert_eq!(has_text_arg, !manual, "the target launch matches this arm");
+    assert_eq!(
+        telemetry_disabled, !telemetry,
+        "the target received this arm's setting"
+    );
+    let dialog_deadline = Instant::now() + Duration::from_secs(30);
+    let screen = wait(
+        "the ownership title or the end of the observation window",
+        || {
+            let screen = capture.screen(&mut core, &tab, "04-before-ownership-choice");
+            let seen = screen.lines().any(|line| line.trim() == MISMATCH);
+            (seen || Instant::now() >= dialog_deadline).then_some(screen)
+        },
+    );
     let seen = screen.lines().any(|line| line.trim() == MISMATCH);
     let focus = dialog_focus(&screen, target, false);
     let state = core.tab(&tab);
     observation(
-        target,
+        case,
         "before-choice",
-        json!({"dialog_seen":seen,"whole_dialog_matched":focus.is_some(),"modal_lines":menu(&screen),"role":runtime(&state),"hooks":hooks(&log)}),
+        json!({"dialog_seen":seen,"whole_dialog_matched":focus.is_some(),"modal_lines":menu(&screen),
+               "role":runtime(&state),"hooks":hooks(&log),
+               "original_id_still_verified":state["agent"]["session"]["id"] == session
+                   && state["agent"]["session"]["verification"] == "verified",
+               "source_prompt_reached_target":!service.turns(target, "Go on").is_empty()}),
     );
-    assert!(
-        seen,
-        "the two vendor sign-ins must reach the ownership dialog"
-    );
+    assert!(seen, "no ownership title in the full capture for {case}");
     let carried =
         session_file(&second_home, session).expect("the target can see the original transcript");
     let original = fs::read(&carried).unwrap();
@@ -339,12 +430,13 @@ fn record(target: &str) {
         dialog_focus(&screen, target, true)
     });
     observation(
-        target,
+        case,
         "copy-confirmation",
         json!({"focused_option":confirm,"modal_lines":menu(&core.screen(&tab)),"hooks":hooks(&log)}),
     );
     key_at_dialog(&capture, &mut core, &tab, target, true, 0);
-    let (new_id, copy) = wait("a new file for the copied session", || {
+    let mut observed_files = std::collections::BTreeMap::new();
+    let (new_id, shape) = wait("a new file that relates the copy to the original", || {
         capture.screen(&mut core, &tab, "07-after-copy");
         fs::read_dir(carried.parent()?)
             .ok()?
@@ -352,10 +444,19 @@ fn record(target: &str) {
             .find_map(|entry| {
                 let path = entry.path();
                 let id = path.file_stem()?.to_str()?.to_owned();
-                (path.extension()?.to_str()? == "jsonl"
-                    && id != session
-                    && !fs::read(&path).ok()?.is_empty())
-                .then_some((id, path))
+                if path.extension()?.to_str()? != "jsonl" || id == session {
+                    return None;
+                }
+                let shape = transcript_shape(&path, target, Some(session))?;
+                let related = shape["matching_owner_rows"].as_u64()? > 0
+                    && shape["branch_rows"].as_u64()? > 0
+                    && shape["fork_rows"].as_u64()? > 0
+                    && shape["linked_message_rows"].as_u64()? > 0;
+                if observed_files.get(&id) != Some(&shape) {
+                    observation(case, "new-file", json!({"new_id":id,"shape":shape}));
+                    observed_files.insert(id.clone(), shape.clone());
+                }
+                related.then_some((id, shape))
             })
     });
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -371,11 +472,11 @@ fn record(target: &str) {
         thread::sleep(Duration::from_millis(200));
     };
     observation(
-        target,
+        case,
         "after-copy",
         json!({
             "old_id":session,"new_id":new_id,"original_retained":fs::read(&carried).is_ok_and(|now| now == original),
-            "source_retained":source.is_file(),"copy_shape":transcript_shape(&copy, target),
+            "source_retained":source.is_file(),"copy_shape":shape,
             "role":runtime(&state),"hooks":hooks(&log),
         }),
     );
@@ -383,158 +484,18 @@ fn record(target: &str) {
 
 #[test]
 #[ignore = "needs the isolated official Claude Code recording job"]
-fn different_account_and_organization() {
-    record(AFTER);
+fn arm_1_manual_without_text() {
+    record("manual-no-text", true, false);
 }
 
 #[test]
 #[ignore = "needs the isolated official Claude Code recording job"]
-fn same_account_different_organization() {
-    record(OTHER_ORG);
-}
-
-/// The official CLI without the core's managed dialogue wrapper. Keep only envelope fields.
-fn print_resume(root: &Path, cwd: &Path, home: &Path, case: &str, id: &str, stream: bool) {
-    use std::process::Stdio;
-
-    let stdout = root.join(format!("{case}.out"));
-    let stderr = root.join(format!("{case}.err"));
-    let mut command = Command::new(std::env::var_os("ADE_CLAUDE").unwrap());
-    command
-        .env_clear()
-        .env("HOME", home)
-        .env("CLAUDE_CONFIG_DIR", home)
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("DISABLE_TELEMETRY", "1")
-        .current_dir(cwd)
-        .args(["-p", "--resume", id, "--tools", ""])
-        .stdout(fs::File::create(&stdout).unwrap())
-        .stderr(fs::File::create(&stderr).unwrap());
-    if stream {
-        command
-            .args([
-                "--verbose",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-            ])
-            .stdin(Stdio::piped());
-    } else {
-        command
-            .args(["--output-format", "json", "Continue the synthetic task."])
-            .stdin(Stdio::null());
-    }
-    let mut child = command.spawn().unwrap();
-    if let Some(mut input) = child.stdin.take() {
-        let prompt = json!({"type":"user","message":{"role":"user","content":"Continue the synthetic task."}});
-        let _ = writeln!(input, "{prompt}");
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let (exit, timed_out) = loop {
-        if let Some(exit) = child.try_wait().unwrap() {
-            break (exit.code(), false);
-        }
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            break (child.wait().unwrap().code(), true);
-        }
-        thread::sleep(Duration::from_millis(100));
-    };
-    let output = fs::read_to_string(stdout).unwrap_or_default();
-    let errors = fs::read_to_string(stderr).unwrap_or_default();
-    let envelopes: Vec<_> = output
-        .lines()
-        .filter_map(|line| {
-            let frame: Value = serde_json::from_str(line).ok()?;
-            Some(json!({
-                "type":frame["type"],"subtype":frame["subtype"],
-                "session_id":frame["session_id"], "is_error":frame["is_error"]
-            }))
-        })
-        .collect();
-    observation(
-        case,
-        "client-only",
-        json!({
-            "original_id":id, "exit":exit,"timed_out":timed_out,
-            "ownership_notice":output.contains(MISMATCH) || errors.contains(MISMATCH),
-            "stderr_present":!errors.is_empty(),"envelopes":envelopes
-        }),
-    );
+fn arm_2_automatic_without_telemetry_override() {
+    record("auto-telemetry-unset", false, true);
 }
 
 #[test]
 #[ignore = "needs the isolated official Claude Code recording job"]
-fn print_and_stream_resume_across_owners() {
-    let mut core = core();
-    let (first, first_home) = account(&mut core, BEFORE_PRINT);
-    let (second, second_home) = signs_in(&mut core, AFTER);
-    let (_, legacy_home) = signs_in(&mut core, LEGACY);
-    let project = team(&mut core, "print-ownership", &[&first, &second], &json!({}));
-    let tab = start(&mut core, &project, &first, "worker");
-    let tab = wait("headless probe's original turn", || {
-        rests(&mut core, &tab, 1)
-    });
-    let id = tab["agent"]["session"]["id"].as_str().unwrap();
-    let source = session_file(&first_home, id).expect("source transcript exists");
-    let cwd = core.root.join(PROJECTS).join("print-ownership");
-    let folder = |home: &Path| {
-        let path = home
-            .join("projects")
-            .join(source.parent().unwrap().file_name().unwrap());
-        fs::create_dir_all(&path).unwrap();
-        path.join(source.file_name().unwrap())
-    };
-    let bytes = fs::read_to_string(&source).unwrap();
-    let owner_rows = bytes
-        .lines()
-        .filter(|row| {
-            serde_json::from_str::<Value>(row).is_ok_and(|row| row["type"] == "session-owner")
-        })
-        .count();
-    observation(
-        "print-original",
-        "source",
-        json!({"id":id,"owner_rows":owner_rows}),
-    );
-    assert!(
-        owner_rows > 0,
-        "the cross-owner control requires original owner rows"
-    );
-    let target = folder(&second_home);
-    fs::write(&target, &bytes).unwrap();
-    print_resume(
-        &core.root,
-        &cwd,
-        &second_home,
-        "print-cross-owner",
-        id,
-        false,
-    );
-    fs::write(&target, &bytes).unwrap();
-    print_resume(
-        &core.root,
-        &cwd,
-        &second_home,
-        "stream-cross-owner",
-        id,
-        true,
-    );
-    let no_owner: String = bytes
-        .lines()
-        .filter(|row| {
-            serde_json::from_str::<Value>(row).is_ok_and(|row| row["type"] != "session-owner")
-        })
-        .map(|line| format!("{line}\n"))
-        .collect();
-    fs::write(folder(&legacy_home), no_owner).unwrap();
-    print_resume(
-        &core.root,
-        &cwd,
-        &legacy_home,
-        "print-without-owner-rows",
-        id,
-        false,
-    );
+fn arm_3_manual_without_text_or_telemetry_override() {
+    record("manual-no-text-telemetry-unset", true, true);
 }

@@ -1,4 +1,4 @@
-name: ADE-1133 ownership recording
+name: ADE-1133 ownership recording 2
 
 on:
   push:
@@ -56,6 +56,13 @@ jobs:
           }
           echo "$SHA256  $RUNNER_TEMP/claude/claude" | sha256sum --check --strict
           chmod 755 "$RUNNER_TEMP/claude/claude"
+
+      - name: Inspect the ownership text without emitting vendor code
+        timeout-minutes: 1
+        run: |
+          mkdir -p "$RUNNER_TEMP/ownership"
+          python3 scripts/ci/ade-1133-ownership-strings.py "$RUNNER_TEMP/claude/claude" \
+            | tee "$RUNNER_TEMP/ownership/ownership-strings.txt"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         timeout-minutes: 5
@@ -148,13 +155,25 @@ jobs:
           chmod 644 hosts
 
       - name: Run the cases without a network
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           VERSION: ${{ matrix.version }}
           CHOSEN: ${{ matrix.cases }}
           COUNT: ${{ matrix.count }}
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home" "$RUNNER_TEMP/ownership"
+          for mode in telemetry-unset telemetry-disabled; do
+            {
+              echo '#!/bin/bash'
+              if [[ $mode == telemetry-unset ]]; then
+                echo 'unset DISABLE_TELEMETRY'
+              else
+                echo 'export DISABLE_TELEMETRY=1'
+              fi
+              printf 'exec %q "$@"\n' "$RUNNER_TEMP/claude/claude"
+            } > "$RUNNER_TEMP/claude/$mode"
+            chmod 755 "$RUNNER_TEMP/claude/$mode"
+          done
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
           set -euo pipefail
           if curl --silent --max-time 5 https://github.com > /dev/null; then
@@ -171,6 +190,8 @@ jobs:
           read -ra chosen <<< "$CHOSEN"
           found=$("$CASES" --ignored --list "${chosen[@]}" | grep -c ': test$') || true
           [[ $found == "$COUNT" ]] || { echo "::error title=Wrong cases::$found cases found, $COUNT belong here"; exit 1; }
+          # Lexical order with one test thread: manual without text, automatic with telemetry
+          # unset, then both differences. All three run even if the title is absent.
           "$CASES" --ignored --nocapture --test-threads=1 "${chosen[@]}"
           EOS
           runtime="/run/user/$(id -u)"
@@ -184,6 +205,8 @@ jobs:
             HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
             CASES="$CASES" CHOSEN="$CHOSEN" COUNT="$COUNT" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
+            ADE_CLAUDE_RECORDING_TELEMETRY="$RUNNER_TEMP/claude/telemetry-unset" \
+            ADE_CLAUDE_RECORDING_NO_TELEMETRY="$RUNNER_TEMP/claude/telemetry-disabled" \
             ADE_STAND_IN="$RUNNER_TEMP/stand-in" ADE_OWNERSHIP_EVIDENCE="$RUNNER_TEMP/ownership" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"
@@ -192,6 +215,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1133-ownership-${{ matrix.version }}
+          name: ade-1133-ownership-2-${{ matrix.version }}
           path: ${{ runner.temp }}/ownership/
           if-no-files-found: error
