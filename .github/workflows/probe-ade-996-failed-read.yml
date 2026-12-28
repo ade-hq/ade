@@ -1,4 +1,4 @@
-name: ADE-1105 which stop a yes names and which one the store says
+name: ADE-1105 the red halves, two prints and the compile
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
@@ -12,15 +12,16 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  stops:
-    name: "stops, ${{ matrix.os }}"
+  compile:
+    name: "compile, ${{ matrix.arm }}, ${{ matrix.os }}"
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025, macos-15]
+        arm: [closed]
     defaults:
       run:
         shell: bash
@@ -36,7 +37,56 @@ jobs:
       - name: The tree of the arm
         run: |
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
-          node "$RUNNER_TEMP/ade-996/arm.mjs" closed stops
+          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}"
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - if: runner.os == 'Linux'
+        run: |
+          bun run types
+          bun run lint
+          node scripts/check-policy.mjs
+          node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - run: rustup component add clippy
+      - run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+  halves:
+    name: "${{ matrix.list }}, ${{ matrix.os }}"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        list: [without-yes, without-second, without-press, without-plan, beside, times, helper, question, proof]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: The tree of the arm
+        run: |
+          cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
+          case "${{ matrix.list }}" in
+            without-*) set -- "closed-${{ matrix.list }}" ;;
+            times | helper) set -- before "${{ matrix.list }}" ;;
+            question) set -- closed question ;;
+            *) set -- closed ;;
+          esac
+          node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os == 'Windows'
@@ -53,10 +103,10 @@ jobs:
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: The cases by their names
-        run: bash "$RUNNER_TEMP/ade-996/run.sh" stops
+        run: bash "$RUNNER_TEMP/ade-996/run.sh" "${{ matrix.list }}"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: stops-${{ matrix.os }}
+          name: ${{ matrix.list }}-${{ matrix.os }}
           path: logs/
           retention-days: 7

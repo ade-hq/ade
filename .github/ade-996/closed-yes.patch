@@ -1,0 +1,400 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 7277d46956f1e8d0e2746e663a4ea76b7e795dc3..376b8c692c1af208cb8392d77d1eccf50fef258e 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -12,7 +12,7 @@ use crate::{
+     ipc::error,
+     pick::Hold,
+     store::{
+-        AccountRecord, ProjectRecord, Store, StoreError,
++        AccountRecord, NewestStop, ProjectRecord, Store, StoreError,
+         account_plan::{AccountPlan, AccountPlanSource},
+     },
+     supervisor::{Service, duty, now, timestamp},
+@@ -842,6 +842,27 @@ fn asked_checks(
+     Ok(found)
+ }
+ 
++/// What a person is asked about after a stop: the stop and the last answer that has numbers.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct UnansweredStop {
++    stop: NewestStop,
++    numbers_at: Option<i64>,
++}
++
++impl UnansweredStop {
++    /// The question that ends it has to begin after this.
++    pub(crate) fn since(self) -> i64 {
++        self.stop.since
++    }
++
++    /// Whether a yes to `shown` still answers this. A later question that brought no numbers
++    /// changes nothing.
++    fn holds(self, shown: Self) -> bool {
++        self.stop.same_as(shown.stop)
++            && (self.numbers_at.is_none() || self.numbers_at == shown.numbers_at)
++    }
++}
++
+ /// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
+ /// asked for before it say nothing of the room now, so a person's press asks once more and then,
+ /// without an answer, the person decides. A window known as used up has its own question.
+@@ -851,7 +872,7 @@ pub(crate) fn unanswered_stop(
+     row: &AccountRecord,
+     at: i64,
+     gates: Gates,
+-) -> std::result::Result<Option<i64>, StoreError> {
++) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+     if !gates.offers_unknown_confirmation()
+         || row.account.kind != AccountKind::Subscription
+         || !row.reads_undated_limits()
+@@ -874,7 +895,14 @@ pub(crate) fn unanswered_stop(
+     // Only an answer with room ends the stops before it.
+     let room_at = answered_at.filter(|_| shows_room(i64::MIN));
+     let stop = store.newest_limit_stop(id, room_at, at)?;
+-    Ok(stop.filter(|stop| !shows_room(*stop)))
++    let numbers_at = answered_at.filter(|_| {
++        reading.is_some_and(|reading| {
++            !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
++        })
++    });
++    Ok(stop
++        .filter(|stop| !shows_room(stop.since))
++        .map(|stop| UnansweredStop { stop, numbers_at }))
+ }
+ 
+ fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {
+@@ -927,12 +955,31 @@ fn check_stale_unknown_press(
+         .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
+     let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
+     // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
+-    if !press.agrees(service, row) || press.stop != stop || !listed && stop.is_none() {
++    let holds = match (stop, press.stop) {
++        (Some(stop), Some(shown)) => stop.holds(shown),
++        (None, None) => listed,
++        _ => false,
++    };
++    if !press.agrees(service, row) || !holds {
+         return Err(super::unknown_limit::retry());
+     }
+     Ok(())
+ }
+ 
++/// The same before a relaunch ends its agent: a yes that no longer holds costs nobody the agent.
++pub(crate) fn check_unknown_press(
++    service: &Service,
++    store: &Store,
++    id: &str,
++    project: Option<&str>,
++    gates: Gates,
++) -> Result<()> {
++    if !matches!(gates, Gates::PressedAtUnknown(_)) {
++        return Ok(());
++    }
++    check_stale_unknown_press(service, store, &get(store, id)?, project, gates)
++}
++
+ pub(crate) fn confirmed_unknown(
+     service: &Service,
+     store: &Store,
+@@ -1537,7 +1584,8 @@ impl Service {
+                     drop(store);
+                     first = false;
+                     asked_after_stop = true;
+-                    fresh_read_at = self.read_limits_for_press_after(id, Some(stop), prior.wait);
++                    fresh_read_at =
++                        self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
+                     continue;
+                 }
+                 let checks = if gates.asked() || gates == Gates::StrictHandover {
+diff --git a/crates/ade-core/src/accounts/unknown_limit.rs b/crates/ade-core/src/accounts/unknown_limit.rs
+index 2dfb2b638eb5f66095025b85c96051251b6eadfc..d00979ab1a7662121636f5432d4fc457f20917e9 100644
+--- a/crates/ade-core/src/accounts/unknown_limit.rs
++++ b/crates/ade-core/src/accounts/unknown_limit.rs
+@@ -38,7 +38,7 @@ struct Offer {
+     client: AccountClient,
+     terms: [u8; 32],
+     may_charge: bool,
+-    stop: Option<i64>,
++    stop: Option<gate::UnansweredStop>,
+     expires: Instant,
+     operation: Option<Uuid>,
+ }
+@@ -56,7 +56,7 @@ pub(crate) struct Press {
+     account: Uuid,
+     terms: Option<[u8; 32]>,
+     /// The stop at a limit after which no answer had come when the question was put.
+-    pub(crate) stop: Option<i64>,
++    pub(crate) stop: Option<gate::UnansweredStop>,
+ }
+ 
+ impl Press {
+diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
+index 54a4e597fde57d5e886b3cccc6551def1da24241..301db1579488eba9d714b5a198ee253499499c20 100644
+--- a/crates/ade-core/src/agents/claude.rs
++++ b/crates/ade-core/src/agents/claude.rs
+@@ -375,6 +375,9 @@ pub struct Generation {
+     /// The state the generation ended in; `None` when an older core ended it.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub(crate) ended_in: Option<AdapterState>,
++    /// When adehq saw the limit that the generation ended at: its `state_since` until the end.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub(crate) ended_at_limit_since: Option<i64>,
+     /// What a recovery's launch chose about the line that tells the agent to go on
+     /// (recovery.md, going on with the work); `None` for every other launch.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -470,6 +473,7 @@ impl Generation {
+             released_undated_resume: false,
+             pressed_with_held_dispatch: false,
+             ended_in: None,
++            ended_at_limit_since: None,
+             continuation: None,
+             session_model: None,
+             model_before: None,
+@@ -968,6 +972,9 @@ impl Generation {
+             return;
+         }
+         self.ended_in = Some(self.binding.state);
++        self.ended_at_limit_since = (self.binding.state == AdapterState::AtLimit)
++            .then(|| crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since))
++            .flatten();
+         // A Codex resume that ended before the expected id was reported (homes.md 3.3).
+         let codex_resume = self.binding.client == AccountClient::Codex
+             && self.binding.session_mode == AdapterSessionMode::Resume
+diff --git a/crates/ade-core/src/agents/claude/launch.rs b/crates/ade-core/src/agents/claude/launch.rs
+index 5ef2fb7cbae253fd0cb27b5515cf63e98bea729a..9408ffa20d95d9569d11a227e575c62e26b44b9f 100644
+--- a/crates/ade-core/src/agents/claude/launch.rs
++++ b/crates/ade-core/src/agents/claude/launch.rs
+@@ -600,6 +600,7 @@ impl LaunchPlan {
+                 released_undated_resume: false,
+                 pressed_with_held_dispatch: false,
+                 ended_in: None,
++                ended_at_limit_since: None,
+                 continuation: None,
+                 session_model: None,
+                 model_before: None,
+diff --git a/crates/ade-core/src/agents/standing.rs b/crates/ade-core/src/agents/standing.rs
+index 6e056150b4072a0d5540ed8800e1f2169c0c2591..1cc37edb47479c541dd3af91cfbd3e439819fb8b 100644
+--- a/crates/ade-core/src/agents/standing.rs
++++ b/crates/ade-core/src/agents/standing.rs
+@@ -231,6 +231,14 @@ pub(crate) fn shows_room(reading: &AccountLimitReading, read_at: i64) -> bool {
+         })
+ }
+ 
++/// The numbers came from a session of the account and not as the answer to a question.
++pub(crate) fn told_by_session(reading: &AccountLimitReading) -> bool {
++    matches!(
++        reading.source,
++        LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
++    )
++}
++
+ /// An undated stop needs a new answer from the account's reader.
+ pub(crate) fn room_after_stop(
+     reading: &AccountLimitReading,
+@@ -239,10 +247,7 @@ pub(crate) fn room_after_stop(
+ ) -> bool {
+     evidence_at.is_some_and(|at| at > since)
+         && reading.verdict != LimitVerdict::Unknown
+-        && !matches!(
+-            reading.source,
+-            LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
+-        )
++        && !told_by_session(reading)
+         && parse_limit_timestamp(&reading.read_at).is_some_and(|sample| shows_room(reading, sample))
+ }
+ 
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index a0268afb4d79c978eb263564a0b45100458bc739..22bcc6e3237f8fff3ffc6962c3cb44c008a6e8ed 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -2455,7 +2455,7 @@ fn choose_with(
+                 Some(pressed)
+                     if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
+                 {
+-                    pressed.read_limits_after(service, id, Some(stop));
++                    pressed.read_limits_after(service, id, Some(stop.since()));
+                 }
+                 _ => {
+                     unanswered.insert(id);
+diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
+index 6d09c340905c5de20bab5a460a5b0239037080ca..61faff2211be7ba2e67a71bd0dab4fca2da628ec 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -3514,6 +3514,15 @@ impl Manager {
+                             false,
+                         )?;
+                     }
++                    if let Some(account) = &launch.account {
++                        gate::check_unknown_press(
++                            service,
++                            store,
++                            &account.account_id,
++                            Some(&project),
++                            gates,
++                        )?;
++                    }
+                     check_resume(store, &launch)?;
+                     check_pause(service, store, &receipt.request.principal, &project)?;
+                     launch.check_model(service, store, &receipt.request.principal)?;
+diff --git a/crates/ade-core/src/store/mod.rs b/crates/ade-core/src/store/mod.rs
+index af0d4a8b12e7d9bd37704629875a269458d24d07..0a5a3f959a0d783b0300c124c0ea0a40e8859bd9 100644
+--- a/crates/ade-core/src/store/mod.rs
++++ b/crates/ade-core/src/store/mod.rs
+@@ -39,7 +39,7 @@ mod sprints;
+ mod strictness;
+ pub mod tasks;
+ mod undated_limits;
+-pub(crate) use undated_limits::UNDATED_LIMIT_HANDOFF_MS;
++pub(crate) use undated_limits::{NewestStop, UNDATED_LIMIT_HANDOFF_MS};
+ mod usage;
+ pub(crate) mod window_close;
+ 
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index cf7b7d42a43a968b809a8525ae587b6709c1fc47..19b973b0fdd065aa6ce3ed743779c7c177f5385e 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -1,6 +1,7 @@
+ use std::collections::HashSet;
+ 
+ use rusqlite::params;
++use uuid::Uuid;
+ 
+ use super::{
+     AccountRecord, Millis, Store, StoreError,
+@@ -8,8 +9,12 @@ use super::{
+ };
+ use crate::{
+     accounts::{claude_usage, extra_usage::UndatedLimitWait as AccountWait, limits},
++    agents::codex_binding::own_turn_ended_at,
+     claude::CarriedLimit,
+-    wire::agents::{AccountClient, AdapterState},
++    wire::{
++        accounts::parse_limit_timestamp,
++        agents::{AccountClient, AdapterState},
++    },
+ };
+ 
+ pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
+@@ -24,6 +29,36 @@ pub(crate) struct UndatedLimitWait {
+     pub(crate) restarted: bool,
+ }
+ 
++/// The newest stop at a limit on an account.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct NewestStop {
++    /// What an answer has to follow. It moves once the client has exited, so it names no stop.
++    pub(crate) since: Millis,
++    terminal: Uuid,
++    generation: u64,
++    /// When adehq saw this limit. Another stop of the same generation gives another time.
++    seen_at: Millis,
++    /// When the turn ended that ran into it, as Codex recorded it.
++    turn: Option<Millis>,
++    resets_at: Option<Millis>,
++}
++
++impl NewestStop {
++    /// Whether this is the stop that was `shown`, whatever has become of its client since.
++    pub(crate) fn same_as(self, shown: Self) -> bool {
++        self.terminal == shown.terminal
++            && self.generation == shown.generation
++            && self.seen_at == shown.seen_at
++            && self.resets_at == shown.resets_at
++            && match (shown.turn, self.turn) {
++                (Some(shown), Some(turn)) => shown == turn,
++                // The record can be read only as the client exits.
++                (None, Some(turn)) => turn <= shown.seen_at,
++                (_, None) => true,
++            }
++    }
++}
++
+ impl AccountRecord {
+     /// Unknown billing keeps the hold. Accounts known to pay by use do not.
+     pub(crate) fn keeps_undated_limit(&self) -> bool {
+@@ -85,7 +120,7 @@ impl Store {
+         account: &str,
+         room_at: Option<Millis>,
+         at: Millis,
+-    ) -> Result<Option<Millis>, StoreError> {
++    ) -> Result<Option<NewestStop>, StoreError> {
+         const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
+         let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
+         let generations = read_many(
+@@ -98,7 +133,7 @@ impl Store {
+             params![account, from],
+             |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),
+         )?;
+-        let mut newest = None;
++        let mut newest: Option<NewestStop> = None;
+         let mut sessions = HashSet::new();
+         for (terminal, generation) in generations {
+             let Some(state) = self.claude_generation(&terminal, generation)? else {
+@@ -116,20 +151,62 @@ impl Store {
+             {
+                 continue;
+             }
+-            let stop = self
++            let limit = self
+                 .limit_left_by_session(
+                     &terminal,
+                     generation + 1,
+                     &state.binding.session,
+                     Some(account),
+                 )?
+-                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at))
+-                .map(|limit| limit.since);
+-            newest = newest.max(stop);
++                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at));
++            let Some(stop) = limit
++                .map(|limit| self.limit_stop(&terminal, &limit))
++                .transpose()?
++            else {
++                continue;
++            };
++            let since = newest.map_or(stop.since, |newest| newest.since.max(stop.since));
++            let key = |stop: &NewestStop| (stop.seen_at, stop.terminal);
++            let last = newest
++                .filter(|newest| key(newest) > key(&stop))
++                .unwrap_or(stop);
++            newest = Some(NewestStop { since, ..last });
+         }
+         Ok(newest)
+     }
+ 
++    /// The generation that came to the limit says which stop it is, the same before and after its
++    /// client has exited and in a session that was resumed at it.
++    fn limit_stop(&self, terminal: &str, limit: &CarriedLimit) -> Result<NewestStop, StoreError> {
++        let generation = limit.generation;
++        let state = self
++            .claude_generation(terminal, generation)?
++            .ok_or(StoreError::InvalidData("limit of an unknown generation"))?;
++        let stands = state.binding.state == AdapterState::AtLimit;
++        let (seen_at, resets_at) = if stands {
++            (
++                parse_limit_timestamp(&state.binding.state_since),
++                self.limit_at_end(terminal, &state)?.flatten(),
++            )
++        } else {
++            (
++                state.ended_at_limit_since,
++                self.recovery_mark(terminal, generation)?.resets_at,
++            )
++        };
++        Ok(NewestStop {
++            since: limit.since,
++            terminal: Uuid::parse_str(terminal)
++                .map_err(|_| StoreError::InvalidData("terminal id"))?,
++            generation,
++            seen_at: seen_at.unwrap_or(limit.since),
++            turn: (state.binding.client == AccountClient::Codex)
++                .then(|| own_turn_ended_at(&state))
++                .flatten(),
++            resets_at,
++        })
++    }
++
+     pub(crate) fn undated_limit_candidates(
+         &self,
+         account: Option<&str>,

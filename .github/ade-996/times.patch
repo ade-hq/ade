@@ -1,0 +1,78 @@
+--- a/crates/ade-core/src/accounts/extra_usage.rs
++++ b/crates/ade-core/src/accounts/extra_usage.rs
+@@ -83,7 +83,9 @@
+ 
+     pub(crate) fn with_time<T>(&self, run: impl FnOnce(Instant) -> T) -> T {
+         let (left, began) = (self.left.get(), Instant::now());
++        println!("\nADE1105 t={} the wait for the answer begins, {} ms left", crate::supervisor::now(), left.as_millis());
+         let result = run(began + left);
++        println!("\nADE1105 t={} the wait for the answer ends after {} ms", crate::supervisor::now(), began.elapsed().as_millis());
+         self.left.set(left.saturating_sub(began.elapsed()));
+         result
+     }
+@@ -418,7 +420,12 @@
+         let (done, replied) = mpsc::sync_channel(1);
+         runtime.spawn_blocking(move || {
+             let answer = if Instant::now() < until {
+-                service.read_pressed_limits(&id, after_stop).ok()
++                {
++                    println!("\nADE1105 t={} the client is asked", crate::supervisor::now());
++                    let read = service.read_pressed_limits(&id, after_stop).ok();
++                    println!("\nADE1105 t={} the question to the client is over", crate::supervisor::now());
++                    read
++                }
+             } else {
+                 None
+             };
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
+@@ -285,12 +285,23 @@
+     let press = scene.args(Road::Resume);
+     let mut other = scene.core.owner().await;
+     let (op, args) = press.clone();
+-    let first = tokio::spawn(async move { other.mutation(op, args, Uuid::now_v7()).await });
++    println!("ADE1105 t={} the first press", now());
++    let first = tokio::spawn(async move {
++        let answer = other.mutation(op, args, Uuid::now_v7()).await;
++        println!("\nADE1105 t={} the first press has its answer {}", now(), answer["error"]);
++        answer
++    });
+     wait("Codex is asked", || {
+         (scene.program.questions() > asked).then_some(())
+     })
+     .await;
+-    let second = scene.press(&press).await;
++    println!("ADE1105 t={} the second press", now());
++    let owner = &mut scene.team.owner;
++    owner.id += 1;
++    let request = json!({"t":"req","id":owner.id,"op":press.0,"args":press.1,"op_id":Uuid::now_v7()});
++    owner.send(&request).await;
++    let second = tokio::time::timeout(Duration::from_secs(30), owner.read_frame()).await.unwrap();
++    println!("\nADE1105 t={} the second press has its answer {}", now(), second["error"]);
+     let first = first.await.unwrap();
+     scene.nothing_starts(&second);
+     scene.unknown(&first);
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -1795,7 +1795,10 @@
+         // project's order is given back while a client is asked.
+         let operations = self.project_role_operations(&args.project_id);
+         let own_turn = self.role_turn(&args.project_id, &args.role.key);
++        let ade1105_op = receipt.request.op_id;
++        println!("\nADE1105 t={} {ade1105_op} waits for the turn", crate::supervisor::now());
+         let _own_turn = own_turn.lock().expect("role turn poisoned");
++        println!("\nADE1105 t={} {ade1105_op} has the turn", crate::supervisor::now());
+         // The vendor read must finish before the project, repository or tab is locked.
+         let antigravity = if client == AccountClient::Antigravity
+             && managed_plan.is_none()
+@@ -2882,7 +2885,10 @@
+         // As on a first start: only the agent's own turn is kept while a client is asked.
+         let operations = self.project_role_operations(&project);
+         let own_turn = self.role_turn(&project, &key);
++        let ade1105_op = receipt.request.op_id;
++        println!("\nADE1105 t={} {ade1105_op} waits for the turn", crate::supervisor::now());
+         let _own_turn = own_turn.lock().expect("role turn poisoned");
++        println!("\nADE1105 t={} {ade1105_op} has the turn", crate::supervisor::now());
+         let antigravity = match antigravity_account {
+             Some(account) => {
+                 let id = account.account.id.clone();

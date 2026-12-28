@@ -2,6 +2,7 @@
 # Runs each case by name and prints its whole output. The job fails when a case did not run, when one
 # that must pass fell in any round, and when one that must fall passed in any round.
 set -uo pipefail
+own=$(cd "$(dirname "$0")" && pwd)
 mkdir -p logs
 module=ipc::control::tests::account_plan::dispatch_wake
 missing=0
@@ -15,11 +16,22 @@ if [ "${1:-}" = suites ]; then
   cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
     -- accounts:: store:: usage:: agents:: account_plan:: > logs/suites.log 2>&1
   code=$?
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    # A case that returns at once on Windows counts as not run, whatever the harness prints.
+    sed -nE 's/^test .*::([a-z0-9_]+) \.\.\. ok$/\1/p' logs/suites.log | sort -u > logs/passed.txt
+    tr -d '\r' < "$own/windows-returns.txt" | sort -u | comm -12 - logs/passed.txt > logs/not-run.txt
+    echo "NOT RUN ON WINDOWS: $(wc -l < logs/not-run.txt) of the cases printed as passed return at once here:"
+    cat logs/not-run.txt
+  fi
   grep -aE 'panicked at|^test .*FAILED|^test result|^failures:|^    [a-z_:]+$' logs/suites.log || true
   exit "$code"
 fi
 rounds() {
   local name=$1 times=$2 short=${1##*::} fell=0 round log
+  if [ "${RUNNER_OS:-}" = Windows ] && tr -d '\r' < "$own/windows-returns.txt" | grep -qx "$short"; then
+    echo "NOT RUN ON WINDOWS: $short returns at once here"
+    return
+  fi
   for round in $(seq "$times"); do
     log="logs/$short-$round.log"
     cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
@@ -49,6 +61,9 @@ stop=(
   a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer
   room_from_before_a_stop_with_a_named_reset_lets_no_press_through
   a_start_that_no_person_pressed_keeps_its_gates_after_the_stop
+  a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop
+  a_yes_starts_once_at_a_stop_with_a_named_reset
+  a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way
 )
 plan=(
   an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
@@ -126,7 +141,33 @@ case ${1:?} in
       resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff \
       a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
     ;;
-  stop | plan | without-press | without-plan)
+  beside)
+    # What the mend of the second press must leave alone.
+    module=ipc::control::tests::account_plan
+    all 5 paid_sign_in::unpressed::downloads::a_start_in_the_terminal_beside_the_download_is_the_only_one \
+      paid_sign_in::unpressed::downloads::a_stop_during_the_download_wins_over_the_restart \
+      standing::undated_stop::stopping_one_of_two_undated_workers_leaves_the_other_in_the_handoff
+    ;;
+  times)
+    # For the print alone: where the seconds of two presses go on the tree before the mend.
+    must=either
+    all 3 stop_after_question::a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time
+    ;;
+  helper)
+    must=either
+    all 2 stop_after_question::a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer
+    ;;
+  proof)
+    # Read for its cause: how often Codex is asked after an answer from after the stop.
+    must=either
+    all 3 stop_after_question::an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
+    ;;
+  question)
+    # Open: the half with an unknown limit waits for a decision.
+    must=either
+    all 3 stop_after_question::a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_cost_money
+    ;;
+  stop | plan | without-press | without-plan | without-yes | without-second)
     module+=::stop_after_question
     case $1 in
       stop) all 10 "${stop[@]}" ;;
@@ -137,10 +178,31 @@ case ${1:?} in
           case $name in
             room_asked_for_after_the_stop_starts_at_once_without_another_question | \
               a_start_that_no_person_pressed_keeps_its_gates_after_the_stop) must=pass ;;
+            # They fall before the assertion they are for, so they prove nothing here.
+            a_yes_starts_once_at_a_stop_with_a_named_reset | \
+              a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way) must=either ;;
             *) must=fall ;;
           esac
           rounds "$name" 3
         done
+        ;;
+      without-yes)
+        must=fall
+        all 3 \
+          a_press_after_the_stop_asks_the_person_when_the_question_fails \
+          a_press_after_the_stop_asks_the_person_when_codex_is_silent \
+          a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop \
+          a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails \
+          a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent
+        # Read by name: the old rule can refuse or allow these by chance of its own time.
+        must=either
+        all 3 a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer a_yes_starts_once_at_a_stop_with_a_named_reset
+        ;;
+      without-second)
+        must=fall
+        all 3 a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time
+        must=pass
+        all 3 a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way
         ;;
       without-plan) must=fall; all 3 "${plan[@]}" ;;
     esac

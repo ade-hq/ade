@@ -1,0 +1,161 @@
+diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
+index 61faff2211be7ba2e67a71bd0dab4fca2da628ec..9773cb98e38ba2a606a11bc78ff75b5df096a45c 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -142,6 +142,7 @@ struct StartAttempt {
+     excluded: std::collections::BTreeSet<String>,
+     first_refusal: Option<super::Failure>,
+     codex_history: Option<CodexHistory>,
++    press: Option<order::PersonsPress>,
+ }
+ 
+ struct CodexHistory {
+@@ -1526,6 +1527,10 @@ impl Manager {
+                 gates
+             }
+         };
++        let agent = (args.project_id.as_str(), args.role.key.as_str());
++        if let Some(result) = self.begin_press(store, receipt, agent, &mut attempt.press)? {
++            return Ok(result);
++        }
+         let mut held_client = None;
+         let mut unchecked = None;
+         let pressed_charges = &mut attempt.pressed;
+@@ -1788,7 +1793,11 @@ impl Manager {
+             // The charge questions are over. A download that fails says so itself.
+             *seen = None;
+             if prepare {
++                attempt.press = None;
+                 managed_package::prepare(service)?;
++                if let Some(result) = self.begin_press(store, receipt, agent, &mut attempt.press)? {
++                    return Ok(result);
++                }
+             }
+         }
+         // Another start of the same agent waits for this one. One of another agent does not: the
+@@ -2880,6 +2889,10 @@ impl Manager {
+             return self.relaunch_handover(service, store, receipt, args, request);
+         }
+         // As on a first start: only the agent's own turn is kept while a client is asked.
++        let agent = (project.as_str(), key.as_str());
++        if let Some(result) = self.begin_press(store, receipt, agent, &mut attempt.press)? {
++            return Ok(result);
++        }
+         let operations = self.project_role_operations(&project);
+         let own_turn = self.role_turn(&project, &key);
+         let _own_turn = own_turn.lock().expect("role turn poisoned");
+@@ -3760,6 +3773,7 @@ impl Manager {
+             }
+             // A start that asks its client now does not go on after this.
+             session.stops.fetch_add(1, Ordering::AcqRel);
++            self.end_press(&role);
+             if let Some(checked) = &checked {
+                 service.approvals.consume(service, checked);
+             }
+diff --git a/crates/ade-core/src/pty/lifecycle/roles/order.rs b/crates/ade-core/src/pty/lifecycle/roles/order.rs
+index 15964e175aaab1b25282e0f93521782a328f5e52..989d597db2e0b7ff52b3a502de2f8758dc2fffc8 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles/order.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles/order.rs
+@@ -1,6 +1,8 @@
+ //! Starts one after another (accounts.md 3.4). A client that is asked can stay silent for a long
+ //! time, so a start asks it without the project's order and keeps only the turn of its own agent.
+ //! With the order again it goes on only if what it had read still stands.
++use std::collections::HashMap;
++
+ use super::*;
+ 
+ /// What the order keeps of an agent. What an agent at work changes all the time is not part of it: the
+@@ -171,7 +173,72 @@ pub(in crate::pty::lifecycle) fn changed_while_asked(cause: &Failure) -> bool {
+     cause.code == ErrorCode::Conflict && cause.details.get("reason") == Some(&json!(CHANGED))
+ }
+ 
++/// A person's press that starts an agent, from its first question until its answer.
++pub(in crate::pty::lifecycle) struct PersonsPress {
++    presses: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
++    agent: String,
++    operation: uuid::Uuid,
++}
++
++impl Drop for PersonsPress {
++    fn drop(&mut self) {
++        let mut presses = self.presses.lock().expect("presses poisoned");
++        if presses.get(&self.agent) == Some(&self.operation) {
++            presses.remove(&self.agent);
++        }
++    }
++}
++
+ impl Manager {
++    /// Another press of a person for the same agent gets its answer at once: the first one can wait
++    /// for a client, and a second question would only make the person wait again. Not while a package
++    /// is downloaded: the person can start the agent in its terminal beside that. A repeat of the
++    /// same operation goes on to its receipt, whose result is given if it has one.
++    pub(in crate::pty::lifecycle) fn begin_press(
++        &self,
++        store: &SharedStore,
++        receipt: &Receipt,
++        (project, key): (&str, &str),
++        press: &mut Option<PersonsPress>,
++    ) -> Result<Option<JsonObject>> {
++        if press.is_some() || !is_person(&receipt.request.principal) {
++            return Ok(None);
++        }
++        let operation = receipt.request.op_id;
++        let agent = format!("{project}/{key}");
++        {
++            let mut presses = self.presses.lock().expect("presses poisoned");
++            match presses.get(&agent) {
++                None => {
++                    presses.insert(agent.clone(), operation);
++                    *press = Some(PersonsPress {
++                        presses: Arc::clone(&self.presses),
++                        agent,
++                        operation,
++                    });
++                    return Ok(None);
++                }
++                Some(first) if *first == operation => return Ok(None),
++                Some(_) => {}
++            }
++        }
++        match receipt.check(&*store.lock().expect("store poisoned"))? {
++            Some(result) => Ok(Some(result)),
++            None => Err(error(
++                ErrorCode::OpInProgress,
++                "Another press already starts this agent",
++                true,
++                json!({"reason": "start_under_way"}),
++            )),
++        }
++    }
++
++    /// A stop ends the press under way, so the next one is not told to wait for it.
++    pub(in crate::pty::lifecycle) fn end_press(&self, role: &AdapterRole) {
++        let mut presses = self.presses.lock().expect("presses poisoned");
++        presses.remove(&format!("{}/{}", role.project_id, role.key));
++    }
++
+     /// The turn of one agent among its own starts. It is taken before the project's order, never
+     /// within it.
+     pub(in crate::pty::lifecycle) fn role_turn(&self, project: &str, key: &str) -> Arc<Mutex<()>> {
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index cdcf141c51392873a5bb1ff9fec9f94c46b0ef96..d0967b8e5d09f4b4a489eb557c1d6e087ad1acbf 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -107,6 +107,8 @@ pub(crate) struct Manager {
+     sessions: Mutex<HashMap<String, Arc<Session>>>,
+     survivors: Mutex<Kept>,
+     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
++    /// The agents that a person's press starts just now, with the operation of that press.
++    presses: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
+     /// The threads of account moves that run (accounts.md 5.4).
+     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+     gate_clock: Arc<lifecycle::GateClock>,
+@@ -874,6 +876,7 @@ impl Manager {
+             sessions: Mutex::default(),
+             survivors: Mutex::default(),
+             role_operations: Mutex::default(),
++            presses: Arc::default(),
+             move_threads: Mutex::default(),
+             gate_clock: Arc::default(),
+             wait_changed: Arc::default(),
