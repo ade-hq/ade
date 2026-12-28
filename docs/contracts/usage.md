@@ -339,6 +339,8 @@ Spending limits are specified in accounts 4.6 and are not available with key lin
 
 For a line on a spending limit, the usage display includes complete, validated response records. The spending limit counts the full reservation while the response is still being written, even when the display has yet to show its tokens. The display uses the rates in 3.4 and keeps the first complete record for each response. The spending limit uses the upper price and increases the charge if a later complete record reports a higher cost.
 
+When a transcript cannot be read at generation exit, the reservation counts as spent from the time the generation ended. If adehq later reads a complete answer, it adds that charge and keeps the reservation counted until it leaves the spending period. The sum can therefore be higher than the actual charge for that period.
+
 ### 3.8 Updates
 
 «Расход» and «Модели» subscribe to the topics `usage` and `terminals`, with `project_id` within a project's scope. They ask again, at most once per second:
