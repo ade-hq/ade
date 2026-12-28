@@ -131,6 +131,8 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
 
 /** A refused folder is named in place of its numbers, so nothing there is old. */
 function AccountStale(props: { account: LimitsAccount; watch: LimitsWatch }) {
+  const href = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
   return (
     <Show when={!props.account.home}>
       <Show
@@ -143,12 +145,11 @@ function AccountStale(props: { account: LimitsAccount; watch: LimitsWatch }) {
         <Show
           when={
             props.account.renewal?.state === "failed" &&
-            props.account.renewal.why === "signed_out"
+            (props.account.renewal.why === "signed_out" ||
+              props.account.renewal.why === "claude_auth_unverified")
           }
         >
-          <a
-            href={`${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`}
-          >
+          <a href={href()} onClick={(event) => followInApp(event, href())}>
             {strings.accounts.signInButton}
           </a>
         </Show>

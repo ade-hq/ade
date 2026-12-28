@@ -534,6 +534,42 @@ mod tests {
     use crate::usage::fixture::{AccountSpec, Fixture};
 
     #[test]
+    fn a_visible_failure_names_the_reason_only_after_fifteen_minutes() {
+        use crate::wire::usage::UsageNoneWhy;
+
+        let fixture = Fixture::new();
+        let id = "account";
+        fixture.account(AccountSpec::new(id, AccountClient::Codex, 0));
+        let row = fixture.with(|store| store.account(id).unwrap().unwrap());
+        let visible = &fixture.service.usage.visible;
+        let mut state = visible.state.lock().unwrap();
+        state.leases.insert(
+            1,
+            Lease {
+                ids: BTreeSet::from([id.into()]),
+                until: HOUR,
+            },
+        );
+        assert_eq!(state.due(0).0, [id]);
+        let failed = Sample::Failed(Scope::of(&row), UsageNoneWhy::CodexNoWindows);
+        assert!(state.complete(id, 0, 1, failed, 4 * MINUTE, MINUTE));
+        drop(state);
+        let boundary = 1 + 15 * MINUTE;
+        let mut shown = fixture
+            .with(|store| super::super::limits::compute(store, None, boundary, 5 * MINUTE, None))
+            .unwrap();
+        visible.project(&mut shown, std::slice::from_ref(&row), boundary);
+        assert!(shown.accounts[0].renewal.is_none());
+        assert_eq!(shown.next_change_at, Some(timestamp(boundary + 1)));
+        visible.project(&mut shown, &[row], boundary + 1);
+        assert!(matches!(
+            &shown.accounts[0].renewal,
+            Some(LimitRenewal::Failed { since, why: UsageNoneWhy::CodexNoWindows })
+                if since == &timestamp(1)
+        ));
+    }
+
+    #[test]
     fn reopening_keeps_failure_time_and_backoff_until_a_new_failure() {
         let fixture = Fixture::new();
         let id = "account";

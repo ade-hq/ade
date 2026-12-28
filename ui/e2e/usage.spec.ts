@@ -2048,6 +2048,9 @@ for (const viewport of sizes) {
           renewal: { state: "failed", since: now, why: "codex_no_windows" },
         });
         await expect(failure).toBeVisible();
+        await expect(row).toContainText(
+          "Codex не вернул данные о лимитах. Проверьте вход в Codex.",
+        );
         await expect(row).toContainText(/осталось 73\s?%/);
         await update({
           ...read,
@@ -2068,6 +2071,35 @@ for (const viewport of sizes) {
           .toEqual({ account_ids: [] });
       },
     );
+
+    for (const [client, why] of [
+      ["claude_code", "claude_auth_unverified"],
+      ["antigravity", "signed_out"],
+    ] as const) {
+      test(`ADE-1146 opens the ${client} account in place after renewal fails`, async ({
+        page,
+      }) => {
+        const account = {
+          ...limits.accounts[0]!,
+          client,
+          label: client,
+          renewal: { state: "failed", since: now, why },
+        } satisfies LimitsRow;
+        await openCore(page, "section=limits", {
+          limits: { ...limits, visible_refresh: true, accounts: [account] },
+        });
+        const row = page
+          .locator(`[data-account="${account.account_id}"]`)
+          .first();
+        await expect(row).toContainText("Не удаётся узнать лимит");
+        const link = row.getByRole("link", { name: "Войти", exact: true });
+        const original = await page.evaluateHandle(() => document);
+        await link.click();
+        await expect(page).toHaveURL(/section=settings.*settings=accounts/);
+        expect(new URL(page.url()).hash).toBe(`#account-${account.account_id}`);
+        expect(await original.evaluate((doc) => doc === document)).toBe(true);
+      });
+    }
 
     test("«Лимиты» reads an account without a reading once, and no Qwen Code", async ({
       page,
