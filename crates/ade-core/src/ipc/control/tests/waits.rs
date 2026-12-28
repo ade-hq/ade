@@ -1,6 +1,8 @@
 //! What the owner is told about an agent in a raw terminal (docs/contracts/waiting.md).
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
 use super::{account_plan::SAFE_CLAUDE_MANAGED_SETTINGS, *};
 use crate::{
     agents::waits,
@@ -570,7 +572,30 @@ async fn a_line_begun_during_the_persons_turn_is_a_draft_and_the_answer_to_a_req
     worker.report(&core, "PermissionRequest", request.clone());
     typed_into(&core, &worker, "1").await;
     // The mouse on its way over the tab.
-    typed_into(&core, &worker, "\x1b[<35;20;10M").await;
+    let service = core.service();
+    let last_write = || service.pty.test_prompt_last_write(&worker.terminal);
+    let before = last_write();
+    let mut window = core.owner().await;
+    let tab = json!({"terminal_id": worker.terminal, "mode": "control"});
+    let attached = call_beside_frames(&mut window, "terminal.attach", tab).await;
+    // Distinguish the two writes even on a clock with millisecond resolution.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let motion = b"\x1b[<35;20;10M";
+    let input = json!({"stream": attached["stream"], "expect_generation": 1,
+        "data": STANDARD.encode(motion)});
+    let written = call_beside_frames(&mut window, "terminal.input", input).await;
+    assert_eq!(written["written"], motion.len());
+    assert_eq!(
+        last_write(),
+        before,
+        "passive mouse motion must preserve the last owner write"
+    );
+    call_beside_frames(
+        &mut window,
+        "terminal.detach",
+        json!({"stream": attached["stream"]}),
+    )
+    .await;
     worker.report(&core, "Stop", json!({}));
     falls_silent(&core, &worker).await;
     assert_eq!(kept(&core, &mut owner, &project, &worker).await, None);
