@@ -5,6 +5,8 @@ use std::io::Write;
 use super::*;
 
 const BEFORE: &str = "ownership-before";
+const BEFORE_OTHER_ORG: &str = "ownership-before-other-org";
+const BEFORE_PRINT: &str = "ownership-before-print";
 const AFTER: &str = "ownership-after";
 const LEGACY: &str = "ownership-legacy";
 const OTHER_ORG: &str = "ownership-other-org";
@@ -17,7 +19,7 @@ const DISCLOSURE: &str = "Continuing this conversation in a new account shares i
 
 pub(super) fn identity(word: &str) -> (&'static str, &'static str, &'static str) {
     match word {
-        BEFORE => (ACCOUNT, ORGANIZATION, BEFORE_LOGIN),
+        BEFORE | BEFORE_OTHER_ORG | BEFORE_PRINT => (ACCOUNT, ORGANIZATION, BEFORE_LOGIN),
         AFTER | LEGACY => (AFTER_ACCOUNT, AFTER_ORG, AFTER_LOGIN),
         OTHER_ORG => (ACCOUNT, AFTER_ORG, BEFORE_LOGIN),
         _ => (ACCOUNT, ORGANIZATION, "owner@example.invalid"),
@@ -174,17 +176,59 @@ fn dialog_focus(screen: &str, target: &str, confirm: bool) -> Option<usize> {
     focus.next().is_none().then_some(at)
 }
 
-fn key_at_dialog(core: &mut Core, tab: &Value, target: &str, confirm: bool, wanted: usize) {
-    for _ in 0..3 {
-        let current = dialog_focus(&core.screen(tab), target, confirm)
+struct Capture(PathBuf);
+
+impl Capture {
+    fn new(target: &str) -> Self {
+        let dir = PathBuf::from(std::env::var_os("ADE_OWNERSHIP_EVIDENCE").unwrap()).join(target);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn screen(&self, core: &mut Core, tab: &Value, step: &str) -> String {
+        let screen = core.screen(tab);
+        fs::write(self.0.join(format!("{step}.txt")), &screen).unwrap();
+        screen
+    }
+
+    fn send(&self, core: &mut Core, tab: &Value, step: &str, keys: &str) {
+        fs::write(self.0.join(format!("{step}.bin")), keys.as_bytes()).unwrap();
+        core.types(tab, keys);
+    }
+}
+
+fn key_at_dialog(
+    capture: &Capture,
+    core: &mut Core,
+    tab: &Value,
+    target: &str,
+    confirm: bool,
+    wanted: usize,
+) {
+    let stage = if confirm {
+        "06-copy-confirmation"
+    } else {
+        "05-ownership-dialog"
+    };
+    for step in 0..3 {
+        let before = capture.screen(core, tab, &format!("{stage}-{step}-before"));
+        let current = dialog_focus(&before, target, confirm)
             .expect("complete dialog must still name the selected target login");
+        let key = if current == wanted {
+            "\r"
+        } else if current < wanted {
+            "\x1b[B"
+        } else {
+            "\x1b[A"
+        };
+        capture.send(core, tab, &format!("{stage}-{step}-input"), key);
         if current == wanted {
-            core.types(tab, "\r");
+            capture.screen(core, tab, &format!("{stage}-{step}-after"));
             return;
         }
-        core.types(tab, if current < wanted { "\x1b[B" } else { "\x1b[A" });
         wait("the checked option changed", || {
-            let at = dialog_focus(&core.screen(tab), target, confirm)?;
+            let screen = capture.screen(core, tab, &format!("{stage}-{step}-after"));
+            let at = dialog_focus(&screen, target, confirm)?;
             (at != current).then_some(at)
         });
     }
@@ -194,9 +238,15 @@ fn key_at_dialog(core: &mut Core, tab: &Value, target: &str, confirm: bool, want
 fn record(target: &str) {
     let service = stand_in();
     let mut core = core();
-    let (first, first_home) = account(&mut core, BEFORE);
+    let capture = Capture::new(target);
+    let before = if target == OTHER_ORG {
+        BEFORE_OTHER_ORG
+    } else {
+        BEFORE
+    };
+    let (first, first_home) = account(&mut core, before);
     let (second, second_home) = account(&mut core, target);
-    let (before_account, before_org, _) = identity(BEFORE);
+    let (before_account, before_org, _) = identity(before);
     let (after_account, after_org, _) = identity(target);
     assert_ne!(before_org, after_org);
     assert_eq!(before_account == after_account, target == OTHER_ORG);
@@ -214,7 +264,7 @@ fn record(target: &str) {
         "permissions":{"allow":[format!("Bash({WAIT})")]},
         "hooks":{"SessionStart":hook,"SessionEnd":hook,"PreCompact":hook}
     });
-    for word in [BEFORE, target] {
+    for word in [before, target] {
         service.treat(
             word,
             Manner {
@@ -231,19 +281,24 @@ fn record(target: &str) {
     observation(
         target,
         "source",
-        json!({"role":runtime(&first_tab),"records":transcript_shape(&source, BEFORE),"hooks":hooks(&log)}),
+        json!({"role":runtime(&first_tab),"records":transcript_shape(&source, before),"hooks":hooks(&log)}),
     );
     wait("source wait is open", || {
         (waits(&first_home) == 1).then_some(())
     });
-    service.uses_up_window(BEFORE);
-    core.types(&tab, "Go on");
+    service.uses_up_window(before);
+    capture.screen(&mut core, &tab, "01-before-source-input");
+    capture.send(&mut core, &tab, "01-source-text", "Go on");
     wait("the prompt shows its input", || {
-        core.screen(&tab).contains("Go on").then_some(())
+        capture
+            .screen(&mut core, &tab, "02-before-source-enter")
+            .contains("Go on")
+            .then_some(())
     });
-    core.types(&tab, "\r");
+    capture.send(&mut core, &tab, "02-source-enter", "\r");
 
     let moved = wait("the real automatic move launched its target", || {
+        capture.screen(&mut core, &tab, "03-wait-for-target");
         let listed = core.tab(&tab);
         (listed["generation"] == 2 && listed["accounts"][0]["account_id"] == second)
             .then_some(listed)
@@ -254,7 +309,7 @@ fn record(target: &str) {
         json!({"role": runtime(&moved), "hooks":hooks(&log)}),
     );
     let screen = wait("the ownership title or a completed turn", || {
-        let screen = core.screen(&tab);
+        let screen = capture.screen(&mut core, &tab, "04-before-ownership-choice");
         let seen = screen.lines().any(|line| line.trim() == MISMATCH);
         (seen || rests(&mut core, &tab, 2).is_some() && !service.turns(target, "Go on").is_empty())
             .then_some(screen)
@@ -278,17 +333,19 @@ fn record(target: &str) {
         focus.is_some(),
         "capture stopped at an unfamiliar ownership dialog"
     );
-    key_at_dialog(&mut core, &tab, target, false, 2);
+    key_at_dialog(&capture, &mut core, &tab, target, false, 2);
     let confirm = wait("the full copy confirmation", || {
-        dialog_focus(&core.screen(&tab), target, true)
+        let screen = capture.screen(&mut core, &tab, "06-copy-confirmation");
+        dialog_focus(&screen, target, true)
     });
     observation(
         target,
         "copy-confirmation",
         json!({"focused_option":confirm,"modal_lines":menu(&core.screen(&tab)),"hooks":hooks(&log)}),
     );
-    key_at_dialog(&mut core, &tab, target, true, 0);
+    key_at_dialog(&capture, &mut core, &tab, target, true, 0);
     let (new_id, copy) = wait("a new file for the copied session", || {
+        capture.screen(&mut core, &tab, "07-after-copy");
         fs::read_dir(carried.parent()?)
             .ok()?
             .filter_map(Result::ok)
@@ -303,6 +360,7 @@ fn record(target: &str) {
     });
     let deadline = Instant::now() + Duration::from_secs(5);
     let state = loop {
+        capture.screen(&mut core, &tab, "07-after-copy");
         let state = core.tab(&tab);
         if state["agent"]["session"]["id"] == new_id
             || state["agent"]["session"]["verification"] == "unverified"
@@ -410,7 +468,7 @@ fn print_resume(root: &Path, cwd: &Path, home: &Path, case: &str, id: &str, stre
 #[ignore = "needs the isolated official Claude Code recording job"]
 fn print_and_stream_resume_across_owners() {
     let mut core = core();
-    let (first, first_home) = account(&mut core, BEFORE);
+    let (first, first_home) = account(&mut core, BEFORE_PRINT);
     let (second, second_home) = signs_in(&mut core, AFTER);
     let (_, legacy_home) = signs_in(&mut core, LEGACY);
     let project = team(&mut core, "print-ownership", &[&first, &second], &json!({}));
