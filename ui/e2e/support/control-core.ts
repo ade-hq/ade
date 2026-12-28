@@ -1715,6 +1715,9 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, {});
       case "terminal.list":
         return reply(id, { terminals: setup.terminals });
+      case "terminal.create":
+        requests.push({ op, args });
+        break;
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":

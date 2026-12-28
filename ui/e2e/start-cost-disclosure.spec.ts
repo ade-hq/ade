@@ -91,6 +91,26 @@ function resumableWorker(): Common_Terminal {
   };
 }
 
+function confirmedWorker(generation: number) {
+  const worker = roles[1]!;
+  const control = worker.control!;
+  const launch = control.launch!;
+  return {
+    ...worker,
+    state: "ended" as const,
+    control: {
+      ...control,
+      launch: {
+        generation,
+        state: "brief_running" as const,
+        evidence: "usage",
+        spawned_at: launch.spawned_at,
+        at: launch.at,
+      },
+    },
+  };
+}
+
 async function setup(
   page: Page,
   options: Partial<ControlSetup> = {},
@@ -183,6 +203,14 @@ function wording(
     .or(scope.getByText(named, { exact: true }));
 }
 
+function visibleDialogueCost(
+  dialogue: Locator,
+  label: string,
+  overage: "unknown" | "possible",
+) {
+  return wording(dialogue, label, overage).filter({ visible: true });
+}
+
 async function expectChargeDisclosure(
   scope: Locator,
   button: Locator,
@@ -261,7 +289,7 @@ function costDisclosure() {
     const terminal = resumableWorker();
     const agent = terminal.agent!;
     await setup(page, {
-      roles: [{ ...roles[1]!, state: "ended" }],
+      roles: [confirmedWorker(terminal.generation)],
       terminals: [terminal],
       dialogueTurn: null,
       dialogueItems: [],
@@ -285,12 +313,12 @@ function costDisclosure() {
       exact: true,
     });
     await expect(button).toBeEnabled();
-    await expect(wording(dialogue, subscription.label, "unknown")).toHaveCount(
-      0,
-    );
-    await expect(wording(dialogue, subscription.label, "possible")).toHaveCount(
-      0,
-    );
+    await expect(
+      visibleDialogueCost(dialogue, subscription.label, "unknown"),
+    ).toHaveCount(0);
+    await expect(
+      visibleDialogueCost(dialogue, subscription.label, "possible"),
+    ).toHaveCount(0);
     await updateAccount(page, {
       ...subscription,
       overage: "unknown",
@@ -298,7 +326,7 @@ function costDisclosure() {
     });
     await expect
       .soft(
-        wording(dialogue, subscription.label, "unknown"),
+        visibleDialogueCost(dialogue, subscription.label, "unknown"),
         "The unknown cost line is visible beside Enable Dialogue",
       )
       .toBeVisible();
@@ -308,7 +336,7 @@ function costDisclosure() {
       updated_at: ago(1),
     });
     await expect(
-      wording(dialogue, subscription.label, "possible"),
+      visibleDialogueCost(dialogue, subscription.label, "possible"),
       "The possible cost line is visible beside Enable Dialogue",
     ).toBeVisible();
     const chargeAction = {
@@ -331,9 +359,15 @@ function costDisclosure() {
       }),
     );
     await expect(
-      wording(dialogue, subscription.label, "unknown"),
+      visibleDialogueCost(dialogue, subscription.label, "unknown"),
     ).toBeVisible();
     await expect(check).toBeVisible();
+    await expect(
+      visibleDialogueCost(dialogue, subscription.label, "unknown"),
+    ).toHaveCount(1);
+    await expect(button).toHaveAccessibleDescription(
+      words.narrowOverageUnknown,
+    );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     expect(
       await button.boundingBox(),
@@ -344,6 +378,11 @@ function costDisclosure() {
     if (viewport?.width === 390) {
       const note = dialogue.locator(".stopped-role-notes");
       await expect(note).toBeVisible();
+      const spokenNotes = await note.ariaSnapshot();
+      expect(spokenNotes).not.toContain(words.narrowOverageUnknown);
+      expect(spokenNotes).not.toContain(
+        words.overageUnknown(subscription.label),
+      );
       for (const line of await note.locator("p:visible, a:visible").all()) {
         await line.scrollIntoViewIfNeeded();
         await expect(line).toBeInViewport();
@@ -386,7 +425,7 @@ function costDisclosure() {
       const paid = { ...spare, overage: "possible" as const };
       await setup(page, {
         accounts: [initial, paid],
-        roles: [{ ...roles[1]!, state: "ended" }],
+        roles: [confirmedWorker(terminal.generation)],
         terminals: [terminal],
         dialogueTurn: null,
         dialogueItems: [],
@@ -414,8 +453,12 @@ function costDisclosure() {
           .filter(({ op }) => op === "agent.relaunch")
           .map(({ args }) => args);
 
-      await expect(wording(dialogue, initial.label, "unknown")).toBeVisible();
-      await expect(wording(dialogue, paid.label, "possible")).toHaveCount(0);
+      await expect(
+        visibleDialogueCost(dialogue, initial.label, "unknown"),
+      ).toBeVisible();
+      await expect(
+        visibleDialogueCost(dialogue, paid.label, "possible"),
+      ).toHaveCount(0);
       if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
       await expect(
@@ -423,8 +466,12 @@ function costDisclosure() {
           exact: true,
         }),
       ).toBeVisible();
-      await expect(wording(dialogue, paid.label, "possible")).toBeVisible();
-      await expect(wording(dialogue, initial.label, "unknown")).toHaveCount(0);
+      await expect(
+        visibleDialogueCost(dialogue, paid.label, "possible"),
+      ).toBeVisible();
+      await expect(
+        visibleDialogueCost(dialogue, initial.label, "unknown"),
+      ).toHaveCount(0);
       expect(await requests()).toMatchObject([
         {
           expect_account_id: subscription.id,
@@ -453,7 +500,7 @@ function costDisclosure() {
       const offer = plan(initial);
       await setup(page, {
         accounts: [initial],
-        roles: [{ ...roles[1]!, state: "ended" }],
+        roles: [confirmedWorker(terminal.generation)],
         terminals: [terminal],
         dialogueTurn: null,
         dialogueItems: [],
@@ -472,7 +519,9 @@ function costDisclosure() {
       const noAccount = dialogue.getByText(ru.accounts.plan.noCandidate, {
         exact: true,
       });
-      await expect(wording(dialogue, initial.label, "unknown")).toBeVisible();
+      await expect(
+        visibleDialogueCost(dialogue, initial.label, "unknown"),
+      ).toBeVisible();
       if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
       await expect(noAccount).toBeVisible();
