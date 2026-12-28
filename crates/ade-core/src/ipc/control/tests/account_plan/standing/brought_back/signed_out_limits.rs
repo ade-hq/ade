@@ -9,7 +9,10 @@ use super::{
     signed_out::{OVER, names_a_payer, without_a_sign_in},
     *,
 };
-use crate::wire::usage::UsageNoneWhy;
+use crate::{
+    accounts::moves::RouteFailure, supervisor::recovery_reason::RecoveryEndReason,
+    wire::usage::UsageNoneWhy,
+};
 use rusqlite::OptionalExtension as _;
 
 /// What adehq goes by: the state of the sign-in, how much of the five hours is used, and the extra
@@ -103,12 +106,12 @@ async fn the_limits_are_read_anew_before_the_first_letter_after_a_sign_out() {
     }
 }
 
-/// The account has 60 percent used and can charge extra, both by the client's own word, and the person
-/// has said nothing of it. adehq asks the client only who is signed in, as it does for each account on
-/// Windows.
-async fn known_by_the_client(core: &Core, owner: &mut Client, pair: &Pair) {
-    let nothing = json!({"account_id": pair.first.id, "overage": "unknown"});
-    ok(&owner.req("account.update", nothing).await);
+/// The account has 60 percent used and can charge extra, both by the client's own word. `person`: what
+/// the person has said of the charges, which the client's word stands over. adehq asks the client only
+/// who is signed in, as it does for each account on Windows.
+async fn known_by_the_client(core: &Core, owner: &mut Client, pair: &Pair, person: &str) {
+    let word = json!({"account_id": pair.first.id, "overage": person});
+    ok(&owner.req("account.update", word).await);
     let reset = now() + 300 * MINUTE;
     five_hour(core, &pair.first, (60, reset), now() - 5 * MINUTE);
     let handle = store(core);
@@ -127,15 +130,31 @@ async fn known_by_the_client(core: &Core, owner: &mut Client, pair: &Pair) {
     assert_eq!(known["charges"], "possible", "the scene: {known}");
 }
 
+/// Why adehq would start nothing on the account by itself now.
+fn own_start(core: &Core, pair: &Pair) -> String {
+    let row = store(core).lock().unwrap().account(&pair.first.id).unwrap();
+    let env = ade_platform::Environment::new();
+    match (core.service()).new_plan_route(&row.unwrap(), core.root.path(), &env) {
+        Ok(()) => "it starts".into(),
+        Err(RouteFailure::Wait(why)) => why.into(),
+        Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)) => "SignIn".into(),
+        Err(RouteFailure::GiveUp(RecoveryEndReason::Metered)) => "Metered".into(),
+        Err(RouteFailure::GiveUp(_)) => "another reason".into(),
+    }
+}
+
 /// Events: the client is asked who pays, and before it answers a key comes into the settings. It says
-/// that the sign-in is over. The tab names the key, and what was known of the old sign-in is gone at
-/// once. The key goes and somebody signs in: the new limits are there before the first letter.
+/// that the sign-in is over. The tab names the key, and what the client told of the old sign-in is gone
+/// at once. A "none" of the person stays, and nothing starts on it, neither by itself nor by the
+/// person's press. The key goes and somebody signs in: the new limits are there before the first letter,
+/// and that "none" is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
-    for (method, _) in OVER {
+    for ((over, _), person) in [(OVER[0], "unknown"), (OVER[0], "none"), (OVER[1], "none")] {
+        let method = format!("{over}, the person said {person}");
         let (core, vendor, mut owner, pair) = fixture().await;
         let role = at_rest(&core, &mut owner, &pair).await;
-        known_by_the_client(&core, &mut owner, &pair).await;
+        known_by_the_client(&core, &mut owner, &pair, person).await;
         let mut open = waits(&core, &role, 60_000).await;
         let answer = takes_long(&vendor);
         let asked = asked_who(&vendor);
@@ -146,14 +165,14 @@ async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
         })
         .await;
         let key = Names::Key.written(&core, &pair.first);
-        answer.send(Some(method)).unwrap();
+        answer.send(Some(over)).unwrap();
         wait("the answer beside the key", || {
             (traced(&core, "changed_payer.unpaid") > 0).then_some(())
         })
         .await;
         let gone = known(&core, &pair);
         assert_eq!(gone["used"], Value::Null, "{method}: old limits: {gone}");
-        assert_eq!(gone["charges"], "unknown", "{method}: old charges: {gone}");
+        assert_eq!(gone["charges"], person, "{method}: old charges: {gone}");
         assert_ne!(gone["sign_in"], "signed_in", "{method}: {gone}");
         let line = names_a_payer(&core, &role).await;
         assert_eq!(line["paid_elsewhere"]["kind"], "key", "{method}: {line}");
@@ -162,6 +181,24 @@ async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
         assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
 
         fs::remove_file(key).unwrap();
+        let refused = own_start(&core, &pair);
+        assert_eq!(refused, "SignIn", "{method}: a start on the old word");
+        let start = json!({
+            "project_id": pair.project, "role": {"key": "late", "title": "late"},
+            "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"},
+        });
+        let pressed = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+        let why = if over == NOBODY {
+            "signed_out"
+        } else {
+            "expired"
+        };
+        assert_eq!(
+            pressed["error"]["details"]["reason"], why,
+            "{method}: a person's start on the old word: {pressed}"
+        );
+        assert_no_launch(&core);
         vendor.says(7, now() + 300 * MINUTE);
         signs_in_anew(&pair, "{ }");
         answers(&vendor, None);
@@ -174,6 +211,8 @@ async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
         let new = if has_a_probe() { json!(7) } else { Value::Null };
         assert_eq!(now_known["used"], new, "{method}: the turn began first");
         assert_eq!(now_known["charges"], "unknown", "{method}: {now_known}");
+        let refused = own_start(&core, &pair);
+        assert_eq!(refused, "Metered", "{method}: a start on the new sign-in");
     }
 }
 
