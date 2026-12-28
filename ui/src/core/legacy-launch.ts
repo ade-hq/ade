@@ -162,7 +162,7 @@ export function matchingResolutionRetry(
     : undefined;
 }
 
-/** A legacy lookup supplies text and an expectation. It never controls launch admission. */
+/** A legacy lookup supplies the shown account, or records that it could not name one. */
 export function createLegacyResolution(input: {
   actions: () => AccountActions | null;
   request: () => ResolveLaunch | undefined;
@@ -203,8 +203,14 @@ export function createLegacyResolution(input: {
   const [answer, setAnswer] = createSignal<{
     actions: AccountActions;
     key: string;
-    resolution: AccountResolution;
+    resolution: AccountResolution | undefined;
   }>();
+  const own = () => {
+    const held = answer();
+    return held?.key === key() && held?.actions === input.actions()
+      ? held
+      : undefined;
+  };
   createEffect(
     () => ({
       actions: input.actions(),
@@ -224,12 +230,14 @@ export function createLegacyResolution(input: {
       void actions.resolve(args).then(
         (resolution) => {
           if (active)
-            setAnswer(
-              hasBinding(resolution) ? { actions, key, resolution } : undefined,
-            );
+            setAnswer({
+              actions,
+              key,
+              resolution: hasBinding(resolution) ? resolution : undefined,
+            });
         },
         () => {
-          if (active) setAnswer(undefined);
+          if (active) setAnswer({ actions, key, resolution: undefined });
         },
       );
       return () => {
@@ -240,16 +248,13 @@ export function createLegacyResolution(input: {
   const shown = (): ShownResolution | undefined => {
     const request = input.request();
     if (!request) return undefined;
-    const held = answer();
     const retry = retried();
     const order = input.order?.();
     const resolution = retry
       ? (retry.next ?? retry.previous.resolution)
       : order
         ? order.resolution
-        : held?.key === key() && held?.actions === input.actions()
-          ? held.resolution
-          : undefined;
+        : own()?.resolution;
     const session = input.session();
     return resolution &&
       hasBinding(resolution) &&
@@ -261,5 +266,13 @@ export function createLegacyResolution(input: {
         }
       : undefined;
   };
-  return { shown, retrying: () => retried() !== undefined };
+  return {
+    shown,
+    retrying: () => retried() !== undefined,
+    loading: () =>
+      Boolean(input.actions() && key()) &&
+      !input.order?.() &&
+      !retried() &&
+      !own(),
+  };
 }

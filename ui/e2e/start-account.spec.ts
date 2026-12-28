@@ -6647,9 +6647,22 @@ function stoppedCardActions(page: Page) {
       name: ru.terminal.transcript.show,
       exact: true,
     }),
-    accountLine: page.locator(".role-tab-header [data-launch-account]"),
-    cost: page.locator(".role-tab-header .role-launch-cost"),
+    accountLine: page.locator(".project-terminals [data-launch-account]"),
+    cost: page.locator(".project-terminals .role-launch-cost"),
   };
+}
+
+function stoppedButtonBox(button: Locator) {
+  return button.evaluate((element: HTMLButtonElement) => {
+    const bounds = element.getBoundingClientRect();
+    // The press animation scales the button about its centre without moving its layout box.
+    return {
+      x: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y + bounds.height / 2),
+      width: element.offsetWidth,
+      height: element.offsetHeight,
+    };
+  });
 }
 
 async function stoppedCardWithAccount(
@@ -6704,7 +6717,16 @@ for (const [width, overage] of [
 ] as const) {
   test(
     `ADE-1092 Show output stays under the pointer when charges are ${overage} at ${width}px`,
-    { annotation: stoppedCardChargeCoverage },
+    {
+      annotation: [
+        stoppedCardChargeCoverage,
+        {
+          type: "why-widths",
+          description:
+            "The stopped card starts at the top on a phone and is centred on a wide window.",
+        },
+      ],
+    },
     async ({ page }) => {
       const account: Common_Account = {
         ...legacyIncluded,
@@ -6715,11 +6737,9 @@ for (const [width, overage] of [
       const { output, start, accountLine, cost } = stoppedCardActions(page);
       await output.scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready);
-      const box = await output.boundingBox();
-      const startBox = await start.boundingBox();
-      if (!box || !startBox)
-        throw new Error("The stopped card has no pointer targets");
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const box = await stoppedButtonBox(output);
+      const startBox = await stoppedButtonBox(start);
+      await page.mouse.move(box.x, box.y);
       await page.mouse.down();
       try {
         await answerWith(
@@ -6734,11 +6754,11 @@ for (const [width, overage] of [
             view.words.overagePossible(account.label),
           );
         expect(
-          await output.boundingBox(),
+          await stoppedButtonBox(output),
           "Show output stays under the pointer",
         ).toEqual(box);
         expect(
-          await start.boundingBox(),
+          await stoppedButtonBox(start),
           "Start stays above the same pointer target",
         ).toEqual(startBox);
       } finally {
@@ -6751,6 +6771,18 @@ for (const [width, overage] of [
         }),
       ).toHaveAttribute("aria-expanded", "true");
       await expect(cost).toHaveCount(overage === "possible" ? 1 : 0);
+      const card = page.locator(".role-view-terminal .stopped-role");
+      const header = page.locator(".role-tab-header");
+      await expect(card.locator("[data-launch-account]")).toHaveCount(1);
+      await expect(card.locator(".role-launch-cost")).toHaveCount(
+        overage === "possible" ? 1 : 0,
+      );
+      await expect(
+        header.locator("[data-launch-account], .role-launch-cost"),
+      ).toHaveCount(0);
+      await expect(accountLine).toBeInViewport({ ratio: 1 });
+      if (overage === "possible")
+        await expect(cost).toBeInViewport({ ratio: 1 });
       expect(await view.relaunches()).toEqual([]);
     },
   );
@@ -6979,6 +7011,58 @@ for (const tab of ["agents", "common list", "overview"] as const) {
     },
   );
 }
+
+test(
+  "ADE-1092 a plan cost change during the press requires a new Start press",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const account = legacyIncluded;
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: {
+          new: preview(account, "start"),
+          resume: preview(account, "resume"),
+        },
+        accounts: [account],
+        planOf: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    const { start, accountLine, cost } = stoppedCardActions(page);
+    await expect(accountLine).toContainText(account.label);
+    await expect(start).toBeEnabled();
+    await expect(cost).toHaveCount(0);
+    const box = await start.boundingBox();
+    if (!box) throw new Error("The stopped Start has no pointer target");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    try {
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...account, overage: "possible" },
+      });
+      await settled(page);
+      await expect(cost).toHaveCount(0);
+    } finally {
+      await page.mouse.up();
+    }
+    expect(
+      await view.relaunches(),
+      "The old cost cannot authorize Start",
+    ).toEqual([]);
+    await expect(cost).toHaveText(view.words.overagePossible(account.label));
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
 
 test(
   "ADE-1092 stopped Start shows the cost fallback immediately after an error",
@@ -7240,7 +7324,7 @@ test(
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     const header = page.locator(".role-tab-header");
-    const cost = header.locator(".role-launch-cost");
+    const cost = page.locator(".stopped-role .role-launch-cost");
     await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
     await expect(header).toBeFocused();
 

@@ -64,6 +64,64 @@
   font-weight: 600;
 }
 
+/* ADE-1092: the notes take a full row after both controls. Their unseen
+   sizing text keeps the card and an open transcript in place during lookup. */
+.stopped-role:has(.stopped-role-notes [data-kept]) {
+  inline-size: min(100%, 36rem);
+}
+
+.stopped-role-notes {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+}
+
+.stopped-role-notes:not(:has([data-kept])) {
+  display: none;
+}
+
+.stopped-role-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.stopped-role-note > p,
+.stopped-role-note::before,
+.stopped-role-note::after {
+  grid-area: 1 / 1;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.stopped-role-note > p {
+  contain: size;
+  overflow: clip;
+}
+
+.stopped-role-note[data-line]::before {
+  content: attr(data-line);
+  visibility: hidden;
+}
+
+.stopped-role-note[data-kept]::after {
+  content: attr(data-kept);
+  visibility: hidden;
+}
+
+.stopped-role-note[data-kept] + .stopped-role-note[data-kept],
+.stopped-role-check[data-kept] {
+  margin-block-start: var(--space-1);
+}
+
+.stopped-role-check {
+  block-size: 0;
+  overflow: clip;
+}
+
+.stopped-role-check[data-kept] {
+  block-size: var(--touch-target);
+}
+
 /* ADE-585: the line has a row of its own between the state and the buttons. */
 .stopped-role:has(> .ended-unreported) {
   max-inline-size: 36rem;

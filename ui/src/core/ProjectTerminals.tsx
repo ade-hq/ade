@@ -85,6 +85,7 @@ import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
+import { createPress } from "../shell/press";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -117,6 +118,7 @@ function StoppedCard(props: {
   onToggle: () => void;
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
+  notesRef: (element: HTMLDivElement) => void;
 }) {
   return (
     <div class="stopped-role">
@@ -157,6 +159,7 @@ function StoppedCard(props: {
       >
         {props.expanded ? text.transcript.hide : text.transcript.show}
       </button>
+      <div class="stopped-role-notes" ref={props.notesRef} />
     </div>
   );
 }
@@ -1530,6 +1533,8 @@ export function ProjectTerminals(props: {
     transcriptButton?.focus();
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
+  const [stoppedNotes, setStoppedNotes] = createSignal<HTMLDivElement>();
+  const stoppedPress = createPress();
   /**
    * The refused start of the stopped role on the screen. It stands under the role's card: above
    * the tabs it would push the pressed button off a phone's screen.
@@ -1582,6 +1587,7 @@ export function ProjectTerminals(props: {
           onToggle={toggleTranscript}
           buttonRef={(element) => (transcriptButton = element)}
           startRef={setStoppedStart}
+          notesRef={setStoppedNotes}
         />
       )}
     </Show>
@@ -1759,6 +1765,10 @@ export function ProjectTerminals(props: {
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
+            stoppedNotesMount={
+              stoppedRole() && terminalShown() ? stoppedNotes() : undefined
+            }
+            holdStoppedNotes={stoppedPress.hold}
             startRefused={Boolean(startRefusal())}
             onScreen={managed() ? undefined : showScreen}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
@@ -2166,6 +2176,9 @@ export function ProjectTerminals(props: {
             class="role-view-terminal"
             hidden={!terminalShown()}
             ref={(element) => (screenRegion = element)}
+            onPointerDown={(event) => {
+              if (stoppedRole()) stoppedPress.begin(event);
+            }}
           >
             {stoppedCard()}
             <Show when={stoppedRefusal()}>

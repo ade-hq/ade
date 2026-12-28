@@ -497,7 +497,7 @@ for (const language of ["en", "ru"] as const) {
         "agents",
         language,
       );
-      const heading = page.locator(".role-tab-header");
+      const heading = page.locator(".stopped-role");
       const rosterTab = projectTab(page, copy.team.roster.title);
       const startOnTab = page.locator(".stopped-role").getByRole("button", {
         name: copy.terminal.role.start,
@@ -702,7 +702,7 @@ test(
         ),
       },
     );
-    const header = page.locator(".role-tab-header");
+    const header = page.locator(".stopped-role");
     for (const { tab, account, warning } of targets) {
       await expect(start(page, tab)).toHaveAccessibleDescription(
         new RegExp(account.label),
@@ -809,14 +809,14 @@ for (const [width, height] of [
       });
       if (width === 390) {
         await opener(page, tab).click();
-        const heading = page.locator(".role-tab-header");
+        const heading = page.locator(".stopped-role");
         const cost = heading.getByText(paid, { exact: true });
         await expect(cost).toBeVisible();
         await expectWholeRowWords(
           heading.locator("[data-launch-account]"),
-          ".role-tab-header",
+          ".stopped-role",
         );
-        await expectWholeRowWords(cost, ".role-tab-header");
+        await expectWholeRowWords(cost, ".stopped-role");
         const tabStart = page.locator(".stopped-role").getByRole("button", {
           name: ru.terminal.role.start,
           exact: true,

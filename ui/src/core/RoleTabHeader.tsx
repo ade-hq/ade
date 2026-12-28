@@ -67,7 +67,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
-import { createPress } from "../shell/press";
+import { createPress, type Hold } from "../shell/press";
 import {
   createChargeProgress,
   pressChargeAccount,
@@ -146,6 +146,7 @@ import {
   createLegacyResolution,
   describeResolution,
   hasBinding,
+  legacyDefault,
   liveResolution,
   resolutionCostAccount,
   resolutionLine,
@@ -440,6 +441,8 @@ export function RoleTabHeader(props: {
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
   stoppedStartMount?: HTMLDivElement;
+  stoppedNotesMount?: HTMLDivElement;
+  holdStoppedNotes?: Hold;
   /** A refusal already answers beneath the action on this screen. */
   startRefused?: boolean;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
@@ -1426,6 +1429,7 @@ export function RoleTabHeader(props: {
     return {
       shown: press.hold(resolution.shown),
       retrying: press.hold(resolution.retrying),
+      loading: resolution.loading,
     };
   };
   const resolutions = {
@@ -1438,10 +1442,40 @@ export function RoleTabHeader(props: {
       session,
       props.controls.savedModel(agent().role_id).model,
     );
-  /** The core has not named the account yet: a press starts nothing until it has. */
-  const naming = (session: LaunchSession) =>
+  const readingPayer = (session: LaunchSession) =>
     !local() &&
-    (accountPlan.mode() === "loading" || launchPreviews[session].loading())
+    !props.sandbox &&
+    Boolean(props.controls.accounts()) &&
+    (accountPlan.mode() === "loading" ||
+      (accountPlan.mode() === "none"
+        ? resolutions[session].loading()
+        : launchPreviews[session].loading()));
+  const boundStoppedLookup = (session: LaunchSession) => {
+    const [expired, setExpired] = createSignal(false);
+    createEffect(
+      () => stopped() && readingPayer(session),
+      (reading) => {
+        setExpired(false);
+        if (!reading) return;
+        const timer = setTimeout(() => setExpired(true), 5_000);
+        return () => clearTimeout(timer);
+      },
+    );
+    return expired;
+  };
+  const payerWaitExpired = {
+    new: boundStoppedLookup("new"),
+    resume: boundStoppedLookup("resume"),
+  };
+  /** Give the stopped Start its payer line before it can spend. */
+  const naming = (session: LaunchSession) =>
+    (
+      stopped()
+        ? readingPayer(session) && !payerWaitExpired[session]()
+        : !local() &&
+          (accountPlan.mode() === "loading" ||
+            launchPreviews[session].loading())
+    )
       ? strings.accounts.plan.checking
       : undefined;
   const launchAccount = (session: LaunchSession) => {
@@ -2101,18 +2135,33 @@ export function RoleTabHeader(props: {
       .filter(Boolean)
       .join(" ") || undefined;
   const startCostId = createUniqueId();
+  const startCostLine = () => {
+    const session = startSession();
+    if (!stopped() || local() || props.sandbox || managedFallback()) return;
+    if (startProgress() || props.startRefused || naming(session)) return;
+    const known = sessionCost(session);
+    if (known) return known;
+    const answered =
+      accountPlan.mode() === "none"
+        ? resolutions[session].shown()
+        : launchPreviews[session].preview();
+    if (!answered) return strings.core.launchAccount.maybePaidStart;
+  };
   const cost = useChargeNotice(
     startCostId,
     () =>
       payerWarning(startSession())
         ? undefined
         : sessionCostAccount(startSession()),
-    () =>
-      startHint() && !(props.startOnly && !managedFallback() && startReason())
-        ? sessionCost(startSession())
-        : undefined,
+    startCostLine,
   );
-  const startCost = cost.visible;
+  const startCost = press.hold(cost.visible);
+  const shownStartHint = press.hold(startHint);
+  const startWaiting = press.hold(() => naming(startSession()));
+  const planStartAccount = () =>
+    accountPlan.enabled() &&
+    shownAccount(launchPreviews[startSession()].preview());
+  const shownPlanStartAccount = press.hold(planStartAccount);
   const menuCost = (session: LaunchSession) =>
     !naming(session) && launchAccount(session)
       ? sessionCost(session)
@@ -2164,6 +2213,121 @@ export function RoleTabHeader(props: {
       </Show>
     </>
   );
+  const launchAccountNote = () => (
+    <Show when={shownStartHint()}>
+      {(line) => (
+        <p id={startAccountId} class="role-tab-notice" data-launch-account="">
+          {line()}
+        </p>
+      )}
+    </Show>
+  );
+  const launchCostNote = () => (
+    <Show when={startCost()}>
+      {(line) => (
+        <p id={startCostId} class="role-tab-notice role-launch-cost">
+          {line()}
+        </p>
+      )}
+    </Show>
+  );
+  const launchNotes = () => (
+    <>
+      {launchAccountNote()}
+      {launchCostNote()}
+      {checkChargesAction()}
+    </>
+  );
+  const stoppedLaunchNotes = () => {
+    const words = strings.core.launchAccount;
+    const possibleAccount = () => {
+      if (props.sandbox || local() || managedFallback()) return undefined;
+      const actions = props.controls.accounts();
+      const client =
+        props.controls.savedModel(agent().role_id).client ?? agent().client;
+      const matching = actions
+        ?.list()
+        .filter((account) => account.client === client);
+      return (
+        matching?.find((account) => account.id === currentAccount()) ??
+        legacyDefault(actions, client) ??
+        (matching?.length === 1 ? matching[0] : undefined)
+      );
+    };
+    // Keep the two notes' rows while this stopped card remains on screen, as
+    // RoleAction keeps a menu row. Shrinking them would move a centred card
+    // or put different output under a pointer in an open transcript.
+    const room = (
+      line: () => string | undefined,
+      expected: () => string | undefined,
+    ) =>
+      createMemo((last = "") => {
+        const words = [last, expected() ?? "", line() ?? ""];
+        return words.reduce((longest, word) =>
+          word.length > longest.length ? word : longest,
+        );
+      });
+    const accountRoom = room(
+      () => shownStartHint() ?? startCost(),
+      () => {
+        const account = possibleAccount();
+        if (!account)
+          return readingPayer(startSession())
+            ? words.maybePaidStart
+            : undefined;
+        return startSession() === "resume"
+          ? words.continuesOn(account.label, words.defaultAccount)
+          : words.startsOn(account.label, words.defaultAccount);
+      },
+    );
+    const costRoom = room(
+      () => (shownStartHint() ? startCost() : undefined),
+      () => accountCostHint(possibleAccount()),
+    );
+    const checkRoom = createMemo((kept = false) => {
+      const account = possibleAccount();
+      return (
+        kept ||
+        !!checkStartCharges() ||
+        (!!account && canCheckUnknownCharges(account))
+      );
+    });
+    // The reserved lines can grow after a press, including a press in the transcript.
+    const hold = props.holdStoppedNotes ?? press.hold;
+    const heldAccountRoom = hold(accountRoom);
+    const heldCostRoom = hold(costRoom);
+    const heldCheckRoom = hold(checkRoom);
+    const heldAccountLine = hold(() => shownStartHint() ?? startCost());
+    const heldCostLine = hold(() =>
+      shownStartHint() ? startCost() : undefined,
+    );
+    return (
+      <>
+        <div
+          class="stopped-role-note"
+          data-kept={heldAccountRoom() || undefined}
+          data-line={heldAccountLine()}
+        >
+          <Show when={shownStartHint()} fallback={launchCostNote()}>
+            {launchAccountNote()}
+          </Show>
+        </div>
+        <div
+          class="stopped-role-note"
+          data-kept={heldCostRoom() || undefined}
+          data-line={heldCostLine()}
+        >
+          <Show when={shownStartHint()}>{launchCostNote()}</Show>
+        </div>
+        <div
+          class="stopped-role-check"
+          data-kept={heldCheckRoom() || undefined}
+        >
+          {checkChargesAction()}
+        </div>
+      </>
+    );
+  };
   const startAction = () => (
     <RoleAction
       label={
@@ -2177,12 +2341,15 @@ export function RoleTabHeader(props: {
       }
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
-      hint={props.startOnly ? startHint() : undefined}
+      hint={props.startOnly ? shownStartHint() : undefined}
       hintNote={props.startOnly ? startCost() : undefined}
       hintNoteId={props.startOnly ? startCostId : undefined}
-      reason={managedFallback() ? undefined : startReason()}
+      reason={managedFallback() ? undefined : (startReason() ?? startWaiting())}
       hideReason={Boolean(startProgress() && startReason() === text.busy)}
-      keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
+      keepFocus={
+        Boolean(naming(startSession()) || startWaiting()) ||
+        (Boolean(props.rosterStart) && busyWith() === "busy")
+      }
       describedBy={
         props.startOnly
           ? startCost()
@@ -2191,7 +2358,7 @@ export function RoleTabHeader(props: {
           : [
               limitNote()?.describes ? limitNoteId : undefined,
               managedFallback() ? managedNoteId : undefined,
-              startHint() ? startAccountId : undefined,
+              shownStartHint() ? startAccountId : undefined,
               cost.descriptionId(),
             ]
               .filter(Boolean)
@@ -2200,6 +2367,11 @@ export function RoleTabHeader(props: {
       showReason={props.startOnly}
       onPointerDown={press.begin}
       run={closeThen(() => {
+        if (
+          planStartAccount() !== shownPlanStartAccount() ||
+          cost.visible() !== startCost()
+        )
+          return;
         const fallback = managedFallback();
         if (fallback) {
           fallback();
@@ -3230,21 +3402,9 @@ export function RoleTabHeader(props: {
         <Show when={!managedInForm()}>{versionNote()}</Show>
         <Show when={!props.compact}>{roleNotes()}</Show>
       </Show>
-      <Show when={startHint()}>
-        {(line) => (
-          <p id={startAccountId} class="role-tab-notice" data-launch-account="">
-            {line()}
-          </p>
-        )}
+      <Show when={props.stoppedNotesMount} keyed fallback={launchNotes()}>
+        {(mount) => <Portal mount={mount}>{stoppedLaunchNotes()}</Portal>}
       </Show>
-      <Show when={startCost()}>
-        {(line) => (
-          <p id={startCostId} class="role-tab-notice role-launch-cost">
-            {line()}
-          </p>
-        )}
-      </Show>
-      {checkChargesAction()}
       <Show when={limitNote()}>
         {(note) => (
           <div class="role-tab-limit">
