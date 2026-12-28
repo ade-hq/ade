@@ -2065,6 +2065,13 @@ export function StartForm(props: {
             </div>
           )}
         </Show>
+        <Show when={!local() && !props.collapsed && !blocked() && unnamedWhy()}>
+          {(why) => (
+            <PressNote id={ids.reason} presses={asked()}>
+              {why()}
+            </PressNote>
+          )}
+        </Show>
         <Show when={!launchCost()?.above && launchCost()?.line}>
           {(line) => (
             <p id={ids.launchCost} class="role-launch-cost">
@@ -2095,13 +2102,6 @@ export function StartForm(props: {
           <p id={ids.reason} class="muted">
             {why()}
           </p>
-        )}
-      </Show>
-      <Show when={!local() && !props.collapsed && !blocked() && unnamedWhy()}>
-        {(why) => (
-          <PressNote id={ids.reason} presses={asked()}>
-            {why()}
-          </PressNote>
         )}
       </Show>
     </>

@@ -109,7 +109,7 @@ async function openWithDefault(
     binding: {
       client: account.client,
       account_id: account.id,
-      resolved_by: "default",
+      resolved_by: "client_default",
     },
   });
   await releaseAnswers(page);
