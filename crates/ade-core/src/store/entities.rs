@@ -375,6 +375,12 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutAccount(record) => super::accounts::put(connection, record)?,
+            Change::PutAccountSpending {
+                account_id,
+                terms,
+                key_slot,
+                consent,
+            } => super::spending::put_policy(connection, account_id, terms, key_slot, consent)?,
             Change::ClearAccountPreferences(id) => {
                 super::accounts::clear_preferences(connection, id)?
             }

@@ -1,13 +1,13 @@
 //! Spending policies, reservations and upper-priced charges (accounts.md 4.6).
 
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 
 use super::{
-    DAY, Millis, StoreError,
-    entities::{sqlite_integer, unsigned},
+    DAY, Millis, Store, StoreError,
+    entities::{enum_text, from_text, sqlite_integer, unsigned},
 };
 use crate::wire::{
-    accounts::{AccountSpendCap, SpendPeriod},
+    accounts::{AccountSpendCap, AccountSpending, SpendPeriod},
     agents::AdapterTokens,
     usage::UsageMicros,
 };
@@ -46,6 +46,102 @@ pub(super) fn disable_after_restore(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+pub(super) fn read_policy(row: &Row<'_>) -> Result<Option<AccountSpending>, StoreError> {
+    let Some(revision) = row.get::<_, Option<i64>>("spending_revision")? else {
+        return Ok(None);
+    };
+    let limit = match row.get::<_, Option<i64>>("spending_limit")? {
+        Some(amount) => Some(AccountSpendCap {
+            amount_minor: unsigned(amount)?,
+            currency: "USD".into(),
+            period: from_text(row, "spending_period")?,
+        }),
+        None => None,
+    };
+    Ok(Some(AccountSpending {
+        revision: unsigned(revision)?,
+        on: row.get("spending_on")?,
+        restored: row.get("spending_restored")?,
+        limit,
+        task_limit_minor: row
+            .get::<_, Option<i64>>("spending_task_limit")?
+            .map(unsigned)
+            .transpose()?,
+        spent: None,
+        held: None,
+    }))
+}
+
+pub(super) fn put_policy(
+    connection: &Connection,
+    account_id: &str,
+    terms: &AccountSpending,
+    key_slot: Option<uuid::Uuid>,
+    consent: Option<(&str, Millis)>,
+) -> Result<(), StoreError> {
+    let limit = terms
+        .limit
+        .as_ref()
+        .ok_or(StoreError::InvalidData("spending policy needs a limit"))?;
+    let revision = sqlite_integer(terms.revision)?;
+    let saved = connection.execute(
+        "INSERT INTO account_spending (account_id, revision, enabled, restored, key_slot,
+             limit_minor, period, task_limit_minor, consent_actor, consent_at, consent_revision)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                coalesce(?9, s.consent_actor), coalesce(?10, s.consent_at),
+                coalesce(?11, s.consent_revision)
+           FROM accounts a LEFT JOIN account_spending s ON s.account_id = a.id
+           WHERE a.id = ?1 AND a.removed_at IS NULL AND coalesce(s.revision, 0) = ?2 - 1
+             AND json_extract(a.key_binding, '$.slot') IS ?5
+         ON CONFLICT (account_id) DO UPDATE SET revision = excluded.revision,
+             enabled = excluded.enabled, restored = excluded.restored, key_slot = excluded.key_slot,
+             limit_minor = excluded.limit_minor, period = excluded.period,
+             task_limit_minor = excluded.task_limit_minor,
+             consent_actor = excluded.consent_actor, consent_at = excluded.consent_at,
+             consent_revision = excluded.consent_revision
+         WHERE account_spending.revision = excluded.revision - 1",
+        params![
+            account_id,
+            revision,
+            terms.on,
+            terms.restored,
+            key_slot.map(|slot| slot.to_string()),
+            sqlite_integer(limit.amount_minor)?,
+            enum_text(&limit.period)?,
+            terms.task_limit_minor.map(sqlite_integer).transpose()?,
+            consent.map(|(actor, _)| actor),
+            consent.map(|(_, at)| at),
+            consent.map(|_| revision),
+        ],
+    )?;
+    if saved != 1 {
+        return Err(StoreError::InvalidData("spending revision changed"));
+    }
+    Ok(())
+}
+
+impl Store {
+    pub(crate) fn include_spending_totals(
+        &self,
+        account_id: &str,
+        spending: &mut AccountSpending,
+        at: Millis,
+    ) -> Result<(), StoreError> {
+        if let Some(cap) = &spending.limit {
+            let counted = totals(
+                &self.connection,
+                account_id,
+                Scope::Account,
+                &cap.period,
+                at,
+            )?;
+            spending.spent = Some(counted.spent);
+            spending.held = Some(counted.held);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

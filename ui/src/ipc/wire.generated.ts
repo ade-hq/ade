@@ -962,6 +962,20 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "account.spending_set": {
+      args: {
+        account_id: Common_Uuid7;
+        expected_revision: number;
+        on: boolean;
+        limit: Common_AccountSpendCap & {
+          currency?: "USD";
+        };
+        task_limit_minor?: number | null;
+        confirm_spend?: boolean;
+      };
+      result: Common_account_create_result;
+      idempotent: true;
+    };
     "account.update": {
       args: Common_account_update_args;
       result: Common_account_update_result;
@@ -3015,6 +3029,12 @@ export type Common_AccountKey = {
 
 export type Accounts_key_models = Common_AccountModelOption[];
 
+export type Common_AccountSpendCap = {
+  amount_minor: number;
+  currency: string;
+  period: "day" | "week" | "month";
+};
+
 export type Common_account_update_args = {
   account_id: Common_Uuid7;
   label?: string;
@@ -4515,6 +4535,7 @@ export type Common_Account = {
   kind: Common_AccountKind;
   key?: Common_AccountKey;
   payer_ref?: string;
+  spending?: Common_AccountSpending;
   limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
   extra_charges?: Common_ExtraCharges;
@@ -7272,6 +7293,16 @@ export type Events_load_attribution = {
   other: Events_process_load;
 };
 
+export type Common_AccountSpending = {
+  revision: number;
+  on: boolean;
+  restored: boolean;
+  limit: Common_AccountSpendCap | null;
+  task_limit_minor: number | null;
+  spent?: number;
+  held?: number;
+};
+
 export type Common_ExtraCharges = {
   source?: "person" | "claude_usage" | "codex_credits" | "antigravity_settings";
   checked_at?: Common_Timestamp;
@@ -7929,12 +7960,6 @@ export type Common_CodexResetGrants = {
   earliest_reported_expires_at?: Common_Timestamp;
 };
 
-export type Common_AccountSpendCap = {
-  amount_minor: number;
-  currency: string;
-  period: "day" | "week" | "month";
-};
-
 export type Common_AccountProjectionReason =
   | "client_running"
   | "foreign_write"
@@ -8524,6 +8549,7 @@ export type Common_TaskSameMaker = {
       | "key_locked"
       | "key_rejected"
       | "key_spending_off"
+      | "key_spending_restored"
       | "key_removing"
       | "key_route"
       | "limit_reached"

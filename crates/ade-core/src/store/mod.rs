@@ -414,6 +414,12 @@ pub enum Change<'a> {
         list: &'a str,
     },
     PutAccount(&'a AccountRecord),
+    PutAccountSpending {
+        account_id: &'a str,
+        terms: &'a crate::wire::accounts::AccountSpending,
+        key_slot: Option<Uuid>,
+        consent: Option<(&'a str, Millis)>,
+    },
     ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),
     SnapshotAccountPlan(&'a str),

@@ -2126,6 +2126,12 @@ fn dispatch_module(
             let id = Uuid::parse_str(&call.args.op_id).map_err(|_| internal())?;
             service.account_key_cleanup(principal, id)
         }
+        Request::AccountSpendingSet(call) => service.set_account_spending(
+            &mut store.lock().expect("store poisoned"),
+            receipt.ok_or_else(internal)?,
+            principal,
+            &call.args,
+        ),
         Request::AccountGeneratorGet(call) => {
             service.generator_options(store, &call.args).map(object)
         }

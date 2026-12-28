@@ -292,6 +292,7 @@ pub(crate) mod tests {
         let account = Account {
             key: None,
             payer_ref: None,
+            spending: None,
             id: Uuid::now_v7().to_string(),
             client: AccountClient::ClaudeCode,
             label: "Fixture".into(),

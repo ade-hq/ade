@@ -93,6 +93,7 @@ pub(crate) fn synthetic_account(
         account: Account {
             key: None,
             payer_ref: None,
+            spending: None,
             id: id.into(),
             client,
             label: "Synthetic".into(),

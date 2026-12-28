@@ -64,8 +64,12 @@ impl AccountRecord {
     }
 }
 
-const ACCOUNTS: &str = "SELECT a.*, json_remove(r.reading, '$.history') AS reading, r.read_at
-                        FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
+const ACCOUNTS: &str = "SELECT a.*, json_remove(r.reading, '$.history') AS reading, r.read_at,
+                        s.revision AS spending_revision, s.enabled AS spending_on,
+                        s.restored AS spending_restored, s.limit_minor AS spending_limit,
+                        s.period AS spending_period, s.task_limit_minor AS spending_task_limit
+                        FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id
+                        LEFT JOIN account_spending s ON a.id = s.account_id";
 
 // A failure is stored in the existing reading slot, beside the last good reading. Without one it
 // is an empty, unknown read, which is kept out of Account.limits.
@@ -1025,6 +1029,7 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
             kind: from_text(row, "kind")?,
             key,
             payer_ref,
+            spending: super::spending::read_policy(row)?,
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
             overage: person,
             extra_charges: None,
