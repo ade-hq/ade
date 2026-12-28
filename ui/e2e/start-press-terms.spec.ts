@@ -677,6 +677,108 @@ test.describe("ADE-1096 outside review controls", () => {
       await expectNoRequest(page, "agent.start", 2);
     },
   );
+
+  test(
+    "holding Enter makes new lines in the role's first task without starting",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      const task = form.getByRole("textbox", {
+        name: ru.team.roleForm.instruction,
+        exact: true,
+      });
+      await expect(form.locator('button[type="submit"]')).toBeEnabled();
+      await task.fill("Первая строка");
+      await page.keyboard.down("End");
+      await page.keyboard.up("End");
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await page.keyboard.insertText("Последняя строка");
+      await expect(task, "the first task keeps all the new lines").toHaveValue(
+        "Первая строка\n\n\nПоследняя строка",
+      );
+      await expectNoRequest(page, "agent.start");
+    },
+  );
+
+  async function checkHeldEnterInModel(form: Locator, operation: string) {
+    const page = form.page();
+    const list = form.getByRole("combobox", {
+      name: ru.modelPicker.model,
+      exact: true,
+    });
+    const model = form.getByRole("textbox", {
+      name: ru.modelPicker.custom,
+      exact: true,
+    });
+    await list.click();
+    await expect(
+      page.getByRole("option", { name: ru.modelPicker.other, exact: true }),
+    ).toBeVisible();
+    await page.keyboard.press("End");
+    // The first keydown belongs to the list. Its repeat reaches the new field.
+    await page.keyboard.down("Enter");
+    await expect(model).toBeFocused();
+    await model.fill("claude-opus-5-5");
+    await expect(form.locator('button[type="submit"]')).toBeEnabled();
+    await expectNoRequest(page, operation);
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expectNoRequest(page, operation);
+
+    await expect(model).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sentTimes(page, operation)).toBe(1);
+    await expectNoRequest(page, operation, 1);
+  }
+
+  test(
+    "holding Enter from the model list cannot start the single agent",
+    engines,
+    async ({ page }) => {
+      const role = roles[2]!;
+      await setup(page, {
+        roles: [{ ...role, state: "ended", terminal_id: null }],
+        terminals: [],
+        planPreviews: { [role.id]: plan() },
+      });
+      await page.goto(`/?project=${singleId}&tab=overview`);
+      await page
+        .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+        .click();
+      const form = page.locator(".single-agent-start:visible");
+      await form
+        .getByRole("combobox", {
+          name: ru.terminal.single.account,
+          exact: true,
+        })
+        .click();
+      await page
+        .getByRole("option", { name: original.label, exact: true })
+        .click();
+      await checkHeldEnterInModel(form, "agent.start");
+    },
+  );
+
+  test(
+    "holding Enter from the model list cannot submit a handover",
+    engines,
+    async ({ page }) => {
+      await withTerminal(page, ended(terminals[0]!, true), "terminals");
+      await page.locator(".terminal-head .role-tab-more").click();
+      await page
+        .getByRole("group", { name: roleText.more })
+        .getByRole("button", { name: ru.handover.menu, exact: true })
+        .click();
+      const form = page.getByRole("dialog", { name: ru.handover.title });
+      await expect(
+        form.getByRole("combobox", { name: ru.handover.account, exact: true }),
+      ).toContainText(original.label);
+      await checkHeldEnterInModel(form, "agent.relaunch");
+    },
+  );
 });
 
 for (const single of [true, false]) {
