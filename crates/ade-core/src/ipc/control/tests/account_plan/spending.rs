@@ -11,7 +11,7 @@ use super::*;
 const MODEL: &str = "claude-opus-5-6";
 const RESPONSE: &str = "busy-settlement-response";
 
-async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
+pub(super) async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin =
         reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -62,7 +62,7 @@ async fn linked_claude(core: &Core, owner: &mut Client) -> Account {
     Account::from_response(&answer, AccountClient::ClaudeCode)
 }
 
-async fn turn_spending_on(
+pub(super) async fn turn_spending_on(
     owner: &mut Client,
     account: &Account,
     amount_minor: u64,
@@ -87,7 +87,12 @@ async fn turn_spending_on(
     assert_eq!(answer["result"]["account"]["spending"]["on"], true);
 }
 
-async fn start_line(owner: &mut Client, project: &str, account: &Account, role: &str) -> Value {
+pub(super) async fn start_line(
+    owner: &mut Client,
+    project: &str,
+    account: &Account,
+    role: &str,
+) -> Value {
     owner
         .mutation(
             "agent.start",
@@ -105,7 +110,7 @@ async fn start_line(owner: &mut Client, project: &str, account: &Account, role: 
         .await
 }
 
-async fn spending(owner: &mut Client, account: &Account) -> Value {
+pub(super) async fn spending(owner: &mut Client, account: &Account) -> Value {
     let reply = owner.req("account.list", json!({})).await;
     let row = ok(&reply)["accounts"]
         .as_array()
