@@ -4594,6 +4594,8 @@ fn plan_launch(
         }
         (account, None)
     };
+    // Generation zero is a tab made by this start. The later Codex rights read
+    // only releases the order for a resume, which a new tab cannot have.
     if let Some(reads) = reads.as_ref()
         && source.as_ref().is_some_and(|source| source.generation == 0)
     {

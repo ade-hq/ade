@@ -1341,6 +1341,54 @@ async fn a_start_that_is_asked_for_again_while_the_client_is_silent_starts_one_a
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_while_the_client_is_silent_gets_the_first_launch_receipt() {
+    for road in [Road::NamedForANewAgent, Road::Resumed] {
+        let (case, mut first, role) = chosen(AccountClient::ClaudeCode, road, Now::Plan).await;
+        let mut repeat = case.core.capability(case.seat.as_ref().unwrap()).await.0;
+        let account = road.account(&case);
+        *case.answer.lock().unwrap() = Some(HELD);
+        let (op, args) = if road == Road::Resumed {
+            ("agent.relaunch", role.args(1, json!({"session": "resume"})))
+        } else {
+            let args = json!({"project_id":case.project, "client":account.client,
+                "role":{"key":"named", "title":"named"}, "account_id":account.id,
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+            ("agent.start", args)
+        };
+        let id = Uuid::now_v7();
+        let before = asked_who(account);
+        let first_args = args.clone();
+        let first = tokio::spawn(async move { first.mutation(op, first_args, id).await });
+        wait("the first request asks who pays", || {
+            (asked_who(account) > before).then_some(())
+        })
+        .await;
+        let order = case
+            .core
+            .service()
+            .pty
+            .project_role_operations(&case.project);
+        let before_repeat = Arc::strong_count(&order);
+        let repeat = tokio::spawn(async move { repeat.mutation(op, args, id).await });
+        wait("the repeated request reaches the project order", || {
+            (Arc::strong_count(&order) > before_repeat).then_some(())
+        })
+        .await;
+        assert!(!first.is_finished() && !repeat.is_finished(), "{op}");
+        case.nobody_launched();
+        *case.answer.lock().unwrap() = Some("claude.ai");
+
+        let first = first.await.unwrap();
+        let repeat = repeat.await.unwrap();
+        assert_account(ok(&first), account);
+        assert_eq!(ok(&repeat), ok(&first), "{op} returned a different receipt");
+        case.launched();
+        case.nobody_launched();
+        println!("{op} waited and returned the first receipt");
+    }
+}
+
 /// Event: in a project without a plan the client of the account hangs, an agent asks for a start and
 /// the person allows it. The agent starts, though the client is still silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
