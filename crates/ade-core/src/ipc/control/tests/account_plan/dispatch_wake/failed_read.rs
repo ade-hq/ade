@@ -4,10 +4,10 @@ use super::{
     *,
 };
 
-const HOUR: i64 = 60 * 60_000;
+pub(super) const HOUR: i64 = 60 * 60_000;
 
 #[derive(Clone, Copy)]
-enum Failure {
+pub(super) enum Failure {
     /// Codex runs and says that it could not ask, as without a network.
     NoNetwork,
     /// Codex says nothing until the core gives the question up.
@@ -15,13 +15,13 @@ enum Failure {
 }
 
 /// The program that is asked for the limits.
-struct Program {
+pub(super) struct Program {
     fails: Arc<AtomicBool>,
     questions: Arc<AtomicUsize>,
 }
 
 impl Program {
-    fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
+    pub(super) fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
         let program = Self {
             fails: Default::default(),
             questions: Default::default(),
@@ -52,7 +52,7 @@ impl Program {
         (program, launches)
     }
 
-    fn fail(&self, account: &Account) {
+    pub(super) fn fail(&self, account: &Account) {
         fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
         self.fails.store(true, Ordering::SeqCst);
     }
@@ -62,7 +62,7 @@ impl Program {
         fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
     }
 
-    fn questions(&self) -> usize {
+    pub(super) fn questions(&self) -> usize {
         self.questions.load(Ordering::SeqCst)
     }
 }
@@ -76,7 +76,13 @@ fn core(settings: &str) -> Core {
 }
 
 /// The account's last answer, given at `at`.
-fn answered(core: &Core, account: &Account, percent: u8, reset: Option<i64>, at: i64) -> Value {
+pub(super) fn answered(
+    core: &Core,
+    account: &Account,
+    percent: u8,
+    reset: Option<i64>,
+    at: i64,
+) -> Value {
     {
         let shared = core.service().store_handle().unwrap();
         let _store = shared.lock().unwrap();
@@ -105,7 +111,7 @@ fn read(core: &Core, account: &Account) {
         .unwrap();
 }
 
-async fn after(at: i64) {
+pub(super) async fn after(at: i64) {
     wait("the clock moves on", || (now() > at).then_some(())).await;
 }
 
