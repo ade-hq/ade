@@ -7,7 +7,7 @@ const claudeFamilies = new Map([
   ["fable", "Fable"],
 ]);
 
-const claudeId = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[1m\])?$/;
+const claudeId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/;
 const claudeAlias = /^(?:claude-)?(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
 const gptId =
   /^gpt-(\d+(?:\.\d+)?o?)(?:-(?:(astra|luna|sol|terra|mini|nano|pro)|(codex)(?:-(mini|max))?))?(?:-\d{4}-\d{2}-\d{2})?$/;
