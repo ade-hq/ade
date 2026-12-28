@@ -529,16 +529,18 @@ export function createProjectTerminals(
   const operationError = () =>
     managedRefusal() || goOnRefusal() ? null : action.error();
   /**
-   * ADE-643, ADE-746: the role and its open form, the replacement or the move, that made the last
-   * press. The form stands over the page, on a phone over all of it, and shows the refusal itself.
+   * ADE-643, ADE-746: the last press of each open form, the replacement and the move, with its
+   * role. The form stands over the page, on a phone over all of it, and shows the refusal itself.
    * A single agent has two headers at once, on «Обзор» and on «Терминалы»: `header` is the one
    * whose form it is.
    */
-  const [pressedForm, setPressedForm] = createSignal<{
-    header: string;
-    roleId: string;
-    form: "replace" | "move";
-  }>();
+  const [pressedForms, setPressedForms] = createSignal<
+    readonly {
+      header: string;
+      roleId: string;
+      form: "replace" | "move";
+    }[]
+  >([]);
   const [moveRefused, setMoveRefused] = createSignal<{ error: unknown }>();
   /** Why the last move was refused, until another operation ends. */
   const moveRefusal = () => {
@@ -944,8 +946,8 @@ export function createProjectTerminals(
     checkingCharges,
     trackChargeCheck: (active: () => boolean) => setChargeCheck(() => active),
     operationError,
-    pressedForm,
-    setPressedForm,
+    pressedForms,
+    setPressedForms,
     replaceDraft,
     moveRefusal,
     /**
@@ -953,9 +955,10 @@ export function createProjectTerminals(
      * the move's alone, and the replacement form any other.
      */
     pageError() {
-      const form = pressedForm()?.form;
-      const moveSaid = Boolean(moveRefusal());
-      return form && (form === "move") === moveSaid ? null : operationError();
+      const form = moveRefusal() ? "move" : "replace";
+      return pressedForms().some((pressed) => pressed.form === form)
+        ? null
+        : operationError();
     },
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),

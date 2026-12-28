@@ -1772,17 +1772,21 @@ export function RoleTabHeader(props: {
       );
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
-  const pressIn = (form: "replace" | "move") =>
-    props.controls.setPressedForm({
-      header: heading,
-      roleId: agent().role_id,
-      form,
-    });
   /** The other header's form keeps its press. */
   const releasePress = () =>
-    props.controls.setPressedForm((held) =>
-      held?.header === heading ? undefined : held,
+    props.controls.setPressedForms((held) =>
+      held.filter((pressed) => pressed.header !== heading),
     );
+  const pressIn = (form: "replace" | "move") => {
+    const roleId = agent().role_id;
+    props.controls.setPressedForms((held) => [
+      // The same form of the other header has lost its refusal to this press.
+      ...held.filter(
+        (pressed) => pressed.header !== heading && pressed.form !== form,
+      ),
+      { header: heading, roleId, form },
+    ]);
+  };
   /** The session continued from the form, which closes when the core takes it. */
   const goOnInForm = (
     args: Args<"agent.relaunch">,
@@ -1806,11 +1810,12 @@ export function RoleTabHeader(props: {
     );
   };
   const pressedIn = (form: "replace" | "move") => {
-    const pressed = props.controls.pressedForm();
+    const pressed = props.controls
+      .pressedForms()
+      .find((held) => held.header === heading);
     return (
       panel() === form &&
-      pressed?.header === heading &&
-      pressed.form === form &&
+      pressed?.form === form &&
       pressed.roleId === agent().role_id
     );
   };
