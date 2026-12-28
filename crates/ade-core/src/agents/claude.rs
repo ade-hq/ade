@@ -547,11 +547,12 @@ impl Generation {
     }
 
     /// When the last turn that ended by itself did; a later one that was cut does not hide it.
-    /// For a client that adehq restarts: Claude Code reports `Stop`, and Codex's record says which
-    /// turn was done.
+    /// Claude Code and Antigravity report the outcome in hooks. Codex proves it in its rollout.
     pub(crate) fn ended_well_at(&self) -> Option<i64> {
         match self.binding.client {
-            AccountClient::Codex => self.turn.done_at,
+            AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => {
+                self.turn.done_at
+            }
             _ => self.last_stop,
         }
     }
@@ -641,8 +642,13 @@ impl Generation {
             if report.truncated
                 && self.binding.session.verification == AdapterVerification::Verified
             {
-                self.turn
-                    .ended(at, TurnOutcome::Done, None, Named::default());
+                self.turn.ended_by_client(
+                    at,
+                    TurnOutcome::Done,
+                    None,
+                    Named::default(),
+                    self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+                );
             }
         }
         if self.binding.client == AccountClient::Antigravity {

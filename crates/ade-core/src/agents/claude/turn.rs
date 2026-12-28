@@ -61,7 +61,13 @@ impl Generation {
             }
             _ => return,
         };
-        self.turn.ended(at, outcome, code, named);
+        self.turn.ended_by_client(
+            at,
+            outcome,
+            code,
+            named,
+            self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+        );
         self.turn.kept_wait = event == Some("Stop") && open_wait::named(body);
     }
 

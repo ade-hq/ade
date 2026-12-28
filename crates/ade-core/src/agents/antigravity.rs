@@ -734,7 +734,13 @@ impl Generation {
             tasks: tasks.into_iter().collect(),
             ..Named::default()
         };
-        self.turn.ended(now, outcome, code, named);
+        self.turn.ended_by_client(
+            now,
+            outcome,
+            code,
+            named,
+            self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+        );
     }
 }
 

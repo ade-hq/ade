@@ -476,9 +476,15 @@ fn follow_turn(state: &mut Generation, rollout: &RolloutState) {
     let Some(bound) = bound_at(state).filter(|bound| recorded >= *bound) else {
         return;
     };
-    let done = rollout.last_done.as_deref();
-    let done = done.and_then(parse_limit_timestamp);
-    state.turn.done_at = state.turn.done_at.max(done.filter(|done| *done >= bound));
+    // A task_complete record alone cannot prove success when the rollout shows quota ran out.
+    if let Some(done) = rollout
+        .last_done
+        .as_deref()
+        .and_then(parse_limit_timestamp)
+        .filter(|done| *done >= bound)
+    {
+        state.turn.remember_done(done);
+    }
     match &rollout.end {
         Some((outcome, code)) => {
             if state.turn.end.as_ref().is_none_or(|end| end.at != recorded) {
