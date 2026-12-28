@@ -1828,6 +1828,7 @@ export function ProjectTerminals(props: {
             stoppedNotesMount={
               stoppedRole() && terminalShown() ? stoppedNotes() : undefined
             }
+            stoppedCard={stoppedRole() && !managed()}
             stoppedLayoutPending={
               stoppedRole() &&
               terminalShown() &&

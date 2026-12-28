@@ -443,6 +443,7 @@ export function RoleTabHeader(props: {
   onDialog?: () => void;
   stoppedStartMount?: HTMLDivElement;
   stoppedNotesMount?: HTMLDivElement;
+  stoppedCard?: boolean;
   stoppedLayoutPending?: boolean;
   narrowStoppedNotes?: boolean;
   stoppedReasons?: readonly (string | undefined)[];
@@ -2284,6 +2285,38 @@ export function RoleTabHeader(props: {
       {checkChargesAction()}
     </>
   );
+  const holdStoppedNotes = props.holdStoppedNotes ?? press.hold;
+  const stoppedPlanPreview = {
+    ...accountPlan.preview,
+    result: holdStoppedNotes(accountPlan.preview.result),
+    error: holdStoppedNotes(accountPlan.preview.error),
+    loading: holdStoppedNotes(accountPlan.preview.loading),
+  };
+  const planStatus = (part?: "reason" | "details", hideChecking = false) => (
+    <Show when={accountPlan.enabled()}>
+      <AccountPlanStatus
+        preview={part ? stoppedPlanPreview : accountPlan.preview}
+        role={roleTitle(title())}
+        name={accountPlan.name}
+        editHref={planHref()}
+        nextSaid={nextSaid() || moveNotice()?.continues}
+        chargeBlockSaid={Boolean(moveNotice())}
+        showBlocked={
+          !noRoomSaid() &&
+          ((props.terminal.state !== "running" &&
+            props.terminal.state !== "starting") ||
+            !!(
+              gateReason() ||
+              reachedLimit() ||
+              props.terminal.account_move_blocked
+            ))
+        }
+        part={part}
+        hideChecking={hideChecking}
+        showUsage
+      />
+    </Show>
+  );
   const stoppedLaunchNotes = () => {
     const words = strings.core.launchAccount;
     const possibleAccount = () => {
@@ -2367,16 +2400,15 @@ export function RoleTabHeader(props: {
       );
     });
     // The reserved lines can grow after a press, including a press in the transcript.
-    const hold = props.holdStoppedNotes ?? press.hold;
-    const heldAccountRoom = hold(accountRoom);
-    const heldCostRoom = hold(costRoom);
-    const heldCheckRoom = hold(checkRoom);
-    const heldAccountLine = hold(
+    const heldAccountRoom = holdStoppedNotes(accountRoom);
+    const heldCostRoom = holdStoppedNotes(costRoom);
+    const heldCheckRoom = holdStoppedNotes(checkRoom);
+    const heldAccountLine = holdStoppedNotes(
       () =>
         shownStartHint() ??
         (props.narrowStoppedNotes ? undefined : startCost()),
     );
-    const heldCostLine = hold(() =>
+    const heldCostLine = holdStoppedNotes(() =>
       props.narrowStoppedNotes || shownStartHint() ? startCost() : undefined,
     );
     const account = () => (
@@ -2396,6 +2428,7 @@ export function RoleTabHeader(props: {
     const cost = () => (
       <div
         class="stopped-role-note"
+        data-note="cost"
         data-kept={heldCostRoom() || undefined}
         data-line={heldCostLine()}
       >
@@ -2415,8 +2448,19 @@ export function RoleTabHeader(props: {
         }
       </For>
     );
-    const lines = () =>
-      props.narrowStoppedNotes ? [cost, reason, account] : [account, cost];
+    const planReason = () => planStatus("reason");
+    const planDetails = () =>
+      planStatus(
+        "details",
+        heldAccountLine() === strings.accounts.plan.checking,
+      );
+    const lines = () => {
+      if (props.narrowStoppedNotes)
+        return [planReason, cost, reason, account, planDetails];
+      return accountPlan.enabled()
+        ? [planReason, cost, account, planDetails]
+        : [account, cost];
+    };
     return (
       <>
         <For each={lines()}>{(line) => line()}</For>
@@ -3910,27 +3954,7 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
-      <Show when={accountPlan.enabled()}>
-        <AccountPlanStatus
-          preview={accountPlan.preview}
-          role={roleTitle(title())}
-          name={accountPlan.name}
-          editHref={planHref()}
-          nextSaid={nextSaid() || moveNotice()?.continues}
-          chargeBlockSaid={Boolean(moveNotice())}
-          showBlocked={
-            !noRoomSaid() &&
-            ((props.terminal.state !== "running" &&
-              props.terminal.state !== "starting") ||
-              !!(
-                gateReason() ||
-                reachedLimit() ||
-                props.terminal.account_move_blocked
-              ))
-          }
-          showUsage
-        />
-      </Show>
+      <Show when={!props.stoppedCard}>{planStatus()}</Show>
       <Show when={switchLine()}>
         {(line) => (
           <p class="role-tab-notice" role="status">

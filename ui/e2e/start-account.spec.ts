@@ -156,6 +156,8 @@ type Setup = FixtureBuild & {
   naming?: "hold" | "refuse";
   /** Of two reads of the plan sent together the second fails. */
   secondPlanRead?: "refuse";
+  /** Fail only the terminal header’s plan status read, leaving launch previews usable. */
+  planStatusError?: true;
   /** The core names an account for a client asked about by itself. */
   resolves?: true;
   noAccountsFeature?: true;
@@ -387,6 +389,20 @@ function bridge(setup: Setup) {
           return result(setup.automaticPlan);
         const name = () => result(previews[session ?? "new"]);
         const { role_id } = args as { role_id?: string };
+        if (setup.planStatusError && role_id && !session && !target)
+          return send({
+            t: "res",
+            id,
+            ev: 1,
+            ok: false,
+            error: {
+              code: "internal",
+              message: "the read failed",
+              retryable: false,
+              admitted: false,
+              details: {},
+            },
+          });
         const ofRole = setup.byRole?.[role_id ?? ""];
         if (ofRole) return result(ofRole);
         const { client } = args as { client?: Common_AccountClient };
@@ -639,6 +655,7 @@ async function open(
         | "automaticPlan"
         | "noAccountsFeature"
         | "usageLimits"
+        | "planStatusError"
       >
     >,
   /** A tab of the project, or the common «Агенты». */
@@ -6726,8 +6743,6 @@ for (const width of [390, 1200]) {
       },
       async ({ page }) => {
         await addLateAnswers(page, "account.plan.preview");
-        if (answer === "error")
-          await refuseFromLoad(page, ["account.plan.preview"]);
         const terminal = legacyStopped(false);
         const next = { ...planned, overage: "none" } satisfies Common_Account;
         const chosenAccount = {
@@ -6747,6 +6762,7 @@ for (const width of [390, 1200]) {
           width,
           {
             previews: { new: plan, resume: plan },
+            planStatusError: answer === "error" ? true : undefined,
             planOf: [chosenAccount, next],
             accounts: [legacyIncluded, chosenAccount, next],
             terminal: {
@@ -6826,7 +6842,9 @@ for (const width of [390, 1200]) {
             ).toBeVisible();
           } else {
             await expect(
-              panel.getByText(text.readRefused, { exact: true }),
+              panel
+                .getByRole("alert")
+                .getByText(ru.core.errors.internal, { exact: true }),
             ).toBeVisible();
           }
           await expect(checking).toHaveCount(0);
@@ -6855,7 +6873,63 @@ for (const width of [390, 1200]) {
           "The plan is checked in only one visible place",
         ).toBe(1);
         await expect(header.locator(".account-plan-status")).toHaveCount(0);
-        await expect(card.locator(".account-plan-status")).toHaveCount(1);
+        const reason = card.locator(".stopped-plan-reason");
+        const details = card.locator(
+          ".account-plan-status:not(.stopped-plan-reason)",
+        );
+        const cost = card.locator(".stopped-role-note[data-note=cost]");
+        const account = card.locator("[data-launch-account]");
+        await expect(details).toHaveCount(1);
+        await expect(reason).toHaveCount(blocked ? 1 : 0);
+        if (blocked) {
+          await expect(cost.locator(".role-launch-cost")).toHaveCount(0);
+        } else if (answer === "error") {
+          await expect(cost.locator(".role-launch-cost")).toHaveText(
+            view.words.narrowOveragePossible,
+          );
+          await expect(account).toContainText(chosenAccount.label);
+        }
+        const order = await card.evaluate(
+          (element, { blocked, answer }) => {
+            const controls = element.querySelector(".stopped-role-actions")!;
+            const cost = element.querySelector(
+              ".stopped-role-note[data-note=cost]",
+            )!;
+            const account = element.querySelector("[data-launch-account]")!;
+            const following = blocked
+              ? [element.querySelector(".stopped-plan-reason")!, cost]
+              : answer === "ready"
+                ? [cost, account]
+                : [
+                    cost,
+                    account,
+                    element.querySelector(".account-plan-status")!,
+                  ];
+            const lines = [controls, ...following];
+            return lines.slice(1).map((line, index) => {
+              const before = lines[index]!;
+              return {
+                afterInMarkup: Boolean(
+                  before.compareDocumentPosition(line) &
+                  Node.DOCUMENT_POSITION_FOLLOWING,
+                ),
+                below:
+                  line.getBoundingClientRect().top >=
+                  before.getBoundingClientRect().bottom,
+              };
+            });
+          },
+          { blocked, answer },
+        );
+        expect(
+          order,
+          "The controls and plan lines have the same on-screen and markup order",
+        ).toEqual(
+          Array.from({ length: blocked || answer === "ready" ? 2 : 3 }, () => ({
+            afterInMarkup: true,
+            below: true,
+          })),
+        );
       },
     );
   }

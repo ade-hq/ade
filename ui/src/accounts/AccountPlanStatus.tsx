@@ -295,10 +295,87 @@ export function AccountPlanStatus(props: {
   /** A line beside this one says what the next start takes. */
   nextSaid?: boolean;
   editHref?: string;
+  part?: "reason" | "details";
+  hideChecking?: boolean;
 }) {
+  const result = props.preview.result;
+  const limits = () => {
+    const preview = result();
+    return preview?.limits.find(
+      (row) => row.account_id === preview.active?.account_id,
+    );
+  };
+  const reason = () =>
+    !props.chargeBlockSaid &&
+    (props.showBlocked !== false ||
+      limits()?.gates.some((gate) => gate.gate.state === "at"))
+      ? result()?.reason
+      : undefined;
+  const actionHref = () => {
+    if (reason() === "account_held") return holdsHref();
+    if (reason() !== "signed_out") return props.editHref;
+    const id = result()?.skipped.find(
+      (row) => row.reason === "signed_out",
+    )?.account_id;
+    const href = settingsHref("accounts");
+    return id ? `${href}#${accountSettingsId(id)}` : href;
+  };
+
+  const blockedLine = () => (
+    <Show when={reason()}>
+      {(reason) => (
+        <p role="status">
+          {text.blocked(
+            props.role,
+            planReason(
+              reason(),
+              reasonClient(result()!, props.preview.accounts()),
+            ),
+          )}
+          {/* An overloaded model has no reset to name. */}
+          <Show when={reason() !== "capacity_block" && result()?.retry_at}>
+            {(at) => (
+              <>
+                {" · "}
+                {(reason() === "account_held"
+                  ? strings.core.pickPolicy.expires
+                  : text.reset)(strings.usage.moment(at()))}
+              </>
+            )}
+          </Show>
+          <Show when={actionHref()}>
+            {(href) => (
+              <>
+                {" · "}
+                <a
+                  href={href()}
+                  onClick={(event) => followInApp(event, href())}
+                >
+                  {reason() === "signed_out"
+                    ? text.signIn
+                    : reason() === "account_held"
+                      ? strings.core.pickPolicy.lift
+                      : text.edit}
+                </a>
+              </>
+            )}
+          </Show>
+        </p>
+      )}
+    </Show>
+  );
+  if (props.part === "reason")
+    return (
+      <Show when={reason()}>
+        <div class="account-plan-status stopped-plan-reason">
+          {blockedLine()}
+        </div>
+      </Show>
+    );
+
   return (
     <div class="account-plan-status">
-      <Show when={props.preview.loading() && !props.preview.result()}>
+      <Show when={!props.hideChecking && props.preview.loading() && !result()}>
         <p class="muted" role="status">
           {text.checking}
         </p>
@@ -308,138 +385,74 @@ export function AccountPlanStatus(props: {
           <ErrorMessage error={error()} plain texts={planReadRefusal} />
         )}
       </Show>
-      <Show when={props.preview.result()}>
-        {(value) => {
-          const activeLimit = () =>
-            value().limits.find(
-              (row) => row.account_id === value().active?.account_id,
-            );
-          const reason = () =>
-            !props.chargeBlockSaid &&
-            (props.showBlocked !== false ||
-              activeLimit()?.gates.some((gate) => gate.gate.state === "at"))
-              ? value().reason
-              : undefined;
-          const actionHref = () => {
-            if (reason() === "account_held") return holdsHref();
-            if (reason() !== "signed_out") return props.editHref;
-            const id = value().skipped.find(
-              (row) => row.reason === "signed_out",
-            )?.account_id;
-            const href = settingsHref("accounts");
-            return id ? `${href}#${accountSettingsId(id)}` : href;
-          };
-          return (
-            <>
-              <Show when={value().active}>
-                {(active) => (
-                  <div>
-                    <p>
-                      <span class="ov-badge">{text.current}</span>{" "}
-                      <ClientName client={active().client}>
-                        {props.name(active().account_id)}
-                      </ClientName>
-                      <Show when={active().chosen_by === "person"}>
-                        {" · "}
-                        {text.youChose}
-                      </Show>
-                    </p>
-                    <Show when={props.showUsage}>
-                      <For
-                        each={activeLimit()?.gates.filter(
-                          (gate) =>
-                            gate.kind === "project_share" ||
-                            gate.kind === "five_hour_share" ||
-                            gate.kind === "overflow_maximum",
-                        )}
-                      >
-                        {(gate) => (
-                          <PlanGate
-                            value={gate}
-                            windows={
-                              props.preview
-                                .accounts()
-                                .find(
-                                  (account) =>
-                                    account.id === active().account_id,
-                                )?.limits?.windows
-                            }
-                          />
-                        )}
-                      </For>
-                    </Show>
-                  </div>
-                )}
-              </Show>
-              <Show when={!props.nextSaid && value().next}>
-                {(next) => (
+      <Show when={result()}>
+        {(value) => (
+          <>
+            <Show when={value().active}>
+              {(active) => (
+                <div>
                   <p>
-                    <span class="ov-badge">{text.next}</span>{" "}
-                    <ClientName client={next().client}>
-                      {props.name(next().account_id)}
+                    <span class="ov-badge">{text.current}</span>{" "}
+                    <ClientName client={active().client}>
+                      {props.name(active().account_id)}
                     </ClientName>
-                    {" · "}
-                    <span {...modelIdAttributes(next().model)}>
-                      {modelName(next().model)}
-                    </span>
-                    {" · "}
-                    {(() => {
-                      const { client, transition } = next();
-                      const label = text[transition];
-                      return typeof label === "function"
-                        ? label(strings.accounts.clients[client])
-                        : label;
-                    })()}
+                    <Show when={active().chosen_by === "person"}>
+                      {" · "}
+                      {text.youChose}
+                    </Show>
                   </p>
-                )}
-              </Show>
-              <Show when={reason()}>
-                {(reason) => (
-                  <p role="status">
-                    {text.blocked(
-                      props.role,
-                      planReason(
-                        reason(),
-                        reasonClient(value(), props.preview.accounts()),
-                      ),
-                    )}
-                    {/* An overloaded model has no reset to name. */}
-                    <Show
-                      when={reason() !== "capacity_block" && value().retry_at}
+                  <Show when={props.showUsage}>
+                    <For
+                      each={limits()?.gates.filter(
+                        (gate) =>
+                          gate.kind === "project_share" ||
+                          gate.kind === "five_hour_share" ||
+                          gate.kind === "overflow_maximum",
+                      )}
                     >
-                      {(at) => (
-                        <>
-                          {" · "}
-                          {(reason() === "account_held"
-                            ? strings.core.pickPolicy.expires
-                            : text.reset)(strings.usage.moment(at()))}
-                        </>
+                      {(gate) => (
+                        <PlanGate
+                          value={gate}
+                          windows={
+                            props.preview
+                              .accounts()
+                              .find(
+                                (account) => account.id === active().account_id,
+                              )?.limits?.windows
+                          }
+                        />
                       )}
-                    </Show>
-                    <Show when={actionHref()}>
-                      {(href) => (
-                        <>
-                          {" · "}
-                          <a
-                            href={href()}
-                            onClick={(event) => followInApp(event, href())}
-                          >
-                            {reason() === "signed_out"
-                              ? text.signIn
-                              : reason() === "account_held"
-                                ? strings.core.pickPolicy.lift
-                                : text.edit}
-                          </a>
-                        </>
-                      )}
-                    </Show>
-                  </p>
-                )}
-              </Show>
-            </>
-          );
-        }}
+                    </For>
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <Show when={!props.nextSaid && value().next}>
+              {(next) => (
+                <p>
+                  <span class="ov-badge">{text.next}</span>{" "}
+                  <ClientName client={next().client}>
+                    {props.name(next().account_id)}
+                  </ClientName>
+                  {" · "}
+                  <span {...modelIdAttributes(next().model)}>
+                    {modelName(next().model)}
+                  </span>
+                  {" · "}
+                  {(() => {
+                    const { client, transition } = next();
+                    const label = text[transition];
+                    return typeof label === "function"
+                      ? label(strings.accounts.clients[client])
+                      : label;
+                  })()}
+                </p>
+              )}
+            </Show>
+          </>
+        )}
       </Show>
+      {props.part !== "details" && blockedLine()}
     </div>
   );
 }

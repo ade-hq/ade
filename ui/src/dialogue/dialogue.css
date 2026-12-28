@@ -110,8 +110,20 @@
   font-weight: 400;
 }
 
-.stopped-role-notes:not(:has([data-kept], .stopped-role-cause)) {
+.stopped-role-notes:not(
+  :has([data-kept], .stopped-role-cause, .account-plan-status > *)
+) {
   display: none;
+}
+
+.stopped-role-notes .account-plan-status p {
+  font-weight: 400;
+  margin-block: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.stopped-role-notes .stopped-plan-reason p {
+  margin-block-start: 0;
 }
 
 .stopped-role-note {
@@ -300,6 +312,19 @@
 @media (min-width: 70rem) {
   .role-views {
     display: none;
+  }
+
+  /* Plan answers can grow down the card without re-centring its controls. */
+  .role-view-terminal:has(> .stopped-role .account-plan-status):not(
+      :has(> .transcript-drawer)
+    ) {
+    align-content: start;
+  }
+
+  .role-view-terminal:not(:has(> .transcript-drawer))
+    > .stopped-role:has(.account-plan-status) {
+    align-self: start;
+    margin-block: 0;
   }
 
   /* ADE-266: the dialogue is a side panel of one width that nothing
