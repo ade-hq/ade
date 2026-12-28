@@ -102,11 +102,10 @@ impl HandoverProgram {
                 Some((_, proof)) => proof?,
                 None => Self::capture(platform, path.clone())?,
             };
-            if !proof.matches(platform, path) {
-                return None;
+            if let Some(version) = &plan.generation.client_version {
+                proof.version = Some(version.clone());
             }
-            proof.version.clone_from(&plan.generation.client_version);
-            Some(proof)
+            proof.matches(platform, path).then_some(proof)
         })
     }
 
@@ -380,12 +379,31 @@ fn detect_client_version(
     if remaining().is_zero() {
         return None;
     }
+    let mut proof = HANDOVER_VERSION.with_borrow(|observed| {
+        observed
+            .is_some()
+            .then(|| HandoverProgram::capture(platform, program.to_owned()))
+    });
+    let version = read_client_version(platform, program, cwd, env, remaining);
+    // Some adapters use the answer to build the launch but do not store it in the generation.
+    if let Some(Some(proof)) = &mut proof {
+        proof.version.clone_from(&version);
+    }
     HANDOVER_VERSION.with_borrow_mut(|observed| {
-        if let Some(observed) = observed {
-            let path = program.to_owned();
-            observed.push((path.clone(), HandoverProgram::capture(platform, path)));
+        if let (Some(observed), Some(proof)) = (observed, proof) {
+            observed.push((program.to_owned(), proof));
         }
     });
+    version
+}
+
+fn read_client_version(
+    platform: &Platform,
+    program: &Path,
+    cwd: &Path,
+    env: &Environment,
+    remaining: impl Fn() -> Duration,
+) -> Option<String> {
     let spec = LaunchSpec {
         program: program.to_owned(),
         args: vec!["--version".into()],

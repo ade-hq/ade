@@ -518,6 +518,38 @@ async fn a_handover_refuses_changed_credits_after_the_stop_and_keeps_the_convers
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_handover_carries_the_version_into_successor_settings() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    check(&mut owner, &team.antigravity).await;
+    let reply = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"new","client":"antigravity","model":MODEL,
+                "account_id":team.antigravity.id,"handover":{"note":"skip","confirm":false}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_account(ok(&reply), &team.antigravity);
+    let (settings, launch) = team
+        .vendor
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the named Antigravity successor did not launch");
+    assert!(
+        launch.args.iter().any(|arg| arg == "--settings"),
+        "the Antigravity successor lost its versioned settings: {:?}",
+        launch.args
+    );
+    assert_eq!(settings["modelProvider"], "", "{settings}");
+    assert_eq!(settings["statusLine"]["type"], "command", "{settings}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_now_of_another_agent_finishes_while_a_handover_waits_for_codex() {
     stop_during_handover_question(Some(false)).await;
 }
@@ -571,6 +603,7 @@ async fn recovery_waits_between_handover_questions_and_notifies_once_for_the_pro
 
     let version_questions = hold_handover_antigravity_version(&core);
     let service = core.service();
+    service.notifications.test_capture(&service);
     service.pty.test_handover_question_ms(1500);
     let store = service.store_handle().unwrap();
     let episode = |agent: &Value| {
