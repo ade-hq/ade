@@ -6673,12 +6673,14 @@ async function stoppedCardWithAccount(
   answer: "held" | "error" = "held",
   language: Language = "ru",
   resume = false,
+  exit?: Common_Terminal["exit"],
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
   const saved = legacyStopped(resume);
   const ended = {
     ...saved,
+    exit: exit ?? saved.exit,
     agent: { ...saved.agent, state: "ended" },
   } satisfies Common_Terminal;
   const running: Common_Terminal = {
@@ -6848,6 +6850,116 @@ for (const [language, width] of [
       });
     });
   }
+}
+
+for (const [frame, height, failed] of [
+  ["390x740 cost-known", 740, false],
+  ["390 crash-with-cost", 844, true],
+] as const) {
+  test(`ADE-1092 frame ru ${frame}`, async ({ page }) => {
+    const account: Common_Account = {
+      ...legacyIncluded,
+      label: "Рабочая подписка Codex",
+      overage: "possible",
+    };
+    const view = await stoppedCardWithAccount(
+      page,
+      390,
+      account,
+      true,
+      "held",
+      "ru",
+      false,
+      failed
+        ? {
+            reason: "exited",
+            status: { kind: "unix_code", code: 1 },
+            forced: false,
+            at: new Date().toISOString(),
+          }
+        : undefined,
+    );
+    await page.setViewportSize({ width: 390, height });
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    const { start, output, cost, accountLine } = stoppedCardActions(page);
+    await expect(start).toBeEnabled();
+    await expect(cost).toHaveText(view.words.overagePossible(account.label));
+    await expect(accountLine).toContainText(account.label);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    if (failed) {
+      await expect(card.locator(".stopped-role-cause")).toHaveText(
+        ru.terminal.stoppedRole.code(1),
+      );
+    }
+    await page.evaluate(() => document.fonts.ready);
+    const geometry = await card.evaluate((element) => {
+      const selectors = [
+        ".stopped-role-actions",
+        ".role-launch-cost",
+        ".stopped-role-cause",
+        "[data-launch-account]",
+        ".stopped-role-state",
+      ];
+      return selectors.flatMap((selector) => {
+        const line = element.querySelector(selector);
+        if (!line) return [];
+        const r = line.getBoundingClientRect();
+        return [
+          {
+            selector,
+            top: r.top,
+            bottom: r.bottom,
+            colour: getComputedStyle(line).color,
+            role: line.getAttribute("role"),
+          },
+        ];
+      });
+    });
+    console.info(`ADE-1092 frame ${frame}: ${JSON.stringify(geometry)}`);
+    await shot(page, {
+      path: `artifacts/ade-1092/ru-${frame.replaceAll(" ", "-")}.png`,
+      animations: "disabled",
+    });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(output).toBeInViewport({ ratio: 1 });
+    await expect(cost).toBeInViewport({ ratio: 1 });
+    if (failed) {
+      const reason = card.locator(".stopped-role-cause");
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      expect(geometry[2]?.colour).not.toBe(geometry.at(-1)?.colour);
+    }
+    expect(geometry.map((line) => line.selector)).toEqual([
+      ".stopped-role-actions",
+      ".role-launch-cost",
+      ...(failed ? [".stopped-role-cause"] : []),
+      "[data-launch-account]",
+      ".stopped-role-state",
+    ]);
+    for (const [index, line] of geometry.entries()) {
+      if (index)
+        expect(line.top).toBeGreaterThanOrEqual(geometry[index - 1]!.bottom);
+    }
+    expect(
+      await card.evaluate((element) =>
+        Array.from(
+          element.querySelectorAll(
+            ".stopped-role-actions, .role-launch-cost, .stopped-role-cause, [data-launch-account], .stopped-role-state",
+          ),
+        ).map((child) => child.textContent?.trim()),
+      ),
+    ).toEqual([
+      expect.stringMatching(/Запустить.*Показать вывод/s),
+      view.words.overagePossible(account.label),
+      ...(failed ? [ru.terminal.stoppedRole.code(1)] : []),
+      expect.stringContaining(account.label),
+      expect.stringContaining(ru.terminal.stoppedRole.stopped),
+    ]);
+  });
 }
 
 for (const [width, overage] of [

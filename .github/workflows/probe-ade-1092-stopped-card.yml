@@ -99,7 +99,7 @@ jobs:
             terminal-focus,
           ]
         include:
-          - {engine: chromium, part: local-role-tab}
+          - { engine: chromium, part: local-role-tab }
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -121,15 +121,26 @@ jobs:
           esac
           bash scripts/browser-e2e.sh "ui/e2e/$file.spec.ts" --project="$ENGINE" \
             --shard="$shard" --grep-invert 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always() && matrix.engine == 'webkit' && matrix.part == 'roster-start'
+        with:
+          name: ADE-1092-long-name
+          path: artifacts/browser/**/ade-906-ru-390-paid-start-tab.png
+          retention-days: 3
 
   frames:
-    name: Dimmed Start and card-width frames
+    name: ${{ matrix.engine }} · narrow stopped card frames
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
     steps:
       - *checkout
       - *node
@@ -137,16 +148,20 @@ jobs:
       - *dependencies
       - *build
       - *image
-      - name: Capture the checking button and the wide window's stopped card
-        run: >-
-          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project=chromium
-          --grep "ADE-1092 frame ru (390 checking|1200 (checking|cost-known|payer-unknown))$"
-          --workers=2 --retries=0 --reporter=list
+      - name: Capture the approved order, the short viewport and the crash reason
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE" \
+            --grep 'ADE-1092 frame (ru (320|390|390x740) cost-known|en 390 cost-known|ru 390 crash-with-cost)$' \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee frames.log
+          grep -Eq '5 passed' frames.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: ADE-1092-frames
-          path: artifacts/ade-1092/
+          name: ADE-1092-frames-${{ matrix.engine }}
+          path: |
+            frames.log
+            artifacts/ade-1092/
+            artifacts/browser/
           retention-days: 3
 
   phone:
