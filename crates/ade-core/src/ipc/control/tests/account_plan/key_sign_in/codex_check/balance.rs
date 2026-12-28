@@ -31,6 +31,119 @@ async fn a_codex_quota_failure_waits_for_the_linked_key_account() {
     assert!(tab["key_sign_in_refusal"].is_null());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_codex_turn_keeps_the_linked_key_refusal_after_its_start_leaves_the_tail() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    for code in ["usage_limit_exceeded", "project_spend_limit_exceeded"] {
+        let turn = Uuid::now_v7();
+        let started = now();
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&scene.rollout)
+            .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","timestamp":timestamp(started),
+            "payload":{"type":"task_started","turn_id":turn}})
+        )
+        .unwrap();
+        // Ordinary tool output pushes the start beyond the 256 KiB display tail.
+        for _ in 0..3 {
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"response_item","timestamp":timestamp(started),
+                "payload":{"type":"function_call_output","output":"x".repeat(96 * 1024)}})
+            )
+            .unwrap();
+        }
+        wait("the closing record follows the start", || {
+            (now() > started).then_some(())
+        })
+        .await;
+        let ended = now();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","timestamp":timestamp(ended),
+            "payload":{"type":"task_complete","turn_id":turn,"last_agent_message":null,
+                "error":{"codex_error_info":code}}})
+        )
+        .unwrap();
+        wait("the long turn ended", || {
+            (adapter(&scene.core, &scene.terminal)?["turn"]["end"]["at"] == ended).then_some(())
+        })
+        .await;
+        let tab = scene.tab().await;
+        assert_eq!(
+            tab["waits"]["reason"], BALANCE_WAIT,
+            "{code} belongs to the linked key"
+        );
+        assert_eq!(tab["key_balance_refusal"]["account_id"], scene.account.id);
+        assert_eq!(
+            adapter(&scene.core, &scene.terminal).unwrap()["binding"]["state"],
+            "waiting_input"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_quota_failure_on_the_previous_key_never_sets_a_subscription_limit() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    // The account changed slots while the generation still held the previous entry.
+    let handle = scene.core.service().store_handle().unwrap();
+    assert_eq!(handle.lock().unwrap().connection.execute(
+        "UPDATE accounts SET key_binding = json_set(key_binding, '$.slot', ?2) WHERE id = ?1",
+        params![scene.account.id, Uuid::now_v7().to_string()],
+    ).unwrap(), 1);
+    quota_failure(&scene).await;
+    let state = adapter(&scene.core, &scene.terminal).unwrap();
+    assert!(
+        state["key_balance_refusal"].is_null(),
+        "the new key was never refused"
+    );
+    assert_eq!(
+        state["binding"]["state"], "waiting_input",
+        "a skipped refusal is not a subscription limit"
+    );
+    assert_ne!(scene.tab().await["waits"]["reason"], "limit");
+}
+
+fn assert_no_subscription_prompt(scene: &Scene) {
+    let handle = scene.core.service().store_handle().unwrap();
+    let state = handle
+        .lock()
+        .unwrap()
+        .claude_generation(
+            scene.terminal["id"].as_str().unwrap(),
+            scene.terminal["generation"].as_u64().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        crate::agents::codex_binding::limit_prompt_at(&state, None, now()),
+        Err("not_at_limit"),
+        "a linked key's last completion cannot authorize a subscription limit move"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuing_a_codex_key_wait_does_not_expose_a_subscription_limit_prompt() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+    let id = scene.tab().await["waits"]["id"].clone();
+    ok(&scene
+        .owner
+        .req(
+            "agent.go_on",
+            json!({"terminal_id":scene.terminal["id"],"id":id}),
+        )
+        .await);
+    assert_ne!(scene.tab().await["waits"]["reason"], BALANCE_WAIT);
+    assert_no_subscription_prompt(&scene);
+}
+
 async fn codex_spend_limit_waits_on_the_linked_account(code: &str, scope: &str) {
     let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
     // Both pins retain these scope-specific codes in CodexErrorInfo.
@@ -594,6 +707,7 @@ async fn replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance() {
     assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
     assert!(tab["key_balance_refusal"].is_null());
     assert_eq!(tab["generation"], scene.terminal["generation"]);
+    assert_no_subscription_prompt(&scene);
     vendor.quiet().await;
     assert_eq!(
         vendor.count(),
