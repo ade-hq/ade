@@ -1,0 +1,397 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
+import type { Result } from "../src/ipc/wire";
+import type {
+  Common_Account,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import {
+  accounts,
+  addControlCore,
+  ago,
+  roles,
+  singleId,
+  teamId,
+  terminals,
+  updateAccount,
+  type ControlSetup,
+} from "./support/control-core";
+import { addLateAnswers, answerWith, sentTimes } from "./support/late-answer";
+
+const words = ru.core.launchAccount;
+const roster = ru.team.roster.live;
+const subscription = { ...accounts[0]!, overage: "none" as const };
+const spare = { ...accounts[1]!, overage: "none" as const };
+
+function plan(account: Common_Account): Result<"account.plan.preview"> {
+  return {
+    outcome: null,
+    active: null,
+    next: {
+      account_id: account.id,
+      client: account.client,
+      model: "claude-opus-5-5",
+      transition: "start",
+    },
+    limits: [],
+    reason: null,
+    retry_at: null,
+    auto_move: false,
+    skipped: [],
+  };
+}
+
+function stoppedWorker(): Common_Terminal {
+  const terminal = terminals[0]!;
+  const agent = terminal.agent!;
+  return {
+    ...terminal,
+    state: "exited",
+    exit: {
+      status: { kind: "unix_code", code: 1 },
+      reason: "exited",
+      forced: false,
+      at: ago(1),
+    },
+    agent: {
+      ...agent,
+      state: "ended",
+      state_since: ago(1),
+      session: {
+        ...agent.session,
+        verification: "unverified",
+        resumable: false,
+      },
+    },
+  };
+}
+
+async function setup(page: Page, options: Partial<ControlSetup> = {}) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await addLateAnswers(page);
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    roles: [],
+    terminals: [],
+    accounts: [subscription, spare],
+    launches: ["no_account", "no_account", "no_account"],
+    ...options,
+  });
+}
+
+async function resolveSubscription(page: Page) {
+  await answerWith(page, "account.resolve", {
+    account: subscription,
+    binding: {
+      client: subscription.client,
+      account_id: subscription.id,
+      resolved_by: "explicit",
+    },
+  } satisfies Result<"account.resolve">);
+}
+
+function rendered(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
+const pointer = {
+  button: 0,
+  pointerId: 1,
+  pointerType: "mouse",
+  bubbles: true,
+};
+
+async function releaseOnNewTerms(button: Locator, change: () => Promise<void>) {
+  await expect(button).toBeEnabled();
+  const pressed = await button.elementHandle();
+  try {
+    await button.dispatchEvent("pointerdown", { ...pointer, buttons: 1 });
+    await change();
+    await rendered(button.page());
+    // Some forms recheck the account after the event. A disabled or replaced
+    // control must not pass for a press that rejected the new terms.
+    await expect(button).toBeEnabled();
+    expect(
+      await button.evaluate((current, initial) => current === initial, pressed),
+      "release reaches the same Start button",
+    ).toBe(true);
+    await button.dispatchEvent("pointerup", pointer);
+    await button.dispatchEvent("click", {
+      detail: 1,
+      bubbles: true,
+      cancelable: true,
+    });
+  } finally {
+    await pressed.dispose();
+  }
+}
+
+function wording(
+  scope: Locator,
+  label: string,
+  overage: "unknown" | "possible",
+) {
+  const [short, named] =
+    overage === "unknown"
+      ? [words.narrowOverageUnknown, words.overageUnknown(label)]
+      : [words.narrowOveragePossible, words.overagePossible(label)];
+  return scope
+    .getByText(short, { exact: true })
+    .or(scope.getByText(named, { exact: true }));
+}
+
+async function expectChargeDisclosure(
+  scope: Locator,
+  button: Locator,
+  account: Common_Account,
+  operation: "agent.start" | "agent.relaunch" | "terminal.create",
+) {
+  const page = button.page();
+  const before = await sentTimes(page, operation);
+  await expect(button).toBeEnabled();
+  for (const overage of ["unknown", "possible"] as const)
+    await expect(wording(scope, account.label, overage)).toHaveCount(0);
+
+  for (const [index, overage] of (["unknown", "possible"] as const).entries()) {
+    await test.step(`Account charges become ${overage} under the press`, async () => {
+      const previous = overage === "unknown" ? "possible" : "unknown";
+      await releaseOnNewTerms(button, () =>
+        updateAccount(page, {
+          ...account,
+          overage,
+          updated_at: ago(2 - index),
+        }),
+      );
+      await rendered(page);
+      expect(
+        await sentTimes(page, operation),
+        "a press cannot accept changed charges",
+      ).toBe(before);
+      await expect
+        .soft(
+          wording(scope, account.label, overage),
+          `The ${overage} cost line is visible beside Start after release`,
+        )
+        .toBeVisible();
+      await expect(wording(scope, account.label, previous)).toHaveCount(0);
+    });
+  }
+
+  // The first press with the new terms can reach the mock core. Repeating
+  // Enter while the key stays down cannot send a second start.
+  await button.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect.poll(() => sentTimes(page, operation)).toBe(before + 1);
+  await rendered(page);
+  expect(await sentTimes(page, operation)).toBe(before + 1);
+}
+
+test.describe("ADE-1121 cost disclosure", () => {
+  test("Past Sessions Continue discloses changed charges", async ({ page }) => {
+    const title = "Первый разговор";
+    await setup(page);
+    await page.goto(`/?project=${singleId}&tab=terminals`);
+    await resolveSubscription(page);
+    await answerWith(page, "terminal.list", {
+      terminals: [],
+      past_sessions: {
+        plan_account_id: subscription.id,
+        sessions: [
+          {
+            client: "claude_code",
+            account_id: subscription.id,
+            session_id: "49a74f00-4a17-442e-b4ca-d660142e17d2",
+            title,
+            worktree_id: null,
+            last_activity: ago(1),
+            live: false,
+            can_move_to_plan: false,
+          },
+        ],
+      },
+    } satisfies Result<"terminal.list">);
+    await page
+      .getByRole("button", { name: "Терминал с агентом", exact: true })
+      .click();
+    await page
+      .getByRole("button", {
+        name: ru.terminal.single.separateAgent("Claude Code"),
+      })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Claude Code" });
+    await expect(
+      dialog.getByRole("button", { name: new RegExp(title) }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expectChargeDisclosure(
+      dialog,
+      dialog.locator('button[type="submit"]'),
+      subscription,
+      "terminal.create",
+    );
+  });
+
+  test("Retry after a refusal discloses changed charges on the named alternate account", async ({
+    page,
+  }) => {
+    const terminal = stoppedWorker();
+    const role = roles[1]!;
+    await setup(page, {
+      accounts: [
+        {
+          ...subscription,
+          sign_in: { ...subscription.sign_in, state: "signed_out" },
+        },
+        spare,
+      ],
+      terminals: [terminal],
+      roles: [{ ...role, state: "ended" }],
+      planPreviews: {
+        [role.id]: {
+          ...plan(spare),
+          choice: {
+            account_id: subscription.id,
+            client: subscription.client,
+            applies: true,
+            reason: "signed_out",
+            retry_at: null,
+          },
+        },
+      },
+    });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    const item = page.locator(".roster-item").filter({
+      has: page.locator(`[data-opener="roster:${terminal.id}"]`),
+    });
+    await item
+      .getByRole("button", { name: roster.start(terminal.title), exact: true })
+      .click();
+    const refusal = item.getByRole("alert");
+    await expectChargeDisclosure(
+      refusal,
+      refusal.getByRole("button", {
+        name: words.startByPlan(spare.label),
+        exact: true,
+      }),
+      spare,
+      "agent.relaunch",
+    );
+  });
+
+  test("Compact waiting row Start discloses changed charges on the same plan account", async ({
+    page,
+  }) => {
+    const waiting = { ...roles[0]!, model: "claude-opus-5-5" };
+    await setup(page, {
+      roles: [waiting],
+      planPreviews: { [waiting.id]: plan(subscription) },
+    });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    const row = page.locator(
+      `.agent-row-waiting[data-role-key="${waiting.key}"]`,
+    );
+    // The button is the direct row action. The saved-account form already
+    // has its own cost line and is a different launch surface.
+    const button = row.getByRole("button", {
+      name: roster.start(waiting.title),
+      exact: true,
+    });
+    await expect(button).toHaveAttribute("data-waiting-start", "");
+    await expect(row).toContainText(subscription.label);
+    await expectChargeDisclosure(
+      page.locator(".roster-item").filter({ has: row }),
+      button,
+      subscription,
+      "agent.start",
+    );
+  });
+
+  for (const single of [false, true]) {
+    test(`${single ? "Single-agent" : "Role"} form Start discloses changed charges on a manually selected account`, async ({
+      page,
+    }) => {
+      await setup(page);
+      await page.goto(
+        `/?project=${single ? singleId : teamId}&tab=${single ? "overview" : "agents"}`,
+      );
+      await resolveSubscription(page);
+      const form = single
+        ? page.locator(".single-agent-start:visible")
+        : page.getByRole("form", { name: ru.team.roleForm.title });
+      if (single) {
+        await page
+          .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+          .click();
+      } else {
+        await page
+          .getByRole("button", { name: ru.team.roster.add, exact: true })
+          .click();
+        await form
+          .getByRole("radio", {
+            name: ru.team.roleForm.areas.design,
+            exact: true,
+          })
+          .check();
+      }
+      const account = form.getByRole("combobox", {
+        name: ru.terminal.single.account,
+        exact: true,
+      });
+      await account.click();
+      await page
+        .getByRole("option", { name: subscription.label, exact: true })
+        .click();
+      await expect(account).toContainText(subscription.label);
+      await expectChargeDisclosure(
+        form,
+        form.locator('button[type="submit"]'),
+        subscription,
+        "agent.start",
+      );
+    });
+  }
+
+  test("Handover by the plan discloses changed charges on the named account", async ({
+    page,
+  }) => {
+    const terminal = stoppedWorker();
+    const role = roles[1]!;
+    await setup(page, {
+      roles: [{ ...role, state: "ended" }],
+      terminals: [terminal],
+      planPreviews: { [role.id]: plan(subscription) },
+      handoverFiles: [],
+      dialogueTurn: null,
+    });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
+    );
+    await page.locator(".terminal-head .role-tab-more").click();
+    await page
+      .getByRole("group", { name: ru.terminal.role.more })
+      .getByRole("button", { name: ru.handover.menu, exact: true })
+      .click();
+    const form = page.getByRole("dialog", { name: ru.handover.title });
+    await expect(
+      form.getByRole("combobox", { name: ru.handover.account, exact: true }),
+    ).toContainText(subscription.label);
+    await expectChargeDisclosure(
+      form,
+      form.getByRole("button", { name: ru.handover.submit, exact: true }),
+      subscription,
+      "agent.relaunch",
+    );
+  });
+});
