@@ -1072,7 +1072,28 @@ impl Manager {
                 })
             }
         };
+        let trace = |stage: &str, a: &Attempt| {
+            let tag = match a {
+                Attempt::Wait {
+                    reason,
+                    until,
+                    account,
+                    ..
+                } => format!("wait {reason} {until:?} {account:?}"),
+                Attempt::Started { target, .. } => format!("started {target}"),
+                Attempt::GiveUp(why) => format!("give_up {}", why.code()),
+                Attempt::Cancel(why) => format!("cancel {}", why.code()),
+                Attempt::Failed(_) => "failed".into(),
+                Attempt::Later => "later".into(),
+            };
+            eprintln!(
+                "REC {stage} gen={} attempt={} {tag}",
+                episode.current_generation, episode.attempts
+            );
+        };
+        trace("before_or_sign_in", &attempt);
         let attempt = or_sign_in(store, episode, attempt, &mut seen);
+        trace("after_or_sign_in", &attempt);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
         (attempt, seen, heard.charge_look)
@@ -2319,6 +2340,10 @@ impl Manager {
             } else {
                 (target, false)
             };
+            eprintln!(
+                "REC copy source={} target={} history_at_target={history_at_target}",
+                exact.source, target.account.id
+            );
             if exact.binding.client == AccountClient::ClaudeCode
                 && !history_at_target
                 && !db
@@ -2328,6 +2353,7 @@ impl Manager {
                     .as_ref()
                     .is_some_and(|proved| moves::same_copy_account(service, &target, proved))
             {
+                eprintln!("REC refused copy {}", target.account.id);
                 return Ok(Err(moves::copy_approval_refusal(&target.account.id)));
             }
             if exact.binding.client == AccountClient::Codex {
@@ -2676,6 +2702,30 @@ impl Manager {
         };
         if location.cwd != row.cwd_canonical {
             return give_up(RecoveryEndReason::Checkout);
+        }
+        let attempted = store
+            .claude_account(&episode.terminal_id, episode.current_generation)
+            .ok()
+            .flatten()
+            .map(|a| a.account_id);
+        let left = duty::left_bound(store, episode)
+            .ok()
+            .flatten()
+            .map(|b| (b.account, b.reset));
+        eprintln!(
+            "REC exact gen={} attempted={attempted:?} source={source} left={left:?} refusal={:?} sign_in_waits={sign_in_waits}",
+            episode.current_generation,
+            refusal.as_ref().map(|reason| reason.code())
+        );
+        for id in attempted.iter().chain(std::iter::once(&source)) {
+            if let Ok(Some(a)) = store.account(id) {
+                eprintln!(
+                    "REC row={id} state={:?} overage={:?} verdict={:?}",
+                    a.account.sign_in.state,
+                    a.account.overage,
+                    service.start_verdict(&a)
+                );
+            }
         }
         let binding = binding.clone();
         let resume_supported = binding.resumable && supported_version;

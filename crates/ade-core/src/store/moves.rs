@@ -329,6 +329,9 @@ impl Store {
              WHERE terminal_id = ?1 AND cleared_at IS NULL",
             params![terminal, at],
         )?;
+        if cleared > 0 {
+            eprintln!("AUTO cleared {terminal} at={at}");
+        }
         Ok(cleared > 0)
     }
 

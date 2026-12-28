@@ -1344,6 +1344,12 @@ impl Manager {
                 return;
             };
             let switching = store.moves_by_itself(&project).unwrap_or(false);
+            if switching && tries.last.is_none() {
+                eprintln!(
+                    "AUTO observed terminal={} state={:?} switching={switching}",
+                    session.id, adapter.binding.state
+                );
+            }
             if adapter.binding.state != AdapterState::AtLimit || !switching {
                 return;
             }
@@ -1380,6 +1386,7 @@ impl Manager {
         if let Some(id) = newly_approved {
             tries.retried_copy_approval = Some(id);
         }
+        eprintln!("AUTO begin id={} gen={}", session.id, process.generation);
         tries.begin(prompt, until.and_then(parse_limit_timestamp));
         drop(tries);
         let shared = shared.clone();
@@ -1401,6 +1408,13 @@ impl Manager {
                 tries.stays = prompt.may_wait && result.as_ref().is_ok_and(JsonObject::is_empty);
                 tries.unanswered = unanswered.load(std::sync::atomic::Ordering::Acquire);
             }
+            eprintln!(
+                "AUTO end id={id} gen={generation} failure={:?}",
+                result
+                    .as_ref()
+                    .err()
+                    .map(|e| (&e.code, e.details.get("reason")))
+            );
             if result.is_err_and(|error| error.code == ErrorCode::Internal) {
                 service.trace("account.auto_move_failed");
             }
@@ -2232,6 +2246,15 @@ impl Manager {
                     coverage: Some(move_coverage(spares.as_deref(), &block.skipped)),
                     billing: billing_reasons,
                 };
+                eprintln!(
+                    "AUTO decisions source={} skipped={:?}",
+                    block.from_account_id,
+                    block
+                        .skipped
+                        .iter()
+                        .map(|s| (&s.account_id, &s.reason))
+                        .collect::<Vec<_>>()
+                );
                 for skip in &block.skipped {
                     silent |= crate::accounts::moves::unanswered(&store, skip, None)?;
                 }
@@ -2287,6 +2310,7 @@ impl Manager {
                     store
                         .record_move_block_with_letter(&block, &role.id, at, &letter)
                         .map_err(store_failure)?;
+                    eprintln!("AUTO block saved {}", block.block_id);
                     crate::tasks::ended::no_account(
                         service,
                         &mut store,
