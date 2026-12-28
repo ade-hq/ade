@@ -896,6 +896,12 @@ async fn a_paid_source_looks_again_for_a_free_successor_without_a_reset() {
         "{after:?}"
     );
     assert_eq!(after.attempts, 0);
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(
+        tab["limit_goes_on"].is_null(),
+        "a wait for a reading cannot say whether the agent goes on: {tab}"
+    );
     assert_no_launch(&core);
 }
 

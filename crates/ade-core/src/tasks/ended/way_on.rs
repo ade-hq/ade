@@ -80,7 +80,8 @@ impl WayOn {
                 episode.terminal_id == terminal
                     && episode.current_generation == row.generation
                     && episode.state == crate::store::EpisodeState::Waiting
-                    && matches!(episode.wait_reason.as_deref(), Some("limit" | "reading"))
+                    && episode.wait_reason.as_deref() == Some("limit")
+                    && episode.wait_due_at.is_some()
             })
             .and_then(|episode| episode.account_id.clone());
         // The end of an overload or of a kept reserve gives one try (pick.md, "An overloaded
