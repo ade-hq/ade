@@ -7515,6 +7515,8 @@ export type Common_RoleRecovery = {
   } | null;
   restarted_at?: Common_Timestamp;
   waiting_account_id?: Common_Uuid7;
+  waiting_reset_account_id?: Common_Uuid7;
+  waiting_reset_at?: Common_Timestamp;
 };
 
 export type Common_AdapterHandoverKind = "other_client" | "fresh_session";

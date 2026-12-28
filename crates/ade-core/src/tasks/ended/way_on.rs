@@ -26,6 +26,8 @@ pub(super) struct WayOn {
     tries_move: bool,
     /// A recovery is still eligible to look for another account.
     recovery_may_move: bool,
+    /// An open recovery is waiting to look again at this account.
+    waiting_account: Option<String>,
 }
 
 impl WayOn {
@@ -72,6 +74,16 @@ impl WayOn {
                 }
             };
         let open = store.open_episode(role)?;
+        let waiting_account = open
+            .as_ref()
+            .filter(|episode| {
+                episode.terminal_id == terminal
+                    && episode.current_generation == row.generation
+                    && episode.state == crate::store::EpisodeState::Waiting
+                    && episode.wait_reason.as_deref() == Some("limit")
+                    && episode.wait_due_at.is_some()
+            })
+            .and_then(|episode| episode.account_id.clone());
         // The end of an overload or of a kept reserve gives one try (pick.md, "An overloaded
         // model"; accounts.md 5.3), and an open recovery looks by itself.
         let tries =
@@ -143,6 +155,7 @@ impl WayOn {
             goes_on,
             tries_move,
             recovery_may_move: moves && recovers,
+            waiting_account,
             overloaded: names(MoveSkipReason::ModelOverloaded)
                 && !names(MoveSkipReason::AccountHeld)
                 && !names(MoveSkipReason::Slowed)
@@ -179,7 +192,18 @@ pub(crate) fn limit_goes_on(
     let Some(account) = account.map(|id| store.account(id)).transpose()?.flatten() else {
         return Ok(None);
     };
-    Ok(way.limit_answer(limit_billing(&account), pending))
+    let billing = limit_billing(&account);
+    if billing == Some(false)
+        && way.recovery_may_move
+        && let Some(waiting) = &way.waiting_account
+        && waiting != &account.account.id
+        && let Some(role) = store.role(role)?
+        && let Some(successor) = duty::waiting_limit_successor(store, &role.project_id, waiting)?
+        && limit_billing(&successor) == Some(true)
+    {
+        return Ok(Some(true));
+    }
+    Ok(way.limit_answer(billing, pending))
 }
 
 fn limit_move_pending(

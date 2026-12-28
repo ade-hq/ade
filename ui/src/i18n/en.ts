@@ -8598,6 +8598,8 @@ export const en = {
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq will start the agent again, next attempt on “${account}”: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq will start the agent again",
         /** The same beside the agent's mark in the list of projects. */

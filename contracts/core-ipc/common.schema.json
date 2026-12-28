@@ -2806,6 +2806,14 @@
         "waiting_account_id": {
           "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
           "$ref": "#/$defs/Uuid7"
+        },
+        "waiting_reset_account_id": {
+          "description": "Another account whose known limit reset the recovery is waiting for.",
+          "$ref": "#/$defs/Uuid7"
+        },
+        "waiting_reset_at": {
+          "description": "That account's reset, which can be later than next_check_at.",
+          "$ref": "#/$defs/Timestamp"
         }
       },
       "additionalProperties": false

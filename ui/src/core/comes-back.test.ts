@@ -180,6 +180,77 @@ describe("the core tries again by itself", () => {
   });
 });
 
+describe("a timed reset on another account", () => {
+  const next = at(43);
+  const reset = at(27);
+  const onSpare = (when = reset) => ({
+    ...waits("limit", next),
+    waiting_reset_account_id: "spare",
+    waiting_reset_at: when,
+  });
+  beforeEach(() =>
+    nameAccounts((id) => (id === "spare" ? "Spare" : undefined)),
+  );
+  afterEach(() => nameAccounts(() => undefined));
+
+  test("the tab and roster name the spare's reset, while the projects rail stays short", () => {
+    const recovery = onSpare();
+    const back = comesBack(stopped, recovery)!;
+    expect(shown(recovery).state).toBe(text.nextOn("Spare", reset));
+    expect(comesBackLabel(back)).toBe(text.nextOn("Spare", reset));
+    expect(comesBackShort(back)).toBe(text.short);
+  });
+
+  test("a wait on the agent's own account uses the existing line", () => {
+    const own = { ...waits("limit", next), cause: "reset" as const };
+    expect(shown(own).state).toBe(text.next(next));
+  });
+
+  test("when the reset passes the visible line falls back until there is a new reset", () => {
+    const expiring = at(28);
+    const seen: string[] = [];
+    const dispose = createRoot((end) => {
+      createEffect(
+        () => shown(onSpare(expiring)).state,
+        (state) => {
+          seen.push(state);
+        },
+      );
+      return end;
+    });
+    flush();
+    vi.advanceTimersByTime(28 * 60_000);
+    flush();
+    expect(seen).toEqual([text.nextOn("Spare", expiring), text.next(next)]);
+    dispose();
+    expect(shown(onSpare(at(87))).state).toBe(text.nextOn("Spare", at(87)));
+  });
+
+  test("tomorrow's reset includes the day in both languages", () => {
+    const tomorrow = at(24 * 60 + 27);
+    expect(shown(onSpare(tomorrow)).state).toBe(text.nextOn("Spare", tomorrow));
+    expect(
+      catalogs.en.control.recovery.comesBack.nextOn("Spare", tomorrow),
+    ).toBe(
+      `adehq will start the agent again, next attempt on “Spare”: ${catalogs.en.usage.moment(tomorrow)}`,
+    );
+    expect(
+      catalogs.ru.control.recovery.comesBack.nextOn("Резерв", tomorrow),
+    ).toBe(
+      `adehq запустит агента снова, следующая попытка на «Резерв»: ${catalogs.ru.usage.moment(tomorrow)}`,
+    );
+    for (const language of ["en", "ru"] as const) {
+      expect(catalogs[language].usage.moment(tomorrow)).not.toBe(
+        catalogs[language].usage.moment(reset),
+      );
+    }
+  });
+
+  test("an older core without either field keeps its ordinary untimed line", () => {
+    expect(shown(waits("limit", null)).state).toBe(text.later);
+  });
+});
+
 describe("a wait for a sign-in", () => {
   const signIn = (account?: string) => ({
     ...waits("sign_in", null),
