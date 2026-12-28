@@ -131,18 +131,19 @@ function StoppedCard(props: {
   const narrow = () => props.narrow ?? narrowStoppedWindow();
   onSettled(() => {
     const observer = new ResizeObserver(() => {
+      if (!isRendered(card)) return;
       const measured =
         getComputedStyle(actions)
           .getPropertyValue("--stopped-card-narrow")
           .trim() === "1";
       if (measured === props.narrow) return;
       const focused = document.activeElement;
-      const keepStartFocus =
+      const keepFocus =
         measured !== narrow() &&
-        focused instanceof HTMLButtonElement &&
-        start.contains(focused);
+        focused instanceof HTMLElement &&
+        card.contains(focused);
       props.measured(start, measured);
-      if (keepStartFocus)
+      if (keepFocus)
         onSettled(() => {
           if (focused.isConnected && document.activeElement === document.body)
             focusQuietly(focused, { preventScroll: true });
