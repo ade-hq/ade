@@ -7139,7 +7139,7 @@ for (const width of [390, 1200]) {
           order,
           "The controls and plan lines have the same on-screen and markup order",
         ).toEqual(
-          Array.from({ length: blocked || answer === "ready" ? 2 : 3 }, () => ({
+          Array.from({ length: answer === "ready" ? 2 : 3 }, () => ({
             afterInMarkup: true,
             below: true,
           })),
