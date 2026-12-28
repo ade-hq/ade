@@ -60,12 +60,12 @@ jobs:
       - name: Clippy
         id: clippy
         run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
-      - name: Run the two same-project cases on the baseline
+      - name: Run the answering control and the same-project cases on the baseline
         run: |
           set -euo pipefail
           failed=0
           suite=ipc::control::tests::account_plan::dispatch_wake
-          for name in a_project_dispatches_two_queued_entries_in_order an_entry_recalled_while_its_project_is_waiting_never_starts; do
+          for name in a_queued_dispatch_in_another_project_starts_when_antigravity_answers a_project_dispatches_two_queued_entries_in_order an_entry_recalled_while_its_project_is_waiting_never_starts; do
             log="ade-1069-$name.log"
             if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$suite::$name" -- --exact --nocapture 2>&1 | tee "$log" ||
                ! grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"; then
@@ -90,7 +90,7 @@ jobs:
           fi
           if ! grep -Fq "thread '$case_name'" "$log" ||
              ! grep -Fq "the other project's queued task did not start while Antigravity was silent" "$log" ||
-             ! grep -Eq '^Second queue entry before releasing Antigravity: .*"state":"queued"' "$log" ||
+             ! grep -Eq '^Second queue entry while observing Antigravity \(silent=true\): .*"state":"queued"' "$log" ||
              ! grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"; then
             echo '::error::The baseline did not reach the expected assertion.'
             exit 1
