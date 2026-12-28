@@ -111,6 +111,127 @@ pub struct Core {
 }
 
 impl Core {
+    pub fn start_spending_probe(vendor: &Path) -> Self {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
+        let platform = ade_platform::native(PlatformConfig {
+            root_override: Some(root.clone()),
+            instance_suffix: Some(suffix.clone()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        for dir in ["home", "xdg", "bin", "config", PROJECTS] {
+            platform.paths.ensure_private_dir(&root.join(dir)).unwrap();
+        }
+        let projects = json!(root.join(PROJECTS));
+        fs::write(
+            root.join("config/config.toml"),
+            format!("config_version = 1\nprojects_root = {projects}\n"),
+        )
+        .unwrap();
+        let client = if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        };
+        let bin = root.join("bin");
+        if fs::hard_link(vendor, bin.join(client)).is_err() {
+            fs::copy(vendor, bin.join(client)).unwrap();
+        }
+        if cfg!(unix) {
+            fs::write(
+                root.join("home/.profile"),
+                format!("export PATH=\"{}:$PATH\"\n", bin.display()),
+            )
+            .unwrap();
+        } else {
+            let installed = root.join("home/.local/bin");
+            fs::create_dir_all(&installed).unwrap();
+            fs::copy(vendor, installed.join(client)).unwrap();
+        }
+        let child = Self::spawn_spending_probe(&root, &suffix);
+        let mut core = Self {
+            child,
+            platform,
+            link: None,
+            root,
+            _scratch: scratch,
+        };
+        fs::write(core.root.join("probe-instance"), suffix).unwrap();
+        core.connect_spending_probe();
+        core
+    }
+
+    fn spawn_spending_probe(root: &Path, suffix: &str) -> Child {
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(root.join("bin")).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        let home = root.join("home");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ade-core"));
+        command
+            .args(["--service", "--test-loopback"])
+            .arg(root.join("port.json"))
+            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
+            .arg(root)
+            .args(["--test-instance", suffix])
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("PATH", path)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_RUNTIME_DIR", root.join("xdg"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if cfg!(unix) {
+            command.env("SHELL", "/bin/bash");
+        }
+        command.spawn().unwrap()
+    }
+
+    fn connect_spending_probe(&mut self) {
+        self.link = Some(Link::open(&self.platform));
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let reply = self.spending_probe_reply("core.status", json!({}), false);
+            if reply["result"]["core"]["state"] == "ready" {
+                assert_eq!(
+                    reply["result"]["control"]["available"], true,
+                    "no fixture containment"
+                );
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture core did not become ready"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    pub fn restart_spending_probe(&mut self) {
+        self.link.take();
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        let suffix = fs::read_to_string(self.root.join("probe-instance")).unwrap();
+        self.child = Self::spawn_spending_probe(&self.root, &suffix);
+        self.connect_spending_probe();
+    }
+
+    pub fn spending_probe_database(&self) -> PathBuf {
+        self.platform.paths.dirs().state.join("ade.sqlite3")
+    }
+
+    pub fn spending_probe_reply(&mut self, op: &str, args: Value, write: bool) -> Value {
+        let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+        if write {
+            frame["op_id"] = json!(Uuid::now_v7());
+        }
+        self.link.as_mut().unwrap().exchange(&frame)
+    }
+
     /// `client`: the name under which the core finds the vendor's program.
     pub fn start(client: &str, vendor: &Path) -> Self {
         let scratch = tempfile::tempdir().unwrap();

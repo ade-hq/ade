@@ -1,0 +1,74 @@
+name: ADE-1111 Claude request bounds and helpers
+on:
+  push:
+    branches: [DXVSI/probe-ade-1111-claude-bounds]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  claude-bounds:
+    if: github.repository == 'ade-hq/ade'
+    name: Claude 2.1.358 Linux pilot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      VERSION: "2.1.358"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux build and key store prerequisites
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Fetch and verify the pinned native Claude Code binary
+        run: |
+          set -euo pipefail
+          sha=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+          probe_root="$RUNNER_TEMP/ade-1111"
+          mkdir -p "$probe_root"
+          curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude" \
+            --output "$probe_root/claude"
+          printf '%s  %s\n' "$sha" "$probe_root/claude" | sha256sum --check --strict
+          chmod 700 "$probe_root/claude"
+      - name: Build ADE web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Compile the isolated real-core fixture
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          python3 .github/probe-1111/prepare.py "$VERSION"
+          build="$RUNNER_TEMP/ade-1111/build.json"
+          cargo test --locked -p ade-core --features test-loopback --test claude_bounds_probe --no-run \
+            --message-format=json-render-diagnostics > "$build"
+          selected=$(jq -ebr 'select(.target.name? == "claude_bounds_probe" and .executable != null) | .executable' "$build")
+          test -x "$selected"
+          printf 'CASES=%s\n' "$selected" >> "$GITHUB_ENV"
+      - name: Observe all five groups with loopback and a disposable key store
+        # Nineteen arms allow up to 85 s of observation and 13 s of cleanup each.
+        timeout-minutes: 34
+        run: |
+          set -euo pipefail
+          probe_root="$RUNNER_TEMP/ade-1111"
+          mkdir -m 700 "$probe_root/home" "$probe_root/scratch" "$probe_root/keyring"
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            other_up=$(ip -o link show up | cut -d: -f2 | tr -d " " | grep -vx lo || :)
+            [[ -z "$other_up" && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
+            exec sudo -u "$1" -- env -i HOME="$2/home" TMPDIR="$2/scratch" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+              XDG_RUNTIME_DIR="$3" DBUS_SESSION_BUS_ADDRESS="unix:path=$3/bus" \
+              systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+              bash "$4" "$2" "$5" "$6" "$7" "$8" "$9"
+          ' _ "$(id -un)" "$probe_root" "$runtime" "$GITHUB_WORKSPACE/.github/probe-1111/linux.sh" \
+            "$(command -v node)" "$GITHUB_WORKSPACE/.github/probe-1111/run-group.mjs" "$CASES" "$VERSION" all

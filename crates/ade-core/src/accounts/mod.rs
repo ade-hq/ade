@@ -1496,6 +1496,20 @@ fn own_home(client: AccountClient, location: HomeLocation) -> bool {
 /// Why no launch can use the account as it was last checked.
 pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
     use crate::wire::account_keys::AccountKeyState;
+    // Fixture confined to the hosted loopback carrier. The unadmitted control runs first.
+    #[cfg(feature = "test-loopback")]
+    if account.client == AccountClient::ClaudeCode
+        && account.label == "Spending bounds fixture"
+        && account
+            .key
+            .as_ref()
+            .is_some_and(|key| key.state == AccountKeyState::Stored)
+        && std::env::var_os("ADE_1111_PROBE_ADMISSION")
+            .and_then(|path| fs::read_to_string(path).ok())
+            .is_some_and(|id| id == account.id)
+    {
+        return None;
+    }
     if let Some(key) = &account.key {
         return Some(match key.state {
             AccountKeyState::Missing => "key_missing",
