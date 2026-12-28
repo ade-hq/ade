@@ -1,0 +1,102 @@
+name: ADE-1092 wording and restart payer proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-r8-follow-up"]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Types and lint · ${{ matrix.tree }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [product, mount-control, wording-control]
+    env:
+      SUITE: ${{ matrix.tree }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - &restore
+        name: Select the source for the comparison
+        run: |
+          case "$SUITE" in
+            mount-control) git restore --source=dcfc62747 -- ui/src/core/RoleTabHeader.tsx ;;
+            wording-control) git restore --source=ecbb5df8b -- ui/src/core/RoleTabHeader.tsx ;;
+          esac
+      - name: Check page and browser types
+        run: bun run types
+      - name: Lint page and browser source
+        run: bun run lint
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: ${{ matrix.engine }} · ${{ matrix.suite.name }} · ${{ matrix.suite.shard }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        suite:
+          - { name: role-tab, shard: "1/2" }
+          - { name: role-tab, shard: "2/2" }
+          - { name: start-account, shard: "1/4" }
+          - { name: start-account, shard: "2/4" }
+          - { name: start-account, shard: "3/4" }
+          - { name: start-account, shard: "4/4" }
+          - { name: gestures, shard: "1/1" }
+          - { name: mounts, shard: "1/1" }
+          - { name: mount-control, shard: "1/1" }
+          - { name: wording-control, shard: "1/1" }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      SUITE: ${{ matrix.suite.name }}
+      SHARD: ${{ matrix.suite.shard }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *deps
+      - *restore
+      - name: Build the page
+        run: bun run build
+      - name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the browser cases
+        run: bash scripts/ci/probe-ade-1092-r8-follow-up.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-r8-${{ matrix.engine }}-${{ matrix.suite.name }}-${{ strategy.job-index }}
+          path: |
+            browser.log
+            artifacts/browser/**/error-context.md
+          retention-days: 7
