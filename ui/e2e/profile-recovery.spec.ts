@@ -1857,7 +1857,32 @@ async function expectQwenGuidance(
     await expect(configured).toBeVisible();
     expect(backend.catalogueReads()).toBe(reads + 3);
     await expect(model).toHaveValue(unlistedModel);
-    await expect(effortField).toHaveCount(0);
+    await effortField.click();
+    const levels = form
+      .getByRole("listbox", { name: text.effort })
+      .getByRole("option");
+    await expect(levels).toHaveText(
+      language === "en"
+        ? [
+            localized.defaultEffort,
+            "Low",
+            "Medium",
+            "High",
+            "Extra high",
+            "Maximum",
+          ]
+        : [
+            localized.defaultEffort,
+            "Низкое",
+            "Среднее",
+            "Высокое",
+            "Очень высокое",
+            "Максимальное",
+          ],
+    );
+    await expect(levels.first()).toHaveAttribute("aria-selected", "true");
+    for (const level of await levels.all()) await expect(level).toBeEnabled();
+    await effortField.press("Escape");
     await expect(session).toBeChecked();
     await expect(noteField).toHaveValue(note);
   }
