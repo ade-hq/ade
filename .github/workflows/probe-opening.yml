@@ -35,6 +35,7 @@ jobs:
         run: |
           bash scripts/ci/hosted-setup.sh build
           mkdir -p ui/dist
+          touch ui/dist/index.html
       - run: cargo clippy --locked --tests -p ade-core -- -D warnings
 
   queues:
