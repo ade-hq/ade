@@ -195,7 +195,10 @@ export function terminalRepair(
     cancel,
     visibilityChanged,
     renderCount: () => renders,
-    rendered: () => renders++,
+    rendered() {
+      renders++;
+      if (nextLook && timer === undefined) visibilityChanged();
+    },
     // A user can start selecting or scrolling after the request left the page.
     // Keep the snapshot at the head of the existing display queue until they finish.
     waitForReset() {
