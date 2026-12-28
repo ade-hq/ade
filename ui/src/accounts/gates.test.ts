@@ -76,6 +76,38 @@ describe("the role header's gate line", () => {
     },
   );
 
+  test.each([
+    ["ru", "Лимит аккаунта «Основной» исчерпан, сброс в 15:40."],
+    ["en", "Account “Основной” reached its limit. It resets at 15:40."],
+  ] as const)(
+    "%s names the source limit while the tab names a successor",
+    (locale, wanted) => {
+      const previous = language();
+      setLanguage(locale);
+      flush();
+      try {
+        const today = new Date();
+        today.setHours(15, 40, 0, 0);
+        const dated = {
+          ...shareStop,
+          gate: "vendor_limit" as const,
+          resets_at: today.toISOString(),
+        };
+        const before = today.getTime() - 60_000;
+        expect(roleGateLine(dated, [], before, true, "Основной")).toBe(wanted);
+        expect(roleGateLine(dated, [], before, true)).toBe(
+          text.vendorLimitReached(dated.resets_at),
+        );
+        expect(roleGateLine(shareStop, [], now, true, "Основной")).toBe(
+          text.shareReached(50, reset),
+        );
+      } finally {
+        setLanguage(previous);
+        flush();
+      }
+    },
+  );
+
   test("shows the stop the core recorded over an unknown ceiling", () => {
     expect(roleGateLine(shareStop, [unknownCeiling], now)).toBe(
       text.shareReached(50, reset),
