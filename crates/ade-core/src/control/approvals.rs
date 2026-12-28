@@ -276,12 +276,46 @@ impl Approvals {
         &self,
         service: &Service,
         request: &Request,
+        expected: Option<&Terms>,
     ) -> Result<Option<String>> {
         let Some(key) = &request.key else {
             return Ok(None);
         };
         let mut entries = self.entries.lock().expect("approvals poisoned");
-        refresh(service, &mut entries, now());
+        let at = now();
+        refresh(service, &mut entries, at);
+        // For queued delivery by mail, an existing card covers only the same exception.
+        // A card that includes launch terms is a different decision.
+        if let Some(expected) = expected
+            && let Some(entry) = entries.values_mut().find(|entry| {
+                &entry.key == key
+                    && matches!(
+                        entry.card.state,
+                        State::Pending | State::Approved | State::Denied
+                    )
+            })
+        {
+            let existing = Terms {
+                project: entry.card.project_id.clone().unwrap_or_default(),
+                subject: entry.card.subject.clone(),
+                reasons: entry.card.reasons.clone(),
+            };
+            let mut changed = existing.changed(expected);
+            if existing.subject.same_maker != expected.subject.same_maker {
+                changed.push("same_maker".into());
+            }
+            if existing.reasons != expected.reasons {
+                changed.push("reasons".into());
+            }
+            if !changed.is_empty() {
+                transition(service, entry, State::Expired, at);
+                return Err(invalid(
+                    &entry.card.id,
+                    Invalid::TermsChanged,
+                    Some(changed),
+                ));
+            }
+        }
         if let Some(entry) = entries
             .values()
             .find(|entry| &entry.key == key && entry.card.state == State::Approved)

@@ -364,23 +364,24 @@ impl Manager {
             continues: entry.args.continues.clone(),
             same_maker: entry.args.same_maker.clone(),
         };
-        let mut identity = crate::ipc::object(
-            json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
-        );
-        if mail {
-            identity.insert("delivery".into(), "mail".into());
-        }
         let receipt = receipts::request(
             &entry.principal,
             service.status_data().core.instance_id,
             "task.dispatch",
             &Uuid::now_v7().to_string(),
-            &identity,
+            &crate::ipc::object(
+                json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
+            ),
         )?;
-        let proof = service.approvals.queued_proof(
-            service,
-            &ApprovalRequest::for_receipt(&receipt.request, None),
-        )?;
+        let proof = if mail {
+            None
+        } else {
+            service.approvals.queued_proof(
+                service,
+                &ApprovalRequest::for_receipt(&receipt.request, None),
+                None,
+            )?
+        };
         let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
             let subject = if let Some(head) = &task.summary.head {
                 let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
@@ -461,14 +462,17 @@ impl Manager {
             if current.view.attempt != plan.attempt {
                 return Err(chain::conflict("changed"));
             }
-            let approval = service.same_maker_allowed(
-                &store,
-                &receipt,
-                proof.as_deref(),
-                &task,
-                Some(&role),
-                &plan.mutation,
-            )?;
+            let approval = Service::same_maker_terms(&store, &task, Some(&role), &plan.mutation)?
+                .map(|terms| {
+                    let proof = service.approvals.queued_proof(
+                        service,
+                        &ApprovalRequest::for_receipt(&receipt.request, None),
+                        Some(&terms),
+                    )?;
+                    let request = ApprovalRequest::for_receipt(&receipt.request, proof.as_deref());
+                    service.approvals.check(service, &store, &request, terms)
+                })
+                .transpose()?;
             let mut admitted = current.view;
             admitted.state = TaskDispatchQueueState::Admitted;
             admitted.reason = None;
