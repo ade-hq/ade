@@ -293,6 +293,7 @@ async fn a_move_carries_a_verified_session_to_the_same_overloaded_model() {
     tokio::time::sleep(TICKS).await;
     assert!(terminal_generation(&core, terminal, 1).is_some());
 
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     let next = last_launch(&core);
@@ -516,6 +517,7 @@ async fn a_return_waits_for_the_model_and_keeps_its_one_chance() {
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, reset);
     check_gates(&core, &pair.project);
     let away = last_launch(&core);
@@ -528,6 +530,7 @@ async fn a_return_waits_for_the_model_and_keeps_its_one_chance() {
     .await;
     idle(&core, &mut peer, &current, &away).await;
 
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     note(&core, terminal, &[(SONNET, now())]);
     reset_window(&core, &pair.first, reset).await;
     observe_clear(&core, &pair).await;
@@ -546,6 +549,7 @@ async fn went_down(
     core: &mut Core,
     in_its_turn: bool,
     reset: Option<i64>,
+    approve_copy_to_second: bool,
 ) -> (Pair, Value, Launch) {
     let mut owner = core.owner().await;
     let pair = Pair::claude(core, &mut owner, false).await;
@@ -572,6 +576,9 @@ async fn went_down(
     })
     .await;
     reboot_policy(&mut owner, &started).await;
+    if approve_copy_to_second {
+        approve_claude_copy(core, &pair.project, &[&pair.second]);
+    }
     if let Some(reset) = reset {
         pair.first.reading(core, 100, reset);
     }
@@ -623,7 +630,13 @@ async fn a_recovery_waits_for_the_model_before_it_sends_its_line() {
     ] {
         let mut core = core();
         let reset = reset.map(|reset| now() + reset);
-        let (pair, started, launch) = went_down(&mut core, true, reset).await;
+        let (pair, started, launch) = went_down(
+            &mut core,
+            true,
+            reset,
+            /* approve_copy_to_second */ reset.is_some(),
+        )
+        .await;
         let before = recovery_waits(&core, &pair.project, "model_overloaded").await;
         tokio::time::sleep(TICKS).await;
         let after = recovery_waits(&core, &pair.project, "model_overloaded").await;
@@ -649,7 +662,10 @@ async fn a_recovery_waits_for_the_model_before_it_sends_its_line() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_that_is_free_by_the_end_of_an_attempt_is_tried_at_once() {
     let mut core = core();
-    let (pair, started, launch) = went_down(&mut core, true, None).await;
+    let (pair, started, launch) = went_down(
+        &mut core, true, None, /* approve_copy_to_second */ true,
+    )
+    .await;
     recovery_waits(&core, &pair.project, "model_overloaded").await;
     let end = now() + 2_000;
     note(&core, &started["terminal"], &both(end - BLOCK));
@@ -669,7 +685,10 @@ async fn a_model_that_is_free_by_the_end_of_an_attempt_is_tried_at_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_without_a_line_does_not_wait_for_the_model() {
     let mut core = core();
-    let (pair, _, launch) = went_down(&mut core, false, None).await;
+    let (pair, _, launch) = went_down(
+        &mut core, false, None, /* approve_copy_to_second */ true,
+    )
+    .await;
     let next = last_launch(&core);
     assert_resume(&next, &pair.first, &launch);
     assert_eq!(first_message(&next), None);
@@ -679,7 +698,13 @@ async fn a_recovery_without_a_line_does_not_wait_for_the_model() {
 async fn a_recovery_takes_the_earlier_of_its_limit_and_the_model() {
     let mut core = core();
     let reset = now() + 10 * MINUTE;
-    let (pair, _, _) = went_down(&mut core, true, Some(reset)).await;
+    let (pair, _, _) = went_down(
+        &mut core,
+        true,
+        Some(reset),
+        /* approve_copy_to_second */ true,
+    )
+    .await;
     let waiting = recovery_waits(&core, &pair.project, "limit").await;
     assert_eq!(waiting["next_check_at"], timestamp(reset), "{waiting}");
     assert_no_launch(&core);
@@ -690,8 +715,12 @@ async fn a_recovery_takes_the_earlier_of_its_limit_and_the_model() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_on_a_held_account_goes_on_elsewhere_when_the_model_is_free() {
     let mut core = core();
-    let (pair, started, launch) = went_down(&mut core, true, None).await;
+    let (pair, started, launch) = went_down(
+        &mut core, true, None, /* approve_copy_to_second */ false,
+    )
+    .await;
     recovery_waits(&core, &pair.project, "model_overloaded").await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let at = now() - 20 * MINUTE;
     note(&core, &started["terminal"], &both(at));
     write_hold(&store(&core), &pair.first.id, now() + HOUR);
@@ -712,7 +741,10 @@ async fn a_recovery_on_a_held_account_goes_on_elsewhere_when_the_model_is_free()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_waits_for_the_model_ends_at_its_deadline() {
     let mut core = core();
-    let (pair, started, _) = went_down(&mut core, true, None).await;
+    let (pair, started, _) = went_down(
+        &mut core, true, None, /* approve_copy_to_second */ true,
+    )
+    .await;
     recovery_waits(&core, &pair.project, "model_overloaded").await;
     episode(&core, "deadline_at", now() - 1);
     episode(&core, "due_at", now() - 1);

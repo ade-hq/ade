@@ -40,7 +40,8 @@ async fn edits_the_plan(core: &Core, pair: &Pair) {
 /// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_person_starts_the_agent_before_the_reset_of_the_account_that_was_left() {
-    let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, reset, starts) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     let before = starts.lock().unwrap().len();
     let started = |began: &mut Vec<usize>| {
         began.push(starts.lock().unwrap().len() - before);
@@ -96,7 +97,8 @@ async fn only_a_person_starts_the_agent_before_the_reset_of_the_account_that_was
 /// same three more times. One try in all, on the account that was left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_early_reset_of_the_left_account_lets_the_one_kept_try_go_there() {
-    let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
+    let (core, pair, _worker, reset, starts) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     let before = starts.lock().unwrap().len();
     left_ago(&core, &pair.first, 16 * 60_000);
     let mut began = Vec::new();
@@ -118,7 +120,8 @@ async fn an_early_reset_of_the_left_account_lets_the_one_kept_try_go_there() {
 /// of the hold, as any dated wait is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_for_anything_else_is_still_looked_at_again_before_its_end() {
-    let (core, pair, _worker, _reset, _) = tries_spent_on_the_second_account().await;
+    let (core, pair, _worker, _reset, _) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     crate::ipc::control::tests::account_plan::holds::hold(&core, &pair.project, &pair.second).await;
     under_lock(&core, || {
         let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out'),

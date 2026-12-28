@@ -444,6 +444,7 @@ async fn a_session_goes_on_past_the_rules_on_another_account() {
     let mut pm = pm(&core, &mut owner, &pair).await;
     let role = working(&core, &mut owner, &pair.project, &pair.second, PAST).await;
 
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let args = role.args(1, json!({"session":"resume", "account_id":pair.first.id}));
     let pressed =
         tokio::spawn(async move { pm.mutation("agent.relaunch", args, Uuid::now_v7()).await });

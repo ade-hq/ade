@@ -550,6 +550,9 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free
             stands(&case.core, &case.own, row);
             assert_said(&case.core, &case.own, row);
             println!("{client:?}, by an agent: {by_agent}; the preview is asked");
+            if client == AccountClient::ClaudeCode {
+                approve_claude_copy(&case.core, &case.project, &[&case.other]);
+            }
             let shown = role.preview(&case.core, &case.project, "resume").await;
             println!("the preview: {shown}");
             let named = shown["next"]["account_id"].clone();

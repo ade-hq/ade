@@ -103,6 +103,7 @@ async fn an_answer_within_the_hour_starts_the_stopped_agent_once() {
             team.restarts().await;
         }
         assert_no_launch(&team.core);
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
         client_says(&team.pair.second, "claude.ai");
         let launch = last_launch(&team.core);
         assert_resume(&launch, &team.pair.second, &role.launch);
@@ -217,6 +218,7 @@ async fn a_reserve_that_ended_in_the_same_night_gets_its_try_before_the_hour_is_
         let id = third.id.clone();
         let ago = |ms| timestamp(now() - ms);
         let (since, asked, ended) = (ago(9 * HOUR), ago(9 * HOUR - MINUTE), ago(HOUR));
+        approve_claude_copy(&team.core, &team.pair.project, &[&third]);
         team.restarts_after(move |db| {
             let block = "SELECT block_id, skipped FROM account_move_blocks
                          WHERE terminal_id = ?1 AND cleared_at IS NULL";

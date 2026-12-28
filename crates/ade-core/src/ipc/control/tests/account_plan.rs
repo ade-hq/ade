@@ -1543,11 +1543,13 @@ async fn a_recovery_passes_over_the_account_left_on_a_limit_for_another_with_roo
     let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
     plan(&core, &pair.project, &accounts, &[], true);
     let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (started, source, peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     reboot_policy(&mut owner, &started).await;
     pair.first.reading(&core, 5, reset);
     pair.second.reading(&core, 100, now() + 7_200_000);
     drop(peer);
+    approve_claude_copy(&core, &pair.project, &[&third]);
     core.restart();
     let successor = last_launch(&core);
     assert_resume(&successor, &third, &source);
@@ -1608,7 +1610,10 @@ async fn waits_with_the_left_account(
 
 /// A core whose recovery looks again at once, with a role moved off its first account at a limit
 /// that is announced to end at `reset`.
-async fn moved_off_the_first(reset: i64) -> (Core, Pair, Value, Client) {
+async fn moved_off_the_first(
+    reset: i64,
+    approve_copy_to_second: bool,
+) -> (Core, Pair, Value, Client) {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_retry_ms = 10\nrecovery_tick_ms = 50\n",
@@ -1616,6 +1621,9 @@ async fn moved_off_the_first(reset: i64) -> (Core, Pair, Value, Client) {
     );
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    if approve_copy_to_second {
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    }
     let (started, _, peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     pair.first.reading(&core, 5, reset);
     (core, pair, started, peer)
@@ -1626,7 +1634,8 @@ async fn moved_off_the_first(reset: i64) -> (Core, Pair, Value, Client) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_whose_only_other_account_was_left_waits_for_that_reset() {
     let reset = now() + 3_600_000;
-    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
     let moved = (started, peer);
     let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
     let left = departure_reset(&core, &pair.first);
@@ -1639,7 +1648,8 @@ async fn a_recovery_whose_only_other_account_was_left_waits_for_that_reset() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_does_not_wait_for_a_left_account_that_nobody_is_signed_in_to() {
     let reset = now() + 3_600_000;
-    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
     let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
                WHERE id = ?1";
     assert_eq!(core.db().execute(out, params![pair.first.id]).unwrap(), 1);
@@ -1655,7 +1665,8 @@ async fn a_recovery_does_not_wait_for_a_left_account_that_nobody_is_signed_in_to
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_does_not_wait_for_a_left_account_whose_extra_charges_are_on() {
     let reset = now() + 3_600_000;
-    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
     let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
     assert_eq!(core.db().execute(paid, params![pair.first.id]).unwrap(), 1);
     let own = now() + 7_200_000;
@@ -1670,7 +1681,8 @@ async fn a_recovery_does_not_wait_for_a_left_account_whose_extra_charges_are_on(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_its_own_account_would_end_waits_for_the_left_one() {
     let reset = now() + 3_600_000;
-    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
     let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
                WHERE id = ?1";
     assert_eq!(core.db().execute(out, params![pair.second.id]).unwrap(), 1);
@@ -1684,7 +1696,8 @@ async fn a_recovery_that_its_own_account_would_end_waits_for_the_left_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_waits_past_the_reset_for_the_end_of_a_hold_on_the_left_account() {
     let reset = now() + 1_800_000;
-    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
     let held = holds::hold(&core, &pair.project, &pair.first).await;
     let moved = (started, peer);
     let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
@@ -1787,6 +1800,7 @@ async fn a_reboot_successor_tells_the_same_session_to_go_on_once() {
         .await;
     let peer = verified_claude(&core, &started["terminal"], &source, false).await;
     reboot_policy(&mut owner, &started).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     drop(peer);
     core.restart();
@@ -2147,7 +2161,9 @@ async fn an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     let stays = |why: &str| {
         let launch = core.launches.recv_timeout(Duration::from_millis(500));
@@ -2285,6 +2301,7 @@ async fn a_hand_move_does_not_go_by_room_that_was_read_before_the_leave() {
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 3_600_000;
     let before = now();
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
@@ -2301,6 +2318,7 @@ async fn a_hand_move_does_not_go_by_room_that_the_press_did_not_get() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
@@ -2317,6 +2335,7 @@ async fn a_hand_move_to_an_account_that_still_shows_no_room_says_that_it_was_che
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
@@ -2394,6 +2413,7 @@ async fn a_failed_failback_preflight_is_not_retried_on_idle_ticks() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let terminal = json!({"id":first["terminal"]["id"], "generation":2});
     let destination = pair
@@ -2438,6 +2458,7 @@ async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let terminal = json!({"id":first["terminal"]["id"], "generation":2});
     wait("the recorded window reset", || {
@@ -3230,6 +3251,7 @@ async fn a_target_gated_after_move_admission_creates_no_successor_process() {
     let mut peer = verified_claude(&core, terminal, &first, false).await;
     idle(&core, &mut peer, terminal, &first).await;
     let service = core.service();
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let launch_lock = service.before_launch(&pair.second.id);
     {
         let hold = launch_lock.lock().unwrap();

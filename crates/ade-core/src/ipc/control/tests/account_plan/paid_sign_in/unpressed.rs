@@ -584,6 +584,7 @@ async fn no_move_and_no_recovery_brings_an_agent_of_all_accounts_to_a_token() {
             launch,
             peer,
         } = role;
+        approve_claude_copy(&case.core, &case.project, &[&case.other]);
         case.own.reading(&case.core, 100, now() + HOUR);
         if restarts {
             drop(peer);
@@ -1960,6 +1961,7 @@ async fn an_old_reading_beside_a_silent_client_is_asked_for_again() {
     assert!(skip["until"].is_string(), "{skip}");
     case.nobody_launched();
 
+    approve_claude_copy(&case.core, &case.project, &[&case.other]);
     *case.answer.lock().unwrap() = Some("claude.ai");
     let next = case.launched();
     assert_resume(&next, &case.other, &role.launch);

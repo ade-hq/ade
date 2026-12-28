@@ -436,20 +436,36 @@ async fn a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process() {
 /// stopped there and has not started here, so the core's stop finds nothing that runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_way_back_ends_with_the_core_is_told_once_at_the_next_start() {
-    way_back_ends_with_the_core(false).await;
+    way_back_ends_with_the_core(
+        false, /* approve_copy_to_second */ true, /* approve_copy_to_first */ true,
+    )
+    .await;
 }
 
 /// The earlier account cannot take the session, so a new one is to go on from its record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_once() {
-    way_back_ends_with_the_core(true).await;
+    way_back_ends_with_the_core(
+        true, /* approve_copy_to_second */ true, /* approve_copy_to_first */ false,
+    )
+    .await;
 }
 
-async fn way_back_ends_with_the_core(in_a_new_session: bool) {
+async fn way_back_ends_with_the_core(
+    in_a_new_session: bool,
+    approve_copy_to_second: bool,
+    approve_copy_to_first: bool,
+) {
     let mut team = Team::of("").await;
     let reset = far_reset();
+    if approve_copy_to_second {
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
+    }
     let (started, away, mut peer) =
         move_at_gate(&team.core, &mut team.owner, &team.pair, reset).await;
+    if approve_copy_to_first {
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.first]);
+    }
     let work = team.lead.gives(&started).await;
     let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
     let reset = reset_comes(&team.core, reset);
@@ -546,16 +562,19 @@ async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_not
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dispatch_assigns_work_before_the_moved_agent_reports_idle() {
-    dispatch_after_move(false).await;
+    dispatch_after_move(false, /* approve_copy_to_second */ true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dispatch_starts_the_moved_agent_after_it_reports_idle() {
-    dispatch_after_move(true).await;
+    dispatch_after_move(true, /* approve_copy_to_second */ true).await;
 }
 
-async fn dispatch_after_move(rested: bool) {
+async fn dispatch_after_move(rested: bool, approve_copy_to_second: bool) {
     let mut team = Team::of("").await;
+    if approve_copy_to_second {
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
+    }
     let (worker, launch, mut peer) =
         move_at_gate(&team.core, &mut team.owner, &team.pair, far_reset()).await;
     let terminal = json!({"id": worker["terminal"]["id"], "generation": 2});

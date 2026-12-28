@@ -39,7 +39,8 @@ async fn waits_because(core: &Core, reason: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_signs_out_before_its_reset_goes_on_at_once() {
     for state in ["signed_out", "expired"] {
-        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        let (core, pair, worker, reset, _) =
+            tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
         assert_eq!(waiting(&core).1.as_deref(), Some("limit"));
         let recovery = recovery_of(&core, &pair, &worker).await;
         assert!(recovery.get("waiting_account_id").is_none(), "{recovery}");
@@ -54,7 +55,8 @@ async fn an_agent_whose_left_account_signs_out_before_its_reset_goes_on_at_once(
 /// does not wait for a reading of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_the_other() {
-    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, reset, _) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     works_again(&core);
     // Where nobody can ask the account, the announced time alone would bring the try on it at once:
     // there the sign-out is already known when that time comes.
@@ -75,7 +77,8 @@ async fn an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_th
 /// an account that nobody waits for: the recovery ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_is_signed_out_has_no_try_kept_after_one_fails() {
-    let (core, pair, _, _, starts) = tries_spent_on_the_second_account().await;
+    let (core, pair, _, _, starts) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     under_lock(&core, || says(&core, &pair.first, "signed_out"));
     ends_for_its_tries(&core).await;
     let tried = starts.lock().unwrap().clone();
@@ -87,7 +90,8 @@ async fn an_agent_whose_left_account_is_signed_out_has_no_try_kept_after_one_fai
 /// agent. The record of the stop stands again, without the time of that account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_that_fails_while_the_left_account_is_signed_out_leaves_no_time_in_the_record() {
-    let (core, pair, worker, _, _) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, _, _) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     under_lock(&core, || says(&core, &pair.first, "signed_out"));
     ends_for_its_tries(&core).await;
     let (record, _) = recorded(&core, &worker.work);
@@ -99,7 +103,8 @@ async fn a_try_that_fails_while_the_left_account_is_signed_out_leaves_no_time_in
 /// A sign-in that is only unknown is not a sign-out: the reading is still waited for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_accounts_sign_in_is_unknown_still_waits_for_its_reading() {
-    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, reset, _) =
+        tries_spent_on_the_second_account(/* approve_copy_to_second */ true).await;
     can_be_asked(&pair.first);
     works_again(&core);
     past_reset(&core, reset, || says(&core, &pair.first, "unknown")).await;

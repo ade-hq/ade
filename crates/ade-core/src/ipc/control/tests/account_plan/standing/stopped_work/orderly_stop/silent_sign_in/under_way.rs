@@ -86,6 +86,7 @@ async fn a_night_in_the_middle_of_a_try_tells_no_end_of_an_agent_that_is_startin
             Step::Asks => team.core.service().pty.park_try_of(terminal),
             Step::Moves => team.core.service().pty.park_carried_of(terminal),
         };
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
         client_says(&team.pair.second, "claude.ai");
         assert!(gate.parks_within(LONG), "{step:?}: no try");
         nine_hours_pass(&team.core, &role.terminal);
@@ -105,6 +106,7 @@ async fn a_try_that_fails_after_the_night_is_told_once() {
     let (team, role, work) = waits_for_the_client().await;
     let terminal = role.terminal["id"].as_str().unwrap();
     let gate = team.core.service().pty.park_carried_of(terminal);
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     client_says(&team.pair.second, "claude.ai");
     assert!(gate.parks_within(LONG), "no try");
     nine_hours_pass(&team.core, &role.terminal);
@@ -141,6 +143,7 @@ async fn a_look_while_adehq_asks_the_client_leaves_the_promise_and_the_end_is_to
     let terminal = role.terminal["id"].as_str().unwrap();
     let asks = team.core.service().pty.park_try_of(terminal);
     let moves = team.core.service().pty.park_carried_of(terminal);
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     client_says(&team.pair.second, "claude.ai");
     assert!(asks.parks_within(LONG), "no try");
     nine_hours_pass(&team.core, &role.terminal);
@@ -165,6 +168,7 @@ async fn a_person_who_presses_start_meanwhile_gets_no_second_agent() {
     let (mut team, role, work) = waits_for_the_client().await;
     let terminal = role.terminal["id"].as_str().unwrap();
     let gate = team.core.service().pty.park_carried_of(terminal);
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     client_says(&team.pair.second, "claude.ai");
     assert!(gate.parks_within(LONG), "no try");
     nine_hours_pass(&team.core, &role.terminal);
@@ -186,6 +190,7 @@ async fn an_end_that_was_written_too_early_goes_when_the_agent_works() {
     let (team, role, work) = waits_for_the_client().await;
     let terminal = role.terminal["id"].as_str().unwrap();
     let gate = team.core.service().pty.park_carried_of(terminal);
+    approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
     client_says(&team.pair.second, "claude.ai");
     assert!(gate.parks_within(LONG), "no try");
     let mut waits = skipped(&team.core, &role.terminal);
