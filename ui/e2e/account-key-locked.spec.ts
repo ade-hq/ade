@@ -97,6 +97,105 @@ const fixture = accounts.find(({ id }) => id === keyAccount)!;
 const label = "Work OpenAI API";
 const cleanupOp = "019c0000-0000-7000-8000-000000000002";
 
+for (const scene of [
+  {
+    language: "ru",
+    width: 390,
+    addMenu: "Добавить аккаунт Codex",
+    add: "Добавить ключ API",
+    replace: "Заменить ключ",
+    details: `Подробнее: ${label}`,
+    key: "Ключ",
+    cancel: "Отмена",
+    notice:
+      "Запускать агентов с этим ключом пока нельзя: сначала в adehq появится предел расходов. Добавить и проверить ключ можно уже сейчас.",
+  },
+  {
+    language: "en",
+    width: 1440,
+    addMenu: "Add a Codex account",
+    add: "Add API key",
+    replace: "Replace key",
+    details: `Details: ${label}`,
+    key: "Key",
+    cancel: "Cancel",
+    notice:
+      "Agents cannot start on this key yet: adehq needs a spending limit first. You can add and check the key now.",
+  },
+]) {
+  test(`key launch notice stands above both fields in ${scene.language}`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: scene.width, height: 900 });
+    await page.addInitScript(
+      (language) => localStorage.setItem("ade.ui.language.v1", language),
+      scene.language,
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [
+        {
+          ...fixture,
+          label,
+          key: {
+            state: "stored",
+            added_at: fixture.created_at,
+            checked_at: fixture.updated_at,
+          },
+        },
+      ],
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const client = page.locator('[data-client="codex"]');
+    const field = page
+      .getByLabel(scene.key, { exact: true })
+      .and(page.locator('input[type="password"]'));
+    const form = page.locator("form").filter({ has: field });
+    const notice = form.getByText(scene.notice, { exact: true });
+    const verify = async (action: "add" | "replace") => {
+      await expect(field).toBeVisible();
+      await expect(notice).toBeVisible();
+      const noticeBox = await notice.boundingBox();
+      const fieldBox = await field.boundingBox();
+      expect(
+        noticeBox && fieldBox && noticeBox.y + noticeBox.height < fieldBox.y,
+      ).toBe(true);
+      if (testInfo.project.name === "webkit") {
+        await shot(page, {
+          path: testInfo.outputPath(
+            `key-launch-notice-${action}.${scene.language}.${scene.width}.png`,
+          ),
+          animations: "disabled",
+        });
+      }
+      await form
+        .getByRole("button", { name: scene.cancel, exact: true })
+        .click();
+      await expect(field).toHaveCount(0);
+    };
+
+    const add = client.getByRole("button", { name: scene.add, exact: true });
+    if (!(await add.isVisible())) {
+      await client
+        .getByRole("button", { name: scene.addMenu, exact: true })
+        .click();
+    }
+    await add.click();
+    await verify("add");
+
+    await client
+      .getByRole("button", { name: scene.details, exact: true })
+      .click();
+    await client
+      .getByRole("button", { name: scene.replace, exact: true })
+      .click();
+    await verify("replace");
+  });
+}
+
 test("replacement warns only while a previous key generation is running", async ({
   page,
 }, testInfo) => {

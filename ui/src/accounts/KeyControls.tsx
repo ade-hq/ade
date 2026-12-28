@@ -170,7 +170,9 @@ export function KeyControls(props: {
               }
               modelsUnavailable={catalogue()?.catalog?.error === "unsupported"}
             />
-            <p class="muted account-key-spending-note">{text.spendingOff}</p>
+            <Show when={!replace()}>
+              <p class="muted account-key-spending-note">{text.spendingOff}</p>
+            </Show>
           </Show>
           <Show when={!replace() && !confirmRemove()}>
             <div class="core-form-actions">

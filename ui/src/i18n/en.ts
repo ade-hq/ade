@@ -6576,7 +6576,8 @@ export const en = {
       modelsUnavailable: "The installed program could not return its models.",
       listedModels: (count: number, vendor: string) =>
         `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
-      spendingOff: "Agent starts on this key require a spending limit.",
+      spendingOff:
+        "Agents cannot start on this key yet: adehq needs a spending limit first. You can add and check the key now.",
       previousKeyInUse:
         "Agents already running switch to the new key within a minute. Until then the previous key pays.",
       retry: "Retry",

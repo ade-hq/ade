@@ -406,6 +406,7 @@ export function AddKey(props: {
           <Show when={!props.accountId}>
             <p class="muted">{text.stepOne}</p>
           </Show>
+          <p class="muted">{text.spendingOff}</p>
           <label>
             {text.key}
             <input
