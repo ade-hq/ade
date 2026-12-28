@@ -2,22 +2,29 @@
 set -euo pipefail
 arm=${1:?specify product or baseline}
 case "$arm" in
-  product|baseline) ;;
+  product|baseline|without-freshness) ;;
   *) exit 2 ;;
 esac
 case "${2:?specify prepare or prove}" in
   prepare)
     if [[ "$arm" == baseline ]]; then
       git restore --source=58f0478278bb895f0abbe2d2e4a04ec48dadf9ac -- ui/src/core/{RoleTabHeader.tsx,legacy-launch.ts,launch-account.ts,FullLimitConfirmation.tsx,ProjectTerminals.tsx}
+    elif [[ "$arm" == without-freshness ]]; then
+      git restore --source=ae18df73e696b6d6b17cace45b7ad7b8aa0885b8 -- ui/src/core/{RoleTabHeader.tsx,legacy-launch.ts,launch-account.ts}
     fi
     exit 0
     ;;
   prove) ;;
   *) exit 2 ;;
 esac
+case "$arm" in
+  product) pattern='89b payer (review|freshness):' ;;
+  baseline) pattern='89b payer review:' ;;
+  without-freshness) pattern='89b payer freshness:' ;;
+esac
 status=0
 bash scripts/browser-e2e.sh 'ui/e2e/(start-account|full-limit).spec.ts' \
-  --project="$ENGINE" --grep '89b payer review:' --retries=0 \
+  --project="$ENGINE" --grep "$pattern" --retries=0 \
   --workers=2 --reporter=json > payer.json || status=$?
 PROOF_ARM="$arm" TEST_EXIT="$status" node --input-type=module - <<'NODE'
 import assert from "node:assert/strict";
@@ -39,10 +46,13 @@ for (const { title, results } of cases) {
   console.log(`${title}: ${result.status}`);
   for (const error of result.errors) console.log(error.message);
 }
-assert.equal(cases.length, 13);
-const product = process.env.PROOF_ARM === "product";
+const arm = process.env.PROOF_ARM;
+const product = arm === "product";
+assert.equal(cases.length, { product: 15, baseline: 13, "without-freshness": 2 }[arm]);
 assert.equal(process.env.TEST_EXIT, product ? "0" : "1");
 const failures = [
+  [/stable terminal updates/, /Terminal updates leave the account lookup count unchanged/],
+  [/a stale plan preview/, /A stale plan preview cannot confirm Restart/],
   [/limit question/, /Limit confirmation names the conversation payer/],
   [/already under way/, /A changed conversation payer moves focus to Cancel/],
   [/menu warns/, /Restart names the conversation's payer before the account cost/],
