@@ -30,9 +30,15 @@ export function isWhole(line: HTMLElement): boolean {
   if (notice && notice.top < box.bottom && notice.bottom > box.top)
     return false;
   // The head of the page stays at the top while the line goes under it.
-  const across = [box.left + 2, (box.left + box.right) / 2, box.right - 2];
-  return [box.top + 2, box.bottom - 2].every((y) =>
-    across.every((x) => line.contains(document.elementFromPoint(x, y))),
+  const through = (from: number, to: number) => [
+    from + 2,
+    (from + to) / 2,
+    to - 2,
+  ];
+  return through(box.top, box.bottom).every((y) =>
+    through(box.left, box.right).every((x) =>
+      line.contains(document.elementFromPoint(x, y)),
+    ),
   );
 }
 
