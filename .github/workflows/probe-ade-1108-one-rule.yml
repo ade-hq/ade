@@ -42,7 +42,7 @@ jobs:
       - run: bun run build
       - name: Each arm compiles
         run: |
-          for arm in head switch old-agents old-press old-itself old-tab old-restore old-person; do
+          for arm in head switch old-agents old-press old-itself old-tab old-restore old-person old-first; do
             bash "$RUNNER_TEMP/ade-1108/arm.sh" "$arm"
             cargo check --locked -p ade-core --tests --features test-loopback,sandbox
           done
@@ -125,7 +125,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        list: [page, old-page]
+        list: [page, old-page, old-line]
     defaults:
       run:
         shell: bash
@@ -141,7 +141,7 @@ jobs:
       - name: The tree of the arm
         run: |
           cp -r .github/ade-1108 "$RUNNER_TEMP/ade-1108"
-          bash "$RUNNER_TEMP/ade-1108/arm.sh" ${{ matrix.list == 'page' && 'head' || 'old-person' }}
+          bash "$RUNNER_TEMP/ade-1108/arm.sh" ${{ matrix.list == 'page' && 'head' || matrix.list == 'old-page' && 'old-person' || 'old-line' }}
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os != 'Linux'
@@ -234,7 +234,15 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
         list:
-          [old-agents, old-press, old-itself, old-tab, old-restore, old-person]
+          [
+            old-agents,
+            old-press,
+            old-itself,
+            old-tab,
+            old-restore,
+            old-person,
+            old-first,
+          ]
     defaults:
       run:
         shell: bash

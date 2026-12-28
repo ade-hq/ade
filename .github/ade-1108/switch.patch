@@ -15,7 +15,7 @@ index 2b5875bcc..91a43383e 100644
          None => may_cost_without_a_yes(service, row),
      }
 diff --git a/crates/ade-core/src/accounts/restore_proof.rs b/crates/ade-core/src/accounts/restore_proof.rs
-index dd46e8e00..42d298ada 100644
+index b91723305..ada1f3b03 100644
 --- a/crates/ade-core/src/accounts/restore_proof.rs
 +++ b/crates/ade-core/src/accounts/restore_proof.rs
 @@ -44,8 +44,13 @@ struct SaidOff {
@@ -42,7 +42,7 @@ index dd46e8e00..42d298ada 100644
          || person_says_possible(row)
      {
          return None;
-@@ -79,9 +84,9 @@ impl Service {
+@@ -77,9 +82,9 @@ impl Service {
          let said_off = said_off(self, &row, at).map(|word| SaidOff {
              word,
              given_for: ProgramFile::installed(&self.platform)
@@ -54,18 +54,20 @@ index dd46e8e00..42d298ada 100644
              row: row.clone(),
          });
          let mut proofs = self
-@@ -122,8 +127,8 @@ impl Service {
-             && stored.at > asked.before.at
+@@ -119,9 +124,9 @@ impl Service {
+         if let Some(stored) = stored
+             && asked.before.is_none_or(|before| stored.at > before.at)
          {
-             let counts = stored.fresh(at, fresh_ms)
+-            let counts = stored.fresh(at, fresh_ms)
 -                && !row.charges.contradicted
 -                && !person_says_possible(row);
++            let counts = (off("newer-age") || stored.fresh(at, fresh_ms))
 +                && (off("newer") || !row.charges.contradicted)
 +                && (off("person-then") || !person_says_possible(row));
              return (!counts).then_some(false);
          }
-         let Some(SaidOff {
-@@ -136,21 +141,22 @@ impl Service {
+         asked.before?;
+@@ -135,21 +140,22 @@ impl Service {
          };
          let same_word = stored.is_some_and(|stored| {
              // Unreadable answers and other reasons take the word away as well, and are no silence.
@@ -97,7 +99,7 @@ index dd46e8e00..42d298ada 100644
                  && row.account.kind == then.account.kind
                  && row.account.payer() == Payer::Plan
                  && row.file_id == then.file_id
-@@ -159,8 +165,9 @@ impl Service {
+@@ -158,8 +164,9 @@ impl Service {
                      .is_some_and(|scope| Some(scope) == SignInScope::of(&then.account.sign_in))
                  && self.accounts.proofs.denied(row).is_none()
                  && given_for.as_ref().is_some_and(|(mark, program)| {
@@ -110,10 +112,10 @@ index dd46e8e00..42d298ada 100644
          )
      }
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
-index 198a8bbb5..46641eff9 100644
+index 466826eb8..4241c14e3 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
-@@ -21,6 +21,15 @@ enum Reply {
+@@ -25,6 +25,15 @@ const COPY: i64 = 4_000;
  
  const SILENT: [Reply; 2] = [Reply::EndsAtOnce, Reply::Hangs];
  
@@ -129,7 +131,7 @@ index 198a8bbb5..46641eff9 100644
  #[derive(Clone, Copy, Debug, PartialEq)]
  enum Change {
      Nothing,
-@@ -330,7 +339,7 @@ async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question()
+@@ -361,7 +370,7 @@ async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question()
      if not_run() {
          return;
      }
@@ -138,7 +140,7 @@ index 198a8bbb5..46641eff9 100644
          let opened = opens(reply, Change::Nothing).await;
          opened.is_back();
          // The store has what the failure has left of the word, as for every other start.
-@@ -347,7 +356,7 @@ async fn a_word_too_old_at_the_decision_brings_nobody_back() {
+@@ -378,7 +387,7 @@ async fn a_word_too_old_at_the_decision_brings_nobody_back() {
      if not_run() {
          return;
      }
@@ -147,7 +149,7 @@ index 198a8bbb5..46641eff9 100644
          for change in [Change::Old, Change::GrowsOld] {
              opens(reply, change).await.is_down("an old word");
          }
-@@ -359,7 +368,7 @@ async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
+@@ -390,7 +399,7 @@ async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
      if not_run() {
          return;
      }
@@ -156,7 +158,7 @@ index 198a8bbb5..46641eff9 100644
          for change in [
              Change::SignInBefore,
              Change::SignInMeanwhile,
-@@ -377,7 +386,7 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
+@@ -408,7 +417,7 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
      if not_run() {
          return;
      }
@@ -165,7 +167,7 @@ index 198a8bbb5..46641eff9 100644
          opens(reply, Change::Contradicted)
              .await
              .is_down("a contradicted word");
-@@ -393,7 +402,7 @@ async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the
+@@ -424,7 +433,7 @@ async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the
      if not_run() {
          return;
      }
@@ -174,7 +176,7 @@ index 198a8bbb5..46641eff9 100644
          for change in [Change::PossibleBefore, Change::PossibleMeanwhile] {
              let opened = opens(reply, change).await;
              assert_eq!(opened.account["overage"], "possible", "{}", opened.account);
-@@ -409,7 +418,7 @@ async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
+@@ -440,7 +449,7 @@ async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
      if not_run() {
          return;
      }
@@ -183,7 +185,7 @@ index 198a8bbb5..46641eff9 100644
          for change in [Change::GrowsOld, Change::SignInMeanwhile] {
              opens_where(reply, change, "none")
                  .await
-@@ -426,7 +435,7 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
+@@ -457,7 +466,7 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
      if not_run() {
          return;
      }

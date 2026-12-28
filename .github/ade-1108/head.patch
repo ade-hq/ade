@@ -544,10 +544,10 @@ index 3da01a830..6b5caa8dd 100644
          if !non_metered(&row) {
 diff --git a/crates/ade-core/src/accounts/restore_proof.rs b/crates/ade-core/src/accounts/restore_proof.rs
 new file mode 100644
-index 000000000..dd46e8e00
+index 000000000..b91723305
 --- /dev/null
 +++ b/crates/ade-core/src/accounts/restore_proof.rs
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,166 @@
 +//! "No extra charges" from right before the one question of a restore (accounts.md 4.4).
 +//!
 +//! A question without an answer marks that word in the store as not confirmed if the client fails
@@ -579,10 +579,10 @@ index 000000000..dd46e8e00
 +#[derive(Default)]
 +pub(crate) struct RestoreProofs(Mutex<HashMap<String, Asked>>);
 +
-+/// An account that this restore has asked, and on whose charges the vendor has given its word.
++/// An account that this restore has asked.
 +struct Asked {
-+    /// The word that was stored before the question.
-+    before: Observation,
++    /// The vendor's word on charges that was stored before the question, if there was one.
++    before: Option<Observation>,
 +    said_off: Option<SaidOff>,
 +}
 +
@@ -623,9 +623,7 @@ index 000000000..dd46e8e00
 +        {
 +            return;
 +        }
-+        let Some(before) = row.charges.evidence.program else {
-+            return;
-+        };
++        let before = row.charges.evidence.program;
 +        let said_off = said_off(self, &row, at).map(|word| SaidOff {
 +            word,
 +            given_for: ProgramFile::installed(&self.platform)
@@ -655,9 +653,9 @@ index 000000000..dd46e8e00
 +    }
 +
 +    /// Whether the vendor's word says now that nothing is charged. `None`: this restore has not
-+    /// asked the account, there was no word before the question, or the question has brought a new
-+    /// one, so the ordinary rule decides. A new word is still fresh here, and passes neither the
-+    /// person's "possible" nor an earlier charge on this sign-in.
++    /// asked the account, the vendor has given no word at all, or it has given a new one since the
++    /// question, so the ordinary rule decides. A new word is still fresh here, and passes neither
++    /// the person's "possible" nor an earlier charge on this sign-in.
 +    pub(super) fn word_still_holds(&self, row: &AccountRecord, at: i64) -> Option<bool> {
 +        let proofs = self
 +            .accounts
@@ -669,13 +667,14 @@ index 000000000..dd46e8e00
 +        let fresh_ms = self.accounts.limits.fresh_ms;
 +        let stored = row.charges.evidence.program;
 +        if let Some(stored) = stored
-+            && stored.at > asked.before.at
++            && asked.before.is_none_or(|before| stored.at > before.at)
 +        {
 +            let counts = stored.fresh(at, fresh_ms)
 +                && !row.charges.contradicted
 +                && !person_says_possible(row);
 +            return (!counts).then_some(false);
 +        }
++        asked.before?;
 +        let Some(SaidOff {
 +            word,
 +            row: then,
@@ -1630,10 +1629,10 @@ index 000000000..a1d223470
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
 new file mode 100644
-index 000000000..198a8bbb5
+index 000000000..466826eb8
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,498 @@
 +//! Claude Code said shortly before the window opened that nothing is charged past the plan. An
 +//! agent has stopped at the limit there without a date, and the one question brings no answer.
 +use super::*;
@@ -1654,6 +1653,10 @@ index 000000000..198a8bbb5
 +    /// were before the stop, so of this answer adehq keeps the word on charges alone.
 +    SaysOff,
 +}
++
++/// How long a word counts where the first one is to be too old, and how old that one is.
++const SHORT: i64 = 2_000;
++const COPY: i64 = 4_000;
 +
 +const SILENT: [Reply; 2] = [Reply::EndsAtOnce, Reply::Hangs];
 +
@@ -1676,6 +1679,10 @@ index 000000000..198a8bbb5
 +    PossibleMeanwhile,
 +    /// The vendor has never said anything about charges.
 +    NoWord,
++    /// The same, and its first word is one from the client's copy, which is too old by now.
++    NoWordThenOld,
++    /// The same, and while the client is asked an answer from before tells of charges.
++    NoWordThenCharged,
 +}
 +
 +/// What the client does when it is asked. Until `questions` begins it answers as always.
@@ -1753,7 +1760,12 @@ index 000000000..198a8bbb5
 +                                    return;
 +                                }
 +                            }
-+                            let limits = claude_answers::Limits::recorded(now());
++                            let age = if change == Change::NoWordThenOld {
++                                COPY
++                            } else {
++                                0
++                            };
++                            let limits = claude_answers::Limits::recorded(now() - age);
 +                            let (mut answer, kept) = limits.told();
 +                            answer["response"]["response"]["rate_limits"]["extra_usage"] =
 +                                json!({"is_enabled": false});
@@ -1812,9 +1824,13 @@ index 000000000..198a8bbb5
 +
 +/// `person`: what the person has answered about extra charges before the window opens.
 +async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
++    let fresh = match change {
++        Change::NoWordThenOld => SHORT,
++        _ => FRESH,
++    };
 +    let mut core = Core::start_fixture(
 +        FakeContainment::Cgroup,
-+        "recovery_tick_ms = 600000\n",
++        &format!("recovery_tick_ms = 600000\nlimit_fresh_ms = {fresh}\n"),
 +        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
 +    );
 +    core.service().pty.test_queue_turn_gates();
@@ -1865,14 +1881,16 @@ index 000000000..198a8bbb5
 +        says(&mut owner, &account, person).await;
 +    }
 +    match change {
-+        Change::NoWord => under_lock(&core, || {
-+            let changed = core.db().execute(
-+                "UPDATE accounts SET extra_charge_evidence =
++        Change::NoWord | Change::NoWordThenOld | Change::NoWordThenCharged => {
++            under_lock(&core, || {
++                let changed = core.db().execute(
++                    "UPDATE accounts SET extra_charge_evidence =
 +                    json_remove(extra_charge_evidence, '$.program') WHERE id = ?1",
-+                [&account.id],
-+            );
-+            assert_eq!(changed.unwrap(), 1);
-+        }),
++                    [&account.id],
++                );
++                assert_eq!(changed.unwrap(), 1);
++            })
++        }
 +        Change::SignInBefore => {
 +            after(word).await;
 +            signs_in(&account.home);
@@ -1899,6 +1917,18 @@ index 000000000..198a8bbb5
 +        }
 +        if reply == Reply::SaysOff {
 +            account.reading_at(&core, 31, now() + HOUR, before_the_stop);
++        }
++        if change == Change::NoWordThenCharged {
++            let charged = json!({"source":"claude_usage", "answer":"possible", "at":word});
++            under_lock(&core, || {
++                let changed = core.db().execute(
++                    "UPDATE accounts SET extra_charge_contradicted = 1, extra_charge_evidence =
++                        json_set(COALESCE(extra_charge_evidence, '{}'), '$.program', json(?2))
++                     WHERE id = ?1",
++                    params![account.id, charged.to_string()],
++                );
++                assert_eq!(changed.unwrap(), 1);
++            });
 +        }
 +        assert!(
 +            lines(&mut page).await.is_empty(),
@@ -2084,6 +2114,22 @@ index 000000000..198a8bbb5
 +    opens(Reply::SaysOff, Change::Contradicted)
 +        .await
 +        .is_down("the new word passed an earlier charge");
++}
++
++/// The same where the vendor had said nothing of charges before the question. Its first word counts
++/// while it is fresh and nothing speaks against it, and a person's no does not stand in for it.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_first_word_without_new_limits_is_held_to_the_same() {
++    if not_run() {
++        return;
++    }
++    opens(Reply::SaysOff, Change::NoWord).await.is_back();
++    opens_where(Reply::SaysOff, Change::NoWordThenOld, "none")
++        .await
++        .is_down("the person's no stood in for a first word that is too old");
++    opens(Reply::SaysOff, Change::NoWordThenCharged)
++        .await
++        .is_down("the first word passed a charge");
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/silent_accounts.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/silent_accounts.rs
 new file mode 100644
@@ -5994,7 +6040,7 @@ index a3a126374..1343cf5c7 100644
              let mut state = inst.world.lock();
              let unit = state.new_unit(inst.id, &spec.tag, false);
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 50de3581b..69fc7ea83 100644
+index 50de3581b..2797146e2 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -653,15 +653,18 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
@@ -6008,7 +6054,7 @@ index 50de3581b..69fc7ea83 100644
 -- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn of that same agent that began after it and ended well, or an answer that proves room. It still stands while such a turn runs or waits for an approval, and after one that was cut. A turn on another account says nothing of it. A session that goes on in another tab is still that agent. `/clear` in the tab leaves it the same agent. Without a named reset it counts for 7 days with Claude Code, Codex and Antigravity and for 31 days with every other client. The days run from the stop itself: neither the end of its agent nor a restart makes it younger. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
 +- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn of that same agent that began after it and ended well, or an answer that proves room. It still stands while such a turn runs or waits for an approval, and after one that was cut. A turn on another account says nothing of it. A session that goes on in another tab is still that agent. `/clear` in the tab leaves it the same agent. Without a named reset it counts for 7 days with Claude Code, Codex and Antigravity and for 31 days with every other client. The days run from the stop itself: neither the end of its agent nor a restart makes it younger. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent.
 +- The presses that have no question about an unknown limit do not pass such a stop either: a past session, a promotion to lead, a session taken to another account, a move by hand and a handover, with a named account or by the plan. They ask the account once, as above. Room in the answer lets them go on. Else the refusal is `account_unusable` with the account: `vendor_limit_reached` with `resets_at` where a reset is known, also when only the stop names it, or `vendor_limit_unknown`. It comes before the agent is ended, and nothing starts. The person can choose another account or wait for the reset. A letter that waits in the queue of an agent is held in the same way and goes in once there is room ([tasks.md 2.2](tasks.md#22-operations)). What adehq starts by itself and tries again later is held in the same way: the return to the preferred account, the restart of an agent that stands after its reset, and a recovery, on the agent's own account and on another one, where a stop of any agent on the account counts. An answer that came after another agent's stop and names room without the time of its numbers lets a recovery on the agent's own account go on. The move of an agent that adehq has stopped at a limit keeps its gates: it takes no account where extra charges are possible or unknown.
-+- When the window opens again, an account on which an agent has stopped at a limit since its last answer is asked once, however many of its agents come back. Room brings them back, and a used-up account leaves them down. Without an answer they come back only where extra charges are known to be off, for Codex its automatic top-up too. Otherwise they stay in the list, and the person starts them by their own press: as `waiting_limit` with the time of the reset where a stop on the account has named one that is still to come, else as `limit_unknown` ([core-ipc.md](core-ipc.md) 4.10). Different accounts are asked at the same time, for at most five seconds, and neither the window nor the agents of other accounts wait for them. For Claude Code, extra charges are known to be off here by its last answer from before that question, however the client is silent: whether it fails at once or does not answer in time. That answer counts for this one return only, and only while it is still fresh as the agent is about to start, given for the same sign-in and the same installed version, and with nothing newer or earlier against it. A person's `possible` goes before it, also when it is given during the question (1.4). When that answer no longer counts, a person's `none` does not stand in for it. The question can also bring a new answer about extra charges without new limits. It counts here only without a person's `possible` and without earlier evidence of extra charges on this sign-in. Where Claude Code has given no answer about extra charges at all, the person's `none` stands as elsewhere. Only `claude_no_answer` and `claude_probe_failed` are such a silence. An answer that adehq cannot read, or any other reason, is not. The store keeps the answer as not confirmed, so every other start goes by the ordinary rule. Without such a stop nobody is asked.
++- When the window opens again, an account on which an agent has stopped at a limit since its last answer is asked once, however many of its agents come back. Room brings them back, and a used-up account leaves them down. Without an answer they come back only where extra charges are known to be off, for Codex its automatic top-up too. Otherwise they stay in the list, and the person starts them by their own press: as `waiting_limit` with the time of the reset where a stop on the account has named one that is still to come, else as `limit_unknown` ([core-ipc.md](core-ipc.md) 4.10). Different accounts are asked at the same time, for at most five seconds, and neither the window nor the agents of other accounts wait for them. For Claude Code, extra charges are known to be off here by its last answer from before that question, however the client is silent: whether it fails at once or does not answer in time. That answer counts for this one return only, and only while it is still fresh as the agent is about to start, given for the same sign-in and the same installed version, and with nothing newer or earlier against it. A person's `possible` goes before it, also when it is given during the question (1.4). When that answer no longer counts, a person's `none` does not stand in for it. The question can also bring a new answer about extra charges without new limits, also as the first one that Claude Code gives. It counts here only while it is still fresh as the agent is about to start, without a person's `possible` and without evidence of extra charges on this sign-in. Where Claude Code has given no answer about extra charges at all, that question included, the person's `none` stands as elsewhere. Only `claude_no_answer` and `claude_probe_failed` are such a silence. An answer that adehq cannot read, or any other reason, is not. The store keeps the answer as not confirmed, so every other start goes by the ordinary rule. Without such a stop nobody is asked.
 +- A start that an agent asks for, a promotion to lead too, starts nothing on a subscription that adehq knows as used up, in a project without a plan of accounts as with one. Nor does it after a stop at a limit that no later answer with room has ended, if extra charges are possible or unknown. Where the account can be asked, it is asked once first, also without extra charges: a used-up account starts nothing, and without an answer the start goes on only where extra charges are known to be off. For Codex that takes both an empty credit balance and the person's word that nothing tops it up. Where nobody can ask the account and there are no extra charges, such a stop holds an agent's start only until the reset that the stop names. The person's approval of the start is no yes to that. The project's consent to paid work on that account ([control.md 5.4](control.md#54-consent-to-spending-past-a-plan)) is one in a project without a plan of accounts: while it is in force and extra charges are possible or unknown, the limit holds no such start. In a project with a plan the consent changes nothing here. The refusal is `account_unusable` and names the account: `vendor_limit_reached`, with `resets_at` where the reset is known, or `vendor_limit_unknown`. It comes while the agent that would be replaced still runs, after the question who pays, and the account is judged once more right before the start. It ends by itself with the reset or an answer with room. The person can start the agent by their own press, with the question above.
  - The share, the ceiling and the overflow maximum hold as ever, an unknown one included. The stored reading counts at any age, inside a project's plan as without one, since no question would give a newer one: an ended window is empty, a running one keeps its numbers and its end, and nothing is stored. The last known weekly number counts for a share or a ceiling, and no more is held than that. Unknown holds only where no weekly number of the running week was ever seen. Once the started session gives its numbers, the share holds by them. On an account that can be asked an older reading still says nothing until it is asked anew.
  - By the plan, an account with known room comes first in the plan's order, as ever. Only when there is none does the start take the first account in that order that nobody can ask, that has no window known as used up and that passes its other gates. A start that waits for the person's approval still does.
@@ -6103,10 +6149,18 @@ index f577d9f52..b2a613590 100644
  
  - In a terminal Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it. In a managed dialogue (adapters.md 13.6) it does not resume by itself, so its limit waits at once, or by the rule of moves below.
 diff --git a/ui/src/core/RestoreSummary.tsx b/ui/src/core/RestoreSummary.tsx
-index 66115c6cb..d803a2dc6 100644
+index 66115c6cb..b50c39577 100644
 --- a/ui/src/core/RestoreSummary.tsx
 +++ b/ui/src/core/RestoreSummary.tsx
-@@ -9,15 +9,16 @@ const text = strings.windowClose;
+@@ -3,21 +3,24 @@ import type { Session_RestoreEntry } from "../ipc/wire.generated";
+ import { ChevronRight } from "../shell/icons";
+ import { language, strings } from "../strings";
+ import { clientNames } from "../terminal/agents";
++import { useControlActions } from "./ApprovalRows";
++import { adehqReturns } from "./comes-back";
+ import { useCore } from "./parts";
+ 
+ const text = strings.windowClose;
  export type RestoreCounts = Record<
    "continued" | "interrupted" | "waiting_limit" | "started_new" | "skipped",
    number
@@ -6125,17 +6179,79 @@ index 66115c6cb..d803a2dc6 100644
      started_new: 0,
      skipped: 0,
    };
-@@ -50,6 +51,8 @@ function outcome(entry: Session_RestoreEntry): string {
+@@ -39,7 +42,11 @@ export function restoreResetTime(at: string | null | undefined): string | null {
+     : null;
+ }
+ 
+-function outcome(entry: Session_RestoreEntry): string {
++/** `returns`: adehq starts this agent again by itself. */
++export function restoreOutcome(
++  entry: Session_RestoreEntry,
++  returns = false,
++): string {
+   switch (entry.state) {
+     case "continued":
+       return text.continued;
+@@ -49,7 +56,10 @@ function outcome(entry: Session_RestoreEntry): string {
+       return text.waiting(
          entry.account_label,
          restoreResetTime(entry.resets_at),
++        !returns,
        );
 +    case "limit_unknown":
 +      return text.limitUnknown(entry.account_label);
      case "started_new":
        return text.startedNew(clientNames[entry.client]);
      case "removed":
+@@ -69,6 +79,7 @@ function terminalHref(entry: Session_RestoreEntry): string {
+ 
+ export function RestoreSummary(props: {
+   entries: readonly Session_RestoreEntry[];
++  returns?: (entry: Session_RestoreEntry) => boolean;
+   dismiss?: () => void;
+ }) {
+   const title = createUniqueId();
+@@ -82,7 +93,9 @@ export function RestoreSummary(props: {
+             const row = (
+               <span class="settings-link-text">
+                 <span class="settings-link-title">{entry.title}</span>
+-                <span class="settings-link-hint muted">{outcome(entry)}</span>
++                <span class="settings-link-hint muted">
++                  {restoreOutcome(entry, props.returns?.(entry))}
++                </span>
+               </span>
+             );
+             return (
+@@ -114,11 +127,18 @@ export function RestoreSummary(props: {
+ 
+ export function CurrentRestoreSummary() {
+   const core = useCore();
++  const control = useControlActions();
+   return (
+     <Show when={core && core.restoreSummary().length > 0 ? core : null}>
+       {(actions) => (
+         <RestoreSummary
+           entries={actions().restoreSummary()}
++          returns={(entry) =>
++            adehqReturns(
++              actions().terminal(entry.terminal_id),
++              control()?.recovery(entry.role_id),
++            )
++          }
+           dismiss={() =>
+             void actions()
+               .dismissRestoreSummary()
+@@ -133,7 +153,7 @@ export function CurrentRestoreSummary() {
+ export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
+   return (
+     <p class="restore-tab-note muted" role="status">
+-      {outcome(props.entry)}
++      {restoreOutcome(props.entry)}
+     </p>
+   );
+ }
 diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
-index 47b4aaeae..cb7a7d57b 100644
+index 47b4aaeae..587a474b8 100644
 --- a/ui/src/core/RoleTabHeader.tsx
 +++ b/ui/src/core/RoleTabHeader.tsx
 @@ -106,6 +106,8 @@ import { quotaRemaining } from "../i18n/quota";
@@ -6147,7 +6263,23 @@ index 47b4aaeae..cb7a7d57b 100644
    undatedTabLine,
    refusedAgain,
    restartObstacle,
-@@ -1447,6 +1449,13 @@ export function RoleTabHeader(props: {
+@@ -196,6 +198,7 @@ import { HandoverStatus } from "./HandoverStatus";
+ import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
+ import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
+ import {
++  adehqReturns,
+   comesBack,
+   comesBackLabel,
+   comesBackNote,
+@@ -1260,6 +1263,7 @@ export function RoleTabHeader(props: {
+     return strings.windowClose.waiting(
+       currentAccountLabel(),
+       restoreResetTime(reset),
++      !adehqReturns(props.terminal, recovery()),
+     );
+   };
+   // The role's handover (handover.md 4.4); while it is unfinished the core
+@@ -1447,6 +1451,13 @@ export function RoleTabHeader(props: {
          describes: false,
        };
      }
@@ -6162,7 +6294,7 @@ index 47b4aaeae..cb7a7d57b 100644
      // start, which the button only describes.
      if (restoreLimit())
 diff --git a/ui/src/core/comes-back.ts b/ui/src/core/comes-back.ts
-index f5ccd9243..a16e8855a 100644
+index f5ccd9243..7ffc67dcb 100644
 --- a/ui/src/core/comes-back.ts
 +++ b/ui/src/core/comes-back.ts
 @@ -48,6 +48,11 @@ export function nameAccounts(lookup: (id: string) => string | undefined) {
@@ -6177,6 +6309,22 @@ index f5ccd9243..a16e8855a 100644
  /** Nothing for an account that is not in the list here. */
  function waitedAccount(recovery: Common_RoleRecovery): string | undefined {
    const id = recovery.waiting_account_id;
+@@ -146,6 +151,15 @@ export function comesBack(
+     : undefined;
+ }
+ 
++/** Whether adehq itself has the agent, so that nobody is asked to press Start. */
++export function adehqReturns(
++  terminal: Common_Terminal | undefined,
++  recovery: Common_RoleRecovery | undefined,
++): boolean {
++  const kind = terminal && comesBack(terminal, recovery)?.kind;
++  return kind === "waiting" || kind === "starting";
++}
++
+ /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
+ function waitsFor(
+   reason: string,
 diff --git a/ui/src/core/errors.ts b/ui/src/core/errors.ts
 index e93f93cde..9d834db76 100644
 --- a/ui/src/core/errors.ts
@@ -6201,6 +6349,87 @@ index e93f93cde..9d834db76 100644
  }
  
  /** Why OpenCode does not start: most often its model (adapters.md 6.8). */
+diff --git a/ui/src/core/restore-after-reset.test.ts b/ui/src/core/restore-after-reset.test.ts
+new file mode 100644
+index 000000000..2c50e6852
+--- /dev/null
++++ b/ui/src/core/restore-after-reset.test.ts
+@@ -0,0 +1,75 @@
++import { expect, test } from "vitest";
++import { en } from "../i18n/en";
++import { ru } from "../i18n/ru";
++import type {
++  Common_RoleRecovery,
++  Common_Terminal,
++  Session_RestoreEntry,
++} from "../ipc/wire.generated";
++import { strings } from "../strings";
++import { adehqReturns } from "./comes-back";
++import { restoreOutcome } from "./RestoreSummary";
++
++const id = "01a254bc-f780-7001-8001-000000000001";
++const stopped = {
++  id,
++  state: "exited",
++  agent: { role_id: id, state: "ended", state_since: "2026-12-09T03:00:00Z" },
++} as unknown as Common_Terminal;
++const waiting: Common_RoleRecovery = {
++  on_reboot: true,
++  on_reset: true,
++  on_crash: true,
++  pm_role_id: null,
++  authority: "ade",
++  revision: 1,
++  duty_role_id: null,
++  state: "waiting",
++  cause: "reset",
++  attempts: 0,
++  waiting: "limit",
++  next_check_at: null,
++  deadline_at: null,
++  last: null,
++};
++
++test("an agent that waits for a reset is started by the person after it", () => {
++  expect(ru.windowClose.waiting("Work", "05:00", true)).toBe(
++    "Work · Лимит сбросится 05:00. После сброса нажмите «Запустить»",
++  );
++  expect(ru.windowClose.waiting(null, null, true)).toBe(
++    "Ждёт сброса лимита. После сброса нажмите «Запустить»",
++  );
++  expect(en.windowClose.waiting("Work", "05:00", true)).toMatch(
++    /^Work · Limit resets .*05:00\. After the reset, press Start$/,
++  );
++  expect(en.windowClose.waiting(null, null, true)).toBe(
++    "Waiting for the limit to reset. After the reset, press Start",
++  );
++});
++
++test("the summary asks for a press only where adehq does not start the agent itself", () => {
++  const entry: Session_RestoreEntry = {
++    role_id: id,
++    project_id: id,
++    terminal_id: id,
++    title: "Agent",
++    generation: 1,
++    client: "codex",
++    account_label: "Work",
++    state: "waiting_limit",
++    resets_at: null,
++  };
++  const words = strings.windowClose;
++  expect(restoreOutcome(entry)).toBe(words.waiting("Work", null, true));
++  expect(restoreOutcome(entry, true)).toBe(words.waiting("Work", null));
++});
++
++test("adehq starts an agent itself while its recovery waits, and not when a person has to act", () => {
++  expect(adehqReturns(stopped, waiting)).toBe(true);
++  expect(adehqReturns(stopped, { ...waiting, state: "idle" })).toBe(false);
++  expect(adehqReturns(stopped, { ...waiting, waiting: "sign_in" })).toBe(false);
++  expect(adehqReturns(stopped, { ...waiting, authority: "duty" })).toBe(false);
++  expect(adehqReturns(stopped, undefined)).toBe(false);
++  expect(adehqReturns(undefined, waiting)).toBe(false);
++});
 diff --git a/ui/src/core/restore-limit-unknown.test.ts b/ui/src/core/restore-limit-unknown.test.ts
 new file mode 100644
 index 000000000..6d60d0273
@@ -6612,7 +6841,7 @@ index 909fed466..240fe843f 100644
      async setProjectsRoot(path) {
        const { projects_root } = await live().request("core.set_projects_root", {
 diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
-index 825a80cb8..72a24b992 100644
+index 825a80cb8..8da7e9361 100644
 --- a/ui/src/i18n/en.ts
 +++ b/ui/src/i18n/en.ts
 @@ -355,6 +355,7 @@ export const en = {
@@ -6632,16 +6861,31 @@ index 825a80cb8..72a24b992 100644
        ].filter(Boolean);
        return `Restored ${numbers.format(total)} ${total === 1 ? "agent" : "agents"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
      },
-@@ -380,6 +383,8 @@ export const en = {
+@@ -371,7 +374,11 @@ export const en = {
+     interrupted: "Stopped mid-turn. Continue when you’re ready.",
+     resetUnknown:
+       "The account has reached its limit. The reset time is unknown.",
+-    waiting: (account: string | null, reset: string | null) =>
++    waiting: (
++      account: string | null,
++      reset: string | null,
++      personStarts = false,
++    ) =>
+       [
+         account,
+         reset
+@@ -379,7 +386,9 @@ export const en = {
+           : "Waiting for the limit to reset",
        ]
          .filter(Boolean)
-         .join(" · "),
+-        .join(" · "),
++        .join(" · ") + (personStarts ? ". After the reset, press Start" : ""),
 +    limitUnknown: (account: string | null) =>
 +      `Could not check the limit${account ? ` (${account})` : ""}. Press Start to try again`,
      startedNew: (client: string) =>
        `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
      removed: "Role or project removed",
-@@ -1136,6 +1141,14 @@ export const en = {
+@@ -1136,6 +1145,14 @@ export const en = {
        wentOnSet: (model: string, before: string) =>
          `The agent went on with ${model} from OpenCode's settings. Before the restart it ran on ${before}.`,
      },
@@ -6656,7 +6900,7 @@ index 825a80cb8..72a24b992 100644
      /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
      unusable: {
        antigravity_version:
-@@ -2943,6 +2956,17 @@ export const en = {
+@@ -2943,6 +2960,17 @@ export const en = {
    },
    /** «Обзор»: what waits for the owner over all projects. */
    waiting: {
@@ -6675,7 +6919,7 @@ index 825a80cb8..72a24b992 100644
        lettersWaiting: "Letters are waiting.",
        many: (count: number) => `Agents waiting: ${count}`,
 diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
-index c76378d7e..2a0a20ba0 100644
+index c76378d7e..cadf377bb 100644
 --- a/ui/src/i18n/ru.ts
 +++ b/ui/src/i18n/ru.ts
 @@ -361,6 +361,7 @@ export const ru: typeof en = {
@@ -6686,7 +6930,7 @@ index c76378d7e..2a0a20ba0 100644
      }: RestoreCounts) => {
        const total = continued + interrupted + waiting_limit + started_new;
        const form = plural.select(total);
-@@ -376,6 +377,8 @@ export const ru: typeof en = {
+@@ -376,16 +377,25 @@ export const ru: typeof en = {
          started_new &&
            `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
          skipped && `пропущено ${numbers.format(skipped)}`,
@@ -6695,16 +6939,26 @@ index c76378d7e..2a0a20ba0 100644
        ].filter(Boolean);
        return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
      },
-@@ -386,6 +389,8 @@ export const ru: typeof en = {
+     continued: "Сессия продолжена",
+     interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
+     resetUnknown: "Аккаунт исчерпан, время сброса неизвестно",
+-    waiting: (account: string | null, reset: string | null) =>
++    waiting: (
++      account: string | null,
++      reset: string | null,
++      personStarts = false,
++    ) =>
        [account, reset ? `Лимит сбросится ${reset}` : "Ждёт сброса лимита"]
          .filter(Boolean)
-         .join(" · "),
+-        .join(" · "),
++        .join(" · ") +
++      (personStarts ? ". После сброса нажмите «Запустить»" : ""),
 +    limitUnknown: (account: string | null) =>
 +      `Не удалось узнать лимит${account ? ` (${account})` : ""}. Нажмите «Запустить», чтобы попробовать ещё раз`,
      startedNew: (client: string) =>
        `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
      removed: "Роль или проект удалены",
-@@ -1135,6 +1140,13 @@ export const ru: typeof en = {
+@@ -1135,6 +1145,13 @@ export const ru: typeof en = {
        wentOnSet: (model: string, before: string) =>
          `Агент продолжил на модели ${model} из настроек OpenCode. До перезапуска работала ${before}.`,
      },
@@ -6718,7 +6972,7 @@ index c76378d7e..2a0a20ba0 100644
      /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
      unusable: {
        antigravity_version:
-@@ -2929,6 +2941,16 @@ export const ru: typeof en = {
+@@ -2929,6 +2946,16 @@ export const ru: typeof en = {
    },
    /** «Обзор»: what waits for the owner over all projects. */
    waiting: {

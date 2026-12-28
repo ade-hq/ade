@@ -27,16 +27,21 @@ case $list in
   standing) suite --lib -- "${every}standing::" ;;
 esac
 
-if [[ $list == page || $list == old-page ]]; then
-  # The page's cases of the card. On the old product just these five fall.
-  bun run test:ui restore-limit-unknown waiting-letter --bail=0 --reporter=default --reporter=json \
+if [[ $list == page || $list == old-page || $list == old-line ]]; then
+  # The page's cases of the card. On the old products just the named ones fall.
+  bun run test:ui restore-limit-unknown restore-after-reset waiting-letter --bail=0 --reporter=default --reporter=json \
     --outputFile.json="$PWD/logs/page.json" > logs/page.log 2>&1
   tail -60 logs/page.log
   node -e '
     const { testResults } = JSON.parse(require("fs").readFileSync("logs/page.json", "utf8"));
     const all = testResults.flatMap((file) => file.assertionResults);
     const fell = all.filter((one) => one.status !== "passed").map((one) => one.title).sort();
-    const must = process.argv[1] === "page" ? [] : [
+    const line = [
+      "adehq starts an agent itself while its recovery waits, and not when a person has to act",
+      "an agent that waits for a reset is started by the person after it",
+      "the summary asks for a press only where adehq does not start the agent itself",
+    ];
+    const must = process.argv[1] === "page" ? [] : process.argv[1] === "old-line" ? line : [
       "a late first answer does not take the settled agents away",
       "a letter that waits for something else says nothing of a limit",
       "a whole summary costs no further read",
@@ -44,7 +49,7 @@ if [[ $list == page || $list == old-page ]]; then
       "the page reads the summary again when the core has the rest of it, and no more after that",
     ];
     console.log(`RESULT ${process.argv[1]}: ${all.length} cases, fell:`, fell);
-    if (all.length !== 13 || JSON.stringify(fell) !== JSON.stringify(must)) {
+    if (all.length !== (process.argv[1] === "old-page" ? 13 : 16) || JSON.stringify(fell) !== JSON.stringify(must)) {
       console.log("::error::another list than expected:", must);
       process.exit(1);
     }' "$list"
@@ -134,7 +139,7 @@ case $list in
     each 5 pass 4 "$beside"
     one 5 pass "notifications::tests::language::an_agent_whose_limit_is_unknown_is_not_counted_as_restored"
     ;;
-  money) each 5 pass 8 "$money" ;;
+  money) each 5 pass 9 "$money" ;;
   old-agents)
     # The start goes through, or the old agent is gone.
     fall='started|the old agent is gone|left == right'
@@ -223,6 +228,11 @@ case $list in
     one 3 pass "${money}without_a_word_of_the_vendor_a_persons_no_counts_as_before"
     one 3 pass "${itself}where_it_costs_nothing_the_reset_of_another_agent_holds_nobody_back"
     ;;
+  old-first)
+    one 3 "the person's no stood in for a first word that is too old" "${money}a_first_word_without_new_limits_is_held_to_the_same" 'SaysOff, NoWordThenOld'
+    one 3 pass "${money}without_a_word_of_the_vendor_a_persons_no_counts_as_before"
+    one 3 pass "${money}a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_charge"
+    ;;
   switch)
     export ADE1108_OFF=again
     for name in "${once[@]}"; do one 3 'one yes, one start' "$name"; done
@@ -246,6 +256,9 @@ case $list in
     unset ADE1108_FIRST
     ADE1108_OFF=reason one 2 'an unreadable answer is no silence' "${money}a_contradicted_word_or_an_unreadable_answer_brings_nobody_back" 'Unreadable, Nothing'
     ADE1108_OFF=newer one 2 'the new word passed an earlier charge' "${money}a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_charge" 'SaysOff, Contradicted'
+    first=a_first_word_without_new_limits_is_held_to_the_same
+    ADE1108_OFF=newer one 2 'the first word passed a charge' "$money$first" 'SaysOff, NoWordThenCharged'
+    ADE1108_OFF=newer-age one 2 "the person's no stood in for a first word that is too old" "$money$first" 'SaysOff, NoWordThenOld'
     ;;
   *) echo "::error::no such list: $list"; exit 2 ;;
 esac
