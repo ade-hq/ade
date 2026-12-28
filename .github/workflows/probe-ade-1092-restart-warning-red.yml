@@ -1,0 +1,84 @@
+name: ADE-1092 restart warning red cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-restart-warning-red"]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Page types
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Check page and browser case types
+        run: bun run types
+
+  browsers:
+    name: ${{ matrix.engine }} · ${{ matrix.suite.name }} · ${{ matrix.suite.shard }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        suite:
+          - { name: start-account, shard: "1/1" }
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      SUITE: ${{ matrix.suite.name }}
+      SHARD: ${{ matrix.suite.shard }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *deps
+      - name: Build the page
+        run: bun run build
+      - &image
+        name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the browser cases
+        run: |
+          if bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts \
+            --project="$ENGINE" --grep 'ADE-1092 running confirmation names the account and cost \(codex, new\)|ADE-1092 a late restart cost must stand' \
+            --workers=2 --retries=0 --reporter=list 2>&1 | tee browser.log; then
+            echo 'The red controls unexpectedly passed.'
+            exit 1
+          fi
+          grep -Eq '^[[:space:]]*2 failed' browser.log
+          test "$(grep -c 'Error: A double click cannot accept the renewed restart terms' browser.log)" -eq 1
+          test "$(grep -c 'Error: Late restart terms cannot be confirmed immediately' browser.log)" -eq 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-${{ matrix.engine }}-${{ matrix.suite.name }}-${{ strategy.job-index }}
+          path: |
+            browser.log
+          retention-days: 3
