@@ -260,7 +260,7 @@ test("a replaced Codex key leaves the idle worker's unread row in the Overview",
   const refusal = kind(page, "permissions").locator(
     `[data-waiting="${keyAccount}"]`,
   );
-  const unread = kind(page, "unread").locator(
+  const unread = kind(page, "permissions").locator(
     `[data-waiting="${workerTerminal}"]`,
   );
   await expect(refusal).toBeVisible();
@@ -271,7 +271,13 @@ test("a replaced Codex key leaves the idle worker's unread row in the Overview",
     waits: { id: "unread:1", reason: "unread", since },
   });
   await expect(refusal).toHaveCount(0);
-  await expect(unread).toContainText("не прочитано писем: 1");
+  await expect(unread).toHaveCount(1);
+  await expect(
+    unread.getByText(
+      "Разработчик 2: не прочитано писем: 1. Напишите агенту, чтобы он продолжил",
+      { exact: true },
+    ),
+  ).toBeVisible();
 });
 
 /**
