@@ -114,7 +114,7 @@ pub(super) fn put_policy(
             limit
                 .map(|limit| sqlite_integer(limit.amount_minor))
                 .transpose()?,
-            limit.map(|limit| enum_text(&limit.period)).transpose()?,
+            limit.map(|limit| enum_text(limit.period)).transpose()?,
             terms.task_limit_minor.map(sqlite_integer).transpose()?,
             consent.map(|(actor, _)| actor),
             consent.map(|(_, at)| at),

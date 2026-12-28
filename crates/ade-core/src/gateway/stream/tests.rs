@@ -1,4 +1,4 @@
-use super::pending::{Provider, Usage};
+use super::{Provider, Usage};
 
 #[test]
 fn anthropic_settles_only_at_stop_and_uses_the_final_cumulative_usage() {
