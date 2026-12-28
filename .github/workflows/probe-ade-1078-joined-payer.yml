@@ -1,0 +1,304 @@
+name: ADE-1078 joined Codex payer
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1078-joined-payer"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  recovery-linux:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and named cases (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      FEATURES: test-loopback,sandbox
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        run: |
+          mkdir -p proof-logs
+          cargo clippy --locked -p ade-core --all-targets --features "$FEATURES" -- -D warnings 2>&1 | tee proof-logs/clippy.log
+      - name: Adopted payer and created-home controls
+        run: |
+          result=0
+          cases=(
+            accounts::billing_route::tests::an_adopted_
+            an_unreadable_adopted_rollout_cannot_prove_the_payer
+            an_explicit_adopted_sqlite_home_supplies_the_payer
+            a_plan_continuation_refuses_another_provider_in_an_adopted_home
+            an_adopted_home_without_explicit_sqlite_storage_can_continue
+            a_by_plan_relaunch_continues_the_adopted_codex_conversation_on_its_own_account
+            a_codex_resume_warns_about_its_own_payer_before_start
+            a_standing_letter_checks_the_thread_in_an_adopted_codex_home
+            an_assignment_to_a_brought_back_codex_checks_the_adopted_threads_payer
+            codex_resumed_without_a_brief_starts_the_task_in_the_same_thread
+            a_reset_sends_no_codex_agent_on_where_a_key_pays
+            a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_key_pays
+          )
+          for group in "${cases[@]}"
+          do
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$group" -- --nocapture 2>&1 | tee "proof-logs/${group//::/-}.log" || result=1
+          done
+          exit "$result"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-named-${{ runner.os }}
+          path: proof-logs/
+
+  recovery-windows:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and named cases (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      FEATURES: test-loopback
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        run: |
+          mkdir -p proof-logs
+          cargo clippy --locked -p ade-core --all-targets --features "$FEATURES" -- -D warnings 2>&1 | tee proof-logs/clippy.log
+      - name: Adopted payer and created-home controls
+        run: |
+          result=0
+          cases=(
+            accounts::billing_route::tests::an_adopted_
+            an_unreadable_adopted_rollout_cannot_prove_the_payer
+            an_explicit_adopted_sqlite_home_supplies_the_payer
+            a_plan_continuation_refuses_another_provider_in_an_adopted_home
+            an_adopted_home_without_explicit_sqlite_storage_can_continue
+            a_by_plan_relaunch_continues_the_adopted_codex_conversation_on_its_own_account
+            a_codex_resume_warns_about_its_own_payer_before_start
+            a_standing_letter_checks_the_thread_in_an_adopted_codex_home
+            an_assignment_to_a_brought_back_codex_checks_the_adopted_threads_payer
+            codex_resumed_without_a_brief_starts_the_task_in_the_same_thread
+            a_reset_sends_no_codex_agent_on_where_a_key_pays
+            a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_key_pays
+          )
+          for group in "${cases[@]}"
+          do
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$group" -- --nocapture 2>&1 | tee "proof-logs/${group//::/-}.log" || result=1
+          done
+          exit "$result"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-named-${{ runner.os }}
+          path: proof-logs/
+
+  page:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run test:ui
+
+  core-library:
+    needs: [recovery-linux, recovery-windows]
+    if: github.repository == 'ade-hq/ade'
+    name: Core library (${{ matrix.share }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [library, library-control, library-standing, loopback-library, loopback-tasks, loopback-standing]
+    env:
+      SHARE: ${{ matrix.share }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the quick share
+        timeout-minutes: 20
+        run: |
+          mkdir -p proof-logs
+          node scripts/ci/rust-tests.mjs "$SHARE" 2>&1 | tee "proof-logs/$SHARE.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-${{ matrix.share }}
+          path: proof-logs/
+
+
+  controls:
+    needs: [recovery-linux, recovery-windows]
+    if: github.repository == 'ade-hq/ade'
+    name: Control (${{ matrix.road }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        road: [standing-letter, brought-back-dispatch]
+    env:
+      ROAD: ${{ matrix.road }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Restore the old decision only on the road under test
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          root = Path("crates/ade-core/src/pty")
+          if os.environ["ROAD"] == "standing-letter":
+              path = root / "standing.rs"
+              old = "let checked = check_own_account_pays(service, &record, &session, cwd.as_path());"
+              new = """let checked = if record.account.client == AccountClient::Codex
+                  && crate::accounts::plain_home(&record.account)
+              {
+                  Ok(())
+              } else {
+                  check_own_account_pays(service, &record, &session, cwd.as_path())
+              };"""
+          else:
+              path = root / "brought_back.rs"
+              old = "let session = adapter.binding.session.id.as_deref();"
+              new = """if account.account.client == crate::wire::accounts::AccountClient::Codex
+                  && crate::accounts::plain_home(&account.account)
+              {
+                  return Ok(None);
+              }
+              let session = adapter.binding.session.id.as_deref();"""
+          source = path.read_text()
+          assert source.count(old) == 1, path
+          path.write_text(source.replace(old, new, 1))
+          PY
+      - name: Require the payer assertion to fail
+        run: |
+          mkdir -p proof-logs
+          log=proof-logs/control.log
+          case "$ROAD" in
+            standing-letter)
+              name=ipc::control::tests::account_plan::standing::restart::a_standing_letter_checks_the_thread_in_an_adopted_codex_home
+              marker='the standing letter began a turn on an unverified payer:'
+              ;;
+            brought-back-dispatch)
+              name=ipc::control::tests::account_plan::dispatch_wake::an_assignment_to_a_brought_back_codex_checks_the_adopted_threads_payer
+              marker='the assignment must stay as a letter on the unproven thread:'
+              ;;
+          esac
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact --nocapture 2>&1 |
+            tee "$log" || status=$?
+          if [[ $status != 101 ]] || ! grep -F "test $name ... FAILED" "$log" || ! grep -F "$marker" "$log"; then
+            echo "::error::The control missed its payer assertion"
+            exit 2
+          fi
+          exit 1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-control-${{ matrix.road }}
+          path: proof-logs/
+
+  role-tab:
+    name: Role tab (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the role-tab suite
+        run: |
+          bun run e2e:browser role-tab.spec.ts --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-role-tab-${{ matrix.engine }}
+          path: artifacts/
+          if-no-files-found: ignore
