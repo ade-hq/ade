@@ -131,14 +131,14 @@ async fn another_payer_holds_whatever_the_account_charges_extra() {
 }
 
 /// A PM that has asked the person something and waits for the answer.
-struct Asks {
-    role: Role,
-    proposal: Value,
+pub(super) struct Asks {
+    pub(super) role: Role,
+    pub(super) proposal: Value,
 }
 
-const PAGES: &str = "owner_pages";
+pub(super) const PAGES: &str = "owner_pages";
 
-async fn asks_the_person(core: &Core, owner: &mut Client, pair: &Pair) -> Asks {
+pub(super) async fn asks_the_person(core: &Core, owner: &mut Client, pair: &Pair) -> Asks {
     let (started, launch) = core
         .launch(owner, &pair.project, &pair.first.id, "pm", "pm")
         .await;
@@ -166,7 +166,7 @@ async fn asks_the_person(core: &Core, owner: &mut Client, pair: &Pair) -> Asks {
 }
 
 /// The agent's own command, which knows the pages of the person.
-async fn with_pages(core: &Core, role: &Role) -> Client {
+pub(super) async fn with_pages(core: &Core, role: &Role) -> Client {
     let features = [FEATURES, &[PAGES]].concat();
     let auth = json!({"scheme": "role-capability", "proof": read_proof(&role.launch)});
     core.hello(role.launch.pid, Some(auth), &features).await.0
@@ -187,7 +187,7 @@ async fn the_person_answers(core: &Core, pair: &Pair, proposal: &Value) {
 }
 
 /// The open wait has brought the person's answer to this proposal, and nothing else.
-fn is_the_answer(answer: &Value, proposal: &Value, what: &str) {
+pub(super) fn is_the_answer(answer: &Value, proposal: &Value, what: &str) {
     let met = ok(answer);
     assert_eq!(met["state"], "met", "{what}: {answer}");
     let messages = met["messages"].as_array().unwrap();

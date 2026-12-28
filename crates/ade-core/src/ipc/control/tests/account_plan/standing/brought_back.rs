@@ -12,6 +12,7 @@ mod changed_wait;
 mod extra_charges;
 mod lifted;
 mod long_silence;
+mod persons_answer;
 mod signed_out;
 
 fn letter(core: &Core, pair: &Pair, role: &Role) {
