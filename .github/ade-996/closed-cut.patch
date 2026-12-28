@@ -1,0 +1,17 @@
+diff --git b/crates/ade-core/src/store/claude.rs a/crates/ade-core/src/store/claude.rs
+index 943a21d58ceb3e6559d9eb80955d36879c1543bc..c832d4209358dcafcb1091464acf2b8c4e3c2945 100644
+--- b/crates/ade-core/src/store/claude.rs
++++ a/crates/ade-core/src/store/claude.rs
+@@ -591,6 +591,12 @@ impl Store {
+                     return Ok((None, false));
+                 }
+                 resets_at = resets_at.or(mark.resets_at);
++                if !released && past.ended_in != Some(AdapterState::AtLimit) {
++                    if past.ended_well_at().is_some() {
++                        return Ok((None, false));
++                    }
++                    continue;
++                }
+             }
+             // One that saw no turn leaves the session where it stood. A turn can be known by its
+             // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and

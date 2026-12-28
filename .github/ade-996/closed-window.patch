@@ -1,0 +1,13 @@
+diff --git b/crates/ade-core/src/store/undated_limits.rs a/crates/ade-core/src/store/undated_limits.rs
+index 8201c1ebc9525abb699ec297b0c1c81b8124e7ac..86158b3302f6394a185bbc5a378730dc09c05d4b 100644
+--- b/crates/ade-core/src/store/undated_limits.rs
++++ a/crates/ade-core/src/store/undated_limits.rs
+@@ -27,7 +27,7 @@ const LONGEST_WINDOW_MS: Millis = 31 * DAY_MS;
+ const fn undated_stop_ms(client: AccountClient) -> Millis {
+     match client {
+         AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => 7 * DAY_MS,
+-        AccountClient::QwenCode | AccountClient::OpenCode2 => 7 * DAY_MS,
++        AccountClient::QwenCode | AccountClient::OpenCode2 => LONGEST_WINDOW_MS,
+     }
+ }
+ 

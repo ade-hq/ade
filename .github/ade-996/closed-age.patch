@@ -1,0 +1,13 @@
+diff --git b/crates/ade-core/src/store/undated_limits.rs a/crates/ade-core/src/store/undated_limits.rs
+index 94327bc2af70f134f52db9dfc9a07fdcdd19cbdd..86158b3302f6394a185bbc5a378730dc09c05d4b 100644
+--- b/crates/ade-core/src/store/undated_limits.rs
++++ a/crates/ade-core/src/store/undated_limits.rs
+@@ -171,7 +171,7 @@ impl Store {
+             };
+             let stop = self.limit_stop(&terminal, &limit)?;
+             if limit.resets_at.or(stop.resets_at).is_none()
+-                && at - self.limit_began_at(&terminal, &stop)?.max(stop.since)
++                && at - self.limit_began_at(&terminal, &stop)?
+                     > undated_stop_ms(state.binding.client)
+             {
+                 continue;

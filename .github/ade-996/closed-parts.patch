@@ -1,0 +1,97 @@
+diff --git a/crates/ade-core/src/agents/claude/carried_limit.rs b/crates/ade-core/src/agents/claude/carried_limit.rs
+index 795b7fda80839a5271d749f00bf6a4379f0ce54b..85d6802dca3ee33c56e8ed1b57dfacc53a7c8c9e 100644
+--- a/crates/ade-core/src/agents/claude/carried_limit.rs
++++ b/crates/ade-core/src/agents/claude/carried_limit.rs
+@@ -62,6 +62,7 @@ impl Generation {
+ 
+     /// The client has gone on from its limit, or adehq no longer knows where it is.
+     pub(in crate::agents) fn clears_limit(&mut self) {
++        self.leaves_limit();
+         self.binding.limit = None;
+     }
+ 
+diff --git a/crates/ade-core/src/agents/codex_binding.rs b/crates/ade-core/src/agents/codex_binding.rs
+index eb88a0e6d206a94c3d181abc9a897a88d0e62152..e544f9e50358a06f91c99adba2b5516728d105c2 100644
+--- a/crates/ade-core/src/agents/codex_binding.rs
++++ b/crates/ade-core/src/agents/codex_binding.rs
+@@ -444,6 +444,10 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
+         if clears || stood_at_carry || rollout.shown != state.binding.state {
+             state.state(rollout.shown, at);
+         }
++        if stood_at_carry {
++            // The generation before it keeps that stop.
++            state.forgets_left_limit();
++        }
+     }
+     began
+ }
+diff --git a/crates/ade-core/src/agents/opencode/monitor.rs b/crates/ade-core/src/agents/opencode/monitor.rs
+index ff28a94070a16dbe8dde08e99e3a2155f0c32bd1..b07383971d46978f8a484cd1199bd3251374456a 100644
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -669,6 +669,7 @@ impl Snapshot {
+             .state
+             .filter(|state| *state != generation.binding.state)
+         {
++            generation.leaves_limit();
+             generation.binding.state = state;
+             generation.binding.state_since = timestamp(now());
+             if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index 88dc5da4409cbef89a2f4d3407845c5e31aec35f..8de4dbe898c3db05a48c123f51ca08eaab9da38b 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -530,6 +530,10 @@ impl Store {
+                     && !self.ended_by_move(&row)?);
+             let bound = self.claude_account(terminal, n)?;
+             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
++            if !released && !same {
++                // What the session did on another account says nothing of a stop on this one.
++                continue;
++            }
+             let ended = if codex {
+                 crate::agents::codex_binding::own_turn_ended_at(&past)
+             } else {
+@@ -572,7 +576,7 @@ impl Store {
+             }
+             if same {
+                 if !released && let Some(left) = past.left_limit() {
+-                    let reset = match mark.resets_at {
++                    let reset = match left.resets_at.or(mark.resets_at) {
+                         None => self.reset_of_stop(terminal, &past, left.since)?,
+                         reset => reset,
+                     };
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index 5e9910473d9b965c29a3d4386c76f882e9529cd4..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -162,7 +162,7 @@ impl Store {
+             }
+             // A later generation of the same session in this tab says whether its stop still
+             // stands. Another tab has only its own generations to say so.
+-            if !sessions.insert(session.clone()) {
++            if !sessions.insert((terminal.clone(), session.clone())) {
+                 continue;
+             }
+             let limit = self
+@@ -213,7 +213,10 @@ impl Store {
+         let stands = state.binding.state == AdapterState::AtLimit;
+         let left = state.left_limit().filter(|left| left.since == limit.since);
+         let (seen_at, resets_at) = if let Some(left) = left {
+-            let reset = self.reset_of_stop(terminal, &state, left.since)?;
++            let reset = match left.resets_at {
++                None => self.reset_of_stop(terminal, &state, left.since)?,
++                reset => reset,
++            };
+             (Some(left.since), reset)
+         } else if stands {
+             (
+@@ -233,7 +236,7 @@ impl Store {
+             generation,
+             seen_at: seen_at.unwrap_or(limit.since),
+             // The end of the turn after a stop that the agent has left says nothing of it.
+-            turn: (state.binding.client == AccountClient::Codex)
++            turn: (state.binding.client == AccountClient::Codex && left.is_none())
+                 .then(|| own_turn_ended_at(&state))
+                 .flatten(),
+             resets_at,

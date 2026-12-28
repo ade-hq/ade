@@ -1,0 +1,23 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index 5072129eae19758afad56ac7a3594c45fc8107ee..8de4dbe898c3db05a48c123f51ca08eaab9da38b 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -575,6 +575,18 @@ impl Store {
+                 }));
+             }
+             if same {
++                if !released && let Some(left) = past.left_limit() {
++                    let reset = match left.resets_at.or(mark.resets_at) {
++                        None => self.reset_of_stop(terminal, &past, left.since)?,
++                        reset => reset,
++                    };
++                    return Ok(still_waits(CarriedLimit {
++                        generation: n,
++                        since: left.since,
++                        resets_at: reset.or_else(|| read_reset(left.since)),
++                        by_person,
++                    }));
++                }
+                 if let Some(carried) = past.unfinished_undated_carry().filter(|carried| {
+                     past.ended_in != Some(AdapterState::AtLimit)
+                         || past.turn.end.as_ref().is_none_or(|end| {

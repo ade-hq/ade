@@ -546,11 +546,53 @@ index adadc2d307cf14ec1f95944a56fe3ed978cb7f86..d00979ab1a7662121636f5432d4fc457
      }
  }
  
+diff --git a/crates/ade-core/src/agents/antigravity.rs b/crates/ade-core/src/agents/antigravity.rs
+index b9ead36e73e122c7434717b0c7fb431f49addd5a..4a711669d789c9be097f9ebb8c93c4abff4fb0c5 100644
+--- a/crates/ade-core/src/agents/antigravity.rs
++++ b/crates/ade-core/src/agents/antigravity.rs
+@@ -641,7 +641,7 @@ impl Generation {
+         let state = match field(body, "agent_state").as_str() {
+             Some("working" | "reviewing") => {
+                 self.binding.last_error = None;
+-                self.binding.limit = None;
++                self.clears_limit();
+                 Running
+             }
+             Some("tool_use") if dialog_open(body) => WaitingApproval,
+@@ -670,7 +670,7 @@ impl Generation {
+             Some("PreInvocation") => {
+                 self.turn.forget_named();
+                 self.binding.last_error = None;
+-                self.binding.limit = None;
++                self.clears_limit();
+                 Running
+             }
+             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
 diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
-index 54a4e597fde57d5e886b3cccc6551def1da24241..301db1579488eba9d714b5a198ee253499499c20 100644
+index 54a4e597fde57d5e886b3cccc6551def1da24241..7bb1416a961647111962b4f44d1d7f6432f13d4b 100644
 --- a/crates/ade-core/src/agents/claude.rs
 +++ b/crates/ade-core/src/agents/claude.rs
-@@ -375,6 +375,9 @@ pub struct Generation {
+@@ -15,7 +15,7 @@ pub use super::qwen::Effect as QwenEffect;
+ 
+ pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
+ pub mod compaction;
+-pub(crate) use carried_limit::CarriedLimit;
++pub(crate) use carried_limit::{CarriedLimit, LeftLimit};
+ #[cfg(test)]
+ pub(in crate::agents) use launch::layers_in;
+ pub(crate) use launch::{
+@@ -366,6 +366,10 @@ pub struct Generation {
+     /// The limit that this launch still stands at, from the generation before it.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub(crate) carried_limit: Option<CarriedLimit>,
++    /// The last stop of this generation that it has left (`left_limit`). Absent in a state that an
++    /// older core stored.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    left_limit: Option<LeftLimit>,
+     /// A room answer or a person's start without a reader released the prior undated stop.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub(crate) released_undated_resume: bool,
+@@ -375,6 +379,9 @@ pub struct Generation {
      /// The state the generation ended in; `None` when an older core ended it.
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub(crate) ended_in: Option<AdapterState>,
@@ -560,7 +602,11 @@ index 54a4e597fde57d5e886b3cccc6551def1da24241..301db1579488eba9d714b5a198ee2534
      /// What a recovery's launch chose about the line that tells the agent to go on
      /// (recovery.md, going on with the work); `None` for every other launch.
      #[serde(default, skip_serializing_if = "Option::is_none")]
-@@ -470,6 +473,7 @@ impl Generation {
+@@ -467,9 +474,11 @@ impl Generation {
+             over_before: None,
+             cut: Cut::default(),
+             carried_limit: None,
++            left_limit: None,
              released_undated_resume: false,
              pressed_with_held_dispatch: false,
              ended_in: None,
@@ -568,7 +614,25 @@ index 54a4e597fde57d5e886b3cccc6551def1da24241..301db1579488eba9d714b5a198ee2534
              continuation: None,
              session_model: None,
              model_before: None,
-@@ -968,6 +972,9 @@ impl Generation {
+@@ -723,7 +732,7 @@ impl Generation {
+                             self.bind(id, AdapterBoundBy::Transition, at);
+                             self.clear_transcript_path = transcript_path(report);
+                             self.last_status = None;
+-                            self.binding.limit = None;
++                            self.clears_limit();
+                             self.binding.last_error = None;
+                             self.turn.began();
+                             self.state(AdapterState::WaitingInput, at);
+@@ -823,7 +832,7 @@ impl Generation {
+             Some("Notification") => match kind {
+                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
+                 Some("quota_auto_resume_fired") => {
+-                    self.binding.limit = None;
++                    self.clears_limit();
+                     self.notice_limit = None;
+                     Running
+                 }
+@@ -968,6 +977,9 @@ impl Generation {
              return;
          }
          self.ended_in = Some(self.binding.state);
@@ -578,11 +642,93 @@ index 54a4e597fde57d5e886b3cccc6551def1da24241..301db1579488eba9d714b5a198ee2534
          // A Codex resume that ended before the expected id was reported (homes.md 3.3).
          let codex_resume = self.binding.client == AccountClient::Codex
              && self.binding.session_mode == AdapterSessionMode::Resume
+@@ -1040,7 +1052,7 @@ impl Generation {
+         self.binding.session.verification = AdapterVerification::Unverified;
+         self.binding.session.resumable = false;
+         self.binding.idle_confirmed_at = None;
+-        self.binding.limit = None;
++        self.clears_limit();
+         self.turn = Turn::default();
+         self.binding.notes.retain(|note| {
+             !matches!(
+@@ -1083,6 +1095,12 @@ impl Generation {
+         if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+             self.turn.began();
+         }
++        match state {
++            AdapterState::AtLimit => self.left_limit = None,
++            // `ended_in` keeps a stop at which the generation ends.
++            AdapterState::Ended => {}
++            _ => self.leaves_limit(),
++        }
+         if self.binding.state != state {
+             self.binding.state = state;
+             self.binding.state_since = timestamp(at);
+diff --git a/crates/ade-core/src/agents/claude/carried_limit.rs b/crates/ade-core/src/agents/claude/carried_limit.rs
+index cc14a99200f078ddcc3ff1c1c7ef3a637d144f3b..85d6802dca3ee33c56e8ed1b57dfacc53a7c8c9e 100644
+--- a/crates/ade-core/src/agents/claude/carried_limit.rs
++++ b/crates/ade-core/src/agents/claude/carried_limit.rs
+@@ -21,7 +21,51 @@ pub(crate) struct CarriedLimit {
+     pub(crate) by_person: bool,
+ }
+ 
++/// A stop of this generation that it has left since, with the time adehq saw it and its named reset.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub(crate) struct LeftLimit {
++    pub(crate) since: i64,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub(crate) resets_at: Option<i64>,
++}
++
+ impl Generation {
++    /// The stop that this generation has left, until a turn after it has ended well.
++    pub(crate) fn left_limit(&self) -> Option<&LeftLimit> {
++        self.left_limit
++            .as_ref()
++            .filter(|left| self.ended_well_at().is_none_or(|at| at <= left.since))
++    }
++
++    /// Keep the stop that this generation stands at, before anything of it changes. An earlier
++    /// generation keeps its own.
++    pub(crate) fn leaves_limit(&mut self) {
++        self.left_limit = self.left_limit().cloned();
++        if self.binding.state == AdapterState::AtLimit
++            && self.carried().is_none()
++            && self.left_limit.is_none()
++        {
++            let time = crate::wire::accounts::parse_limit_timestamp;
++            let limit = self.binding.limit.as_ref();
++            let resets_at = limit
++                .and_then(|limit| limit.resets_at.as_deref())
++                .and_then(time);
++            self.left_limit =
++                time(&self.binding.state_since).map(|since| LeftLimit { since, resets_at });
++        }
++    }
++
++    /// The limit that it left was the one of an earlier generation.
++    pub(in crate::agents) fn forgets_left_limit(&mut self) {
++        self.left_limit = None;
++    }
++
++    /// The client has gone on from its limit, or adehq no longer knows where it is.
++    pub(in crate::agents) fn clears_limit(&mut self) {
++        self.leaves_limit();
++        self.binding.limit = None;
++    }
++
+     pub(crate) fn unfinished_undated_carry(&self) -> Option<&CarriedLimit> {
+         self.carried_limit.as_ref().filter(|limit| {
+             limit.resets_at.is_none() && self.turn.done_at.is_none_or(|at| at <= limit.since)
 diff --git a/crates/ade-core/src/agents/claude/launch.rs b/crates/ade-core/src/agents/claude/launch.rs
-index 5ef2fb7cbae253fd0cb27b5515cf63e98bea729a..9408ffa20d95d9569d11a227e575c62e26b44b9f 100644
+index 5ef2fb7cbae253fd0cb27b5515cf63e98bea729a..927824707173cf3011adc02eed0ff39d1ef13e4e 100644
 --- a/crates/ade-core/src/agents/claude/launch.rs
 +++ b/crates/ade-core/src/agents/claude/launch.rs
-@@ -600,6 +600,7 @@ impl LaunchPlan {
+@@ -597,9 +597,11 @@ impl LaunchPlan {
+                 over_before: None,
+                 cut: Default::default(),
+                 carried_limit: None,
++                left_limit: None,
                  released_undated_resume: false,
                  pressed_with_held_dispatch: false,
                  ended_in: None,
@@ -590,6 +736,70 @@ index 5ef2fb7cbae253fd0cb27b5515cf63e98bea729a..9408ffa20d95d9569d11a227e575c62e
                  continuation: None,
                  session_model: None,
                  model_before: None,
+diff --git a/crates/ade-core/src/agents/codex_binding.rs b/crates/ade-core/src/agents/codex_binding.rs
+index eb88a0e6d206a94c3d181abc9a897a88d0e62152..e544f9e50358a06f91c99adba2b5516728d105c2 100644
+--- a/crates/ade-core/src/agents/codex_binding.rs
++++ b/crates/ade-core/src/agents/codex_binding.rs
+@@ -444,6 +444,10 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
+         if clears || stood_at_carry || rollout.shown != state.binding.state {
+             state.state(rollout.shown, at);
+         }
++        if stood_at_carry {
++            // The generation before it keeps that stop.
++            state.forgets_left_limit();
++        }
+     }
+     began
+ }
+diff --git a/crates/ade-core/src/agents/opencode/monitor.rs b/crates/ade-core/src/agents/opencode/monitor.rs
+index 17d23ae1f0dc0746a516363db3c3229756664829..b07383971d46978f8a484cd1199bd3251374456a 100644
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -669,6 +669,7 @@ impl Snapshot {
+             .state
+             .filter(|state| *state != generation.binding.state)
+         {
++            generation.leaves_limit();
+             generation.binding.state = state;
+             generation.binding.state_since = timestamp(now());
+             if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
+@@ -2342,6 +2343,23 @@ mod tests {
+         assert!(!role.usage_incomplete);
+     }
+ 
++    #[test]
++    fn opencode_that_goes_on_from_its_limit_keeps_the_stop() {
++        let root = tempfile::tempdir().unwrap();
++        let mut agent = generation(root.path());
++        agent.binding.state = AdapterState::AtLimit;
++        let mut snapshot = Snapshot {
++            state: Some(AdapterState::Running),
++            ..Snapshot::default()
++        };
++        snapshot
++            .apply("ses_fixture", &mut agent, |_| Ok(()))
++            .unwrap();
++        assert_eq!(agent.binding.state, AdapterState::Running);
++        let since = agent.left_limit().map(|left| left.since);
++        assert_eq!(since, Some(1000), "OpenCode lost the stop");
++    }
++
+     #[test]
+     fn a_request_auto_never_answers_counts_after_the_grace() {
+         let records = pending();
+diff --git a/crates/ade-core/src/agents/qwen.rs b/crates/ade-core/src/agents/qwen.rs
+index ccbbb46b7da1386e4fb3cbee274a49ebbfd2973c..299587db9e81ca14f491471ddf3498c8972c0eb9 100644
+--- a/crates/ade-core/src/agents/qwen.rs
++++ b/crates/ade-core/src/agents/qwen.rs
+@@ -672,7 +672,7 @@ impl Generation {
+         let state = match event {
+             Some("UserPromptSubmit") => {
+                 self.binding.last_error = None;
+-                self.binding.limit = None;
++                self.clears_limit();
+                 self.quota_prompt = None;
+                 self.success_prompt = None;
+                 Running
 diff --git a/crates/ade-core/src/agents/standing.rs b/crates/ade-core/src/agents/standing.rs
 index 6e056150b4072a0d5540ed8800e1f2169c0c2591..1cc37edb47479c541dd3af91cfbd3e439819fb8b 100644
 --- a/crates/ade-core/src/agents/standing.rs
@@ -621,6 +831,115 @@ index 6e056150b4072a0d5540ed8800e1f2169c0c2591..1cc37edb47479c541dd3af91cfbd3e43
          && parse_limit_timestamp(&reading.read_at).is_some_and(|sample| shows_room(reading, sample))
  }
  
+diff --git a/crates/ade-core/src/agents/turn_end_tests.rs b/crates/ade-core/src/agents/turn_end_tests.rs
+index 13d88fd61a4ce158e09c15638aaf347ab632af40..4ca7d3c4fc30fa0f3d862e8acce219d661dc05a6 100644
+--- a/crates/ade-core/src/agents/turn_end_tests.rs
++++ b/crates/ade-core/src/agents/turn_end_tests.rs
+@@ -1155,3 +1155,104 @@ fn a_qwen_529_of_the_subscription_is_an_overload_when_no_answer_followed_it() {
+         assert_eq!(overloads(&agent.state), expected, "{what}");
+     }
+ }
++
++/// However a client goes on from its limit, the stop and its reset are kept until a good turn.
++#[test]
++fn every_way_on_from_a_limit_keeps_the_stop_and_its_reset() {
++    use crate::wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource};
++
++    let kept = |state: &Generation| state.left_limit().map(|left| (left.since, left.resets_at));
++    let stands = |state: &mut Generation, at: i64| {
++        state.binding.state = AdapterState::AtLimit;
++        state.binding.state_since = timestamp(at);
++        state.binding.limit = Some(AdapterLimit {
++            kind: AdapterLimitKind::UsageLimit,
++            resets_at: Some(timestamp(AT + 90_000)),
++            source: AdapterLimitSource::Forwarder,
++        });
++    };
++    let stop = Some((AT + 5, Some(AT + 90_000)));
++    let root = tempfile::tempdir().unwrap();
++    let resumed = json!({"notification_type": "quota_auto_resume_fired"});
++    let working = json!({"conversation_id": SESSION, "agent_state": "working"});
++    for (client, event, payload) in [
++        (AccountClient::ClaudeCode, "UserPromptSubmit", json!({})),
++        (AccountClient::ClaudeCode, "PermissionRequest", json!({})),
++        (AccountClient::ClaudeCode, "Notification", resumed),
++        (
++            AccountClient::ClaudeCode,
++            "SessionStart",
++            json!({"source": "resume"}),
++        ),
++        (AccountClient::QwenCode, "UserPromptSubmit", json!({})),
++        (AccountClient::QwenCode, "PermissionRequest", json!({})),
++        (AccountClient::Antigravity, "PreInvocation", json!({})),
++        (AccountClient::Antigravity, "statusline", working),
++    ] {
++        let mut agent = Agent::start(client, root.path());
++        agent.state.turn.remember_done(AT + 1);
++        stands(&mut agent.state, AT + 5);
++        agent.report(event, payload.clone(), AT + 9);
++        assert_eq!(
++            kept(&agent.state),
++            stop,
++            "{client:?}: {event} lost the stop"
++        );
++
++        // The good end of a turn takes it away, also once adehq has lost the session.
++        agent.state.turn.remember_done(AT + 20);
++        assert_eq!(kept(&agent.state), None, "{client:?}: {event}");
++        if client == AccountClient::ClaudeCode && event != "SessionStart" {
++            agent.report("SessionStart", json!({"source": "resume"}), AT + 30);
++            assert_eq!(kept(&agent.state), None, "{client:?}: {event}");
++        }
++    }
++
++    // `/clear` begins another session in the same tab.
++    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
++    stands(&mut agent.state, AT + 5);
++    agent.report("SessionEnd", json!({"reason": "clear"}), AT + 6);
++    let payload = json!({"source": "clear", "session_id": "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b"});
++    let cleared = ReportArgs {
++        terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
++        generation: 1,
++        source: AdapterReportSource::ClaudeHook,
++        event: Some("SessionStart".into()),
++        payload_bytes: payload.to_string().len() as u64,
++        payload: object(payload),
++        truncated: false,
++        host: None,
++    };
++    assert!(agent.state.report(&cleared, AT + 7));
++    assert_eq!(kept(&agent.state), stop, "/clear lost the stop");
++
++    let (mut state, path) = codex(root.path());
++    stands(&mut state, AT + 5);
++    write_rollout(&path, &[(AT + 8, json!({"type": "task_started"}))]);
++    codex_binding::follow_rollout(&mut state, AT + 9);
++    assert_eq!(state.binding.state, AdapterState::Running);
++    assert_eq!(kept(&state), stop, "Codex lost the stop");
++}
++
++/// A generation that only stood at the stop of the one before it has left none of its own.
++#[test]
++fn a_codex_that_goes_on_from_an_earlier_generations_stop_keeps_none_of_its_own() {
++    let root = tempfile::tempdir().unwrap();
++    let (mut state, path) = codex(root.path());
++    state.carried_limit = Some(crate::agents::claude::CarriedLimit {
++        generation: 1,
++        since: AT + 5,
++        resets_at: None,
++        by_person: false,
++    });
++    state.binding.state = AdapterState::AtLimit;
++    state.binding.state_since = timestamp(AT + 5);
++    write_rollout(&path, &[(AT + 8, json!({"type": "task_started"}))]);
++    codex_binding::follow_rollout(&mut state, AT + 9);
++    assert_eq!(state.binding.state, AdapterState::Running);
++    assert_eq!(
++        state.left_limit(),
++        None,
++        "it took an earlier stop for its own"
++    );
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
 index ed9d55fb6646ade46080fa767398431543e5355c..d73a3e8ed498eb0e79fac6a4d76c3f907f83cef8 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
@@ -959,16 +1278,18 @@ index 67a278b7988e2658c9bcfeb52362ad4aee85b58c..a95ed1b1dfeb3ec903dfb8c87472c399
      assert_eq!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be162800835585a
+index 0000000000000000000000000000000000000000..37b0e3eda976d2e15dca8f1059e50fbb684a0ef8
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
-@@ -0,0 +1,936 @@
+@@ -0,0 +1,1004 @@
 +//! A person presses on an account whose room was asked for before an agent stopped at its limit.
 +use super::{
 +    failed_read::{Failure, HOUR, Program, after, answered},
 +    *,
 +};
 +use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
++
++mod at_work;
 +
 +const OFFER: &str = "confirm_unknown_limit";
 +
@@ -1204,6 +1525,31 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +        (*op, args)
 +    }
 +
++    /// The old yes, sent for the agent that it `started` and that runs now, is worth nothing and
++    /// leaves that agent alone. A new question about the same press gives one more start.
++    async fn starts_no_second(&mut self, started: &Value, offer: &Value) {
++        let started = ok(started).clone();
++        let mut args = stop(&started);
++        args["session"] = json!("new");
++        let press = ("agent.relaunch", args);
++        let old = self.press(&self.yes(&press, offer)).await;
++        assert!(self.launches.try_recv().is_err(), "one yes starts once");
++        let reason = &old["error"]["details"]["reason"];
++        assert_eq!(reason, "unknown_limit_offer_changed", "{old}");
++        let terminal = &started["terminal"];
++        let generation = terminal["generation"].as_u64().unwrap();
++        assert!(
++            terminal_generation(&self.core, terminal, generation).is_some(),
++            "a yes that does not hold ended the agent: {old}"
++        );
++        let asked = self.press(&press).await;
++        self.asks_about(&asked, OFFER);
++        let fresh = &asked["error"]["details"][OFFER]["offer_id"];
++        assert_ne!(fresh, offer, "{asked}");
++        let again = self.press(&self.yes(&press, fresh)).await;
++        self.started_once(&again);
++    }
++
 +    fn started_once(&self, answer: &Value) -> Launch {
 +        ok(answer);
 +        let launch = self.launches.recv_timeout(BOUND).unwrap();
@@ -1268,6 +1614,28 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
 +}
 +
++/// Codex was asked before the stop and answered after it. The question counts, not the answer.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_answer_to_a_question_from_before_the_stop_lets_no_press_through() {
++    let mut scene = Scene::new(Failure::NoNetwork).await;
++    {
++        let shared = scene.core.service().store_handle().unwrap();
++        let mut store = shared.lock().unwrap();
++        let mut row = store.account(&scene.account.id).unwrap().unwrap();
++        let asked_at = store.limits_asked_at(&row.account.id).unwrap().unwrap();
++        let mut late = row.account.limits.clone().unwrap();
++        late.read_at = timestamp(now());
++        let saved = store.save_limit_answer(&mut row, late, None, asked_at, now());
++        assert!(saved.unwrap(), "the answer after the stop is not stored");
++    }
++    scene.program.fail(&scene.account);
++    let asked = scene.program.questions();
++    let press = scene.args(Road::Resume);
++    let answer = scene.press(&press).await;
++    scene.unknown(&answer);
++    assert_eq!(scene.program.questions() - asked, 1);
++}
++
 +async fn asks_the_person(failure: Failure) {
 +    for road in ROADS {
 +        let mut scene = Scene::new(failure).await;
@@ -1296,9 +1664,7 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +                launch.args
 +            );
 +        }
-+        let again = scene.press(&yes).await;
-+        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
-+        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
++        scene.starts_no_second(&answer, &offer).await;
 +    }
 +}
 +
@@ -1430,9 +1796,7 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +        let yes = scene.yes(&press, &offer);
 +        let answer = scene.press(&yes).await;
 +        scene.started_once(&answer);
-+        let again = scene.press(&yes).await;
-+        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
-+        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
++        scene.starts_no_second(&answer, &offer).await;
 +    }
 +}
 +
@@ -1581,9 +1945,7 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +        }
 +        let answer = scene.press(&yes).await;
 +        scene.started_once(&answer);
-+        let again = scene.press(&yes).await;
-+        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
-+        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
++        scene.starts_no_second(&answer, &offer).await;
 +    }
 +}
 +
@@ -1711,10 +2073,35 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +            args[field] = yes;
 +            args["expect_account_id"] = json!(account.id);
 +            let started = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
-+            ok(&started);
++            let started = ok(&started).clone();
 +            core.launches.recv_timeout(BOUND).unwrap();
-+            let again = owner.mutation(op, args, Uuid::now_v7()).await;
-+            assert_eq!(again["ok"], false, "one yes starts once: {again}");
++            if used_up {
++                let again = owner.mutation(op, args, Uuid::now_v7()).await;
++                assert_eq!(again["ok"], false, "one yes starts once: {again}");
++                assert!(core.launches.try_recv().is_err(), "one yes starts once");
++                continue;
++            }
++            // The old yes for the agent that runs now, and then a new question about that press.
++            let op = "agent.relaunch";
++            let mut next = stop(&started);
++            next["session"] = json!("new");
++            let mut old = next.clone();
++            old[OFFER] = args[OFFER].clone();
++            old["expect_account_id"] = json!(account.id);
++            let old = owner.mutation(op, old, Uuid::now_v7()).await;
++            let reason = &old["error"]["details"]["reason"];
++            assert_eq!(reason, "unknown_limit_offer_changed", "{old}");
++            assert!(core.launches.try_recv().is_err(), "one yes starts once");
++            let terminal = &started["terminal"];
++            let generation = terminal["generation"].as_u64().unwrap();
++            assert!(terminal_generation(&core, terminal, generation).is_some());
++            let asked = owner.mutation(op, next.clone(), Uuid::now_v7()).await;
++            let fresh = &asked["error"]["details"][OFFER]["offer_id"];
++            assert!(fresh.is_string(), "started without a question: {asked}");
++            next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
++            next["expect_account_id"] = json!(account.id);
++            ok(&owner.mutation(op, next, Uuid::now_v7()).await);
++            core.launches.recv_timeout(BOUND).unwrap();
 +            assert!(core.launches.try_recv().is_err(), "one yes starts once");
 +        }
 +    }
@@ -1897,6 +2284,238 @@ index 0000000000000000000000000000000000000000..7a5b51a1c797d4437a3cc16b9be16280
 +        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
 +        core.launches.recv_timeout(BOUND).unwrap();
 +        assert!(core.launches.try_recv().is_err(), "one yes starts once");
++    }
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/at_work.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/at_work.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bb4077e0cffc29ab7c998a26dc3dcb77ab8b4a4
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/at_work.rs
+@@ -0,0 +1,226 @@
++//! The agent that a yes started past its stop is at work. Nobody knows yet whether the account has
++//! room again, so a press on another agent asks until that turn has ended well.
++use super::*;
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_on_codex_asks_while_the_agent_of_the_yes_is_at_work() {
++    for approval in [false, true] {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        scene.program.fail(&scene.account);
++        let press = scene.args(Road::Resume);
++        let answer = scene.press(&press).await;
++        let offer = scene.unknown(&answer);
++        let answer = scene.press(&scene.yes(&press, &offer)).await;
++        let launch = scene.started_once(&answer);
++        let resumed = ok(&answer).clone();
++        let terminal = &resumed["terminal"];
++        prove_codex(&scene.core, terminal, &launch, true).await;
++        after(now()).await;
++        codex_turn(
++            &scene.core,
++            &scene.account,
++            &resumed,
++            &launch,
++            "task_started",
++        )
++        .await;
++        if approval {
++            let asks = json!({"session_id":launch.session});
++            codex_native_event(&scene.core, terminal, &launch, "PermissionRequest", asks);
++            let state = &adapter(&scene.core, terminal).unwrap()["binding"]["state"];
++            assert_eq!(state, "waiting_approval");
++        }
++
++        let other = scene.args(Road::Start);
++        let answer = scene.press(&other).await;
++        println!("ADE1105 beside Codex at work, approval {approval}: {answer}");
++        scene.unknown(&answer);
++
++        after(now()).await;
++        codex_turn(
++            &scene.core,
++            &scene.account,
++            &resumed,
++            &launch,
++            "task_complete",
++        )
++        .await;
++        let answer = scene.press(&other).await;
++        println!("ADE1105 after the good turn of Codex, approval {approval}: {answer}");
++        assert_eq!(answer["ok"], true, "a good turn did not end the stop");
++        scene.started_once(&answer);
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_on_claude_asks_while_the_agent_of_the_yes_is_at_work() {
++    for approval in [false, true] {
++        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++        let mut team = Team::start(&core).await;
++        let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
++        let terms = json!({"account_id":account.id, "overage":"unknown"});
++        ok(&team.owner.req("account.update", terms).await);
++        let mut args = stop(&worker);
++        args["session"] = json!("resume");
++        let owner = &mut team.owner;
++        let asked = owner
++            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++            .await;
++        let offer = &asked["error"]["details"][OFFER]["offer_id"];
++        assert!(offer.is_string(), "started without a question: {asked}");
++        args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
++        args["expect_account_id"] = json!(account.id);
++        let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++        let resumed = ok(&started).clone();
++        let launch = core.launches.recv_timeout(BOUND).unwrap();
++        let terminal = &resumed["terminal"];
++        let mut peer = verified_claude(&core, terminal, &launch, true).await;
++        let prompt = json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session,
++            "prompt":"Go on"});
++        hook(&mut peer, terminal, "UserPromptSubmit", prompt).await;
++        let mut state = "running";
++        if approval {
++            let asks = json!({"hook_event_name":"PermissionRequest",
++                "session_id":launch.session, "tool_name":"Bash", "tool_input":{"command":"ls"}});
++            hook(&mut peer, terminal, "PermissionRequest", asks).await;
++            state = "waiting_approval";
++        }
++        wait("the agent is at work", || {
++            (adapter(&core, terminal)?["binding"]["state"] == state).then_some(())
++        })
++        .await;
++
++        let other = json!({"project_id":team.project, "role":{"key":"other","title":"other"},
++            "client":"claude_code", "account_id":account.id, "cwd":{"kind":"project"},
++            "control":{"set":"worker"}});
++        let answer = owner
++            .mutation("agent.start", other.clone(), Uuid::now_v7())
++            .await;
++        println!("ADE1105 beside Claude Code at work, approval {approval}: {answer}");
++        assert_eq!(answer["ok"], false, "started without a question: {answer}");
++        assert!(
++            core.launches.try_recv().is_err(),
++            "started without a question"
++        );
++        let details = &answer["error"]["details"];
++        assert_eq!(details["account_id"], account.id, "{answer}");
++        assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
++
++        let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
++        hook(&mut peer, terminal, "Stop", end).await;
++        wait("the good turn", || {
++            (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
++        })
++        .await;
++        let answer = owner.mutation("agent.start", other, Uuid::now_v7()).await;
++        println!("ADE1105 after the good turn of Claude Code, approval {approval}: {answer}");
++        assert_eq!(answer["ok"], true, "a good turn did not end the stop");
++        core.launches.recv_timeout(BOUND).unwrap();
++    }
++}
++
++/// The person types on in the stopped tab itself, so no start and no yes tells of it.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_asks_while_codex_goes_on_in_its_stopped_tab() {
++    for (approval, end) in [
++        (false, "task_complete"),
++        (true, "task_complete"),
++        (false, "turn_aborted"),
++        (true, "turn_aborted"),
++    ] {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        scene.program.fail(&scene.account);
++        after(now()).await;
++        let (core, account) = (&scene.core, &scene.account);
++        codex_turn(core, account, &scene.worker, &scene.first, "task_started").await;
++        if approval {
++            let asks = json!({"session_id":scene.first.session});
++            let terminal = &scene.worker["terminal"];
++            codex_native_event(core, terminal, &scene.first, "PermissionRequest", asks);
++            let state = &adapter(core, terminal).unwrap()["binding"]["state"];
++            assert_eq!(state, "waiting_approval");
++        }
++
++        let other = scene.args(Road::Start);
++        let answer = scene.press(&other).await;
++        println!("ADE1105 beside Codex in its stopped tab, approval {approval}: {answer}");
++        let offer = scene.unknown(&answer);
++
++        after(now()).await;
++        let (core, account) = (&scene.core, &scene.account);
++        codex_turn(core, account, &scene.worker, &scene.first, end).await;
++        if approval && end == "turn_aborted" {
++            // The end of that turn is no other stop, so the yes to the question before it holds.
++            let answer = scene.press(&scene.yes(&other, &offer)).await;
++            assert_eq!(answer["ok"], true, "a fair yes was refused: {answer}");
++            scene.started_once(&answer);
++            continue;
++        }
++        let answer = scene.press(&other).await;
++        println!("ADE1105 after {end} in the stopped tab of Codex: {answer}");
++        if end == "turn_aborted" {
++            scene.unknown(&answer);
++        } else {
++            assert_eq!(answer["ok"], true, "a good turn did not end the stop");
++            scene.started_once(&answer);
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_asks_while_claude_goes_on_in_its_stopped_tab() {
++    for (approval, end) in [(false, "Stop"), (true, "Stop"), (false, "Interrupt")] {
++        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++        let mut team = Team::start(&core).await;
++        let (account, worker, mut peer) = claude_stops_without_a_date(&core, &mut team).await;
++        let terms = json!({"account_id":account.id, "overage":"unknown"});
++        ok(&team.owner.req("account.update", terms).await);
++        let terminal = &worker["terminal"];
++        let session = adapter(&core, terminal).unwrap()["binding"]["session"]["id"].clone();
++        let mut says = async |event: &str, mut payload: Value, state: &str| {
++            payload["hook_event_name"] = json!(event);
++            payload["session_id"] = session.clone();
++            payload["prompt_id"] = json!("typed-in-the-tab");
++            hook(&mut peer, terminal, event, payload).await;
++            wait(state, || {
++                (adapter(&core, terminal)?["binding"]["state"] == state).then_some(())
++            })
++            .await;
++        };
++        says("UserPromptSubmit", json!({"prompt":"Go on"}), "running").await;
++        if approval {
++            let asks = json!({"tool_name":"Bash", "tool_input":{"command":"ls"}});
++            says("PermissionRequest", asks, "waiting_approval").await;
++        }
++
++        let other = json!({"project_id":team.project, "role":{"key":"other","title":"other"},
++            "client":"claude_code", "account_id":account.id, "cwd":{"kind":"project"},
++            "control":{"set":"worker"}});
++        let asks = |answer: &Value| {
++            assert_eq!(answer["ok"], false, "started without a question: {answer}");
++            assert!(
++                core.launches.try_recv().is_err(),
++                "started without a question"
++            );
++            let details = &answer["error"]["details"];
++            assert_eq!(details["account_id"], account.id, "{answer}");
++            assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
++        };
++        let owner = &mut team.owner;
++        let answer = owner
++            .mutation("agent.start", other.clone(), Uuid::now_v7())
++            .await;
++        println!("ADE1105 beside Claude Code in its stopped tab, approval {approval}: {answer}");
++        asks(&answer);
++
++        says(end, json!({}), "waiting_input").await;
++        let answer = owner.mutation("agent.start", other, Uuid::now_v7()).await;
++        println!("ADE1105 after {end} in the stopped tab of Claude Code: {answer}");
++        if end == "Interrupt" {
++            asks(&answer);
++        } else {
++            assert_eq!(answer["ok"], true, "a good turn did not end the stop");
++            core.launches.recv_timeout(BOUND).unwrap();
++        }
 +    }
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
@@ -3124,10 +3743,10 @@ index 5837a793d6e7b5db4f7129758fe68bc5c05f75c7..18157ae7b686b9132cf2dda07d77ba66
              _ => false,
          };
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
-index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6bd0c37a2 100644
+index e15ea745a2b38636e69c08e2239bd59034846c48..8de4dbe898c3db05a48c123f51ca08eaab9da38b 100644
 --- a/crates/ade-core/src/store/claude.rs
 +++ b/crates/ade-core/src/store/claude.rs
-@@ -452,6 +452,32 @@ impl Store {
+@@ -452,6 +452,33 @@ impl Store {
          generation: u64,
          binding: &AdapterSession,
          account: Option<&str>,
@@ -3136,7 +3755,8 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6
 +    }
 +
 +    /// The same for the question before a person's press. A start that a person let go on answers
-+    /// for that start alone: until its session has had a turn, the stop before it still stands.
++    /// for that start alone: until a turn of its session has ended well, the stop before it still
++    /// stands, also while that turn runs.
 +    pub(crate) fn limit_before_press(
 +        &self,
 +        terminal: &str,
@@ -3160,7 +3780,37 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6
      ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
          let record = account.map(|id| self.account(id)).transpose()?.flatten();
          let keeps_undated = record
-@@ -556,7 +582,8 @@ impl Store {
+@@ -503,6 +530,10 @@ impl Store {
+                     && !self.ended_by_move(&row)?);
+             let bound = self.claude_account(terminal, n)?;
+             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
++            if !released && !same {
++                // What the session did on another account says nothing of a stop on this one.
++                continue;
++            }
+             let ended = if codex {
+                 crate::agents::codex_binding::own_turn_ended_at(&past)
+             } else {
+@@ -544,6 +575,18 @@ impl Store {
+                 }));
+             }
+             if same {
++                if !released && let Some(left) = past.left_limit() {
++                    let reset = match left.resets_at.or(mark.resets_at) {
++                        None => self.reset_of_stop(terminal, &past, left.since)?,
++                        reset => reset,
++                    };
++                    return Ok(still_waits(CarriedLimit {
++                        generation: n,
++                        since: left.since,
++                        resets_at: reset.or_else(|| read_reset(left.since)),
++                        by_person,
++                    }));
++                }
+                 if let Some(carried) = past.unfinished_undated_carry().filter(|carried| {
+                     past.ended_in != Some(AdapterState::AtLimit)
+                         || past.turn.end.as_ref().is_none_or(|end| {
+@@ -556,18 +599,25 @@ impl Store {
                      carried.resets_at = mark.resets_at.or_else(|| read_reset(carried.since));
                      return Ok(still_waits(carried));
                  }
@@ -3170,9 +3820,15 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6
                      && row.end_reason != Some(EndReason::SpawnFailed)
                      && past.ended_in != Some(AdapterState::AtLimit)
                  {
-@@ -564,10 +591,10 @@ impl Store {
+                     return Ok((None, false));
                  }
                  resets_at = resets_at.or(mark.resets_at);
++                if !released && past.ended_in != Some(AdapterState::AtLimit) {
++                    if past.ended_well_at().is_some() {
++                        return Ok((None, false));
++                    }
++                    continue;
++                }
              }
 -            // A Codex launch can record its turn's end in the rollout without a prompt hook.
 -            let codex_turn = codex && ended.is_some();
@@ -3185,7 +3841,42 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6
                  continue;
              }
              if !same || past.ended_in != Some(AdapterState::AtLimit) {
-@@ -1997,6 +2024,66 @@ mod tests {
+@@ -604,6 +654,19 @@ impl Store {
+         else {
+             return Ok(held);
+         };
++        Ok(Some(self.reset_of_stop(terminal, state, since)?))
++    }
++
++    /// The reset of a stop of Claude Code that named none itself.
++    pub(super) fn reset_of_stop(
++        &self,
++        terminal: &str,
++        state: &Generation,
++        since: Millis,
++    ) -> Result<Option<Millis>, StoreError> {
++        if state.binding.client != AccountClient::ClaudeCode {
++            return Ok(None);
++        }
+         let reading = self
+             .claude_account(terminal, state.generation)?
+             .map(|account| self.account(&account.account_id))
+@@ -613,10 +676,10 @@ impl Store {
+         let reset = reading
+             .as_ref()
+             .and_then(|reading| standing::claude_read_reset(reading, since));
+-        Ok(Some(match reset {
+-            Some(reset) => Some(reset),
+-            None => self.live_limit_reset(terminal, state.generation, since)?,
+-        }))
++        match reset {
++            Some(reset) => Ok(Some(reset)),
++            None => self.live_limit_reset(terminal, state.generation, since),
++        }
+     }
+ 
+     /// Whether a move to another account ended this generation, on either side of it. A move ends
+@@ -1997,6 +2060,66 @@ mod tests {
          assert!(limit(&fixture.store).is_none());
      }
  
@@ -3252,7 +3943,7 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6
      #[test]
      fn claude_full_window_dates_only_a_stop_inside_the_window() {
          use crate::{
-@@ -2101,6 +2188,83 @@ mod tests {
+@@ -2101,6 +2224,442 @@ mod tests {
          assert_eq!(ended_mark.resets_at, None);
      }
  
@@ -3333,6 +4024,365 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6
 +        }
 +    }
 +
++    const CLIENTS: [AccountClient; 5] = [
++        AccountClient::ClaudeCode,
++        AccountClient::Codex,
++        AccountClient::QwenCode,
++        AccountClient::Antigravity,
++        AccountClient::OpenCode2,
++    ];
++
++    /// One agent of an account, whose generations are written as the adapters leave them.
++    struct Stops {
++        fixture: Fixture,
++        client: AccountClient,
++    }
++
++    impl Stops {
++        const AGENT: &'static str = "0197f5a0-0000-7000-8000-000000000001";
++
++        fn new(client: AccountClient) -> Self {
++            let mut fixture = fixture();
++            let home = fixture._platform.paths.home().join(client.plain_home());
++            fs::create_dir_all(&home).unwrap();
++            let paths = fixture._platform.paths.as_ref();
++            let account = crate::pty::synthetic_account(paths, "one", &home, client, 0);
++            let put = crate::store::Change::PutAccount(&account);
++            fixture.store.apply(&[put]).unwrap();
++            let home = fixture._platform.paths.home().join("two");
++            fs::create_dir_all(&home).unwrap();
++            let paths = fixture._platform.paths.as_ref();
++            let account = crate::pty::synthetic_account(paths, "two", &home, client, 0);
++            let put = crate::store::Change::PutAccount(&account);
++            fixture.store.apply(&[put]).unwrap();
++            Self { fixture, client }
++        }
++
++        /// A generation that began at `from` and works, unless it ended at `ended`.
++        fn saves(
++            &self,
++            n: u64,
++            times: (Millis, Option<Millis>),
++            change: impl FnOnce(&mut Generation),
++        ) {
++            self.saves_in((Self::AGENT, "one"), n, times, change);
++        }
++
++        /// The same in this tab and on this account.
++        fn saves_in(
++            &self,
++            (tab, account): (&str, &str),
++            n: u64,
++            (from, ended): (Millis, Option<Millis>),
++            change: impl FnOnce(&mut Generation),
++        ) {
++            let mut state = generation();
++            state.generation = n;
++            state.binding.client = self.client;
++            state.binding.session.client = self.client;
++            state.binding.session.verification = AdapterVerification::Verified;
++            state.binding.session.bound_at = Some(Some(timestamp(from)));
++            change(&mut state);
++            if ended.is_some() {
++                state.ended_in = Some(state.binding.state);
++                state.ended_at_limit_since = (state.binding.state == AdapterState::AtLimit)
++                    .then(|| {
++                        crate::wire::accounts::parse_limit_timestamp(&state.binding.state_since)
++                    })
++                    .flatten();
++                state.binding.state = AdapterState::Ended;
++            }
++            let launch = serde_json::json!({
++                "account_id": account, "client": self.client, "resolved_by": "explicit",
++                "adapter_version": self.client.definition().adapter.version(), "adapter": state,
++            });
++            let row = "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot, unit_kind,
++                   cwd_canonical, core_instance, started_at, ended_at, end_reason, launch)
++                 VALUES (?1, ?2, ?3, 'boot', 'session', '/', 'core', ?4, ?5, ?6, ?7)";
++            let (word, reason) = if ended.is_some() {
++                ("ended", Some("exited"))
++            } else {
++                ("running", None)
++            };
++            let n = sqlite_integer(n).unwrap();
++            let values = params![tab, n, word, from, ended, reason, launch.to_string()];
++            self.fixture.store.connection.execute(row, values).unwrap();
++        }
++
++        fn stands(&self, at: Millis) -> bool {
++            let store = &self.fixture.store;
++            store.newest_limit_stop("one", None, at).unwrap().is_some()
++        }
++    }
++
++    /// The turn of this generation ran into the limit at this time.
++    fn stops_at(state: &mut Generation, at: Millis) {
++        use crate::agents::turn_end::{Named, TurnOutcome};
++
++        state.last_prompt_submit = Some(at - 100);
++        state
++            .turn
++            .ended_by_client(at, TurnOutcome::Failed, None, Named::default(), true);
++        state.binding.state = AdapterState::AtLimit;
++        state.binding.state_since = timestamp(at);
++    }
++
++    /// Only a turn that ended well takes the stop before it away, not one that runs, waits for an
++    /// approval or was cut. An agent that never came to a limit has no stop.
++    #[test]
++    fn a_stop_stands_until_a_later_turn_of_its_agent_has_ended_well() {
++        use crate::agents::turn_end::{Named, TurnOutcome};
++
++        for client in CLIENTS {
++            let stops = Stops::new(client);
++            for state in [AdapterState::Running, AdapterState::WaitingApproval] {
++                stops.saves(1, (1_000, None), |agent| {
++                    agent.last_prompt_submit = Some(1_100);
++                    agent.binding.state = state;
++                });
++                assert!(!stops.stands(9_000), "{client:?} {state:?} without a stop");
++            }
++            stops.saves(1, (1_000, Some(2_500)), |agent| stops_at(agent, 2_000));
++            assert!(stops.stands(9_000), "{client:?} stopped");
++            for (state, end, done, stands) in [
++                (AdapterState::Running, None, None, true),
++                (AdapterState::WaitingApproval, None, None, true),
++                (
++                    AdapterState::WaitingInput,
++                    Some(TurnOutcome::Interrupted),
++                    None,
++                    true,
++                ),
++                (
++                    AdapterState::WaitingInput,
++                    Some(TurnOutcome::Failed),
++                    None,
++                    true,
++                ),
++                (
++                    AdapterState::WaitingInput,
++                    Some(TurnOutcome::Done),
++                    None,
++                    false,
++                ),
++                // The next turn after a good one brings nothing back.
++                (AdapterState::Running, None, Some(3_100), false),
++                (AdapterState::WaitingApproval, None, Some(3_100), false),
++            ] {
++                for ended in [None, Some(5_000)] {
++                    stops.saves(2, (3_000, ended), |agent| {
++                        agent.last_prompt_submit = Some(3_050);
++                        if let Some(done) = done {
++                            agent.turn.remember_done(done);
++                        }
++                        if let Some(end) = end {
++                            let named = Named::default();
++                            agent.turn.ended_by_client(3_200, end, None, named, false);
++                        }
++                        agent.binding.state = state;
++                    });
++                    assert_eq!(
++                        stops.stands(9_000),
++                        stands,
++                        "{client:?} {state:?}, the turn ended {end:?}, a good one before {done:?}, \
++                         the agent ended {ended:?}"
++                    );
++                }
++            }
++        }
++    }
++
++    /// The same in one generation: the agent goes on from its stop without a new start. A good turn
++    /// from before the stop does not end it.
++    #[test]
++    fn a_stop_that_its_agent_has_left_stands_until_a_good_turn_after_it() {
++        use crate::{
++            agents::turn_end::{Named, TurnOutcome},
++            wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource},
++        };
++
++        for client in CLIENTS {
++            let stops = Stops::new(client);
++            for (state, end, stands) in [
++                (AdapterState::Running, None, true),
++                (AdapterState::WaitingApproval, None, true),
++                (
++                    AdapterState::WaitingInput,
++                    Some(TurnOutcome::Interrupted),
++                    true,
++                ),
++                (AdapterState::WaitingInput, Some(TurnOutcome::Done), false),
++            ] {
++                for ended in [None, Some(5_000)] {
++                    stops.saves(1, (1_000, ended), |agent| {
++                        agent.turn.remember_done(1_500);
++                        stops_at(agent, 2_000);
++                        agent.leaves_limit();
++                        agent.turn.began();
++                        agent.last_prompt_submit = Some(3_000);
++                        if let Some(end) = end {
++                            let named = Named::default();
++                            agent.turn.ended_by_client(3_200, end, None, named, false);
++                        }
++                        agent.binding.state = state;
++                    });
++                    assert_eq!(
++                        stops.stands(9_000),
++                        stands,
++                        "{client:?} left its stop, {state:?}, the turn ended {end:?}, the agent \
++                         ended {ended:?}"
++                    );
++                }
++            }
++
++            // The reset that the stop named holds for it as before.
++            stops.saves(1, (1_000, None), |agent| {
++                stops_at(agent, 2_000);
++                agent.binding.limit = Some(AdapterLimit {
++                    kind: AdapterLimitKind::UsageLimit,
++                    resets_at: Some(timestamp(8_000)),
++                    source: AdapterLimitSource::Forwarder,
++                });
++                agent.leaves_limit();
++                agent.binding.limit = None;
++                agent.binding.state = AdapterState::Running;
++            });
++            assert!(stops.stands(7_000), "{client:?} before its reset");
++            assert!(!stops.stands(9_000), "{client:?} stands past its reset");
++        }
++    }
++
++    /// The session goes on on another account and comes back. Its stop on the first one stands all
++    /// the while, until a turn on that account has ended well.
++    #[test]
++    fn a_turn_on_another_account_leaves_a_stop_where_it_was() {
++        for client in CLIENTS {
++            let stops = Stops::new(client);
++            stops.saves(1, (1_000, Some(2_500)), |agent| stops_at(agent, 2_000));
++            let away = (Stops::AGENT, "two");
++            stops.saves_in(away, 2, (3_000, Some(4_000)), |agent| {
++                agent.last_prompt_submit = Some(3_050);
++                agent.turn.remember_done(3_200);
++            });
++            assert!(stops.stands(9_000), "{client:?} works on another account");
++            for (state, done, stands) in [
++                (AdapterState::Running, None, true),
++                (AdapterState::WaitingApproval, None, true),
++                (AdapterState::Running, Some(5_200), false),
++            ] {
++                stops.saves(3, (5_000, None), |agent| {
++                    agent.last_prompt_submit = Some(5_050);
++                    if let Some(done) = done {
++                        agent.turn.remember_done(done);
++                    }
++                    agent.binding.state = state;
++                });
++                assert_eq!(
++                    stops.stands(9_000),
++                    stands,
++                    "{client:?} came back, {state:?}, a good turn since {done:?}"
++                );
++            }
++        }
++    }
++
++    /// A start from history opens the session in a second tab. Each tab has its own stop, and a good
++    /// turn of the session on the account ends both.
++    #[test]
++    fn a_session_in_a_second_tab_has_its_own_stop_and_ends_the_first_one() {
++        const SECOND: &str = "0197f5a0-0000-7000-8000-000000000002";
++        for client in CLIENTS {
++            let stops = Stops::new(client);
++            stops.saves(1, (1_000, Some(2_500)), |agent| {
++                agent.last_prompt_submit = Some(1_050);
++                agent.turn.remember_done(2_000);
++            });
++            assert!(!stops.stands(9_000), "{client:?} never stopped");
++            stops.saves_in((SECOND, "one"), 1, (3_000, None), |agent| {
++                stops_at(agent, 4_000);
++            });
++            assert!(stops.stands(9_000), "{client:?} stopped in the second tab");
++
++            let stops = Stops::new(client);
++            stops.saves(1, (1_000, Some(2_500)), |agent| stops_at(agent, 2_000));
++            for (account, done, stands) in [
++                ("one", None, true),
++                ("two", Some(3_200), true),
++                ("one", Some(3_200), false),
++            ] {
++                stops.saves_in((SECOND, account), 1, (3_000, None), |agent| {
++                    agent.last_prompt_submit = Some(3_050);
++                    if let Some(done) = done {
++                        agent.turn.remember_done(done);
++                    }
++                    agent.binding.state = AdapterState::Running;
++                });
++                assert_eq!(
++                    stops.stands(9_000),
++                    stands,
++                    "{client:?} goes on in a second tab on {account}, a good turn {done:?}"
++                );
++            }
++        }
++    }
++
++    /// A stop without a named reset counts for the longest window of its client, from the stop. An
++    /// agent that ended later, or that a person stopped and started again, makes it no younger.
++    #[test]
++    fn a_stop_without_a_reset_counts_for_the_longest_window_of_its_client() {
++        use crate::wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource};
++
++        const MINUTE: Millis = 60_000;
++        const DAY: Millis = 24 * 60 * MINUTE;
++        let at = 100 * DAY;
++        for client in CLIENTS {
++            let days = match client {
++                AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => 7,
++                AccountClient::QwenCode | AccountClient::OpenCode2 => 31,
++            };
++            for (age, stands) in [
++                (days * DAY - MINUTE, true),
++                (days * DAY, true),
++                (days * DAY + MINUTE, false),
++            ] {
++                let stopped = at - age;
++                let from = stopped - MINUTE;
++                let live = Stops::new(client);
++                live.saves(1, (from, None), |agent| stops_at(agent, stopped));
++                assert_eq!(live.stands(at), stands, "{client:?} stands there for {age}");
++                let late = Stops::new(client);
++                late.saves(1, (from, Some(at - 3 * MINUTE)), |agent| {
++                    stops_at(agent, stopped)
++                });
++                assert_eq!(late.stands(at), stands, "{client:?} ended late, {age}");
++                late.saves(2, (at - 2 * MINUTE, Some(at - MINUTE)), |agent| {
++                    agent.carried_limit = Some(CarriedLimit {
++                        generation: 2,
++                        since: at - 2 * MINUTE,
++                        resets_at: None,
++                        by_person: true,
++                    });
++                    agent.binding.state = AdapterState::AtLimit;
++                    agent.binding.state_since = timestamp(at - 2 * MINUTE);
++                });
++                assert_eq!(late.stands(at), stands, "{client:?} came back late, {age}");
++            }
++        }
++        // A named reset decides alone.
++        for (age, reset, stands) in [(8 * DAY, at + DAY, true), (DAY, at - MINUTE, false)] {
++            let dated = Stops::new(AccountClient::Codex);
++            dated.saves(1, (at - age - MINUTE, None), |agent| {
++                stops_at(agent, at - age);
++                agent.binding.limit = Some(AdapterLimit {
++                    kind: AdapterLimitKind::UsageLimit,
++                    resets_at: Some(timestamp(reset)),
++                    source: AdapterLimitSource::SessionFile,
++                });
++            });
++            assert_eq!(dated.stands(at), stands, "{age} old, the reset at {reset}");
++        }
++    }
++
      struct Fixture {
          root: TempDir,
          _platform: Platform,
@@ -3350,18 +4400,18 @@ index af0d4a8b12e7d9bd37704629875a269458d24d07..0a5a3f959a0d783b0300c124c0ea0a40
  pub(crate) mod window_close;
  
 diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
-index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b06654b77c 100644
+index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
 --- a/crates/ade-core/src/store/undated_limits.rs
 +++ b/crates/ade-core/src/store/undated_limits.rs
 @@ -1,4 +1,7 @@
-+use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
 +
  use rusqlite::params;
 +use uuid::Uuid;
  
  use super::{
      AccountRecord, Millis, Store, StoreError,
-@@ -6,8 +9,12 @@ use super::{
+@@ -6,12 +9,28 @@ use super::{
  };
  use crate::{
      accounts::{claude_usage, extra_usage::UndatedLimitWait as AccountWait, limits},
@@ -3375,7 +4425,23 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
  };
  
  pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
-@@ -22,6 +29,36 @@ pub(crate) struct UndatedLimitWait {
+ 
++const DAY_MS: Millis = 24 * 60 * 60 * 1000;
++const LONGEST_WINDOW_MS: Millis = 31 * DAY_MS;
++
++/// How long a stop without a named reset counts, from the stop itself: the longest window that the
++/// client's plans name. A client that names none gets a month.
++const fn undated_stop_ms(client: AccountClient) -> Millis {
++    match client {
++        AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => 7 * DAY_MS,
++        AccountClient::QwenCode | AccountClient::OpenCode2 => LONGEST_WINDOW_MS,
++    }
++}
++
+ pub(crate) struct UndatedLimitWait {
+     pub(crate) account: String,
+     pub(crate) terminal: String,
+@@ -22,6 +41,36 @@ pub(crate) struct UndatedLimitWait {
      pub(crate) restarted: bool,
  }
  
@@ -3412,21 +4478,21 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
  impl AccountRecord {
      /// Unknown billing keeps the hold. Accounts known to pay by use do not.
      pub(crate) fn keeps_undated_limit(&self) -> bool {
-@@ -75,6 +112,101 @@ impl Store {
+@@ -75,6 +124,148 @@ impl Store {
              .map(|limit| (account.account_id, limit)))
      }
  
 +    /// The newest stop at a limit on the account that still stands, by whichever agent and with or
 +    /// without a named reset. Room asked for at `room_at` ends those of the generations that ended
-+    /// before it. Of a stop that no answer has followed for a week nothing is said.
++    /// before it. A named reset ends its stop, and one without it counts for `undated_stop_ms`.
 +    pub(crate) fn newest_limit_stop(
 +        &self,
 +        account: &str,
 +        room_at: Option<Millis>,
 +        at: Millis,
 +    ) -> Result<Option<NewestStop>, StoreError> {
-+        const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
-+        let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
++        let oldest = at - LONGEST_WINDOW_MS;
++        let from = room_at.map_or(oldest, |room| room.max(oldest));
 +        let generations = read_many(
 +            &self.connection,
 +            "SELECT terminal_id, n FROM generations
@@ -3437,8 +4503,10 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
 +            params![account, from],
 +            |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),
 +        )?;
-+        let mut newest: Option<NewestStop> = None;
++        let mut stops = Vec::new();
 +        let mut sessions = HashSet::new();
++        // When a turn of the session last ended well on this account, in whichever tab.
++        let mut went_well: HashMap<String, Millis> = HashMap::new();
 +        for (terminal, generation) in generations {
 +            let Some(state) = self.claude_generation(&terminal, generation)? else {
 +                continue;
@@ -3446,13 +4514,13 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
 +            let Some(session) = state.binding.session.id.clone() else {
 +                continue;
 +            };
-+            // A later generation of the same session says whether its stop still stands.
-+            if !sessions.insert(session)
-+                || matches!(
-+                    state.binding.state,
-+                    AdapterState::Running | AdapterState::WaitingApproval
-+                )
-+            {
++            if let Some(done) = state.ended_well_at() {
++                let last = went_well.entry(session.clone()).or_insert(done);
++                *last = done.max(*last);
++            }
++            // A later generation of the same session in this tab says whether its stop still
++            // stands. Another tab has only its own generations to say so.
++            if !sessions.insert((terminal.clone(), session.clone())) {
 +                continue;
 +            }
 +            let limit = self
@@ -3463,12 +4531,26 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
 +                    Some(account),
 +                )?
 +                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at));
-+            let Some(stop) = limit
-+                .map(|limit| self.limit_stop(&terminal, &limit))
-+                .transpose()?
-+            else {
++            let Some(limit) = limit else {
 +                continue;
 +            };
++            let stop = self.limit_stop(&terminal, &limit)?;
++            if limit.resets_at.or(stop.resets_at).is_none()
++                && at - self.limit_began_at(&terminal, &stop)?
++                    > undated_stop_ms(state.binding.client)
++            {
++                continue;
++            }
++            stops.push((session, stop));
++        }
++        let mut newest: Option<NewestStop> = None;
++        for (session, stop) in stops {
++            if went_well
++                .get(&session)
++                .is_some_and(|done| *done > stop.seen_at)
++            {
++                continue;
++            }
 +            let since = newest.map_or(stop.since, |newest| newest.since.max(stop.since));
 +            let key = |stop: &NewestStop| (stop.seen_at, stop.terminal);
 +            let last = newest
@@ -3487,7 +4569,14 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
 +            .claude_generation(terminal, generation)?
 +            .ok_or(StoreError::InvalidData("limit of an unknown generation"))?;
 +        let stands = state.binding.state == AdapterState::AtLimit;
-+        let (seen_at, resets_at) = if stands {
++        let left = state.left_limit().filter(|left| left.since == limit.since);
++        let (seen_at, resets_at) = if let Some(left) = left {
++            let reset = match left.resets_at {
++                None => self.reset_of_stop(terminal, &state, left.since)?,
++                reset => reset,
++            };
++            (Some(left.since), reset)
++        } else if stands {
 +            (
 +                parse_limit_timestamp(&state.binding.state_since),
 +                self.limit_at_end(terminal, &state)?.flatten(),
@@ -3504,11 +4593,35 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..3bb31be364fdd7b58f651fb5424c54b0
 +                .map_err(|_| StoreError::InvalidData("terminal id"))?,
 +            generation,
 +            seen_at: seen_at.unwrap_or(limit.since),
-+            turn: (state.binding.client == AccountClient::Codex)
++            // The end of the turn after a stop that the agent has left says nothing of it.
++            turn: (state.binding.client == AccountClient::Codex && left.is_none())
 +                .then(|| own_turn_ended_at(&state))
 +                .flatten(),
 +            resets_at,
 +        })
++    }
++
++    /// When the agent came to this limit. A person's Stop and the next start give a limit that still
++    /// stands a new waiting time (`prepare_claude_launch`), and that makes the stop itself no younger.
++    fn limit_began_at(&self, terminal: &str, stop: &NewestStop) -> Result<Millis, StoreError> {
++        let mut began = stop.seen_at;
++        let mut turn = stop.turn;
++        let mut generation = stop.generation;
++        while let Some(state) = self.claude_generation(terminal, generation)?
++            && let Some(taken) = state
++                .carried_limit
++                .as_ref()
++                .filter(|one| one.since == began)
++        {
++            generation = taken.generation.min(generation - 1);
++            let Some(before) = self.claude_generation(terminal, generation)? else {
++                break;
++            };
++            began = before.ended_at_limit_since.unwrap_or(began);
++            turn = own_turn_ended_at(&before)
++                .filter(|_| before.binding.client == AccountClient::Codex);
++        }
++        Ok(turn.map_or(began, |turn| turn.min(began)))
 +    }
 +
      pub(crate) fn undated_limit_candidates(
@@ -3584,10 +4697,10 @@ index def1a57106636005043577676dcc17e1d09cb38c..a45f73eb4315d0d2bce992e0607be43c
  
 diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..271468aa0dadc278f935749f666df06dc955e1a4
+index 0000000000000000000000000000000000000000..6e6784d7d8ce6150ce092a3e331648015c47afd3
 --- /dev/null
 +++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,384 @@
 +//! A person's press on a Qwen Code account after its subscription's 402. adehq has no way to ask Qwen
 +//! Code for its limits, so the press puts a question at once where work may cost money.
 +
@@ -3938,6 +5051,12 @@ index 0000000000000000000000000000000000000000..271468aa0dadc278f935749f666df06d
 +        println!("ADE1105 the old yes, ended {ended}: {old}");
 +        assert_eq!(old["ok"], false, "one yes started two agents: {old}");
 +        assert_eq!(setup.launches.lock().unwrap().len(), 2, "{old}");
++        if !ended {
++            let tab = setup.tab();
++            let tab = setup.fixture.qw_tab(&tab);
++            assert_eq!(tab["state"], "running", "the refused yes ended it: {tab}");
++            assert_eq!(tab["generation"], second, "{tab}");
++        }
 +        args[FIELD] = json!({"offer_id":offer, "confirm_extra_charge":true});
 +        let started = setup.fixture.write("agent.relaunch", args);
 +        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
@@ -3967,7 +5086,7 @@ index 0000000000000000000000000000000000000000..271468aa0dadc278f935749f666df06d
 +    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
 +}
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..c5f54ab74eb3f6ec1c0dc28095f5034ccce3762f 100644
+index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..f0d4075d0c9fb7e81df4ad6b044dea28a7c727c9 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -521,7 +521,7 @@ A reading older than the stored one is not taken. When the client gave no answer
@@ -3988,7 +5107,7 @@ index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..c5f54ab74eb3f6ec1c0dc28095f5034c
  - Before offering or accepting confirmation of a stale full reading, a person’s press asks the client once where that account can be asked. This read shares the press’s five-second charge-check budget. If the client gives no answer, the saved reading still decides. An offer includes `confirm_full_limit.fresh: true` when the start’s own checks just read that full window. An offer based on a stale undated full reading includes `confirm_full_limit.stale_undated: true` and the question gives the time of that reading. The refusal of a restored tab keeps its `restore_limit` reason alongside any offer. A newer full reading requires a new confirmation. If extra charges or Codex credits are possible or unknown, the offer includes `confirm_full_limit.may_charge_extra: true`. The question shows both warnings and the same press adds `confirm_extra_charge: true`. If the terms change while the question is open, the core offers the new terms. An account that uses a key cannot use the confirmation. Confirmation saves no account preference. A fresh handover to a full account is refused before the outgoing agent is stopped. Other launch checks, agent requests, `by_plan`, moves and recovery keep their rules. The window and phone offer this confirmation only when the core advertises `confirm_full_limit` in its welcome.
 -- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply without a plan or to an unpressed start, a move, or a fresh handover. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
 +- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply to an unpressed start, a move, or a fresh handover. Without a plan it applies only after a stop, by the next rule. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
-+- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn of that same agent that began after it and ended well, or an answer that proves room. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
++- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn of that same agent that began after it and ended well, or an answer that proves room. It still stands while such a turn runs or waits for an approval, and after one that was cut. A turn on another account says nothing of it. A session that goes on in another tab is still that agent. Without a named reset it counts for 7 days with Claude Code, Codex and Antigravity and for 31 days with every other client. The days run from the stop itself: neither the end of its agent nor a restart makes it younger. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
  - The share, the ceiling and the overflow maximum hold as ever, an unknown one included. The stored reading counts at any age, inside a project's plan as without one, since no question would give a newer one: an ended window is empty, a running one keeps its numbers and its end, and nothing is stored. The last known weekly number counts for a share or a ceiling, and no more is held than that. Unknown holds only where no weekly number of the running week was ever seen. Once the started session gives its numbers, the share holds by them. On an account that can be asked an older reading still says nothing until it is asked anew.
  - By the plan, an account with known room comes first in the plan's order, as ever. Only when there is none does the start take the first account in that order that nobody can ask, that has no window known as used up and that passes its other gates. A start that waits for the person's approval still does.
  - `share_unknown` and `ceiling_unknown` on such an account carry `unaskable: true`, and the window says what the person can do: remove the share in the project's plan, or the ceiling in the account's settings, or choose another account.
@@ -4006,10 +5125,10 @@ index daf95be35c91f73071323cc1b1d35755f7f6901d..1778034db5f0eb422f38b143d0e313d7
  | `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
  | `not_found` | no | `kind`, `id`. |
 diff --git a/ui/e2e/unknown-limit.spec.ts b/ui/e2e/unknown-limit.spec.ts
-index 68183aaf7ec554734faf5117bf037198dd6ff04c..2688e6b018f139877473c2719f10f03cd8918f0f 100644
+index 68183aaf7ec554734faf5117bf037198dd6ff04c..2f90f0a409b2023cdcaae28075c5253cf6a893a7 100644
 --- a/ui/e2e/unknown-limit.spec.ts
 +++ b/ui/e2e/unknown-limit.spec.ts
-@@ -103,6 +103,86 @@ test(
+@@ -103,6 +103,89 @@ test(
    },
  );
  
@@ -4068,6 +5187,9 @@ index 68183aaf7ec554734faf5117bf037198dd6ff04c..2688e6b018f139877473c2719f10f03c
 +    const dialog = page.getByRole("dialog", {
 +      name: "Лимиты аккаунта «Рабочая подписка» неизвестны.",
 +    });
++    await expect(
++      dialog.getByRole("button", { name: "Отмена", exact: true }),
++    ).toBeFocused();
 +    await expect(
 +      dialog.getByText("Сверх подписки возможна доплата.", { exact: true }),
 +    ).toBeVisible();

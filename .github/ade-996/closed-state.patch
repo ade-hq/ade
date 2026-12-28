@@ -1,0 +1,26 @@
+diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
+index e70b9c5eecd0b06b58866db5ba2f56e720172ce3..7bb1416a961647111962b4f44d1d7f6432f13d4b 100644
+--- a/crates/ade-core/src/agents/claude.rs
++++ b/crates/ade-core/src/agents/claude.rs
+@@ -1099,7 +1099,7 @@ impl Generation {
+             AdapterState::AtLimit => self.left_limit = None,
+             // `ended_in` keeps a stop at which the generation ends.
+             AdapterState::Ended => {}
+-            _ => {}
++            _ => self.leaves_limit(),
+         }
+         if self.binding.state != state {
+             self.binding.state = state;
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index b943e322e0619718f4430304e00186b124e70c1e..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -189,7 +189,7 @@ impl Store {
+         for (session, stop) in stops {
+             if went_well
+                 .get(&session)
+-                .is_some_and(|_| false)
++                .is_some_and(|done| *done > stop.seen_at)
+             {
+                 continue;
+             }

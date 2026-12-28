@@ -1,0 +1,18 @@
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index 94e40d67eeddd7301e720de4ed0949dd84720dc1..a592d898c816a0d62264380ebcc7f2174f8b031c 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -162,12 +162,7 @@ impl Store {
+             }
+             // A later generation of the same session in this tab says whether its stop still
+             // stands. Another tab has only its own generations to say so.
+-            if !sessions.insert((terminal.clone(), session.clone()))
+-                || matches!(
+-                    state.binding.state,
+-                    AdapterState::Running | AdapterState::WaitingApproval
+-                )
+-            {
++            if !sessions.insert((terminal.clone(), session.clone())) {
+                 continue;
+             }
+             let limit = self

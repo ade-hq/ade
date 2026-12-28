@@ -15,12 +15,43 @@ by=
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
 }
-if [[ ${1:-} =~ ^(suites|store|accounts)$ ]]; then
-  filters=(accounts:: store:: usage:: agents:: account_plan::)
-  [ "$1" = suites ] || filters=("$1::")
-  cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
+if [[ ${1:-} =~ ^(suites|store|accounts|agents|plans|plans-standing|programs)$ ]]; then
+  every=ipc::control::tests::account_plan::
+  what=(--lib) filters=("$1::")
+  case $1 in
+    suites) filters=(accounts:: store:: usage:: agents:: account_plan::) ;;
+    plans) filters=("$every" --skip "${every}standing::") ;;
+    plans-standing) filters=("${every}standing::") ;;
+    programs)
+      what=(--test qwen_adapter --test store_control --test store_creations
+        --test store_database --test store_handovers --test store_records --test store_tasks)
+      filters=()
+      ;;
+  esac
+  cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox "${what[@]}" \
     -- "${filters[@]}" > logs/suites.log 2>&1
   code=$?
+  if [ "$1" = programs ]; then
+    cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox \
+      --test claude_adapter -- role_tabs::qwen:: >> logs/suites.log 2>&1 || code=1
+    cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox \
+      --test conformance -- accounts_registry:: >> logs/suites.log 2>&1 || code=1
+    if [ "${RUNNER_OS:-}" = Windows ]; then
+      # Main keeps a list of what falls there. Only another fall, or a program without an end, is red.
+      tr -d '\r' < logs/suites.log | sed -nE 's/^test (.*) \.\.\. FAILED$/\1/p' | sort -u > logs/fell.txt
+      tr -d '\r' < scripts/ci/windows/known-failures.txt | sed -n 's/^ade-core --test [a-z_]*: //p' | sort -u > logs/known.txt
+      echo "KNOWN ON WINDOWS, from main's list:"
+      comm -12 logs/fell.txt logs/known.txt
+      code=0
+      comm -23 logs/fell.txt logs/known.txt | sed 's/^/::error::new fall: /' | grep . && code=1
+      [ "$(grep -acE '^ +Running ' logs/suites.log)" = "$(grep -ac '^test result' logs/suites.log)" ] || {
+        echo '::error::a program has no end'
+        code=1
+      }
+    fi
+  fi
+  tr -d '\r' < logs/suites.log | grep -acE '^test .* \.\.\. ok$' | sed 's/^/CASES PASSED: /'
+  tr -d '\r' < logs/suites.log | grep -aqE '^running [1-9]' || { echo '::error::no case ran'; code=1; }
   if [ "${RUNNER_OS:-}" = Windows ]; then
     # A case that returns at once on Windows counts as not run, whatever the harness prints.
     sed -nE 's/^test .*::([a-z0-9_]+) \.\.\. ok$/\1/p' logs/suites.log | sort -u > logs/passed.txt
@@ -160,7 +191,7 @@ if [[ ${1:-} =~ ^starts-([0-9]+)-of-([0-9]+)$ ]]; then
   [ -s logs/names.txt ] || { echo "::error::no cases for part $part"; exit 1; }
   # Windows takes about 32000 letters in one command.
   xargs -s 24000 timeout 700 "${core[@]}" --exact < logs/names.txt > logs/starts.log 2>&1 || true
-  tr -d '\r' < logs/starts.log | sed -nE 's/^test (.*) \.\.\. (ok|FAILED|ignored.*)$/\1/p; s/^test (.*) - should panic \.\.\. (ok|FAILED)$/\1/p' | sort -u > logs/ended.txt
+  tr -d '\r' < logs/starts.log | sed -nE 's/^test (.*) \.\.\. (ok|FAILED|ignored.*)$/\1/p' | sed 's/ - should panic$//' | sort -u > logs/ended.txt
   code=0
   sort -u logs/names.txt | comm -23 - logs/ended.txt > logs/missing.txt
   echo "PART $part of $parts: $(wc -l < logs/names.txt) of $(wc -l < logs/all.txt) cases, without an end $(wc -l < logs/missing.txt)"
@@ -269,8 +300,116 @@ order() {
   module=accounts::limits::qwen_tests
   all "$1" a_used_up_window_stays_against_an_overlapping_question_in_either_order
 }
+# The points of the first outside round: the stop behind an agent at work, its age, and an answer to
+# a question from before the stop.
+work() {
+  module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::at_work
+  all "$1" a_press_on_codex_asks_while_the_agent_of_the_yes_is_at_work \
+    a_press_on_claude_asks_while_the_agent_of_the_yes_is_at_work
+}
+kept() {
+  module=store::claude::tests
+  all "$1" a_stop_stands_until_a_later_turn_of_its_agent_has_ended_well
+}
+aged() {
+  module=store::claude::tests
+  all "$1" a_stop_without_a_reset_counts_for_the_longest_window_of_its_client
+}
+# The agent goes on in its stopped tab itself, without a new start.
+tab() {
+  module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question::at_work
+  all "$1" "${@:2}"
+}
+in_codex=a_press_asks_while_codex_goes_on_in_its_stopped_tab
+in_claude=a_press_asks_while_claude_goes_on_in_its_stopped_tab
+stored() {
+  module=store::claude::tests
+  all "$1" "${@:2}"
+}
+left=a_stop_that_its_agent_has_left_stands_until_a_good_turn_after_it
+back=a_turn_on_another_account_leaves_a_stop_where_it_was
+second=a_session_in_a_second_tab_has_its_own_stop_and_ends_the_first_one
+# What a client reports as it goes on from its limit.
+client() {
+  module=agents::turn_end::tests
+  all "$1" "${@:2}"
+}
+ways=every_way_on_from_a_limit_keeps_the_stop_and_its_reset
+carried=a_codex_that_goes_on_from_an_earlier_generations_stop_keeps_none_of_its_own
+opencode() {
+  module=agents::opencode::monitor::tests
+  all "$1" opencode_that_goes_on_from_its_limit_keeps_the_stop
+}
 case ${1:?} in
   answers) ahead 10; order 10 ;;
+  points)
+    work 10
+    tab 10 $in_codex $in_claude
+    kept 10
+    stored 10 $left $back $second
+    client 10 $ways $carried
+    opencode 10
+    aged 10
+    module=ipc::control::tests::account_plan::dispatch_wake::stop_after_question
+    all 10 an_answer_to_a_question_from_before_the_stop_lets_no_press_through
+    ;;
+  without-skip | without-cut)
+    aged 3
+    must=fall by='started without a question'
+    work 3
+    by='the turn ended'
+    kept 3
+    ;;
+  without-age | without-window)
+    kept 3
+    work 3
+    must=fall by='came back late'
+    [ "$1" = without-window ] && by='QwenCode stands there for'
+    aged 3
+    ;;
+  without-left)
+    work 3
+    client 3 $ways
+    must=fall by='started without a question'
+    tab 3 $in_codex $in_claude
+    by='left its stop'
+    stored 3 $left
+    ;;
+  without-state)
+    work 3
+    stored 3 $left $back
+    must=fall by='started without a question'
+    tab 3 $in_codex $in_claude
+    by='UserPromptSubmit lost the stop'
+    client 3 $ways
+    by='goes on in a second tab on one, a good turn Some'
+    stored 3 $second
+    ;;
+  without-parts)
+    # Lines that stand apart from one another, each with a case or a text of its own.
+    work 3
+    kept 3
+    tab 3 $in_claude
+    must=fall by='a fair yes was refused.*unknown_limit_offer_changed'
+    tab 3 $in_codex
+    by='Notification lost the stop'
+    client 3 $ways
+    by='it took an earlier stop for its own'
+    client 3 $carried
+    by='OpenCode lost the stop'
+    opencode 3
+    by='stands past its reset'
+    stored 3 $left
+    by='came back, Running'
+    stored 3 $back
+    by='stopped in the second tab'
+    stored 3 $second
+    ;;
+  asked)
+    # Read on Linux alone: on Windows the case returns at once.
+    module=ipc::control::tests::account_plan::extra_usage::review
+    all 10 a_stop_during_a_question_wins_over_its_refusal
+    ;;
   without-ahead)
     order 3
     must=fall by='room from an earlier question took the place of the used-up window'
