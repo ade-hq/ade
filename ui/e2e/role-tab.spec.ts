@@ -925,6 +925,7 @@ for (const scene of ["unproven", "openai", "new"] as const) {
           ...terminal.agent!,
           client: "codex",
           model: "gpt-6.2-sol",
+          notes: [],
           session: {
             ...terminal.agent!.session,
             client: "codex",
@@ -952,9 +953,11 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       await releaseAnswers(page);
       const tab = page.getByRole("region", { name: "Агент", exact: true });
       const warning = "adehq не знает, кто оплачивает работу.";
-      const start = tab.getByRole("button", { name: "Запустить", exact: true });
+      const start = page
+        .locator(".stopped-role")
+        .getByRole("button", { name: "Запустить", exact: true });
       await expect(tab.locator("[data-launch-account]")).toContainText(
-        account.label,
+        `Продолжится на «${account.label}»`,
       );
       if (scene === "new") {
         await tab.getByRole("button", { name: "Ещё действия" }).click();
