@@ -1,4 +1,4 @@
-name: ADE-924 account wait evidence
+name: ADE-924 account removal control
 on:
   push:
     branches: [DXVSI/probe-ade-924-key-overview]
@@ -12,7 +12,7 @@ env:
 jobs:
   named:
     if: github.repository == 'ade-hq/ade'
-    name: Clippy and key wait cases (${{ matrix.os }})
+    name: Account removal control (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -45,25 +45,16 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Clippy for all core targets
-        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Run the key sign-in group and confirm the new case ran
+      - name: Restore the earlier hold and compile the control
         run: |
           set -euo pipefail
-          output=$(mktemp)
-          args=(ipc::control::tests::account_plan::key_sign_in:: --nocapture)
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            args+=(--skip announced_mail::)
-          fi
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "${args[@]}" 2>&1 | tee "$output"
-          grep -E 'removing_the_refused_linked_key_does_not_send_letters \.\.\. ok$' "$output"
-          grep -E 'one_key_notifies_once_across_agents_retries_and_core_restart \.\.\. ok$' "$output"
-          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' "$output"
+          previous=144a8cf69f48627b46620ec349107b62b0121e15
+          git fetch --depth=1 origin "$previous"
+          git restore --source="$previous" -- crates/ade-core/src/pty/key_sign_in.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
       - name: Prove the removal case detects the lost hold
-        if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          git restore --source=144a8cf69 -- crates/ade-core/src/pty/key_sign_in.rs
           output=$(mktemp)
           status=0
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
@@ -74,105 +65,3 @@ jobs:
           grep -Fx 'running 1 test' "$output"
           grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
           grep -F 'After account removal' "$output"
-
-  core:
-    if: github.repository == 'ade-hq/ade'
-    name: Whole ade-core (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    steps:
-      - name: Keep LF endings on Windows
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install Linux core dependencies
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build web assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Put the Windows test files on drive D
-        if: runner.os == 'Windows'
-        run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run all ade-core targets
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --no-fail-fast
-
-  ui:
-    if: github.repository == 'ade-hq/ade'
-    name: Page unit suite
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Run Vitest
-        run: |
-          bun install --frozen-lockfile
-          bun run test:ui
-
-  browser:
-    if: github.repository == 'ade-hq/ade'
-    name: Waiting and accounts (${{ matrix.engine }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ADE_BROWSER_NIGHT: "true"
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-      ENGINE: ${{ matrix.engine }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build web assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Pull pinned Playwright image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run waiting, roster and account cases
-        run: |
-          bash scripts/browser-e2e.sh waiting.spec.ts roster-start.spec.ts account-key-locked.spec.ts sign-in-check.spec.ts accounts-search.spec.ts \
-            --project "$ENGINE" --workers 2
-      - name: Upload browser frames
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-924-account-wait-${{ matrix.engine }}
-          path: artifacts/
-          retention-days: 7
