@@ -7522,7 +7522,7 @@ for (const change of [
             new: preview(account, "start"),
             resume: preview(account, "resume"),
           },
-          unplanned: change === "account cost",
+          unplanned: change === "account cost" ? true : undefined,
           resolves: true,
           accounts: [account, other],
           planOf: [account, other],
