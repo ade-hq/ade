@@ -1,0 +1,96 @@
+name: ADE-1120 guard pre-fix cases
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1120-guard-red]
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: Compile the instrumented guard fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &setup
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &deps
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - &instrument
+        name: Inject faults only in the hosted checkout
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const file = "ui/src/terminal/view.tsx";
+          const source = readFileSync(file, "utf8");
+          const marker = "    terminal.open(host);";
+          if (source.split(marker).length !== 2) throw Error("Terminal fixture injection site changed");
+          writeFileSync(file, source.replace(marker, marker + "\n    window.adeGuardProbe?.install(terminal, host);"));
+          JS
+      - name: Check the probe types
+        run: bun run types
+
+  browser:
+    name: ${{ matrix.engine }} / ${{ matrix.renderer }}
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        renderer: [dom, webgl]
+    env:
+      ADE_PROBE_ENGINE: ${{ matrix.engine }}
+      ADE_PROBE_RENDERER: ${{ matrix.renderer }}
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - *setup
+      - *deps
+      - *instrument
+      - name: Build the instrumented view
+        env:
+          ADE_RENDERER: ${{ matrix.renderer }}
+        run: bun run build
+      - name: Install the selected browser
+        run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
+      - name: Show the unguarded control stays blank
+        env:
+          ADE_GUARD_EXPECT: control
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test ui/e2e/terminal-guard.spec.ts \
+            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
+            --reporter=list --output=artifacts/control 2>&1 | tee artifacts/control.log
+      - name: Run the guard expectations on the pre-fix head
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test ui/e2e/terminal-guard.spec.ts \
+            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
+            --reporter=list --output=artifacts/repair 2>&1 | tee artifacts/repair.log
+      - name: Retain logs and pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1120-guard-${{ matrix.engine }}-${{ matrix.renderer }}-attempt-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
