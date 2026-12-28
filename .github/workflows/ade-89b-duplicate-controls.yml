@@ -91,3 +91,8 @@ jobs:
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - run: bash scripts/ci/ade-89b-duplicate-controls.sh "${{ matrix.arm }}" cases
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: duplicate-start-${{ matrix.os }}-${{ matrix.arm }}
+          path: case.log

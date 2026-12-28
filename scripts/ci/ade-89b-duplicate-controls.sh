@@ -16,8 +16,13 @@ const turn = {
   "without-relaunch-turn": "self.role_turn(&project, &key)",
 }[arm];
 const pair = `        let own_turn = ${turn};\n        let _own_turn = own_turn.lock().expect("role turn poisoned");\n`;
-const s = readFileSync(file, "utf8");
+let s = readFileSync(file, "utf8");
 if (!turn || s.split(pair).length !== 2) throw Error("expected one matching role turn");
+if (arm === "without-relaunch-turn") {
+  const binding = "let (project, key, prepare, antigravity_account) = {";
+  if (s.split(binding).length !== 2) throw Error("expected one relaunch tuple");
+  s = s.replace(binding, binding.replace("key", "_key"));
+}
 writeFileSync(file, s.replace(pair, ""));
 JS
   if [[ "$RUNNER_OS" == Linux ]]; then
