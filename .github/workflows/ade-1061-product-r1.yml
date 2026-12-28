@@ -1,0 +1,112 @@
+name: ADE-1061 product r1
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1061-product-r1"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: 0092fe19c6ce53db3e5d4d5e54b249d5c9847440
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: Clippy and product cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1061-product-r1.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Compile fixture cases
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Check page types
+        id: page-types
+        run: bun run types
+      - name: Run the full ADE-1061 case table
+        run: |
+          mkdir -p artifacts/ade-1061
+          status=0
+          run_case() {
+            local case_name=$1
+            local log="artifacts/ade-1061/$case_name.log"
+            local result=0
+            echo "::group::$case_name"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" > "$log" 2>&1 || result=$?
+            cat "$log"
+            if ! grep -Eq '^running 1 test[[:space:]]*$' "$log"; then
+              echo 'No single case ran.'
+              status=1
+            elif [[ "$result" -eq 0 ]]; then
+              echo "Product green: $case_name"
+            else
+              echo "Product red: $case_name"
+              status=1
+            fi
+            echo '::endgroup::'
+          }
+          run_case an_undated_cut_moves_to_a_checked_successor_after_thirty_minutes
+          run_case an_undated_cut_still_requires_a_proved_payer_at_thirty_minutes
+          run_case an_undated_cut_still_refuses_extra_charges_at_thirty_minutes
+          run_case turning_off_the_plan_holds_an_undated_cut_after_thirty_minutes
+          run_case a_plain_429_continues_the_same_session_once_after_a_fresh_room_answer
+          run_case the_first_model_only_stop_writes_one_line_without_conversation_text
+          run_case a_pre_stop_quota_request_cannot_supply_a_reset_to_an_undated_stop
+          run_case a_pressed_resume_keeps_letters_held_at_an_undated_limit
+          run_case the_limit_tab_names_the_active_wait_and_only_a_proved_reset
+          run_case undated_claude_asks_on_due_slots_once_across_a_restart
+          run_case an_undated_cut_refusal_keeps_the_account_reading_every_thirty_minutes
+          run_case a_full_undated_successor_takes_the_cut_once_at_the_next_half_hour
+          run_case a_silent_undated_successor_is_checked_again_when_it_answers
+          run_case source_room_at_the_retry_keeps_the_interrupted_session
+          run_case an_undated_cut_waits_for_the_targets_named_reset
+          run_case an_undated_cut_does_not_recheck_unchanged_billing
+          run_case turning_off_the_plan_cancels_an_undated_cut_retry
+          run_case the_next_undated_cut_look_survives_a_core_restart
+          run_case unanswered_undated_charges_are_asked_again_at_the_half_hour
+          run_case removing_the_local_paid_route_reopens_the_undated_cut
+          run_case a_silent_target_keeps_the_half_hour_beside_a_later_named_reset
+          run_case a_named_target_reset_checks_the_source_first_between_half_hours
+          exit "$status"
+      - name: Page wording and catalogues
+        if: ${{ !cancelled() && steps.page-types.outcome == 'success' }}
+        run: bun run test:ui -- silent-sign-in.test.ts strings.test.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1061-proof-${{ matrix.os }}
+          path: artifacts/ade-1061/
+          if-no-files-found: ignore
