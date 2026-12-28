@@ -613,3 +613,105 @@ async fn a_named_target_reset_checks_the_source_first_between_half_hours() {
         assert_eq!(scene.vendor.asked_of(&scene.pair.first), reads);
     }
 }
+
+async fn a_person_stops_the_undated_cut(restart: bool, recovery_on: bool) {
+    let (mut scene, mut owner) = Retry::new(false).await;
+    let worker = &scene.stopped[0];
+    let terminal = &worker["terminal"];
+    let role = &worker["role"];
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id":role["id"], "on_reboot":recovery_on, "on_reset":recovery_on,
+                "on_crash":false, "authority":"ade", "expect_revision":0}),
+        )
+        .await);
+    let due = if restart {
+        scene.first_refusal(Some("reading_full")).await;
+        drop(owner);
+        scene.core.restart();
+        owner = scene.core.owner().await;
+        scene
+            .core
+            .service()
+            .notifications
+            .test_capture(&scene.core.service());
+        scene.first_look + HALF_HOUR
+    } else {
+        scene.first_look
+    };
+    assert_eq!(
+        stops_for_account(&scene.core, &scene.pair.first),
+        [scene.since]
+    );
+    let stopped = owner
+        .mutation(
+            "agent.stop",
+            json!({"role_id":role["id"], "expect_generation":terminal["generation"], "grace_ms":0}),
+            Uuid::now_v7(),
+        )
+        .await;
+    if restart {
+        assert_eq!(ok(&stopped)["outcome"], "already_exited");
+    } else {
+        assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+    }
+    let shared = scene.core.service().store_handle().unwrap();
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .recovery_mark(
+                terminal["id"].as_str().unwrap(),
+                terminal["generation"].as_u64().unwrap()
+            )
+            .unwrap()
+            .stop
+            .is_some(),
+        "the accepted Stop was recorded for the original generation"
+    );
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    let source_questions = scene.vendor.asked_of(&scene.pair.first);
+    let target_questions = scene.target_questions();
+    let notices = scene.core.service().notifications.test_shown().len();
+
+    look(&scene.core, due).await;
+    look(&scene.core, due + HALF_HOUR).await;
+
+    assert_eq!(scene.target_questions(), target_questions);
+    scene.no_start();
+    let result = owner
+        .req("terminal.list", json!({"project_id":scene.pair.project}))
+        .await;
+    let tab = ok(&result)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    assert_eq!(tab["generation"], terminal["generation"]);
+    let source_questions_after = scene.vendor.asked_of(&scene.pair.first);
+    let notices_after = scene.core.service().notifications.test_shown().len();
+    let standing = stops_for_account(&scene.core, &scene.pair.first);
+    let wait = tab["waits"]["reason"].as_str();
+    assert_eq!(
+        (standing, wait, source_questions_after, notices_after),
+        (Vec::new(), None, source_questions, notices),
+        "a person's Stop clears the undated wait, quota questions and any further wait notice"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_of_an_ended_undated_cut_clears_the_wait_with_recovery_off() {
+    a_person_stops_the_undated_cut(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_of_an_ended_undated_cut_clears_the_wait_with_recovery_on() {
+    a_person_stops_the_undated_cut(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_of_a_running_undated_cut_clears_the_wait() {
+    a_person_stops_the_undated_cut(false, false).await;
+}
