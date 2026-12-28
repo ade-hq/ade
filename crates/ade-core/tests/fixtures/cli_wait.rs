@@ -103,15 +103,8 @@ fn terminal_wait_cli_limit_reset_output() {
     if host_os() != HostOs::Linux {
         return;
     }
-    let root = Root::new();
-    let runtime = runtime();
-    let guard = root.platform.lifetime.acquire_instance().unwrap();
-    let mut listener = {
-        let _enter = runtime.enter();
-        root.platform.ipc.bind(&guard).unwrap()
-    };
     let [past, future, unknown] = std::array::from_fn(|_| Uuid::now_v7().to_string());
-    let ids = [&past, &future, &unknown];
+    let ids = [past.as_str(), future.as_str(), unknown.as_str()];
     let as_of = "2026-12-27T20:00:00Z";
     let offset = "+07:00";
     let snapshot = json!({
@@ -125,23 +118,50 @@ fn terminal_wait_cli_limit_reset_output() {
             {"terminal_id":unknown,"agent_state":"at_limit","limit":{"resets_at":null}},
         ],
     });
-    let child = root
-        .cli(
-            Path::new(CORE),
-            &[
-                "--project",
-                "wait",
-                "terminal",
-                "wait",
-                &past,
-                &future,
-                &unknown,
-                "--until",
-                "needs_owner",
-                "--timeout",
-                "0",
-            ],
+    let output = cli_wait_output(&ids, "needs_owner", snapshot);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "{past} generation 1: needs_owner at {as_of}\n  The limit reset time has passed (2026-12-27 23:59:00 {offset})\n\
+             {future} generation 1: needs_owner at {as_of}\n  Limit resets at 06:00:00 {offset}\n\
+             {unknown} generation 1: needs_owner at {as_of}\n  The limit reset time is unknown\n"
         )
+    );
+}
+
+#[test]
+fn terminal_wait_cli_an_ended_agent_has_no_limit_reset_advice() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let terminal = Uuid::now_v7().to_string();
+    let as_of = "2026-12-27T20:00:00Z";
+    let snapshot = json!({
+        "as_of": as_of,
+        "met": [{"terminal_id":terminal,"generation":1,"condition":"ended","at":as_of}],
+        "tabs": [{"terminal_id":terminal,"state":"exited","agent_state":"at_limit",
+            "limit":{"resets_at":null}}],
+    });
+    let output = cli_wait_output(&[&terminal], "ended,needs_owner", snapshot);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("{terminal} generation 1: ended at {as_of}\n")
+    );
+}
+
+fn cli_wait_output(ids: &[&str], until: &str, snapshot: Value) -> Vec<u8> {
+    let root = Root::new();
+    let runtime = runtime();
+    let guard = root.platform.lifetime.acquire_instance().unwrap();
+    let mut listener = {
+        let _enter = runtime.enter();
+        root.platform.ipc.bind(&guard).unwrap()
+    };
+    let mut args = vec!["--project", "wait", "terminal", "wait"];
+    args.extend_from_slice(ids);
+    args.extend(["--until", until, "--timeout", "0"]);
+    let child = root
+        .cli(Path::new(CORE), &args)
         .env("TZ", "Asia/Bangkok")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -162,7 +182,7 @@ fn terminal_wait_cli_limit_reset_output() {
     server.send(&json!({
         "t":"welcome","protocol":1,
         "core":{"version":"1","instance_id":Uuid::now_v7(),"boot":"fixture",
-            "state":"ready","started_at":as_of},
+            "state":"ready","started_at":snapshot["as_of"]},
         "features":["control"],"limits":ade_core::ipc::default_limits(),
         "principal":{"kind":"cli","via":"cli-approval"},"grants":[],
     }));
@@ -173,7 +193,7 @@ fn terminal_wait_cli_limit_reset_output() {
         ),
         (
             "terminal.list",
-            json!({"terminals":ids.map(|id| json!({"id":id,"generation":1}))}),
+            json!({"terminals":ids.iter().map(|id| json!({"id":id,"generation":1})).collect::<Vec<_>>()}),
         ),
         ("terminal.wait", snapshot),
     ] {
@@ -189,14 +209,7 @@ fn terminal_wait_cli_limit_reset_output() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!(
-            "{past} generation 1: needs_owner at {as_of}\n  The limit reset time has passed (2026-12-27 23:59:00 {offset})\n\
-             {future} generation 1: needs_owner at {as_of}\n  Limit resets at 06:00:00 {offset}\n\
-             {unknown} generation 1: needs_owner at {as_of}\n  The limit reset time is unknown\n"
-        )
-    );
+    output.stdout
 }
 
 #[test]

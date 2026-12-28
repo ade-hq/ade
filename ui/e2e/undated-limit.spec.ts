@@ -211,3 +211,42 @@ for (const width of [390, 1024, 1200] as const) {
     });
   }
 }
+
+test(
+  "ADE-1081 the stopped agent's undated wait leaves both project cards",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const since = new Date().toISOString();
+    const inTeam = waiting(worker, since);
+    const alone = waiting(solo, since);
+    const stopped = (terminal: Common_Terminal): Common_Terminal => ({
+      ...terminal,
+      state: "exited",
+      process: null,
+      agent: { ...terminal.agent!, state: "ended", state_since: since },
+      waits: undefined,
+    });
+
+    await open(
+      page,
+      390,
+      "ru",
+      [inTeam, alone],
+      `/?project=${teamId}&tab=overview`,
+    );
+    const accountRow = page.locator("section.ov-waiting [data-account-wait]");
+    await expect(
+      accountRow.getByText(copy.ru.list, { exact: true }),
+    ).toBeVisible();
+    await publishTerminal(page, stopped(inTeam));
+    await expect(accountRow).toHaveCount(0);
+
+    await page.goto(`/?project=${singleId}`);
+    const advice = page.locator(
+      "section.ov-agent-waiting [data-wrap-wait-text]",
+    );
+    await expect(advice.getByText(copy.ru.tab, { exact: true })).toBeVisible();
+    await publishTerminal(page, stopped(alone));
+    await expect(advice).toHaveCount(0);
+  },
+);
