@@ -711,12 +711,15 @@ impl Question {
     }
 
     /// The client has said nothing again about this sign-in, or has answered. Whether the tabs have
-    /// something new to say.
+    /// something new to say. That nobody is signed in stays said of the same sign-in however long the
+    /// client then says nothing, so no line from before it comes back.
     fn hears(&mut self, silence: Option<SignedIn>, signed_out: Option<SignedOut>) -> bool {
         let before = self.silent.take();
+        let same = (before.as_ref()).filter(|(_, about)| silence.as_ref() == Some(about));
+        let signed_out = signed_out.or_else(|| self.signed_out.filter(|_| same.is_some()));
         let other = std::mem::replace(&mut self.signed_out, signed_out) != signed_out;
-        let goes_on = (before.as_ref())
-            .filter(|(_, about)| self.is_silent_still() && silence.as_ref() == Some(about))
+        let goes_on = same
+            .filter(|_| self.is_silent_still())
             .map(|(since, _)| *since);
         self.silence_told &= goes_on.is_some();
         self.silent_at = silence.is_some().then(now);
@@ -955,8 +958,8 @@ impl Manager {
         };
         let process = self.get(&terminal).and_then(|session| session.running());
         if let Some(process) = process.filter(|process| process.generation == generation) {
+            // Whether that line is still there is looked at as the answer goes, for each by itself.
             let mut read = process.payer.read.lock().expect("payer poisoned");
-            read.answers.retain(|_, line| *line == shown);
             read.answers.insert(letter.into(), shown);
         }
     }
