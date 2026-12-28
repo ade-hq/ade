@@ -266,3 +266,111 @@ for (const session of ["new", "resume"] as const) {
     expect(label.trim()).toBe(session === "new" ? newStart : "Запустить");
   });
 }
+
+for (const [language, label, menuLabel] of [
+  ["ru", newStart, "Ещё действия"],
+  ["en", "Start with a new session", "More actions"],
+] as const) {
+  for (const view of ["managed", "dialogue"] as const) {
+    test(
+      `ADE-1090 keeps the ${view} start and menu clear of the terminals bar at 390 (${language})`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The header grid must leave the menu tappable in Chromium and WebKit.",
+        },
+      },
+      async ({ page }) => {
+        await openStoppedRole(page, true, unreadable, {
+          managed: view === "managed",
+          language,
+          width: 390,
+        });
+        const head = page.locator(".project-terminals > .terminal-head");
+        if (view === "dialogue") await head.locator(".role-tab-dialog").click();
+        await expect(page.locator(".role-view-dialogue")).toBeVisible();
+        const start = head.locator(".role-tab-lead").getByRole("button", {
+          name: label,
+          exact: true,
+        });
+        const menu = head.getByRole("button", { name: menuLabel, exact: true });
+        const bar = head.locator(".terminals-bar");
+        await expect(start).toBeEnabled();
+        await expect(menu).toBeVisible();
+        await expect(bar).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        const [startBox, menuBox, barBox] = await Promise.all([
+          start.boundingBox(),
+          menu.boundingBox(),
+          bar.boundingBox(),
+        ]);
+        if (!startBox || !menuBox || !barBox)
+          throw new Error(
+            "The header actions and terminals bar must have boxes",
+          );
+
+        expect(
+          startBox.x,
+          "the start is inside the viewport",
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          startBox.x + startBox.width,
+          "the start clears the role menu",
+        ).toBeLessThanOrEqual(menuBox.x);
+        expect(
+          menuBox.x + menuBox.width,
+          "the role menu clears the terminals bar",
+        ).toBeLessThanOrEqual(barBox.x);
+        expect(
+          barBox.x + barBox.width,
+          "the terminals bar fits at 390 px",
+        ).toBeLessThanOrEqual(390);
+        await menu.click();
+        await expect(menu).toHaveAttribute("aria-expanded", "true");
+        await expect(
+          head.getByRole("group", { name: menuLabel }),
+        ).toBeVisible();
+      },
+    );
+  }
+}
+
+test(
+  "ADE-1090 keeps the long managed start on one line at 1200",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "Preserve the desktop header layout in Chromium and WebKit.",
+    },
+  },
+  async ({ page, context }) => {
+    const normal = await context.newPage();
+    const heightWith = async (
+      tab: Page,
+      reason: typeof unreadable | "sign_in",
+      label: string,
+    ) => {
+      await openStoppedRole(tab, true, reason, { managed: true, width: 1200 });
+      const head = tab.locator(".project-terminals > .terminal-head");
+      const start = head.locator(".role-tab-lead").getByRole("button", {
+        name: label,
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await tab.evaluate(() => document.fonts.ready);
+      const lines = await start
+        .locator(".role-action-label")
+        .evaluate((text) => {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return range.getClientRects().length;
+        });
+      expect(lines, label).toBe(1);
+      return head.evaluate((element) => element.getBoundingClientRect().height);
+    };
+
+    const normalHeight = await heightWith(normal, "sign_in", "Запустить");
+    expect(await heightWith(page, unreadable, newStart)).toBe(normalHeight);
+  },
+);
