@@ -1,8 +1,22 @@
+diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
+index 1fbe0ae4a..e0120ec7b 100644
+--- a/crates/ade-core/src/accounts/extra_usage.rs
++++ b/crates/ade-core/src/accounts/extra_usage.rs
+@@ -241,7 +241,8 @@ impl AccountRecord {
+             || account.payer() != Payer::Plan
+             || account.sign_in.state != SignInState::SignedIn
+             || account.sign_in.method.as_deref() != Some("claude.ai")
+-            || self.charges.person(account) == AccountOverage::Possible
++            || !super::restore_proof::off("person")
++                && self.charges.person(account) == AccountOverage::Possible
+         {
+             return None;
+         }
 diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
-index 2b5875bcc..91a43383e 100644
+index 6ec136162..8fbb118c0 100644
 --- a/crates/ade-core/src/accounts/gate.rs
 +++ b/crates/ade-core/src/accounts/gate.rs
-@@ -1044,6 +1044,11 @@ fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
+@@ -1045,6 +1045,11 @@ fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
  /// before that question counts as it was then, and nothing stands in for it.
  fn may_cost_at_restore(service: &Service, row: &AccountRecord, at: i64) -> bool {
      match service.word_still_holds(row, at) {
@@ -15,10 +29,10 @@ index 2b5875bcc..91a43383e 100644
          None => may_cost_without_a_yes(service, row),
      }
 diff --git a/crates/ade-core/src/accounts/restore_proof.rs b/crates/ade-core/src/accounts/restore_proof.rs
-index b91723305..ada1f3b03 100644
+index 3ee044917..c0ad2d903 100644
 --- a/crates/ade-core/src/accounts/restore_proof.rs
 +++ b/crates/ade-core/src/accounts/restore_proof.rs
-@@ -44,8 +44,13 @@ struct SaidOff {
+@@ -42,8 +42,13 @@ struct SaidOff {
      given_for: Option<(Mark, ProgramFile)>,
  }
  
@@ -32,29 +46,35 @@ index b91723305..ada1f3b03 100644
 +    !off("person") && row.charges.person(&row.account) == AccountOverage::Possible
  }
  
- fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observation> {
-@@ -53,7 +58,7 @@ fn said_off(service: &Service, row: &AccountRecord, at: i64) -> Option<Observati
-     if account.payer() != Payer::Plan
-         || account.sign_in.state != SignInState::SignedIn
-         || account.sign_in.method.as_deref() != Some("claude.ai")
--        || row.charges.contradicted
-+        || row.charges.contradicted && !off("contradiction")
-         || person_says_possible(row)
-     {
-         return None;
-@@ -77,9 +82,9 @@ impl Service {
-         let said_off = said_off(self, &row, at).map(|word| SaidOff {
-             word,
-             given_for: ProgramFile::installed(&self.platform)
--                .filter(|program| program.unchanged_since(word.at))
-+                .filter(|program| off("newer-files") || program.unchanged_since(word.at))
-                 .map(|program| (self.sign_in_mark(&row), program))
--                .filter(|(mark, _)| mark.unchanged_since(word.at)),
-+                .filter(|(mark, _)| off("newer-files") || mark.unchanged_since(word.at)),
-             row: row.clone(),
-         });
+ impl Service {
+@@ -57,13 +62,13 @@ impl Service {
+         let before = row.charges.evidence.program;
+         let said_off = row
+             .vendor_off(at)
+-            .filter(|_| !row.charges.contradicted)
++            .filter(|_| off("contradiction") || !row.charges.contradicted)
+             .map(|word| SaidOff {
+                 word,
+                 given_for: ProgramFile::installed(&self.platform)
+-                    .filter(|program| program.unchanged_since(word.at))
++                    .filter(|program| off("newer-files") || program.unchanged_since(word.at))
+                     .map(|program| (self.sign_in_mark(&row), program))
+-                    .filter(|(mark, _)| mark.unchanged_since(word.at)),
++                    .filter(|(mark, _)| off("newer-files") || mark.unchanged_since(word.at)),
+                 row: row.clone(),
+             });
          let mut proofs = self
-@@ -119,9 +124,9 @@ impl Service {
+@@ -109,7 +114,8 @@ impl Service {
+         if by(true) == by(false) {
+             return stored;
+         }
+-        self.word_still_holds(row, at).map_or(stored, by)
++        self.word_still_holds(row, at)
++            .map_or(stored, |holds| by(holds || off("reserve")))
+     }
+ 
+     /// Whether the vendor's word says now that nothing is charged. `None`: this restore has not
+@@ -129,9 +135,9 @@ impl Service {
          if let Some(stored) = stored
              && asked.before.is_none_or(|before| stored.at > before.at)
          {
@@ -67,7 +87,7 @@ index b91723305..ada1f3b03 100644
              return (!counts).then_some(false);
          }
          asked.before?;
-@@ -135,21 +140,22 @@ impl Service {
+@@ -145,21 +151,22 @@ impl Service {
          };
          let same_word = stored.is_some_and(|stored| {
              // Unreadable answers and other reasons take the word away as well, and are no silence.
@@ -99,7 +119,7 @@ index b91723305..ada1f3b03 100644
                  && row.account.kind == then.account.kind
                  && row.account.payer() == Payer::Plan
                  && row.file_id == then.file_id
-@@ -158,8 +164,9 @@ impl Service {
+@@ -168,8 +175,9 @@ impl Service {
                      .is_some_and(|scope| Some(scope) == SignInScope::of(&then.account.sign_in))
                  && self.accounts.proofs.denied(row).is_none()
                  && given_for.as_ref().is_some_and(|(mark, program)| {
@@ -112,10 +132,10 @@ index b91723305..ada1f3b03 100644
          )
      }
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
-index 466826eb8..4241c14e3 100644
+index 76332ff77..8acf58cea 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off.rs
-@@ -25,6 +25,15 @@ const COPY: i64 = 4_000;
+@@ -43,6 +43,15 @@ const COPY: i64 = 4_000;
  
  const SILENT: [Reply; 2] = [Reply::EndsAtOnce, Reply::Hangs];
  
@@ -131,7 +151,7 @@ index 466826eb8..4241c14e3 100644
  #[derive(Clone, Copy, Debug, PartialEq)]
  enum Change {
      Nothing,
-@@ -361,7 +370,7 @@ async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question()
+@@ -412,7 +421,7 @@ async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question()
      if not_run() {
          return;
      }
@@ -140,7 +160,7 @@ index 466826eb8..4241c14e3 100644
          let opened = opens(reply, Change::Nothing).await;
          opened.is_back();
          // The store has what the failure has left of the word, as for every other start.
-@@ -378,7 +387,7 @@ async fn a_word_too_old_at_the_decision_brings_nobody_back() {
+@@ -429,7 +438,7 @@ async fn a_word_too_old_at_the_decision_brings_nobody_back() {
      if not_run() {
          return;
      }
@@ -149,7 +169,7 @@ index 466826eb8..4241c14e3 100644
          for change in [Change::Old, Change::GrowsOld] {
              opens(reply, change).await.is_down("an old word");
          }
-@@ -390,7 +399,7 @@ async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
+@@ -441,7 +450,7 @@ async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
      if not_run() {
          return;
      }
@@ -158,7 +178,7 @@ index 466826eb8..4241c14e3 100644
          for change in [
              Change::SignInBefore,
              Change::SignInMeanwhile,
-@@ -408,7 +417,7 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
+@@ -459,7 +468,7 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
      if not_run() {
          return;
      }
@@ -167,7 +187,7 @@ index 466826eb8..4241c14e3 100644
          opens(reply, Change::Contradicted)
              .await
              .is_down("a contradicted word");
-@@ -424,7 +433,7 @@ async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the
+@@ -475,7 +484,7 @@ async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the
      if not_run() {
          return;
      }
@@ -176,7 +196,7 @@ index 466826eb8..4241c14e3 100644
          for change in [Change::PossibleBefore, Change::PossibleMeanwhile] {
              let opened = opens(reply, change).await;
              assert_eq!(opened.account["overage"], "possible", "{}", opened.account);
-@@ -440,7 +449,7 @@ async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
+@@ -491,7 +500,7 @@ async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
      if not_run() {
          return;
      }
@@ -185,7 +205,7 @@ index 466826eb8..4241c14e3 100644
          for change in [Change::GrowsOld, Change::SignInMeanwhile] {
              opens_where(reply, change, "none")
                  .await
-@@ -457,7 +466,7 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
+@@ -508,7 +517,7 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
      if not_run() {
          return;
      }
@@ -194,6 +214,89 @@ index 466826eb8..4241c14e3 100644
          opens_where(reply, Change::NoWord, "none").await.is_back();
      }
  }
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off/reserve.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off/reserve.rs
+index 326266ecc..ee5686d70 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off/reserve.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/by_itself/said_off/reserve.rs
+@@ -26,7 +26,7 @@ async fn both_silences_bring_an_agent_back_at_ninety_nine_percent_where_nothing_
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         at_ninety_nine(reply, Change::Nothing).await.is_back();
+     }
+ }
+@@ -36,7 +36,7 @@ async fn a_word_that_no_longer_holds_keeps_the_reserve_at_ninety_nine_percent()
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         for change in [
+             Change::SignInMeanwhile,
+             Change::Version,
+@@ -55,7 +55,7 @@ async fn a_persons_possible_keeps_the_reserve_at_ninety_nine_percent() {
+     if not_run() {
+         return;
+     }
+-    for reply in SILENT {
++    for reply in silent() {
+         for change in [Change::PossibleBefore, Change::PossibleMeanwhile] {
+             let opened = at_ninety_nine(reply, change).await;
+             assert_eq!(opened.account["overage"], "possible", "{}", opened.account);
+diff --git a/crates/ade-core/src/notifications/mod.rs b/crates/ade-core/src/notifications/mod.rs
+index 4a983e06c..fef84dd24 100644
+--- a/crates/ade-core/src/notifications/mod.rs
++++ b/crates/ade-core/src/notifications/mod.rs
+@@ -73,6 +73,11 @@ enum Channel {
+     Telegram,
+ }
+ 
++/// The arm of the probe: the notice goes out before the recoveries are open.
++pub(crate) fn early_arm(service: &crate::supervisor::Service) -> bool {
++    restored::arm(service, "notice-early")
++}
++
+ impl Channels {
+     fn deliver<R: Copy>(self, reason: R, mut send: impl FnMut(Channel, R)) {
+         if self.desktop {
+diff --git a/crates/ade-core/src/notifications/restored.rs b/crates/ade-core/src/notifications/restored.rs
+index 4b81ec923..0b1f51d63 100644
+--- a/crates/ade-core/src/notifications/restored.rs
++++ b/crates/ade-core/src/notifications/restored.rs
+@@ -10,15 +10,26 @@ use crate::{
+     wire::session::{RestoreEntry, RestoreOutcome},
+ };
+ 
++/// The arm of the probe, for one language of the notice: `ADE1108_OFF=<arm>-<en|ru>`.
++pub(crate) fn arm(service: &Service, arm: &str) -> bool {
++    let language = match Language::chosen(service) {
++        Language::English => "en",
++        Language::Russian => "ru",
++    };
++    std::env::var("ADE1108_OFF").is_ok_and(|off| off == format!("{arm}-{language}"))
++}
++
+ impl Notifications {
+     /// The recoveries of these agents are open by now: they tell who starts one after its reset.
+     pub(crate) fn window_restored(&self, service: &Arc<Service>, entries: &[RestoreEntry]) {
++        let plain = arm(service, "notice-plain");
+         let by_adehq = |entry: &RestoreEntry| {
+-            service.store_handle().is_some_and(|store| {
+-                let store = store.lock().expect("store poisoned");
+-                let recovery = store.role_recovery_view(&entry.role_id).ok().flatten();
+-                recovery.is_some_and(|recovery| recovery.adehq_starts())
+-            })
++            plain
++                || service.store_handle().is_some_and(|store| {
++                    let store = store.lock().expect("store poisoned");
++                    let recovery = store.role_recovery_view(&entry.role_id).ok().flatten();
++                    recovery.is_some_and(|recovery| recovery.adehq_starts())
++                })
+         };
+         let language = Language::chosen(service);
+         let mut first_link = None;
 diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
 index 307f42034..895a2e67b 100644
 --- a/crates/ade-core/src/pty/lifecycle.rs
@@ -222,3 +325,45 @@ index 307f42034..895a2e67b 100644
                      service
                          .platform
                          .pty
+diff --git a/crates/ade-core/src/store/recovery.rs b/crates/ade-core/src/store/recovery.rs
+index 6f43de1de..1feebf50b 100644
+--- a/crates/ade-core/src/store/recovery.rs
++++ b/crates/ade-core/src/store/recovery.rs
+@@ -228,10 +228,12 @@ impl RoleRecovery {
+             }
+             RecoveryState::Waiting => {
+                 self.authority == RecoveryAuthority::Ade
+-                    && !self
+-                        .waiting
+-                        .as_deref()
+-                        .is_some_and(|reason| ends_by_a_person(reason) || reason == "try_failed")
++                    && !self.waiting.as_deref().is_some_and(|reason| {
++                        // The arm of the probe: this one reason is left out.
++                        let out = std::env::var("ADE1108_OFF")
++                            .is_ok_and(|off| off == format!("waits-{reason}"));
++                        !out && (ends_by_a_person(reason) || reason == "try_failed")
++                    })
+             }
+             _ => false,
+         }
+diff --git a/crates/ade-core/src/supervisor/mod.rs b/crates/ade-core/src/supervisor/mod.rs
+index 80568641b..f8c279c58 100644
+--- a/crates/ade-core/src/supervisor/mod.rs
++++ b/crates/ade-core/src/supervisor/mod.rs
+@@ -709,9 +709,15 @@ impl Service {
+                 };
+                 // The window-close result is settled; the recovery writer
+                 // reconciles before Ready and launches only after it.
++                let early = crate::notifications::early_arm(self);
++                if early {
++                    self.tell_restored(&restored);
++                }
+                 let reconciled = duty::reconcile(self, &store);
+                 // Only now is it known which of these agents adehq starts by itself.
+-                self.tell_restored(&restored);
++                if !early {
++                    self.tell_restored(&restored);
++                }
+                 let mut held = store.lock().expect("store poisoned");
+                 let told = crate::tasks::ended::untold(self, &mut held);
+                 // Both have read the intents of the last orderly stop. A start that ends before

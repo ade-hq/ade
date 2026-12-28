@@ -12,6 +12,8 @@ itself=${stop}by_itself::
 money=${itself}said_off::
 beside=${every}standing::stop_beside::
 agents=${every}paid_sign_in::unpressed::agents_relaunch::
+notice=${every}window_close::after_reset::
+words=notifications::tests::language::
 wrong=0
 
 suite() {
@@ -137,9 +139,18 @@ case $list in
   opens)
     each 5 pass 13 "$itself" "$money"
     each 5 pass 4 "$beside"
-    one 5 pass "notifications::tests::language::an_agent_whose_limit_is_unknown_is_not_counted_as_restored"
+    one 5 pass "${words}an_agent_whose_limit_is_unknown_is_not_counted_as_restored"
+    each 5 pass 2 "$notice"
+    one 5 pass "${words}each_restored_agent_has_a_line_with_what_became_of_it"
     ;;
-  money) each 5 pass 9 "$money" ;;
+  money)
+    each 5 pass 9 "$money" "${money}reserve::"
+    each 5 pass 4 "${money}reserve::"
+    # The cases that came with the join: how far a start goes where Claude says that nothing is charged.
+    each 5 pass 3 "${every}window_close::vendor_cutoff::"
+    each 5 pass 2 "${every}room_wakes::vendor_cutoff::"
+    each 5 pass 6 "${every}extra_usage::vendor_cutoff::"
+    ;;
   old-agents)
     # The start goes through, or the old agent is gone.
     fall='started|the old agent is gone|left == right'
@@ -233,7 +244,30 @@ case $list in
     one 3 pass "${money}without_a_word_of_the_vendor_a_persons_no_counts_as_before"
     one 3 pass "${money}a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_charge"
     ;;
+  old-reserve)
+    # The client that fails at once took the reserve's word away, and the one that hangs left it.
+    one 3 'right: "continued"' "${money}reserve::both_silences_bring_an_agent_back_at_ninety_nine_percent_where_nothing_is_charged" 'EndsAtOnce, Nothing'
+    one 3 'the reserve went by a word that no longer holds' "${money}reserve::a_word_that_no_longer_holds_keeps_the_reserve_at_ninety_nine_percent" 'Hangs, SignInMeanwhile'
+    one 3 pass "${money}reserve::a_persons_possible_keeps_the_reserve_at_ninety_nine_percent"
+    one 3 pass "${money}reserve::a_used_up_limit_brings_nobody_back_where_nothing_is_charged"
+    ;;
+  old-notice)
+    # The notice names no press for anybody, so the agent that waits for its person falls.
+    one 3 'who starts the agent: stopped' "${notice}the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_itself" 'the notice in en'
+    one 3 'left == right' "${words}each_restored_agent_has_a_line_with_what_became_of_it"
+    one 3 pass "${words}an_agent_whose_limit_is_unknown_is_not_counted_as_restored"
+    ;;
   switch)
+    # The notice in each language: sent before the recoveries are open, and without the press.
+    asks=the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_itself
+    for language in en ru; do
+      ADE1108_OFF=notice-early-$language one 2 'who starts the agent: has-a-line' "$notice$asks" "the notice in $language"
+      ADE1108_OFF=notice-plain-$language one 2 'who starts the agent: stopped' "$notice$asks" "the notice in $language"
+    done
+    # Each reason that needs a person, left out alone.
+    for reason in project_paused invalid_pick_policy session_open sign_in try_failed; do
+      ADE1108_OFF=waits-$reason one 2 "a start that waits for a person: $reason" "${notice}a_recovery_that_waits_for_a_person_or_for_somebody_else_leaves_the_press_to_them"
+    done
     export ADE1108_OFF=again
     for name in "${once[@]}"; do one 3 'one yes, one start' "$name"; done
     # One check of the vendor's word is off at a time, with each of the two silences first.
@@ -251,6 +285,8 @@ case $list in
       person=a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the_question
       off person "$person" 'the person says that it may cost money' PossibleBefore
       off person-then "$person" 'the person says that it may cost money' PossibleMeanwhile
+      off reserve reserve::a_word_that_no_longer_holds_keeps_the_reserve_at_ninety_nine_percent 'the reserve went by a word that no longer holds' SignInMeanwhile
+      off reserve reserve::a_persons_possible_keeps_the_reserve_at_ninety_nine_percent "the reserve went past the person's word" PossibleBefore
       off fallback a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts "the person's no stood in" GrowsOld
     done
     unset ADE1108_FIRST

@@ -781,6 +781,89 @@ index c854312bb..f6238992c 100644
              reasons.push(ControlApprovalReason::OverageAccount);
          }
      }
+diff --git a/crates/ade-core/src/ipc/control/tests.rs b/crates/ade-core/src/ipc/control/tests.rs
+index 868f3f2f4..850ec855b 100644
+--- a/crates/ade-core/src/ipc/control/tests.rs
++++ b/crates/ade-core/src/ipc/control/tests.rs
+@@ -141,6 +141,16 @@ struct Core {
+     owner_pid: u32,
+ }
+ 
++fn with_codex_processes(
++    processes: Option<Arc<dyn Procs + Send + Sync>>,
++) -> impl FnOnce(&Arc<Service>) + Send + 'static {
++    move |service| {
++        if let Some(processes) = processes {
++            service.set_test_codex_processes(processes);
++        }
++    }
++}
++
+ impl Core {
+     fn start(containment: FakeContainment) -> Self {
+         Self::start_with_config(containment, "")
+@@ -336,11 +346,23 @@ impl Core {
+     }
+ 
+     fn serve(
+-        mut platform: Platform,
++        platform: Platform,
+         bin: &Path,
+         program_files: Option<&Path>,
+         without_program_files: bool,
+         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
++    ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
++        let prepare = with_codex_processes(codex_processes);
++        Self::serve_with(platform, bin, program_files, without_program_files, prepare)
++    }
++
++    /// `prepare` changes the core before it opens its store.
++    fn serve_with(
++        mut platform: Platform,
++        bin: &Path,
++        program_files: Option<&Path>,
++        without_program_files: bool,
++        prepare: impl FnOnce(&Arc<Service>) + Send + 'static,
+     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
+         let mut env = platform.shells.base_environment(false).unwrap().env;
+         env.set("PATH", bin);
+@@ -362,9 +384,7 @@ impl Core {
+                 ipc::default_limits(),
+                 Some(vec![Ipv4Addr::LOCALHOST]),
+                 move |service| {
+-                    if let Some(processes) = codex_processes {
+-                        service.set_test_codex_processes(processes);
+-                    }
++                    prepare(service);
+                     // The fixture must not retain the service's instance guard during stop.
+                     send.send(Arc::downgrade(service)).unwrap();
+                 },
+@@ -386,6 +406,10 @@ impl Core {
+         &mut self,
+         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
+     ) {
++        self.restart_with(with_codex_processes(codex_processes));
++    }
++
++    fn restart_with(&mut self, prepare: impl FnOnce(&Arc<Service>) + Send + 'static) {
+         let stopped = self.lifetime.stop(BOUND).unwrap();
+         assert_eq!(stopped, Stopped::Graceful, "{}", self.stop_steps());
+         self.thread.take().unwrap().join().unwrap().unwrap();
+@@ -394,12 +418,12 @@ impl Core {
+         if self.roomy_disk {
+             platform.machine_load = Arc::new(RoomyDisk(platform.machine_load));
+         }
+-        let (service, thread) = Self::serve(
++        let (service, thread) = Self::serve_with(
+             platform,
+             &bin,
+             self.program_files.as_deref(),
+             self.without_program_files,
+-            codex_processes,
++            prepare,
+         );
+         self.service = service;
+         self.thread = Some(thread);
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
 index 8e1c1db9a..c1195ee61 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
@@ -3761,6 +3844,108 @@ index 000000000..5b6e77625
 +    allow(&mut owner, &role, "ade", &["reboot"], 0).await;
 +    (core, vendor, owner, pair, role, other)
 +}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/window_close.rs b/crates/ade-core/src/ipc/control/tests/account_plan/window_close.rs
+index c660b6e29..0a8ed5cb6 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/window_close.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/window_close.rs
+@@ -2,6 +2,7 @@
+ //! (docs/contracts/core-ipc.md 4.10).
+ use super::*;
+ 
++mod after_reset;
+ mod brought_back;
+ 
+ /// The close lets the requests under way go on for two seconds before it stops the agents.
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/window_close/after_reset.rs b/crates/ade-core/src/ipc/control/tests/account_plan/window_close/after_reset.rs
+new file mode 100644
+index 000000000..728583c85
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/window_close/after_reset.rs
+@@ -0,0 +1,84 @@
++//! The notice of a window that is opened again names the press after a reset where nobody else
++//! starts the agent, by the same record as the agent's tab (docs/contracts/core-ipc.md 4.10).
++use super::*;
++
++/// The unsent line keeps this agent running until adehq itself has stopped.
++const HAS_A_LINE: &str = "has-a-line";
++const STOPPED: &str = "stopped";
++
++async fn recovery(owner: &mut Client, project: &str, worker: &Worker) -> Value {
++    let roles = owner.req("role.list", json!({"project_id": project})).await;
++    let roles = ok(&roles)["roles"].as_array().unwrap();
++    let role = roles.iter().find(|role| role["id"] == worker.id).unwrap();
++    role["recovery"].clone()
++}
++
++/// Event: two agents stand at the limit of their account, and the person closes the window. One of
++/// them has an unsent line, and they close all the same. adehq starts that one after the reset. The
++/// other was stopped by the close, so it waits for its person.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_itself() {
++    for (language, waits, press) in [
++        (
++            "en",
++            "waiting for the account limit to reset",
++            ". After the reset, press Start",
++        ),
++        (
++            "ru",
++            "ждёт сброса лимита",
++            ". После сброса нажмите «Запустить»",
++        ),
++    ] {
++        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++        core.service().pty.test_queue_turn_gates();
++        let mut owner = core.owner().await;
++        let pair = Pair::claude(&core, &mut owner, false).await;
++        let mut by_adehq = works(&core, &mut owner, &pair.project, &pair.first, HAS_A_LINE).await;
++        let mut by_person = works(&core, &mut owner, &pair.project, &pair.first, STOPPED).await;
++        for worker in [&mut by_adehq, &mut by_person] {
++            reaches_its_limit(&core, worker, &pair.first).await;
++            let policy = json!({"role_id": worker.id, "on_reboot": false, "on_reset": true,
++                "on_crash": false, "authority": "ade", "expect_revision": 0});
++            ok(&owner.req("role.recovery.set", policy).await);
++        }
++        let terminal = by_adehq.terminal["id"].as_str().unwrap();
++        core.service().pty.test_type(terminal, b"and then");
++        let closed = close(&mut owner).await;
++        let left = ok(&closed)["failures"].as_array().unwrap();
++        assert_eq!(left.len(), 1, "{closed}");
++        assert_eq!(left[0]["role_id"], by_adehq.id, "{closed}");
++        assert_eq!(left[0]["reason"], "draft_possible", "{closed}");
++
++        let state = core.service().platform.paths.dirs().state.clone();
++        let chosen = json!({"language": language}).to_string();
++        fs::write(state.join("ui-settings.json"), chosen).unwrap();
++        core.restart_with(|service| service.notifications.test_capture(service));
++        let mut owner = core.owner().await;
++        let service = core.service();
++        let text = wait("the notice of the opened window", || {
++            let shown = service.notifications.test_shown();
++            shown.into_iter().find(|text| text.contains(waits))
++        })
++        .await;
++        println!("ADE1108 the notice in {language}: {text}");
++        let line = |key: &str| {
++            let line = text.lines().find(|line| line.starts_with(key));
++            line.unwrap_or_else(|| panic!("no line of {key}: {text}"))
++        };
++        for (worker, key, adehq_starts) in
++            [(&by_adehq, HAS_A_LINE, true), (&by_person, STOPPED, false)]
++        {
++            let tab = recovery(&mut owner, &pair.project, worker).await;
++            assert_eq!(tab["state"] == "waiting", adehq_starts, "{key}: {tab}");
++            let line = line(key);
++            assert!(line.contains(waits), "{line}");
++            assert_eq!(
++                line.ends_with(press),
++                !adehq_starts,
++                "the notice and the tab differ on who starts the agent: {line}"
++            );
++        }
++        assert_no_launch(&core);
++    }
++}
 diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
 index 8926fbd50..63ec30df6 100644
 --- a/crates/ade-core/src/ipc/dispatch.rs
@@ -3912,9 +4097,31 @@ index feb177397..480059654 100644
              )
          }
 diff --git a/crates/ade-core/src/notifications/tests/language.rs b/crates/ade-core/src/notifications/tests/language.rs
-index 46eed5b83..b07c31d8a 100644
+index 46eed5b83..9b73d8663 100644
 --- a/crates/ade-core/src/notifications/tests/language.rs
 +++ b/crates/ade-core/src/notifications/tests/language.rs
+@@ -497,8 +497,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
+     let english = format!(
+         "One: session resumed\n\
+          Two: interrupted mid-turn; continue when ready\n\
+-         Three: waiting for the account limit to reset (Work) at {day} Jan {time}\n\
+-         Four: waiting for the account limit to reset\n\
++         Three: waiting for the account limit to reset (Work) at {day} Jan {time}. After the reset, press Start\n\
++         Four: waiting for the account limit to reset. After the reset, press Start\n\
+          Five: started a new session: adehq cannot resume sessions with this version of Codex\n\
+          Six: role or project removed\n\
+          Seven: could not restore the session"
+@@ -506,8 +506,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
+     let russian = format!(
+         "One: сессия возобновлена\n\
+          Two: остановлен посреди работы, продолжите, когда нужно\n\
+-         Three: ждёт сброса лимита (Work), {day} янв., {time}\n\
+-         Four: ждёт сброса лимита\n\
++         Three: ждёт сброса лимита (Work), {day} янв., {time}. После сброса нажмите «Запустить»\n\
++         Four: ждёт сброса лимита. После сброса нажмите «Запустить»\n\
+          Five: начата новая сессия, adehq не поддерживает возобновление с этой версией Codex\n\
+          Six: роль или проект удалены\n\
+          Seven: не удалось восстановить сессию"
 @@ -531,6 +531,51 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
      );
  }

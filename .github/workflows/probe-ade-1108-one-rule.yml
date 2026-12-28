@@ -42,7 +42,7 @@ jobs:
       - run: bun run build
       - name: Each arm compiles
         run: |
-          for arm in head switch old-agents old-press old-itself old-tab old-restore old-person old-first; do
+          for arm in head switch old-reserve old-agents old-press old-itself old-tab old-restore old-person old-first old-notice; do
             bash "$RUNNER_TEMP/ade-1108/arm.sh" "$arm"
             cargo check --locked -p ade-core --tests --features test-loopback,sandbox
           done
@@ -242,7 +242,13 @@ jobs:
             old-restore,
             old-person,
             old-first,
+            old-notice,
+            old-reserve,
           ]
+        exclude:
+          # Nobody can ask Claude Code for its limits on Windows.
+          - os: windows-2025
+            list: old-reserve
     defaults:
       run:
         shell: bash
@@ -336,3 +342,56 @@ jobs:
           name: ${{ matrix.list }}-${{ matrix.os }}
           path: logs/
           retention-days: 7
+  b1:
+    needs: compile
+    name: "join ${{ matrix.arm }}, ${{ matrix.os }}"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        arm: [candidate, reserve, old-consent, carried-proof, personal-possible]
+        include:
+          - os: windows-2025
+            arm: candidate
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: The tree of the arm
+        run: |
+          cp -r .github/ade-1108 "$RUNNER_TEMP/ade-1108"
+          bash "$RUNNER_TEMP/ade-1108/arm.sh" joined
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install the locked packages
+        run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: rustup component add clippy
+      - name: The arm compiles, then its cases run on a fresh tree
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          node "$RUNNER_TEMP/ade-1108/b1.mjs" compile "$ARM"
+          git reset -q --hard
+          node "$RUNNER_TEMP/ade-1108/b1.mjs" run "$ARM"
