@@ -1247,14 +1247,15 @@ const macOSTests = {
   "native-macos": [
     "env.MACOS_PART == 'workspace'",
     `time bun run test:ui
-result=0
-time node scripts/ci/rust-tests.mjs macos-workspace "$RUNNER_TEMP/macos-tests.json" || result=1
-time bun run test:rust:desktop-e2e --no-fail-fast || result=1
-exit "$result"`,
+time node scripts/ci/rust-tests.mjs macos-workspace "$RUNNER_TEMP/macos-tests.json"`,
   ],
   "native-macos-loopback": [
     "env.MACOS_PART == 'loopback'",
     'time node scripts/ci/rust-tests.mjs macos-loopback "$RUNNER_TEMP/macos-tests.json"',
+  ],
+  "native-macos-desktop": [
+    "env.MACOS_PART == 'desktop'",
+    'time bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/macos-desktop-tests.log"',
   ],
 };
 const windowsTests = {
@@ -1314,10 +1315,11 @@ const suitesIn = (command) =>
     ),
   ].map(([, suite, part]) => suite ?? macOSSuites[part] ?? part);
 const macOSList = {
-  if: "runner.os == 'macOS'",
+  if: "env.MACOS_PART == 'workspace' || env.MACOS_PART == 'loopback'",
   name: "ade-macos-tests-${{ env.MACOS_PART }}",
   path: "${{ runner.temp }}/macos-tests.json",
 };
+const macOSDesktopLog = "ade-macos-desktop-tests";
 const crossCheck = "scripts/check-targets.sh";
 
 // Clippy for macOS runs in two places. The first command of `lint:rust`, the workspace, runs for the
@@ -1358,7 +1360,30 @@ function requireMacOSLists(jobs) {
   );
   assert.ok(
     upload > steps.findLastIndex(({ run }) => /macos-tests/.test(run ?? "")),
-    "each macOS job must upload the list of its library tests after them",
+    "the workspace and loopback jobs must upload the list of their library tests after them",
+  );
+  const desktop = jobs["native-macos-desktop"];
+  const [desktopWhen, desktopCommand] = macOSTests["native-macos-desktop"];
+  const desktopTest = desktop.steps.findIndex(
+    ({ run }) => run?.trim() === desktopCommand,
+  );
+  const desktopUpload = desktop.steps.findIndex(
+    (step) =>
+      step.if === desktopWhen &&
+      !step["continue-on-error"] &&
+      step.uses?.startsWith("actions/upload-artifact@") &&
+      step.with?.name === macOSDesktopLog &&
+      step.with.path === "${{ runner.temp }}/macos-desktop-tests.log" &&
+      step.with["if-no-files-found"] === "error",
+  );
+  assert.ok(
+    desktopTest >= 0 && desktopUpload > desktopTest,
+    "the macOS desktop job must upload its test log after the tests",
+  );
+  assert.equal(
+    desktop.steps[desktopTest].shell ?? desktop.defaults?.run?.shell,
+    "bash",
+    "the macOS desktop test pipeline needs bash with pipefail",
   );
   const download = jobs.gate.steps.findIndex(
     (step) =>
@@ -1376,7 +1401,7 @@ function requireMacOSLists(jobs) {
   );
   assert.ok(
     download >= 0 && compare > download,
-    "gate must download the lists of both macOS jobs and compare them",
+    "gate must download and compare the macOS workspace and loopback lists",
   );
 }
 
@@ -1549,7 +1574,7 @@ function requireNativeJobs(jobs, wholeTest) {
       .flatMap(([, command]) => suitesIn(command))
       .sort(),
     suitesIn(wholeTest).sort(),
-    "the two macOS jobs must run every suite of `bun run test` once",
+    "the macOS jobs must run every suite of `bun run test` once",
   );
   requireWindowsUnitTests(jobs, wholeTest);
   requireWindowsComparison(jobs);
@@ -1608,8 +1633,13 @@ function checkNativeJobs(file, jobs) {
     (step.uses ?? "run").includes(kind);
   for (const [id, own, message] of [
     ["native", ofLists("upload-artifact"), /must upload the list/],
-    ["gate", ofLists("download-artifact"), /must download the lists/],
-    ["gate", ofLists("run"), /must download the lists/],
+    [
+      "native-macos-desktop",
+      (step) => step.with?.name === macOSDesktopLog,
+      /must upload its test log/,
+    ],
+    ["gate", ofLists("download-artifact"), /must download and compare/],
+    ["gate", ofLists("run"), /must download and compare/],
   ])
     for (const change of [
       (job) => (job.steps = job.steps.filter((step) => !own(step))),
@@ -1652,7 +1682,7 @@ function checkNativeJobs(file, jobs) {
         ],
       );
     for (const [change, message] of changes) {
-      // Not structuredClone alone: it keeps the steps that the three jobs share by an alias.
+      // JSON cloning copies each job's steps even when they share a YAML alias.
       const changed = JSON.parse(JSON.stringify(jobs));
       change(changed);
       assert.throws(() => requireNativeJobs(changed, wholeTest), message);
