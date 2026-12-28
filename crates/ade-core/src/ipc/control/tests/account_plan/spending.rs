@@ -235,18 +235,7 @@ async fn check_consent_after_key_change(remove_first: bool) {
     } else {
         2
     };
-    let synthetic = format!("stand-in-replacement-{}", Uuid::now_v7());
-    let id = Uuid::now_v7();
-    let replacement = owner.mutation(
-        "account.key_replace",
-        json!({"account_id":account.id, "key":synthetic}),
-        id,
-    );
-    let (response, ()) = tokio::time::timeout(BOUND, async {
-        tokio::join!(replacement, answer_claude_models(&vendor, &synthetic))
-    })
-    .await
-    .expect("replacement reaches the synthetic vendor");
+    let response = replace_linked_key(&mut owner, &account, &vendor).await;
     let replacing = &ok(&response)["account"]["spending"];
     assert_eq!(replacing["on"], false, "{replacing}");
     assert_eq!(replacing["revision"], revision);
@@ -293,6 +282,84 @@ async fn check_consent_after_key_change(remove_first: bool) {
         "{old_consent}"
     );
     turn_spending_on(&mut owner, &account, 2000, revision).await;
+    assert_no_launch(&core);
+}
+
+async fn replace_linked_key(owner: &mut Client, account: &Account, vendor: &TcpListener) -> Value {
+    let synthetic = format!("stand-in-replacement-{}", Uuid::now_v7());
+    let id = Uuid::now_v7();
+    let replacement = owner.mutation(
+        "account.key_replace",
+        json!({"account_id":account.id, "key":synthetic}),
+        id,
+    );
+    let (response, ()) = tokio::time::timeout(BOUND, async {
+        tokio::join!(replacement, answer_claude_models(vendor, &synthetic))
+    })
+    .await
+    .expect("replacement reaches the synthetic vendor");
+    response
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_key_without_spending_does_not_create_a_policy() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("key-never-enabled");
+    let (account, vendor) = linked_claude_with_vendor(&core, &mut owner).await;
+
+    let response = replace_linked_key(&mut owner, &account, &vendor).await;
+    assert!(
+        ok(&response)["account"].get("spending").is_none(),
+        "{response}"
+    );
+    assert!(spending(&mut owner, &account).await.is_null());
+    let start = start_line(&mut owner, &project, &account, "key-never-enabled").await;
+    assert_eq!(
+        start["error"]["details"]["reason"], "key_spending_off",
+        "{start}"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_key_the_owner_switched_off_keeps_the_plain_off_reason() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("key-already-off");
+    let (account, vendor) = linked_claude_with_vendor(&core, &mut owner).await;
+    turn_spending_on(&mut owner, &account, 2000, 0).await;
+    let terms = json!({
+        "account_id":account.id, "expected_revision":1, "on":false,
+        "limit":{"amount_minor":2000, "currency":"USD", "period":"month"},
+    });
+    let off = owner
+        .mutation("account.spending_set", terms.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&off)["account"]["spending"]["on"], false, "{off}");
+
+    let response = replace_linked_key(&mut owner, &account, &vendor).await;
+    let policy = &ok(&response)["account"]["spending"];
+    assert_eq!(policy["on"], false, "{policy}");
+    assert_eq!(policy["replaced"], false, "{policy}");
+    assert_eq!(policy["revision"], 3);
+    assert_eq!(policy["limit"]["amount_minor"], 2000);
+    let start = start_line(&mut owner, &project, &account, "key-already-off").await;
+    assert_eq!(
+        start["error"]["details"]["reason"], "key_spending_off",
+        "{start}"
+    );
+
+    let mut enable = terms;
+    enable["on"] = json!(true);
+    enable["expected_revision"] = json!(3);
+    let unconfirmed = owner
+        .mutation("account.spending_set", enable, Uuid::now_v7())
+        .await;
+    assert_eq!(
+        unconfirmed["error"]["details"]["reason"], "spending_consent_required",
+        "{unconfirmed}"
+    );
     assert_no_launch(&core);
 }
 
