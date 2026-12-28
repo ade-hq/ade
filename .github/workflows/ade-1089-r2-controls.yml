@@ -1,0 +1,138 @@
+name: ADE-1089 round 2 follow-up
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-r2-controls]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install CI dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check committed content and compile all core targets
+        run: |
+          node scripts/check-public.mjs
+          cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Wire conformance
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance
+      - name: Run the repaired scenes
+        run: |
+          plans=ipc::control::tests::account_plan
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$plans::key_sign_in::"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$plans::dispatch_wake::key_balance::"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            agents::codex_binding::tests::a_balance_completion_must_match_the_visible_turn_start -- --exact
+      - name: Prove revocation before the second inbox request
+        env:
+          ADE_1089_PROBE_MOVE_BEFORE_INBOX: "1"
+        run: |
+          case_name=ipc::control::tests::account_plan::key_sign_in::announced_mail::replacing_the_key_after_a_late_billing_record_reannounces_the_returned_letter_once
+          log="$RUNNER_TEMP/move-before-inbox.log"
+          if cargo test --color never --locked -p ade-core --features test-loopback,sandbox \
+            --lib "$case_name" -- --exact > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -Fx 'running 1 test' "$log"
+          grep -F 'mail.inbox: expected response id 2, received' "$log" \
+            | grep -F '"code":"capability_revoked"' | grep -F '"t":"bye"'
+      - name: Prove that the former binding check refuses this mail
+        run: |
+          route=crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
+          trap 'git restore -- "$route"' EXIT
+          node --input-type=module - "$route" <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = process.argv[2];
+          const source = readFileSync(path, 'utf8');
+          const line = 'let resume = if mail {\n                None';
+          if (source.split(line).length !== 2) throw Error('Expected one mail branch');
+          const earlier = 'let resume = if mail {\n                roles::verified_binding(&role)?;\n                None';
+          writeFileSync(path, source.replace(line, earlier));
+          JS
+          case_name=ipc::control::tests::account_plan::dispatch_wake::key_balance::balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_card
+          log="$RUNNER_TEMP/mail-resume-binding.log"
+          if cargo test --color never --locked -p ade-core --features test-loopback,sandbox \
+            --lib "$case_name" -- --exact > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -Fx 'running 1 test' "$log"
+          grep -F 'mail needs no resume:' "$log" | grep -F '"reason":"unverified"'
+      - name: Prove the two successful-turn controls
+        run: |
+          reader=crates/ade-core/src/agents/codex_binding.rs
+          hooks=crates/ade-core/src/pty/mod.rs
+          trap 'git restore -- "$reader" "$hooks"' EXIT
+          git restore --source=19cbb2d4a7a66e07bef2a80a0865c8735cdfe0cf -- "$reader" "$hooks"
+          prefix=ipc::control::tests::account_plan::key_sign_in
+          red() {
+            local log="$RUNNER_TEMP/$1.log"
+            if cargo test --color never --locked -p ade-core --features test-loopback,sandbox \
+              --lib "$prefix::$1" -- --exact > "$log" 2>&1; then
+              cat "$log"
+              return 1
+            fi
+            cat "$log"
+            grep -Fx 'running 1 test' "$log"
+            grep -F "$2" "$log"
+          }
+          red codex_check::balance::a_long_successful_codex_turn_rearms_the_balance_notice \
+            'waiting for the next refusal posts a new notice after the long turn'
+          red claude_balance::a_later_completed_claude_turn_clears_the_balance_wait \
+            'a successfully completed turn releases the balance wait'
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Balance pages in ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run both balance page files
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: bash scripts/browser-e2e.sh roster-start.spec.ts waiting.spec.ts --project="$BROWSER" --workers 2 --reporter=list

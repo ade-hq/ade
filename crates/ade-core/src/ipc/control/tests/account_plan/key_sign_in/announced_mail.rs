@@ -93,6 +93,8 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
     );
     let mut owner = core.owner().await;
     let billing = failures.contains(&"billing_error");
+    let prove_revocation =
+        billing && takes_letter && std::env::var_os("ADE_1089_PROBE_MOVE_BEFORE_INBOX").is_some();
     if billing {
         let features = [FEATURES, &["key_balance_wait"]].concat();
         owner = core.hello(core.owner_pid, None, &features).await.0;
@@ -104,7 +106,7 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
             &pair.project,
             &[(&pair.first, None), (&pair.second, None)],
             &[],
-            false,
+            prove_revocation,
         );
     }
     let started = owner
@@ -230,6 +232,46 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
                     .then_some(())
             })
             .await;
+            if prove_revocation {
+                use tokio::io::AsyncWriteExt;
+
+                let terminal = session.terminal();
+                let generation = terminal["generation"].as_u64().unwrap();
+                wait(
+                    "the automatic move has stopped the original generation",
+                    || {
+                        (!move_states(&core, terminal).is_empty()
+                            && terminal_generation(&core, terminal, generation).is_none())
+                        .then_some(())
+                    },
+                )
+                .await;
+                // The original worker already made its first request. Attempt the second
+                // on that same socket, and read the queued frame even if the write is closed.
+                let bytes = serde_json::to_vec(&json!({
+                    "t":"req","id":2,"op":"mail.inbox","args":{}
+                }))
+                .unwrap();
+                let mut request = u32::try_from(bytes.len() + 1)
+                    .unwrap()
+                    .to_be_bytes()
+                    .to_vec();
+                request.push(0);
+                request.extend(bytes);
+                let write = worker.stream.write_all(&request).await;
+                let frame = worker.read().await;
+                eprintln!(
+                    "mail.inbox after automatic move: write={:?}, frame={frame}",
+                    write.err().map(|error| error.kind())
+                );
+                assert_eq!(frame["t"], "bye", "{frame}");
+                assert_eq!(frame["code"], "capability_revoked", "{frame}");
+                assert!(frame.get("id").is_none(), "{frame}");
+                assert_eq!(
+                    frame["id"], 2,
+                    "mail.inbox: expected response id 2, received {frame}"
+                );
+            }
         } else if *error != "authentication_failed" {
             assert_eq!(
                 session.tab(&mut owner).await["key_sign_in_refusal"],
