@@ -80,9 +80,9 @@ pub(crate) fn period_start(period: &SpendPeriod, at: Millis) -> Millis {
     at.saturating_sub(days * DAY)
 }
 
-/// Unreadable answers count as spent. Their booking time keeps them within
-/// every applicable window until that window rolls past them. A live line
-/// keeps its reservation even as time passes, since it can still send a request.
+/// Unreadable answers count as spent from when the money could last have
+/// been spent. A live line keeps its reservation even as time passes, since
+/// it can still send a request.
 pub(crate) fn totals(
     connection: &Connection,
     account_id: &str,
@@ -104,9 +104,9 @@ pub(crate) fn totals(
         |row| row.get(0),
     )?;
     let (unresolved, held): (i64, i64) = connection.query_row(
-        "SELECT COALESCE(SUM(CASE WHEN unresolved = 1 AND created_at > ?2
+        "SELECT COALESCE(SUM(CASE WHEN unresolved_at > ?2
                              THEN amount_minor ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN unresolved = 0 THEN amount_minor ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN unresolved_at IS NULL THEN amount_minor ELSE 0 END), 0)
          FROM spending_holds
          WHERE account_id = ?1 AND released_at IS NULL
          AND (?3 IS NULL OR project_id = ?3) AND (?4 IS NULL OR task_id = ?4)",
@@ -261,11 +261,16 @@ pub(crate) fn book_charge(
     Ok(())
 }
 
-pub(crate) fn mark_unresolved(tx: &Transaction<'_>, line: Line<'_>) -> Result<(), StoreError> {
+pub(crate) fn mark_unresolved(
+    tx: &Transaction<'_>,
+    line: Line<'_>,
+    at: Millis,
+) -> Result<(), StoreError> {
     tx.execute(
-        "UPDATE spending_holds SET unresolved = 1
-         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
-        params![line.terminal_id, line.generation, line.id],
+        "UPDATE spending_holds SET unresolved_at = MAX(created_at, ?4)
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3
+         AND unresolved_at IS NULL",
+        params![line.terminal_id, line.generation, line.id, at],
     )?;
     Ok(())
 }
@@ -281,7 +286,7 @@ pub(crate) fn release_unresolved(
     let changed = tx.execute(
         "UPDATE spending_holds SET released_by = ?4, released_at = ?5
          WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3
-         AND unresolved = 1 AND released_at IS NULL",
+         AND unresolved_at IS NOT NULL AND released_at IS NULL",
         params![line.terminal_id, line.generation, line.id, owner, at],
     )?;
     Ok(changed == 1)

@@ -455,9 +455,13 @@ fn reasons(response: &Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn migration_45_keeps_the_per_start_payment_question_without_a_limit() {
-    for kind in ["api_key", "prepaid"] {
-        let mut case = Case::new(AccountClient::ClaudeCode).await;
-        let row = (kind, "none", Some("claude.ai"));
+    for (client, kind) in CLIENTS.into_iter().flat_map(|client| {
+        ["api_key", "prepaid"]
+            .into_iter()
+            .map(move |kind| (client, kind))
+    }) {
+        let mut case = Case::new(client).await;
+        let row = (kind, "none", Some(methods(client).0));
         case.without_numbers(row, None).await;
 
         // Reopen exactly what a v44 installation had, with the existing account
@@ -478,6 +482,7 @@ async fn migration_45_keeps_the_per_start_payment_question_without_a_limit() {
                 .unwrap();
         }
         case.core.restart();
+        case.codex = codex_that_says(&case.core, case.answer.clone());
         case.owner = case.core.owner().await;
         let backup: (i64, i64) = case
             .core

@@ -313,3 +313,106 @@ async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once
     assert_eq!(after["spent"], 62);
     assert_eq!(after["held"], 164);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_project_keeps_its_charges_and_set_aside_money_on_the_account() {
+    use crate::store::spending::{Caps, Hold, Line, ResponseCharge, Scope, Totals};
+    use crate::wire::accounts::{AccountSpendCap, SpendPeriod};
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("removed-project");
+    let account =
+        Account::register(&core, &mut owner, "paid", AccountClient::ClaudeCode, true).await;
+    let at = now();
+    let line = Line {
+        terminal_id: "spent-terminal",
+        generation: 1,
+        id: "main",
+    };
+    {
+        let mut connection = core.db();
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let cap = AccountSpendCap {
+            amount_minor: 300,
+            currency: "USD".into(),
+            period: SpendPeriod::Month,
+        };
+        let booked = Hold {
+            line,
+            account_id: &account.id,
+            key_slot: None,
+            project_id: Some(&project),
+            task_id: None,
+            model: MODEL,
+            amount_minor: 164,
+            created_at: at,
+        };
+        assert_eq!(
+            crate::store::spending::reserve(
+                &tx,
+                &booked,
+                &Caps {
+                    account: &cap,
+                    project: None,
+                    task: None
+                },
+            )
+            .unwrap(),
+            None
+        );
+        tx.execute(
+            "INSERT INTO usage_records (client, session_id, record_id, counted_at)
+             VALUES ('claude_code', 'session', ?1, ?2)",
+            params![RESPONSE, at],
+        )
+        .unwrap();
+        crate::store::spending::book_charge(
+            &tx,
+            line,
+            &ResponseCharge {
+                client: "claude_code",
+                session_id: "session",
+                record_id: RESPONSE,
+                amount_minor: 62,
+                at,
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let answer = owner
+        .mutation(
+            "project.remove",
+            json!({"project_id": project}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&answer);
+    let connection = core.db();
+    let removed: Option<i64> = connection
+        .query_row(
+            "SELECT removed_at FROM projects WHERE id = ?1",
+            [&project],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(removed.is_some());
+    assert_eq!(
+        crate::store::spending::totals(
+            &connection,
+            &account.id,
+            Scope::Account,
+            &SpendPeriod::Month,
+            at
+        )
+        .unwrap(),
+        Totals {
+            spent: 62,
+            held: 164
+        }
+    );
+}

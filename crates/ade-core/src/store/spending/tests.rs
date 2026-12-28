@@ -82,33 +82,52 @@ fn a_finished_unreadable_response_is_spent_until_its_rolling_period_ends() {
     let booked = hold("terminal", 40 * DAY);
     let tx = connection.transaction_with_behavior(Immediate).unwrap();
     reserve_one(&tx, &booked);
-    mark_unresolved(&tx, booked.line).unwrap();
+    // A reservation can be idle longer than the whole spending period.
+    let last_possible_spend = booked.created_at + 31 * DAY;
+    assert_eq!(
+        totals(
+            &tx,
+            booked.account_id,
+            Scope::Account,
+            &SpendPeriod::Month,
+            last_possible_spend
+        )
+        .unwrap(),
+        Totals {
+            spent: 0,
+            held: 164
+        }
+    );
+    mark_unresolved(&tx, booked.line, last_possible_spend).unwrap();
     tx.commit().unwrap();
     drop(connection);
 
-    let connection = open(&path);
+    let mut connection = open(&path);
+    let replay = connection.transaction_with_behavior(Immediate).unwrap();
+    mark_unresolved(&replay, booked.line, last_possible_spend + DAY).unwrap();
+    replay.commit().unwrap();
     let usage =
         |period, at| totals(&connection, booked.account_id, Scope::Account, &period, at).unwrap();
     assert_eq!(
-        usage(SpendPeriod::Month, booked.created_at + DAY),
+        usage(SpendPeriod::Month, last_possible_spend + DAY),
         Totals {
             spent: 164,
             held: 0
         }
     );
     assert_eq!(
-        usage(SpendPeriod::Day, booked.created_at + DAY),
+        usage(SpendPeriod::Day, last_possible_spend + DAY),
         Totals::default()
     );
     assert_eq!(
-        usage(SpendPeriod::Month, booked.created_at + 30 * DAY - 1),
+        usage(SpendPeriod::Month, last_possible_spend + 30 * DAY - 1),
         Totals {
             spent: 164,
             held: 0
         }
     );
     assert_eq!(
-        usage(SpendPeriod::Month, booked.created_at + 30 * DAY),
+        usage(SpendPeriod::Month, last_possible_spend + 30 * DAY),
         Totals::default()
     );
 }
@@ -187,7 +206,7 @@ fn released_amount_is_excluded_once_and_the_actor_and_time_stay() {
     reserve_one(&tx, &booked);
     let release_at = booked.created_at + 1;
     assert!(!release_unresolved(&tx, booked.line, "owner", release_at).unwrap());
-    mark_unresolved(&tx, booked.line).unwrap();
+    mark_unresolved(&tx, booked.line, booked.created_at).unwrap();
     assert!(release_unresolved(&tx, booked.line, "owner", release_at).unwrap());
     assert!(!release_unresolved(&tx, booked.line, "someone-else", release_at + 1).unwrap());
     tx.commit().unwrap();
