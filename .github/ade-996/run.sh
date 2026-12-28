@@ -101,7 +101,8 @@ if [[ ${1:-} =~ ^(reader|without-reader|without-ended|without-turn|first-form)$ 
           one $own "$round" "$qwen::$name" --test claude_adapter
         done
         one pass "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_turn" --lib
-        text='the stop went with its agent'
+        # The living agent is ended by the start itself, so its yes is refused at the last check.
+        text='a fair yes was refused.*unknown_limit_offer_changed|the stop went with its agent'
         one $own "$round" "$agy::a_press_after_an_antigravity_stop_asks_also_once_the_agent_has_ended" --lib
         text='failed: QwenCode$'
         one $own "$round" "$last" --lib

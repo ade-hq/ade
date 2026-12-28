@@ -10,10 +10,10 @@ const [head, half] = arm.split("-without-");
 const { base, tree } = {
   card: { base: "f4c44bc1c6f3c29b6e75ce1b3652c6221bdc2d59", tree: "ffd5ea6fa0ceb16445e310fff075a6d0d0ddaf4c" },
   before: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "e0eba2b609578d046eee44840e69671ff24cde06" },
-  closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "dc3728d112922f7a1f868ff898ae2eb67e6c14fa" },
+  closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "94f30d197fc11c119b4488e5833ca443d4ffd7c5" },
 }[head];
 // The mends lie one upon another: a half takes the later ones away first.
-const halves = { turn: ["turn"], ended: ["ended"], second: ["second"], reader: ["reader"], question: ["reader", "question"], yes: ["reader", "question", "yes"], press: ["reader", "question", "yes", "press"], plan: ["reader", "question", "yes", "plan"] };
+const halves = { turn: ["turn"], ended: ["ended"], second: ["second"], reader: ["reader"], question: ["reader", "question"], yes: ["turn", "reader", "question", "yes"], press: ["turn", "reader", "question", "yes", "press"], plan: ["turn", "reader", "question", "yes", "plan"] };
 if (half !== undefined && !halves[half]) throw new Error(`no such arm: ${arm}`);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 git("fetch", "-q", "--depth=1", "origin", base);

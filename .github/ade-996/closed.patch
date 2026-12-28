@@ -2157,22 +2157,36 @@ index 4635b34ece7df95c01c3766f3969ffe035bcfbf2..d0c0b207265974da5195100931a5ecbc
      let row = &ok(&response)["automatic_accounts"][0];
      assert!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs
-index 40f5295fa1b7d297a195c284b84aa65e8a188591..8ca911c7dedc93e255cc6b6c51cd0a10f0432af4 100644
+index 40f5295fa1b7d297a195c284b84aa65e8a188591..289629ad73144f6c114afd60830cfa9808c882de 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs
-@@ -193,3 +193,44 @@ async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
+@@ -193,3 +193,58 @@ async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
      assert!(terminal_generation(&case.core, &started["terminal"], 2).is_none());
      still_unknown(&case, &mut owner).await;
  }
 +
-+/// The core starts again where nobody can ask for the limits and extra charges are not ruled out.
-+/// No agent comes back by itself, and a person's press with the terms that it showed starts one.
++/// The core starts again where nobody can ask for the limits, extra charges are not ruled out and an
++/// agent of the account stands at a limit without a reset. No agent comes back by itself, and a
++/// person's press with the terms that it showed starts one.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn a_restart_brings_nobody_back_and_a_press_with_the_shown_terms_starts_one() {
 +    const OFFER: &str = "confirm_unknown_limit";
 +    let mut case = Case::new(AccountClient::ClaudeCode).await;
 +    let role = case.working().await;
 +    reboot_policy(&mut case.owner, &role.started).await;
++    let other = start(&mut case.owner, &case.project, "other").await;
++    let (other, launch) = (ok(&other)["terminal"].clone(), case.launched());
++    let mut peer = verified_claude(&case.core, &other, &launch, false).await;
++    let prompt = json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session,
++        "prompt":"Work"});
++    hook(&mut peer, &other, "UserPromptSubmit", prompt).await;
++    let failure = json!({"hook_event_name":"StopFailure", "session_id":launch.session,
++        "error":"rate_limit"});
++    hook(&mut peer, &other, "StopFailure", failure).await;
++    wait("the stop without a reset", || {
++        (adapter(&case.core, &other)?["binding"]["state"] == "at_limit").then_some(())
++    })
++    .await;
 +    let row = ("subscription", "unknown", Some("claude.ai"));
 +    case.without_numbers(row, Some("claude.ai")).await;
 +    cannot_be_asked(&case);
@@ -2183,10 +2197,10 @@ index 40f5295fa1b7d297a195c284b84aa65e8a188591..8ca911c7dedc93e255cc6b6c51cd0a10
 +    println!("ADE1105 after the restart: {last}");
 +    assert_eq!(last["reason"], "extra_charges_unchecked", "{last}");
 +    case.nobody_launched();
-+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
++    for terminal in [role.terminal(), &other] {
++        assert!(terminal_generation(&case.core, terminal, 2).is_none());
++    }
 +
-+    // In a plan of accounts the press asks about limits that nobody can read.
-+    plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
 +    let mut args = json!({"role_id":id, "expect_generation":1, "grace_ms":0, "session":"resume"});
 +    let asked = owner
 +        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
@@ -3408,10 +3422,10 @@ index def1a57106636005043577676dcc17e1d09cb38c..a45f73eb4315d0d2bce992e0607be43c
  
 diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b300e2ba0418ed9d5eb4ff96adbaf336415ec3cd
+index 0000000000000000000000000000000000000000..54ae875971a3124082619abaa90bc99e0e23f516
 --- /dev/null
 +++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,359 @@
 +//! A person's press on a Qwen Code account after its subscription's 402. adehq has no way to ask Qwen
 +//! Code for its limits, so the press puts a question at once where work may cost money.
 +
@@ -3640,6 +3654,13 @@ index 0000000000000000000000000000000000000000..b300e2ba0418ed9d5eb4ff96adbaf336
 +        ok(self.fixture.read("project.set_agent_mode", team));
 +        let worker = json!({"role_id":self.first["role"]["id"], "set":"worker"});
 +        ok(self.fixture.read("role.set_control", worker));
++        // The project's folder is no repository, so its policy is not read from one.
++        let policy = json!({"prefix":"FIX", "target":{"branch":"main", "remote":null},
++            "independence":"role", "max_review_rounds":2,
++            "handin":{"pushed":false, "ci":{"mode":"none"}}, "ci":{"mode":"none"},
++            "refuse_attribution":false, "require_files_named":false});
++        let policy = json!({"project_id":self.fixture.project, "policy":policy});
++        ok(self.fixture.read("task.policy.set", policy));
 +    }
 +
 +    /// A task for the agent, which comes to it as a letter.

@@ -1,6 +1,6 @@
 --- a/crates/ade-core/src/accounts/gate.rs
 +++ b/crates/ade-core/src/accounts/gate.rs
-@@ -873,9 +873,68 @@
+@@ -888,10 +888,66 @@
      at: i64,
      gates: Gates,
  ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
@@ -62,11 +62,8 @@
 +) -> std::result::Result<Option<UnansweredStop>, StoreError> {
      if !gates.offers_unknown_confirmation()
          || row.account.kind != AccountKind::Subscription
--        || !row.reads_undated_limits()
-+        || !(row.reads_undated_limits()
-+            || row.keeps_undated_limit()
-+                && duty::cannot_be_asked(row)
-+                && full_limit_may_charge(service, row))
+         || !(row.reads_undated_limits()
+             || row.keeps_undated_limit() && full_limit_may_charge(service, row))
          || full_limit_key(service, row)
          || full_window_for_press(service, row, at).is_some()
      {
