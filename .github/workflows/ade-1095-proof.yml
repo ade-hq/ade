@@ -1,0 +1,204 @@
+name: ADE-1095 payer proof
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1095-payer-proof]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  PRODUCT: a1ae9e73e314859c1052cf5eed89861ff725dded
+  LINUX_PACKAGES: build keyring user-bus sandbox
+
+jobs:
+  compile-control:
+    name: Compile control (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy: &controls
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [before-card, before-rollout-preview]
+    defaults: &bash
+      run:
+        shell: bash
+    env: &control-env
+      ARM: ${{ matrix.arm }}
+      BASE: ${{ matrix.arm == 'before-card' && '2c71c6d2f53e54a89b499e339b20adbca31c6e76' || '01f95027ec37bd5f2a5fc4af05a20783d24496c7' }}
+    steps:
+      - &line-endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &pin-tree
+        run: |
+          test "$(git rev-parse HEAD^)" = "$PRODUCT"
+          git diff --exit-code "$PRODUCT" -- . ':(exclude).github/workflows' ':(exclude)scripts/ci/ade-1095-*'
+      - &cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - &install-linux
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh $LINUX_PACKAGES
+      - &embed-stub
+        run: |
+          mkdir -p ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+      - run: bash scripts/ci/ade-1095-focus.sh compile
+
+  focus:
+    name: Focused cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: *bash
+    env:
+      ARM: candidate
+    steps:
+      - *line-endings
+      - *checkout
+      - *pin-tree
+      - *cargo-cache
+      - *install-linux
+      - *embed-stub
+      - &tmp-linux
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - &tmp-windows
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash scripts/ci/ade-1095-focus.sh test
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: focus-${{ matrix.os }}
+          path: proof-logs
+          if-no-files-found: ignore
+
+  control:
+    name: Expected failures (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-control
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy: *controls
+    defaults: *bash
+    env: *control-env
+    steps:
+      - *line-endings
+      - *checkout
+      - *pin-tree
+      - *cargo-cache
+      - *install-linux
+      - *embed-stub
+      - *tmp-linux
+      - *tmp-windows
+      - run: bash scripts/ci/ade-1095-focus.sh test
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: control-${{ matrix.os }}-${{ matrix.arm }}
+          path: proof-logs
+          if-no-files-found: ignore
+
+  all-linux:
+    name: All Linux programs (${{ matrix.suite }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [library, library-control, library-standing, rest, loopback-library, loopback-tasks, loopback-standing, loopback-rest, desktop]
+    defaults: *bash
+    steps:
+      - *checkout
+      - *pin-tree
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - *cargo-cache
+      - run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - &build-web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - *tmp-linux
+      - env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          mkdir -p proof-logs
+          set -o pipefail
+          if [[ "$SUITE" == desktop ]]; then
+            bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee "proof-logs/$SUITE.log"
+          else
+            node scripts/ci/ade-1095-suites.mjs "$SUITE" 2>&1 | tee "proof-logs/$SUITE.log"
+          fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-${{ matrix.suite }}
+          path: proof-logs
+          if-no-files-found: ignore
+
+  all-windows:
+    name: All Windows programs (${{ matrix.suite }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 68
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [native, loopback, loopback-standing, desktop]
+    defaults: *bash
+    steps:
+      - *line-endings
+      - *checkout
+      - *pin-tree
+      - *node
+      - *cargo-cache
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *build-web
+      - *tmp-windows
+      - env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          mkdir -p proof-logs
+          set -o pipefail
+          case "$SUITE" in
+            native) bun run test:rust --no-fail-fast ;;
+            loopback) bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: ;;
+            loopback-standing) bun run test:rust:loopback --no-fail-fast --lib -- ipc::control::tests::account_plan::standing:: ;;
+            desktop) bun run test:rust:desktop-e2e --no-fail-fast ;;
+          esac 2>&1 | tee "proof-logs/$SUITE.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-${{ matrix.suite }}
+          path: proof-logs
+          if-no-files-found: ignore
