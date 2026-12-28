@@ -94,6 +94,7 @@ const RECORD_INTERVAL: Duration = Duration::from_secs(10);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
+#[derive(PartialEq, Eq)]
 struct Location {
     cwd: CanonicalPath,
     checkout_root: bool,

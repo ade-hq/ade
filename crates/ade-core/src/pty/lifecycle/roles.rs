@@ -571,15 +571,6 @@ fn relaunchable(
     Ok((role, row, Some(binding), pristine))
 }
 
-fn start_in_progress() -> Failure {
-    error(
-        ErrorCode::OpInProgress,
-        "Operation is still running",
-        true,
-        json!({}),
-    )
-}
-
 fn client_required(message: &str) -> Failure {
     error(
         ErrorCode::InvalidArgument,
@@ -1208,8 +1199,9 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        let operations = self.project_role_operations(&args.project_id);
         let request = self.start_request_order(receipt);
-        let _request = request.try_lock().map_err(|_| start_in_progress())?;
+        let _request = request.lock().expect("start request poisoned");
         let mut attempt = StartAttempt::default();
         loop {
             let rejected = attempt.excluded.len();
@@ -1221,6 +1213,7 @@ impl Manager {
                 args,
                 approval_id,
                 (choice, &mut attempt),
+                &operations,
             );
             if attempt.excluded.len() > rejected {
                 continue;
@@ -1252,6 +1245,7 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
         (choice, attempt): (Choice, &mut StartAttempt),
+        operations: &Mutex<()>,
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
@@ -1583,7 +1577,6 @@ impl Manager {
         } else {
             None
         };
-        let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
         let past = args
@@ -2179,12 +2172,14 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let mut reads = LaunchReads {
-            operations: &operations,
+            operations,
             order: Some(_order),
             turn: Some(turn),
             service,
             store,
             principal: &receipt.request.principal,
+            plan_pick: account_pick.is_some(),
+            generated_title: !registered_role && args.role.title.is_none(),
         };
         let outside = past.is_none() && adoption.is_none();
         let mut launch = plan_launch(
@@ -2316,8 +2311,12 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
     ) -> Result<JsonObject> {
+        // A replay queues for the same receipt without holding the project's lock.
+        let _operations = role_project(store, &args.role_id)
+            .ok()
+            .map(|project| self.project_role_operations(&project));
         let request = self.start_request_order(receipt);
-        let _request = request.try_lock().map_err(|_| start_in_progress())?;
+        let _request = request.lock().expect("start request poisoned");
         let mut attempt = StartAttempt::default();
         loop {
             let rejected = attempt.excluded.len();
@@ -2333,12 +2332,18 @@ impl Manager {
             if attempt.excluded.len() > rejected {
                 continue;
             }
-            return match result {
+            match result {
+                Err(cause)
+                    if super::managed_plan::held_since_choice(&cause)
+                        && matches!(
+                            receipt.check(&*store.lock().expect("store poisoned")),
+                            Ok(None)
+                        ) => {}
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
-                    Err(attempt.first_refusal.unwrap_or(cause))
+                    return Err(attempt.first_refusal.unwrap_or(cause));
                 }
-                result => result,
-            };
+                result => return result,
+            }
         }
     }
 
@@ -2759,6 +2764,8 @@ impl Manager {
             service,
             store,
             principal: &receipt.request.principal,
+            plan_pick: pick.is_some(),
+            generated_title: false,
         };
         let mut launch = plan_launch(
             service,
@@ -4320,13 +4327,6 @@ fn new_tab(
     size: Size,
     at: i64,
 ) -> Result<TerminalRecord> {
-    let position = store
-        .terminals(Some(&role.project_id), false)
-        .map_err(store_failure)?
-        .iter()
-        .map(|row| row.position)
-        .max()
-        .map_or(0, |position| position + 1);
     Ok(TerminalRecord {
         id: Uuid::now_v7().to_string(),
         project_id: Some(role.project_id.clone()),
@@ -4342,11 +4342,21 @@ fn new_tab(
         size,
         state: State::Starting,
         generation: 0,
-        position,
+        position: next_tab_position(store, &role.project_id)?,
         created_at: at,
         updated_at: at,
         closed_at: None,
     })
+}
+
+fn next_tab_position(store: &Store, project: &str) -> Result<u64> {
+    Ok(store
+        .terminals(Some(project), false)
+        .map_err(store_failure)?
+        .iter()
+        .map(|row| row.position)
+        .max()
+        .map_or(0, |position| position + 1))
 }
 
 pub(super) fn select_client(
@@ -4584,6 +4594,12 @@ fn plan_launch(
         }
         (account, None)
     };
+    if let Some(reads) = reads.as_ref()
+        && source.as_ref().is_some_and(|source| source.generation == 0)
+    {
+        row.position = reads.finish_new_tab(&mut role)?;
+        row.title_user = Some(role.title.clone());
+    }
     let owner_home = service.platform.paths.home();
     if scenario.is_some()
         && let Some(session) = options
