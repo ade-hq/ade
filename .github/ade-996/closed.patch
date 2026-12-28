@@ -1,0 +1,1461 @@
+diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
+index b0ac0713f..7e0b2a92e 100644
+--- a/crates/ade-core/src/accounts/extra_usage.rs
++++ b/crates/ade-core/src/accounts/extra_usage.rs
+@@ -53,7 +53,17 @@ impl PressedWait {
+ 
+     /// The time of the reading that this question brought, if one came in what is left.
+     pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
+-        let answer = self.ask_with_proof(service, account.clone());
++        self.ask_after(service, account, None)
++    }
++
++    /// The same, where an answer to a question from before `stop` cannot stand in for this one.
++    pub(crate) fn ask_after(
++        &self,
++        service: &Service,
++        account: String,
++        stop: Option<i64>,
++    ) -> Option<String> {
++        let answer = self.ask_with_proof(service, account.clone(), stop);
+         let fresh = answer.fresh.clone();
+         self.gate_read.set(Some((account, answer)));
+         fresh
+@@ -65,8 +75,13 @@ impl PressedWait {
+         (asked == account).then_some(answer)
+     }
+ 
+-    pub(crate) fn ask_with_proof(&self, service: &Service, account: String) -> PressedLimitAnswer {
+-        self.with_time(|until| service.wait_for_pressed_charge_reading(account, until))
++    pub(crate) fn ask_with_proof(
++        &self,
++        service: &Service,
++        account: String,
++        stop: Option<i64>,
++    ) -> PressedLimitAnswer {
++        self.with_time(|until| service.wait_for_pressed_charge_reading(account, stop, until))
+             .unwrap_or_default()
+     }
+ 
+@@ -378,10 +393,19 @@ impl Service {
+         &self,
+         id: &str,
+         wait: Option<&PressedWait>,
++    ) -> Option<String> {
++        self.read_limits_for_press_after(id, None, wait)
++    }
++
++    pub(super) fn read_limits_for_press_after(
++        &self,
++        id: &str,
++        stop: Option<i64>,
++        wait: Option<&PressedWait>,
+     ) -> Option<String> {
+         match wait {
+-            Some(wait) => wait.ask(self, id.into()),
+-            None => PressedWait::default().ask(self, id.into()),
++            Some(wait) => wait.ask_after(self, id.into(), stop),
++            None => PressedWait::default().ask_after(self, id.into(), stop),
+         }
+     }
+ 
+@@ -390,6 +414,7 @@ impl Service {
+     fn wait_for_pressed_charge_reading(
+         &self,
+         id: String,
++        after_stop: Option<i64>,
+         until: Instant,
+     ) -> Option<PressedLimitAnswer> {
+         let service = self.self_weak.get().and_then(Weak::upgrade)?;
+@@ -397,7 +422,7 @@ impl Service {
+         let (done, replied) = mpsc::sync_channel(1);
+         runtime.spawn_blocking(move || {
+             let answer = if Instant::now() < until {
+-                service.read_pressed_limits(&id).ok()
++                service.read_pressed_limits(&id, after_stop).ok()
+             } else {
+                 None
+             };
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 5892b25c3..7277d4695 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -143,6 +143,11 @@ impl Gates {
+         )
+     }
+ 
++    /// A person pressed, whichever question the press can lead to.
++    pub(crate) fn pressed(self) -> bool {
++        self.asked() && !matches!(self, Self::Asked | Self::AskedOnOwn)
++    }
++
+     pub(crate) fn direct_press(self) -> bool {
+         matches!(self, Self::Pressed | Self::PressedWithUnknown)
+     }
+@@ -735,6 +740,16 @@ pub(crate) fn waived() -> AccountPlanGate {
+     }
+ }
+ 
++/// Stands in a pick's view for the vendor gate of an account with an unanswered stop.
++pub(crate) fn unanswered() -> AccountPlanGate {
++    AccountPlanGate {
++        kind: GateKind::VendorLimit,
++        limit_percent: Some(100),
++        gate: gate(LimitGateState::Unknown),
++        vendor_percent: None,
++    }
++}
++
+ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
+     item.kind == GateKind::VendorLimit && item.limit_percent.is_none()
+ }
+@@ -790,6 +805,15 @@ fn asked_checks(
+     }
+     if !duty::cannot_be_asked(row) {
+         let mut found = checks_by(store, row, plan, times, unread)?;
++        if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, plan.0)?
++        {
++            found.retain(|check| check.kind != GateKind::VendorLimit);
++            found.push(Check {
++                kind: GateKind::VendorLimit,
++                limit: 100,
++                gate: gate(LimitGateState::Unknown),
++            });
++        }
+         if let Gates::PressedAtUnknown(press) = gates
+             && press.agrees(service, row)
+             && !full_limit_key(service, row)
+@@ -818,6 +842,46 @@ fn asked_checks(
+     Ok(found)
+ }
+ 
++/// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
++/// asked for before it say nothing of the room now, so a person's press asks once more and then,
++/// without an answer, the person decides. A window known as used up has its own question.
++pub(crate) fn unanswered_stop(
++    service: &Service,
++    store: &Store,
++    row: &AccountRecord,
++    at: i64,
++    gates: Gates,
++) -> std::result::Result<Option<i64>, StoreError> {
++    if !gates.offers_unknown_confirmation()
++        || row.account.kind != AccountKind::Subscription
++        || !row.reads_undated_limits()
++        || full_limit_key(service, row)
++        || full_window_for_press(service, row, at).is_some()
++    {
++        return Ok(None);
++    }
++    let id = &row.account.id;
++    let reading = row.account.limits.as_ref();
++    let answered_at = reading
++        .map(|reading| store.limit_evidence_at(id, reading))
++        .transpose()?
++        .flatten();
++    let shows_room = |since| {
++        reading.is_some_and(|reading| {
++            crate::agents::standing::room_after_stop(reading, answered_at, since)
++        })
++    };
++    // Only an answer with room ends the stops before it.
++    let room_at = answered_at.filter(|_| shows_room(i64::MIN));
++    let stop = store.newest_limit_stop(id, room_at, at)?;
++    Ok(stop.filter(|stop| !shows_room(*stop)))
++}
++
++fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {
++    let project = project.map(|id| store.project(id)).transpose()?.flatten();
++    Ok(project.is_some_and(|row| row.origin == ProjectOrigin::Sandbox))
++}
++
+ fn only_unknown_limit(checks: &[Check]) -> bool {
+     let mut refused = checks.iter().filter_map(Check::reason);
+     refused.next() == Some(VENDOR_UNKNOWN) && refused.next().is_none()
+@@ -858,11 +922,12 @@ fn check_stale_unknown_press(
+         .map_err(store_error)?
+         .flatten();
+     let plan = project_plan(store, saved.as_ref(), None).map_err(store_error)?;
+-    if !press.agrees(service, row)
+-        || plan
+-            .as_ref()
+-            .is_none_or(|plan| managed::entry(plan, &row.account.id).is_none())
+-    {
++    let listed = plan
++        .as_ref()
++        .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
++    let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
++    // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
++    if !press.agrees(service, row) || press.stop != stop || !listed && stop.is_none() {
+         return Err(super::unknown_limit::retry());
+     }
+     Ok(())
+@@ -888,7 +953,7 @@ pub(crate) fn confirmed_unknown(
+         (project, None),
+         at,
+         false,
+-        Gates::Pressed,
++        Gates::PressedWithUnknown,
+     )?;
+     Ok(only_unknown_limit(&checks))
+ }
+@@ -1433,6 +1498,8 @@ impl Service {
+         }
+         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
+         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
++        // The yes of a person answers for what the client did not say.
++        let mut asked_after_stop = matches!(gates, Gates::PressedAtUnknown(_));
+         let ask = || match gates {
+             Gates::StrictHandover
+             | Gates::Pressed
+@@ -1463,6 +1530,16 @@ impl Service {
+                     fresh_read_at = ask();
+                     continue;
+                 }
++                if !asked_after_stop
++                    && let Some(stop) =
++                        unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
++                {
++                    drop(store);
++                    first = false;
++                    asked_after_stop = true;
++                    fresh_read_at = self.read_limits_for_press_after(id, Some(stop), prior.wait);
++                    continue;
++                }
+                 let checks = if gates.asked() || gates == Gates::StrictHandover {
+                     // The client is asked once before its silence counts for nothing.
+                     let unread = !first
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 82d59fb98..3eb44e663 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -415,8 +415,12 @@ impl Service {
+     pub(super) fn read_pressed_limits(
+         &self,
+         id: &str,
++        after_stop: Option<i64>,
+     ) -> Result<super::extra_usage::PressedLimitAnswer> {
+-        let mut read = LimitRead::default();
++        let mut read = LimitRead {
++            after_stop,
++            ..LimitRead::default()
++        };
+         let mut proof = None;
+         self.read_limits_with(id, Beside::Start, &mut read, Some(&mut proof))?;
+         Ok(super::extra_usage::PressedLimitAnswer {
+diff --git a/crates/ade-core/src/accounts/unknown_limit.rs b/crates/ade-core/src/accounts/unknown_limit.rs
+index adadc2d30..2dfb2b638 100644
+--- a/crates/ade-core/src/accounts/unknown_limit.rs
++++ b/crates/ade-core/src/accounts/unknown_limit.rs
+@@ -13,6 +13,7 @@ use uuid::Uuid;
+ use crate::{
+     ipc::{Receipt, error, internal},
+     store::{AccountRecord, Store, hash_arguments},
++    supervisor::now,
+     wire::{
+         JsonObject,
+         accounts::{AccountClient, Payer},
+@@ -37,6 +38,7 @@ struct Offer {
+     client: AccountClient,
+     terms: [u8; 32],
+     may_charge: bool,
++    stop: Option<i64>,
+     expires: Instant,
+     operation: Option<Uuid>,
+ }
+@@ -53,6 +55,8 @@ struct Scope {
+ pub(crate) struct Press {
+     account: Uuid,
+     terms: Option<[u8; 32]>,
++    /// The stop at a limit after which no answer had come when the question was put.
++    pub(crate) stop: Option<i64>,
+ }
+ 
+ impl Press {
+@@ -157,11 +161,15 @@ impl Offers {
+         let Some((terms, may_charge)) = terms(service, &row) else {
+             return cause;
+         };
++        let gates = gate::Gates::PressedWithUnknown;
++        let Ok(stop) = gate::unanswered_stop(service, &store, &row, now(), gates) else {
++            return cause;
++        };
+         let issued = Uuid::now_v7();
+         {
+-            let now = Instant::now();
++            let at = Instant::now();
+             let mut offers = self.0.lock().expect("limit offers poisoned");
+-            offers.retain(|_, offer| offer.expires > now);
++            offers.retain(|_, offer| offer.expires > at);
+             if offers.len() >= MAX_OFFERS
+                 && let Some(oldest) = offers
+                     .iter()
+@@ -177,7 +185,8 @@ impl Offers {
+                     client: row.account.client,
+                     terms,
+                     may_charge,
+-                    expires: now + OFFER_LIFETIME,
++                    stop,
++                    expires: at + OFFER_LIFETIME,
+                     operation: None,
+                 },
+             );
+@@ -228,7 +237,7 @@ impl Offers {
+         let scope = Scope::of(receipt, args, account).ok_or_else(internal)?;
+         let operation = receipt.request.op_id;
+         let mut offers = self.0.lock().expect("limit offers poisoned");
+-        let terms = offers
++        let (terms, stop) = offers
+             .get_mut(&confirmation.offer_id)
+             .filter(|offer| {
+                 offer.expires > Instant::now()
+@@ -239,9 +248,14 @@ impl Offers {
+             })
+             .map(|offer| {
+                 offer.operation = Some(operation);
+-                offer.terms
+-            });
+-        Ok(Press { account, terms })
++                (offer.terms, offer.stop)
++            })
++            .unzip();
++        Ok(Press {
++            account,
++            terms,
++            stop: stop.flatten(),
++        })
+     }
+ }
+ 
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
+index 21bff962e..dcc5d7894 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
+@@ -6,6 +6,7 @@ use super::*;
+ mod failed_read;
+ mod in_settings;
+ mod late_press;
++mod stop_after_question;
+ 
+ const BRIEF: &str = "Check the example and write the findings";
+ 
+@@ -130,6 +131,40 @@ impl Team {
+         assert!(launches.try_recv().is_err(), "confirmation started twice");
+         (resumed, launch)
+     }
++
++    async fn resume_with_unknown_limit_confirmation(
++        &mut self,
++        role: &Value,
++        account: &Account,
++        launches: &mpsc::Receiver<Launch>,
++    ) -> (Value, Launch) {
++        let mut args = stop(role);
++        args["session"] = json!("resume");
++        let refused = self
++            .owner
++            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++            .await;
++        let details = &refused["error"]["details"];
++        assert_eq!(refused["error"]["admitted"], false, "{refused}");
++        assert_eq!(details["reason"], "vendor_limit_unknown", "{refused}");
++        assert_eq!(details["account_id"], account.id, "{refused}");
++        let offer = &details["confirm_unknown_limit"];
++        assert!(offer["offer_id"].is_string(), "{refused}");
++        assert_eq!(offer["may_charge_extra"], true, "{refused}");
++        assert!(launches.try_recv().is_err(), "started before confirmation");
++
++        args["confirm_unknown_limit"] =
++            json!({"offer_id":offer["offer_id"],"confirm_extra_charge":true});
++        args["expect_account_id"] = details["account_id"].clone();
++        let resumed = self
++            .owner
++            .mutation("agent.relaunch", args, Uuid::now_v7())
++            .await;
++        let resumed = ok(&resumed).clone();
++        let launch = launches.recv_timeout(BOUND).unwrap();
++        assert!(launches.try_recv().is_err(), "confirmation started twice");
++        (resumed, launch)
++    }
+ }
+ 
+ async fn dispatch(client: &mut Client, args: Value) -> Value {
+@@ -1510,7 +1545,9 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
+     assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+     assert!(launches.try_recv().is_err());
+ 
+-    let (_, launch) = team.resume(&worker, &launches).await;
++    let (_, launch) = team
++        .resume_with_full_limit_confirmation(&worker, &account, &launches)
++        .await;
+     assert_eq!(launch.session, first.session);
+     assert_eq!(
+         launch.args.last(),
+@@ -1548,7 +1585,9 @@ async fn codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_roo
+     let args = team.assignment(&worker, "Deliver after the limit").await;
+     assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
+ 
+-    let (waiting, launch) = team.resume(&worker, &launches).await;
++    let (waiting, launch) = team
++        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
++        .await;
+     assert_eq!(
+         launch.args.last(),
+         Some(&first.session),
+@@ -1926,7 +1965,9 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
+     let args = team.assignment(&worker, "Hold after the full answer").await;
+     ok(&dispatch(&mut team.owner, args).await);
+     let before = questions.load(Ordering::SeqCst);
+-    let (waiting, launched) = team.resume(&worker, &launches).await;
++    let (waiting, launched) = team
++        .resume_with_full_limit_confirmation(&worker, &account, &launches)
++        .await;
+     assert_eq!(
+         launched.args.last(),
+         Some(&first.session),
+@@ -1957,7 +1998,9 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
+     assert_eq!(watched["tabs"][0]["limit"]["resets_at"], dispatch["at"]);
+     assert_one_letter(&core, &waiting);
+     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+-    let (waiting_again, launched_again) = team.resume(&waiting, &launches).await;
++    let (waiting_again, launched_again) = team
++        .resume_with_full_limit_confirmation(&waiting, &account, &launches)
++        .await;
+     assert_eq!(launched_again.args.last(), Some(&first.session));
+     assert_eq!(
+         waiting_again["unread_dispatch_after_reset"]["at"],
+@@ -2020,7 +2063,9 @@ async fn a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply() {
+         .await;
+     ok(&dispatch(&mut team.owner, assignment).await);
+     let before = questions.load(Ordering::SeqCst);
+-    let (waiting, launched) = team.resume(&worker, &launches).await;
++    let (waiting, launched) = team
++        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
++        .await;
+     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+     assert_eq!(
+         launched.args.last(),
+@@ -2045,7 +2090,9 @@ async fn codex_does_not_hold_mail_after_a_later_successful_turn() {
+     let (account, worker, first) = team.codex(&core, &launches).await;
+     fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+     codex_reaches_limit(&core, &account, &worker, &first).await;
+-    let (waiting, resume) = team.resume(&worker, &launches).await;
++    let (waiting, resume) = team
++        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
++        .await;
+     assert_eq!(resume.args.last(), Some(&first.session));
+     assert_eq!(
+         adapter(&core, &waiting["terminal"]).unwrap()["binding"]["state"],
+@@ -2195,7 +2242,9 @@ async fn an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds() {
+         .assignment(&worker, "Leave work for the unconfirmed start")
+         .await;
+     ok(&dispatch(&mut team.owner, args).await);
+-    let (resumed, _) = team.resume(&worker, &launches).await;
++    let (resumed, _) = team
++        .resume_with_unknown_limit_confirmation(&worker, &account, &launches)
++        .await;
+     let terminal = resumed["terminal"]["id"].as_str().unwrap();
+     let generation = resumed["terminal"]["generation"].as_u64().unwrap();
+     let shared = core.service().store_handle().unwrap();
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
+index bb9711f8e..1e9bc3f18 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
+@@ -4,10 +4,10 @@ use super::{
+     *,
+ };
+ 
+-const HOUR: i64 = 60 * 60_000;
++pub(super) const HOUR: i64 = 60 * 60_000;
+ 
+ #[derive(Clone, Copy)]
+-enum Failure {
++pub(super) enum Failure {
+     /// Codex runs and says that it could not ask, as without a network.
+     NoNetwork,
+     /// Codex says nothing until the core gives the question up.
+@@ -15,13 +15,13 @@ enum Failure {
+ }
+ 
+ /// The program that is asked for the limits.
+-struct Program {
++pub(super) struct Program {
+     fails: Arc<AtomicBool>,
+     questions: Arc<AtomicUsize>,
+ }
+ 
+ impl Program {
+-    fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
++    pub(super) fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
+         let program = Self {
+             fails: Default::default(),
+             questions: Default::default(),
+@@ -52,7 +52,7 @@ impl Program {
+         (program, launches)
+     }
+ 
+-    fn fail(&self, account: &Account) {
++    pub(super) fn fail(&self, account: &Account) {
+         fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+         self.fails.store(true, Ordering::SeqCst);
+     }
+@@ -62,7 +62,7 @@ impl Program {
+         fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
+     }
+ 
+-    fn questions(&self) -> usize {
++    pub(super) fn questions(&self) -> usize {
+         self.questions.load(Ordering::SeqCst)
+     }
+ }
+@@ -76,7 +76,13 @@ fn core(settings: &str) -> Core {
+ }
+ 
+ /// The account's last answer, given at `at`.
+-fn answered(core: &Core, account: &Account, percent: u8, reset: Option<i64>, at: i64) -> Value {
++pub(super) fn answered(
++    core: &Core,
++    account: &Account,
++    percent: u8,
++    reset: Option<i64>,
++    at: i64,
++) -> Value {
+     {
+         let shared = core.service().store_handle().unwrap();
+         let _store = shared.lock().unwrap();
+@@ -105,7 +111,7 @@ fn read(core: &Core, account: &Account) {
+         .unwrap();
+ }
+ 
+-async fn after(at: i64) {
++pub(super) async fn after(at: i64) {
+     wait("the clock moves on", || (now() > at).then_some(())).await;
+ }
+ 
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
+new file mode 100644
+index 000000000..31a2d8475
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
+@@ -0,0 +1,549 @@
++//! A person presses on an account whose room was asked for before an agent stopped at its limit.
++use super::{
++    failed_read::{Failure, HOUR, Program, after, answered},
++    *,
++};
++use crate::accounts::gate::Gates;
++
++const OFFER: &str = "confirm_unknown_limit";
++
++/// The ways of a person to start work on the account.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Road {
++    Resume,
++    New,
++    /// A role that does not work there yet.
++    Start,
++}
++
++const ROADS: [Road; 3] = [Road::Resume, Road::New, Road::Start];
++
++/// The same in a project with a plan of accounts.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Planned {
++    /// A role that starts on the account that the person names.
++    Named,
++    /// The person names no account, so the plan chooses.
++    Unnamed,
++    /// The person says that the plan chooses.
++    ByPlan,
++    /// The session goes on where the person has put it.
++    Resume,
++    ResumeByPlan,
++}
++
++const PLANNED: [Planned; 5] = [
++    Planned::Named,
++    Planned::Unnamed,
++    Planned::ByPlan,
++    Planned::Resume,
++    Planned::ResumeByPlan,
++];
++
++impl Planned {
++    fn by_plan(self) -> bool {
++        matches!(self, Self::ByPlan | Self::ResumeByPlan)
++    }
++}
++
++struct Scene {
++    core: Core,
++    program: Program,
++    launches: mpsc::Receiver<Launch>,
++    team: Team,
++    account: Account,
++    worker: Value,
++    first: Launch,
++}
++
++impl Scene {
++    /// The account showed room. Then its agent stopped at the limit, and a letter waits for it.
++    async fn new(failure: Failure) -> Self {
++        let core = Core::start_fixture(
++            FakeContainment::Cgroup,
++            "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\nvendor_command_timeout_ms = 12000\n",
++            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++        );
++        core.service().pty.test_queue_turn_gates();
++        let (program, launches) = Program::start(&core, failure);
++        let mut team = Team::start(&core).await;
++        let (account, worker, first) = team.codex(&core, &launches).await;
++        let asked_at = now();
++        answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
++        after(asked_at).await;
++        codex_reaches_limit(&core, &account, &worker, &first).await;
++        let args = team
++            .assignment(&worker, "Dispatch to Codex at its limit")
++            .await;
++        let given = dispatch(&mut team.owner, args).await;
++        assert!(ok(&given)["assignment_id"].is_string(), "{given}");
++        assert!(launches.try_recv().is_err());
++        Self {
++            core,
++            program,
++            launches,
++            team,
++            account,
++            worker,
++            first,
++        }
++    }
++
++    /// What Codex says from now on when it is asked.
++    fn says(&self, percent: u8) {
++        let answer = json!({"rateLimits":{"limitId":"codex","primary":{
++            "usedPercent":percent,"windowDurationMins":300,"resetsAt":now()/1000+3600,
++        }}});
++        fs::write(
++            self.account.home.join(CODEX_LIMIT_ANSWER),
++            answer.to_string(),
++        )
++        .unwrap();
++    }
++
++    fn args(&self, road: Road) -> (&'static str, Value) {
++        if road == Road::Start {
++            let args = json!({"project_id":self.team.project, "role":{"key":"other","title":"other"},
++                "client":"codex", "account_id":self.account.id, "model":"gpt-6.2-sol",
++                "effort":"high", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
++            return ("agent.start", args);
++        }
++        let mut args = stop(&self.worker);
++        args["session"] = json!(if road == Road::Resume {
++            "resume"
++        } else {
++            "new"
++        });
++        ("agent.relaunch", args)
++    }
++
++    fn planned(&self, road: Planned) -> (&'static str, Value) {
++        let resumes = matches!(road, Planned::Resume | Planned::ResumeByPlan);
++        let (op, mut args) = self.args(if resumes { Road::Resume } else { Road::Start });
++        if !resumes {
++            args["client_chosen"] = json!(true);
++        }
++        if matches!(road, Planned::Unnamed | Planned::ByPlan) {
++            args.as_object_mut().unwrap().remove("account_id");
++        }
++        if road.by_plan() {
++            args["by_plan"] = json!(true);
++        }
++        (op, args)
++    }
++
++    /// A question of the project's plan about this account, in the field `offer`.
++    fn asks_about(&self, answer: &Value, offer: &str) {
++        self.nothing_starts(answer);
++        let details = &answer["error"]["details"];
++        assert_eq!(details["account_id"], self.account.id, "{answer}");
++        assert!(details[offer].is_object(), "{answer}");
++    }
++
++    async fn press(&mut self, (op, args): &(&str, Value)) -> Value {
++        let owner = &mut self.team.owner;
++        owner.mutation(op, args.clone(), Uuid::now_v7()).await
++    }
++
++    fn nothing_starts(&self, answer: &Value) {
++        assert!(
++            self.launches.try_recv().is_err(),
++            "started without a question"
++        );
++        assert_eq!(answer["ok"], false, "started without a question: {answer}");
++    }
++
++    /// The question that says that the limits are unknown.
++    fn unknown(&self, answer: &Value) -> Value {
++        self.nothing_starts(answer);
++        let details = &answer["error"]["details"];
++        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
++        assert_eq!(details["account_id"], self.account.id, "{answer}");
++        assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
++        assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
++        details[OFFER]["offer_id"].clone()
++    }
++
++    fn yes(&self, (op, args): &(&'static str, Value), offer: &Value) -> (&'static str, Value) {
++        let mut args = args.clone();
++        args["expect_account_id"] = json!(self.account.id);
++        args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
++        (*op, args)
++    }
++
++    fn started_once(&self, answer: &Value) -> Launch {
++        ok(answer);
++        let launch = self.launches.recv_timeout(BOUND).unwrap();
++        assert!(self.launches.try_recv().is_err(), "one press starts once");
++        launch
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_after_the_stop_asks_and_codex_says_used_up() {
++    for road in ROADS {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        scene.says(100);
++        let asked = scene.program.questions();
++        let press = scene.args(road);
++        let answer = scene.press(&press).await;
++        scene.nothing_starts(&answer);
++        let details = &answer["error"]["details"];
++        assert_eq!(
++            details["reason"], "vendor_limit_reached",
++            "{road:?}: {answer}"
++        );
++        assert!(
++            details["confirm_full_limit"]["read_at"].is_string(),
++            "{road:?}: {answer}"
++        );
++        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_after_the_stop_asks_once_and_starts_at_once_with_room() {
++    for road in ROADS {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        let asked = scene.program.questions();
++        let press = scene.args(road);
++        let answer = scene.press(&press).await;
++        let launch = scene.started_once(&answer);
++        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++        if road == Road::Resume {
++            assert_eq!(launch.session, scene.first.session);
++            assert!(
++                launch.args.last().unwrap().contains("ade mail inbox"),
++                "room lets the letter go along: {:?}",
++                launch.args
++            );
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn room_asked_for_after_the_stop_starts_at_once_without_another_question() {
++    let mut scene = Scene::new(Failure::NoNetwork).await;
++    let at = now();
++    after(at).await;
++    answered(&scene.core, &scene.account, 20, Some(at + HOUR), now());
++    let asked = scene.program.questions();
++    let press = scene.args(Road::Resume);
++    let answer = scene.press(&press).await;
++    let launch = scene.started_once(&answer);
++    assert_eq!(scene.program.questions(), asked);
++    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
++}
++
++async fn asks_the_person(failure: Failure) {
++    for road in ROADS {
++        let mut scene = Scene::new(failure).await;
++        scene.program.fail(&scene.account);
++        let asked = scene.program.questions();
++        let press = scene.args(road);
++        let pressed = Instant::now();
++        let answer = scene.press(&press).await;
++        assert!(
++            pressed.elapsed() < Duration::from_secs(10),
++            "{road:?}: the press waits its five seconds and not for Codex"
++        );
++        let offer = scene.unknown(&answer);
++        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++
++        let yes = scene.yes(&press, &offer);
++        let answer = scene.press(&yes).await;
++        let launch = scene.started_once(&answer);
++        if road == Road::Resume {
++            assert_eq!(
++                launch.args.last(),
++                Some(&scene.first.session),
++                "Codex must receive no first prompt at its limit: {:?}",
++                launch.args
++            );
++        }
++        let again = scene.press(&yes).await;
++        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
++        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_after_the_stop_asks_the_person_when_the_question_fails() {
++    asks_the_person(Failure::NoNetwork).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_after_the_stop_asks_the_person_when_codex_is_silent() {
++    asks_the_person(Failure::Silent).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time() {
++    let mut scene = Scene::new(Failure::Silent).await;
++    scene.program.fail(&scene.account);
++    let asked = scene.program.questions();
++    let press = scene.args(Road::Resume);
++    let mut other = scene.core.owner().await;
++    let (op, args) = press.clone();
++    let first = tokio::spawn(async move { other.mutation(op, args, Uuid::now_v7()).await });
++    wait("Codex is asked", || {
++        (scene.program.questions() > asked).then_some(())
++    })
++    .await;
++    let second = scene.press(&press).await;
++    let first = first.await.unwrap();
++    scene.nothing_starts(&second);
++    scene.unknown(&first);
++    assert_eq!(scene.program.questions() - asked, 1);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer() {
++    for newer_stop in [true, false] {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        let owner = &mut scene.team.owner;
++        let second =
++            start_codex_past_the_limit(&scene.core, owner, &scene.account, &scene.launches);
++        let (second, launch) = second.await;
++        scene.program.fail(&scene.account);
++        let press = scene.args(Road::Resume);
++        let answer = scene.press(&press).await;
++        let offer = scene.unknown(&answer);
++        after(now()).await;
++        if newer_stop {
++            codex_reaches_limit(&scene.core, &scene.account, &second, &launch).await;
++        } else {
++            let at = now();
++            answered(&scene.core, &scene.account, 20, Some(at + HOUR), at);
++        }
++        let yes = scene.yes(&press, &offer);
++        let answer = scene.press(&yes).await;
++        scene.nothing_starts(&answer);
++        let details = &answer["error"]["details"];
++        assert_eq!(
++            details["reason"], "unknown_limit_offer_changed",
++            "newer stop {newer_stop}: {answer}"
++        );
++    }
++}
++
++/// Another agent of the account that works, while the first one stands at the limit.
++async fn start_codex_past_the_limit(
++    core: &Core,
++    owner: &mut Client,
++    account: &Account,
++    launches: &mpsc::Receiver<Launch>,
++) -> (Value, Launch) {
++    let project = core.project("another");
++    let args = json!({"project_id":project, "role":{"key":"second","title":"second"},
++        "client":"codex", "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
++        "cwd":{"kind":"project"}, "control":{"set":"worker"}, "prompt":"Fixture brief"});
++    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
++    let started = ok(&started).clone();
++    let launch = launches.recv_timeout(BOUND).unwrap();
++    write_codex_rollout(account, &launch);
++    prove_codex(core, &started["terminal"], &launch, false).await;
++    // Its start has asked Codex. Put back what was known before the first stop.
++    let since = {
++        let shared = core.service().store_handle().unwrap();
++        let store = shared.lock().unwrap();
++        let waits = store.undated_limit_waits().unwrap();
++        waits.iter().map(|wait| wait.since).min().unwrap()
++    };
++    answered(core, account, 20, Some(since + HOUR), since - 1);
++    (started, launch)
++}
++
++/// A client can name the reset with its stop. Room from before that stop is no newer for it.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn room_from_before_a_stop_with_a_named_reset_lets_no_press_through() {
++    let mut scene = Scene::new(Failure::NoNetwork).await;
++    {
++        let shared = scene.core.service().store_handle().unwrap();
++        let _store = shared.lock().unwrap();
++        let changed = scene.core.db().execute(
++            "UPDATE generations
++             SET launch = json_set(launch, '$.adapter.binding.limit.resets_at', ?2)
++             WHERE terminal_id = ?1",
++            params![
++                scene.worker["terminal"]["id"].as_str().unwrap(),
++                timestamp(now() + HOUR)
++            ],
++        );
++        assert_eq!(changed.unwrap(), 1);
++    }
++    scene.program.fail(&scene.account);
++    let asked = scene.program.questions();
++    let press = scene.args(Road::Resume);
++    let answer = scene.press(&press).await;
++    scene.unknown(&answer);
++    assert_eq!(scene.program.questions() - asked, 1);
++}
++
++/// Only room ends a stop: an answer from after it that proves none leaves the question to a person,
++/// also when the agent was stopped before that answer.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent() {
++    let mut scene = Scene::new(Failure::NoNetwork).await;
++    let past = now() - 60_000;
++    let answer = json!({"rateLimits":{"limitId":"codex","rateLimitReachedType":"primary",
++        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":past/1000}}});
++    fs::write(
++        scene.account.home.join(CODEX_LIMIT_ANSWER),
++        answer.to_string(),
++    )
++    .unwrap();
++    let stopped = scene.press(&("agent.stop", stop(&scene.worker))).await;
++    ok(&stopped);
++    let terminal = scene.worker["terminal"].clone();
++    wait("the agent is stopped", || {
++        terminal_generation(&scene.core, &terminal, 1)
++            .is_none()
++            .then_some(())
++    })
++    .await;
++    after(now()).await;
++    answered(&scene.core, &scene.account, 100, Some(past), now());
++    let asked = scene.program.questions();
++    let press = scene.args(Road::Resume);
++    let answer = scene.press(&press).await;
++    scene.unknown(&answer);
++    assert_eq!(scene.program.questions() - asked, 1);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_plan_with_the_stopped_account_alone_asks_it_once_and_starts_with_room() {
++    for road in PLANNED {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        let team = &scene.team.project;
++        plan(&scene.core, team, &[(&scene.account, None)], &[], false);
++        let asked = scene.program.questions();
++        let press = scene.planned(road);
++        let answer = scene.press(&press).await;
++        scene.started_once(&answer);
++        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_plan_with_the_stopped_account_alone_starts_nothing_once_it_is_used_up() {
++    for road in PLANNED {
++        let mut scene = Scene::new(Failure::NoNetwork).await;
++        let team = &scene.team.project;
++        plan(&scene.core, team, &[(&scene.account, None)], &[], false);
++        scene.says(100);
++        let asked = scene.program.questions();
++        let press = scene.planned(road);
++        let answer = scene.press(&press).await;
++        println!("ADE1105 {road:?} at a used-up limit: {answer}");
++        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++        if road.by_plan() {
++            // Who says "by the plan" is refused at a used-up limit and gets no question about it.
++            scene.nothing_starts(&answer);
++            let details = &answer["error"]["details"];
++            assert!(details["confirm_full_limit"].is_null(), "{answer}");
++            assert!(details[OFFER].is_null(), "{answer}");
++        } else {
++            scene.asks_about(&answer, "confirm_full_limit");
++        }
++    }
++}
++
++async fn a_plan_asks_the_person(failure: Failure) {
++    for road in PLANNED {
++        let mut scene = Scene::new(failure).await;
++        let team = &scene.team.project;
++        plan(&scene.core, team, &[(&scene.account, None)], &[], false);
++        scene.program.fail(&scene.account);
++        let asked = scene.program.questions();
++        let press = scene.planned(road);
++        let answer = scene.press(&press).await;
++        println!("ADE1105 {road:?} without an answer: {answer}");
++        scene.asks_about(&answer, OFFER);
++        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++
++        let offer = answer["error"]["details"][OFFER]["offer_id"].clone();
++        let mut yes = scene.yes(&press, &offer);
++        yes.1.as_object_mut().unwrap().remove("by_plan");
++        if yes.0 == "agent.start" {
++            yes.1["account_id"] = json!(scene.account.id);
++        }
++        let answer = scene.press(&yes).await;
++        scene.started_once(&answer);
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails() {
++    a_plan_asks_the_person(Failure::NoNetwork).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent() {
++    a_plan_asks_the_person(Failure::Silent).await;
++}
++
++/// The plan takes the next account with room, as it does for every account whose limit it does not
++/// know. A press that names the first account stays with it and asks.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_plan_goes_on_to_its_second_account_when_the_stopped_one_shows_no_room() {
++    for (failure, used_up) in [
++        (Failure::NoNetwork, false),
++        (Failure::Silent, false),
++        (Failure::NoNetwork, true),
++    ] {
++        for road in [Planned::Unnamed, Planned::ByPlan, Planned::Named] {
++            let mut scene = Scene::new(failure).await;
++            let second = Account::create_codex(&mut scene.team.owner, "codex-two").await;
++            second.catalogue(&["gpt-6.2-sol"]);
++            let at = now();
++            answered(&scene.core, &second, 60, Some(at + HOUR), at);
++            let accounts = [(&scene.account, None), (&second, None)];
++            plan(&scene.core, &scene.team.project, &accounts, &[], false);
++            if used_up {
++                scene.says(100);
++            } else {
++                scene.program.fail(&scene.account);
++            }
++            let asked = scene.program.questions();
++            let press = scene.planned(road);
++            let answer = scene.press(&press).await;
++            println!("ADE1105 {road:?} beside a second account, used up {used_up}: {answer}");
++            assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
++            if road == Planned::Named {
++                let offer = if used_up { "confirm_full_limit" } else { OFFER };
++                scene.asks_about(&answer, offer);
++                continue;
++            }
++            let launch = scene.started_once(&answer);
++            assert_eq!(
++                launch.env.get(OsStr::new("CODEX_HOME")),
++                Some(second.home.as_os_str()),
++                "started without a question: {road:?}"
++            );
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_start_that_no_person_pressed_keeps_its_gates_after_the_stop() {
++    let scene = Scene::new(Failure::NoNetwork).await;
++    scene.program.fail(&scene.account);
++    let asked = scene.program.questions();
++    let service = scene.core.service();
++    let (id, project) = (scene.account.id.clone(), scene.team.project.clone());
++    std::thread::spawn(move || {
++        for gates in [
++            Gates::Strict,
++            Gates::StrictHandover,
++            Gates::Asked,
++            Gates::AskedOnOwn,
++        ] {
++            let passed = service.check_start_gates(&id, Some(&project), gates);
++            assert!(passed.is_ok(), "{gates:?}: {passed:?}");
++        }
++    })
++    .join()
++    .unwrap();
++    assert_eq!(scene.program.questions(), asked);
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
+index 91188fa58..b9f9515ba 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
+@@ -133,6 +133,23 @@ async fn stop_worker(owner: &mut Client, worker: &Role) {
+     assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+ }
+ 
++/// The person resumes at the used-up limit and says yes to the question about it.
++async fn resume_at_the_full_limit(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
++    let mut args = json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
++        "grace_ms":0, "session":"resume"});
++    let refused = owner
++        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++        .await;
++    let details = &refused["error"]["details"];
++    assert_eq!(refused["error"]["admitted"], false, "{refused}");
++    assert_eq!(details["account_id"], pair.first.id, "{refused}");
++    let offer = &details["confirm_full_limit"];
++    assert!(offer["read_at"].is_string(), "{refused}");
++    args["confirm_full_limit"] = json!({"read_at":offer["read_at"], "confirm_extra_charge":true});
++    args["expect_account_id"] = details["account_id"].clone();
++    owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
++}
++
+ async fn worker_wait(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
+     let result = owner
+         .req("terminal.list", json!({"project_id":pair.project}))
+@@ -218,14 +235,7 @@ async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
+     assert_eq!(service.notifications.test_shown().len(), 1);
+     stop_worker(&mut owner, &worker).await;
+     let pressed = now();
+-    let resumed = owner
+-        .mutation(
+-            "agent.relaunch",
+-            json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
+-                "grace_ms":0, "session":"resume"}),
+-            Uuid::now_v7(),
+-        )
+-        .await;
++    let resumed = resume_at_the_full_limit(&mut owner, &pair, &worker).await;
+     worker.terminal = ok(&resumed)["terminal"].clone();
+     assert_eq!(worker.terminal["generation"], 2);
+     let launch = last_launch(&core);
+@@ -276,14 +286,7 @@ async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
+ 
+         stop_worker(&mut owner, &worker).await;
+         let pressed = now();
+-        let resumed = owner
+-            .mutation(
+-                "agent.relaunch",
+-                json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
+-                    "grace_ms":0, "session":"resume"}),
+-                Uuid::now_v7(),
+-            )
+-            .await;
++        let resumed = resume_at_the_full_limit(&mut owner, &pair, &worker).await;
+         worker.terminal = ok(&resumed)["terminal"].clone();
+         let launch = last_launch(&core);
+         let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 086ddc5d9..a0268afb4 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -515,7 +515,12 @@ impl PressedCharges {
+     }
+ 
+     fn read_limits(&mut self, service: &Service, account: String) {
+-        let answer = self.wait.ask_with_proof(service, account.clone());
++        self.read_limits_after(service, account, None);
++    }
++
++    /// `stop`: an answer to a question from before it says nothing here.
++    fn read_limits_after(&mut self, service: &Service, account: String, stop: Option<i64>) {
++        let answer = self.wait.ask_with_proof(service, account.clone(), stop);
+         self.keep_limits(account, answer);
+     }
+ 
+@@ -732,6 +737,9 @@ struct Criteria {
+     named_plan: Option<NamedPlan>,
+     /// This choice came to that point.
+     token_admitted: bool,
++    /// Accounts that a person's press has asked after a stop at their limit and that showed no room
++    /// (`gate::unanswered_stop`).
++    unanswered: BTreeSet<String>,
+ }
+ 
+ /// An account that nobody can ask and whose reset is proven by time, for the one choice that
+@@ -1149,6 +1157,17 @@ impl Criteria {
+             account.reading = row.account.limits;
+         }
+         self.waive(store, &mut snapshot, false)?;
++        for account in &mut snapshot.accounts {
++            if self.unanswered.contains(&account.id)
++                && !(account.gates.iter()).any(|item| {
++                    item.kind == gate::GateKind::VendorLimit
++                        && item.gate.state == LimitGateState::At
++                })
++            {
++                (account.gates).retain(|item| item.kind != gate::GateKind::VendorLimit);
++                account.gates.push(gate::unanswered());
++            }
++        }
+         self.admit_own_token(store, &mut snapshot)?;
+         self.admit_named_plan(store, &mut snapshot)?;
+         if let Some(at) = admitted_at
+@@ -2382,6 +2401,8 @@ fn choose_with(
+     let own = scan.own.take();
+     let proven = scan.proven.take();
+     let asker = scan.asker.clone();
++    let mut asked_after_stop = BTreeSet::new();
++    let mut unanswered = BTreeSet::new();
+     loop {
+         let (policy, mut criteria) = prepare(
+             service,
+@@ -2393,6 +2414,7 @@ fn choose_with(
+             scan.clone(),
+         )?;
+         criteria.named_plan = token.as_deref().and_then(TokenQuestion::named);
++        criteria.unanswered.clone_from(&unanswered);
+         let mut store = db.lock().expect("store poisoned");
+         if let Some(account) = &proven {
+             criteria.proven = Proven::of(service, &store, account.clone())?;
+@@ -2417,6 +2439,30 @@ fn choose_with(
+             pressed.ask(service, target, cwd)?;
+             continue;
+         }
++        // The plan would start on room asked for before a stop at the limit: ask that account once.
++        // Without room in the answer the plan goes on to its next account.
++        if asker == Asker::Person
++            && let pick::Outcome::Selected(selected) = &decision.outcome
++            && !unanswered.contains(&selected.account_id)
++            && let Some(row) = (store.account(&selected.account_id)).map_err(store_failure)?
++            && let Some(stop) =
++                gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
++                    .map_err(store_failure)?
++        {
++            let id = row.account.id;
++            drop(store);
++            match pressed.as_deref_mut() {
++                Some(pressed)
++                    if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
++                {
++                    pressed.read_limits_after(service, id, Some(stop));
++                }
++                _ => {
++                    unanswered.insert(id);
++                }
++            }
++            continue;
++        }
+         let charge_check =
+             if (!scan.refresh && asker == Asker::Person) || matches!(asker, Asker::Agent(_)) {
+                 find_charge_target(
+@@ -3056,6 +3102,7 @@ fn prepare(
+         own_token,
+         named_plan: None,
+         token_admitted: false,
++        unanswered: BTreeSet::new(),
+     };
+     Ok((policy, criteria))
+ }
+diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
+index e6d9686f5..6d09c3409 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -5095,7 +5095,7 @@ fn plan_launch(
+         };
+         let (mut limit, room) = previous_limit(&store)?;
+         released_undated_resume = room;
+-        if options.gates == Gates::Pressed
++        if options.gates.pressed()
+             && let Some(stopped) = limit.as_ref().filter(|limit| limit.resets_at.is_none())
+             && let Some(record) = store.account(&account.account_id).map_err(store_failure)?
+         {
+@@ -5103,7 +5103,10 @@ fn plan_launch(
+                 let since = stopped.since;
+                 drop(store);
+                 // The reader coalesces recent questions since the stop. Judge what it saved.
+-                let _ = service.read_limits_after_stop(&account.account_id, since);
++                // A person who has confirmed the start waits for no other answer.
++                if options.gates.confirmation_pointer().is_none() {
++                    let _ = service.read_limits_after_stop(&account.account_id, since);
++                }
+                 store = handle.lock().expect("store poisoned");
+                 (limit, released_undated_resume) = previous_limit(&store)?;
+             } else {
+@@ -5204,8 +5207,7 @@ fn plan_launch(
+     }
+     .map_err(|cause| not_launched(role.client, &cause))?;
+     plan.generation.released_undated_resume = released_undated_resume;
+-    plan.generation.pressed_with_held_dispatch =
+-        options.gates == Gates::Pressed && held_dispatch_for_reset;
++    plan.generation.pressed_with_held_dispatch = options.gates.pressed() && held_dispatch_for_reset;
+     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
+         let rights = match options.codex_rights {
+             Some(rights) => rights.clone(),
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index 019a4eae7..cf7b7d42a 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -1,3 +1,5 @@
++use std::collections::HashSet;
++
+ use rusqlite::params;
+ 
+ use super::{
+@@ -75,6 +77,59 @@ impl Store {
+             .map(|limit| (account.account_id, limit)))
+     }
+ 
++    /// The newest stop at a limit on the account that still stands, by whichever agent and with or
++    /// without a named reset. Room asked for at `room_at` ends those of the generations that ended
++    /// before it. Of a stop that no answer has followed for a week nothing is said.
++    pub(crate) fn newest_limit_stop(
++        &self,
++        account: &str,
++        room_at: Option<Millis>,
++        at: Millis,
++    ) -> Result<Option<Millis>, StoreError> {
++        const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
++        let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
++        let generations = read_many(
++            &self.connection,
++            "SELECT terminal_id, n FROM generations
++             WHERE json_extract(launch, '$.account_id') = ?1
++               AND json_type(launch, '$.adapter') = 'object'
++               AND (ended_at IS NULL OR ended_at >= ?2)
++             ORDER BY terminal_id, n DESC",
++            params![account, from],
++            |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),
++        )?;
++        let mut newest = None;
++        let mut sessions = HashSet::new();
++        for (terminal, generation) in generations {
++            let Some(state) = self.claude_generation(&terminal, generation)? else {
++                continue;
++            };
++            let Some(session) = state.binding.session.id.clone() else {
++                continue;
++            };
++            // A later generation of the same session says whether its stop still stands.
++            if !sessions.insert(session)
++                || matches!(
++                    state.binding.state,
++                    AdapterState::Running | AdapterState::WaitingApproval
++                )
++            {
++                continue;
++            }
++            let stop = self
++                .limit_left_by_session(
++                    &terminal,
++                    generation + 1,
++                    &state.binding.session,
++                    Some(account),
++                )?
++                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at))
++                .map(|limit| limit.since);
++            newest = newest.max(stop);
++        }
++        Ok(newest)
++    }
++
+     pub(crate) fn undated_limit_candidates(
+         &self,
+         account: Option<&str>,
+diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
+index 57c6e2325..66e2cd628 100644
+--- a/docs/contracts/accounts.md
++++ b/docs/contracts/accounts.md
+@@ -655,7 +655,8 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
+ - Before a Claude window's reset, only a quota answer asked and sampled after the vendor stop (or at least as late as the full sample if there is no stop), or the status line of the session's own successful turn begun after that point, can lower or omit the full window. A status line without a prompt ID cannot lower or omit it. A status line that repeats a held full window without a finished turn does not advance the held reading. A line from another session does not interrupt a confirmed launch.
+ - The vendor's unknown limit holds nothing. A window that a reading reports as used up holds until its reset. For a person’s press, a full reading that names no reset holds at any age where the account can be asked, until a good answer replaces it. Where nobody can ask the account, it holds while fresh, and once stale it still requires confirmation where extra charges are possible or unknown. Where the person or client has established for such an account that there are no extra charges, that stale undated reading is no obstacle to a person’s press. This does not change the rules for starts made without a person. The owner or paired phone may confirm a named subscription in `agent.start` or `agent.relaunch`, with or without a project plan and for every client with a reading. `confirm_full_limit: {read_at, confirm_extra_charge?}` uses the `read_at` of the offered reading. It passes only that vendor gate for that press. For a start without a selected account, the offer names the only account that could start after confirmation. An account on hold, signed out or over the person's share or ceiling does not qualify. If several full accounts qualify, `no_account` includes `choose_full_account: true` so the person can choose one themselves.
+ - Before offering or accepting confirmation of a stale full reading, a person’s press asks the client once where that account can be asked. This read shares the press’s five-second charge-check budget. If the client gives no answer, the saved reading still decides. An offer includes `confirm_full_limit.fresh: true` when the start’s own checks just read that full window. An offer based on a stale undated full reading includes `confirm_full_limit.stale_undated: true` and the question gives the time of that reading. The refusal of a restored tab keeps its `restore_limit` reason alongside any offer. A newer full reading requires a new confirmation. If extra charges or Codex credits are possible or unknown, the offer includes `confirm_full_limit.may_charge_extra: true`. The question shows both warnings and the same press adds `confirm_extra_charge: true`. If the terms change while the question is open, the core offers the new terms. An account that uses a key cannot use the confirmation. Confirmation saves no account preference. A fresh handover to a full account is refused before the outgoing agent is stopped. Other launch checks, agent requests, `by_plan`, moves and recovery keep their rules. The window and phone offer this confirmation only when the core advertises `confirm_full_limit` in its welcome.
+-- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply without a plan or to an unpressed start, a move, or a fresh handover. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
++- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply to an unpressed start, a move, or a fresh handover. Without a plan it applies only after a stop, by the next rule. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
++- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for that stop: after a newer stop or a newer answer the core refuses the yes with `unknown_limit_offer_changed`. Starts of agents, moves, handovers and recovery keep their gates.
+ - The share, the ceiling and the overflow maximum hold as ever, an unknown one included. The stored reading counts at any age, inside a project's plan as without one, since no question would give a newer one: an ended window is empty, a running one keeps its numbers and its end, and nothing is stored. The last known weekly number counts for a share or a ceiling, and no more is held than that. Unknown holds only where no weekly number of the running week was ever seen. Once the started session gives its numbers, the share holds by them. On an account that can be asked an older reading still says nothing until it is asked anew.
+ - By the plan, an account with known room comes first in the plan's order, as ever. Only when there is none does the start take the first account in that order that nobody can ask, that has no window known as used up and that passes its other gates. A start that waits for the person's approval still does.
+ - `share_unknown` and `ceiling_unknown` on such an account carry `unaskable: true`, and the window says what the person can do: remove the share in the project's plan, or the ceiling in the account's settings, or choose another account.
+diff --git a/ui/e2e/unknown-limit.spec.ts b/ui/e2e/unknown-limit.spec.ts
+index 68183aaf7..2688e6b01 100644
+--- a/ui/e2e/unknown-limit.spec.ts
++++ b/ui/e2e/unknown-limit.spec.ts
+@@ -103,6 +103,86 @@ test(
+   },
+ );
+ 
++test(
++  "a resume in a project without a plan of accounts asks in Russian about unknown limits",
++  { tag: "@webkit" },
++  async ({ page }) => {
++    const account = {
++      ...accounts[0]!,
++      label: "Рабочая подписка",
++      overage: "unknown",
++    } as const;
++    const tab = terminals[0]!;
++    const offerId = "01a254bc-f780-7777-8000-5eed00000001";
++    await page.addInitScript(() => {
++      localStorage.setItem("ade.ui.language.v1", "ru");
++    });
++    // The core offers no `account_plan`, so the page knows of no plan in the project.
++    await addControlCore(page, {
++      available: true,
++      approvals: [],
++      sessions: [],
++      consents: [],
++      accounts: [account],
++      roles: [roles[1]!],
++      terminals: [
++        {
++          ...tab,
++          state: "lost",
++          title: "Worker",
++          title_user: "Worker",
++          agent: {
++            ...tab.agent!,
++            session: {
++              ...tab.agent!.session,
++              verification: "verified",
++              resumable: true,
++            },
++          },
++        },
++      ],
++      launches: ["started"],
++      unknownLimit: {
++        account: account.id,
++        name: account.label,
++        offerId,
++        mayChargeExtra: true,
++      },
++    });
++    await page.goto("/?section=agents");
++    await expect(page.locator("[data-ui-ready]")).toBeVisible();
++    await page
++      .locator(".global-roster-relaunch")
++      .getByRole("button", { name: "Продолжить" })
++      .click();
++    const dialog = page.getByRole("dialog", {
++      name: "Лимиты аккаунта «Рабочая подписка» неизвестны.",
++    });
++    await expect(
++      dialog.getByText("Сверх подписки возможна доплата.", { exact: true }),
++    ).toBeVisible();
++    await expect(
++      dialog.getByText("Всё равно продолжить?", { exact: true }),
++    ).toBeVisible();
++    const requests = async () =>
++      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
++    await expect.poll(requests).toHaveLength(1);
++    const pressed = (await requests())[0]?.args;
++    expect(pressed).toMatchObject({ session: "resume" });
++    expect(pressed).not.toHaveProperty("confirm_unknown_limit");
++    await dialog
++      .getByRole("button", { name: "Продолжить", exact: true })
++      .click();
++    await expect.poll(requests).toHaveLength(2);
++    expect((await requests())[1]?.args).toMatchObject({
++      session: "resume",
++      expect_account_id: account.id,
++      confirm_unknown_limit: { offer_id: offerId, confirm_extra_charge: true },
++    });
++    await expect(dialog).toHaveCount(0);
++  },
++);
++
+ test(
+   "leaving an unknown-limit question sends no consent",
+   { tag: "@webkit" },
