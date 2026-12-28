@@ -391,11 +391,15 @@ pub enum CreateRequestArgs {
     New {
         args: CreateArgs,
         plan_hash: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        payment_terms: std::collections::BTreeMap<String, super::accounts::PaymentTerms>,
     },
     Continue {
         #[serde(rename = "continue")]
         creation_id: Uuid7,
         plan_hash: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        payment_terms: std::collections::BTreeMap<String, super::accounts::PaymentTerms>,
     },
 }
 
@@ -406,6 +410,8 @@ pub struct ChooseAccountArgs {
     pub key: String,
     pub account_id: Uuid7,
     pub plan_hash: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub payment_terms: std::collections::BTreeMap<String, super::accounts::PaymentTerms>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

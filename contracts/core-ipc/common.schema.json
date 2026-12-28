@@ -3297,7 +3297,8 @@
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "handover_id": { "$ref": "#/$defs/Uuid7" },
         "action": { "const": "start" },
-        "pack_sha256": { "$ref": "#/$defs/Sha256Hex" }
+        "pack_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "payment_terms": { "$ref": "#/$defs/PaymentTerms" }
       },
       "additionalProperties": false
     },
@@ -3395,6 +3396,7 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
+        "payment_terms": { "$ref": "#/$defs/PaymentTerms" },
         "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
         "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "$ref": "#/$defs/AdapterModel" },
@@ -3426,6 +3428,7 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
+        "payment_terms": { "$ref": "#/$defs/PaymentTerms" },
         "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
         "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
@@ -3894,6 +3897,75 @@
       "description": "Whether a subscription can spend money past its plan (accounts.md 1.4). none: the owner marked it as having no paid overage; only the owner sets none, never ADE. possible: it can (Claude usage credits, ChatGPT credits or automatic reload, Antigravity useG1Credits); set by the owner or by ADE on evidence. unknown: the default for a new account, counted as metered.",
       "enum": ["none", "possible", "unknown"]
     },
+    "PaymentTerms": {
+      "description": "The terms a person's launch form showed. An unresolved account has no account_id and unverified terms.",
+      "type": "object",
+      "required": [
+        "payer",
+        "extra_charges"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/Uuid7"
+        },
+        "payer": {
+          "enum": [
+            "subscription",
+            "key",
+            "unverified"
+          ]
+        },
+        "extra_charges": {
+          "enum": [
+            "none",
+            "possible",
+            "unchecked",
+            "unreadable"
+          ]
+        },
+        "google_cloud": {
+          "enum": [
+            "off",
+            "on",
+            "unreadable"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PaymentTermsChanged": {
+      "description": "Details of a payment_terms_changed refusal before launch admission.",
+      "type": "object",
+      "required": [
+        "reason",
+        "payment_terms",
+        "account_label",
+        "changed"
+      ],
+      "properties": {
+        "reason": {
+          "const": "payment_terms_changed"
+        },
+        "payment_terms": {
+          "$ref": "#/$defs/PaymentTerms"
+        },
+        "account_label": {
+          "type": "string"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "account",
+              "payer",
+              "extra_charges",
+              "google_cloud"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "Account": {
       "description": "One sign-in of one client with its own home folder (accounts.md 1.3). The core's account registry is the only source for the window, the terminal tabs and the phone. ADE never reads the credentials inside the home.",
       "type": "object",
@@ -3907,6 +3979,7 @@
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "extra_charges": { "$ref": "#/$defs/ExtraCharges" },
         "antigravity_google_cloud": { "description": "Antigravity may bill the user's Google Cloud account instead of the subscription. Present only when the core reads enableAdc as on.", "type": "boolean" },
+        "payment_terms": { "$ref": "#/$defs/PaymentTerms" },
         "home": { "$ref": "#/$defs/AccountHome" },
         "is_default": { "description": "At most one default account per client (1.6).", "type": "boolean" },
         "sign_in": { "$ref": "#/$defs/AccountSignIn" },

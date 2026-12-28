@@ -157,6 +157,7 @@ import {
   type ResolveLaunch,
   type ShownResolution,
 } from "./legacy-launch";
+import { shownPayment, supportsPaymentTerms } from "./payment-terms";
 import {
   clientPromptsLine,
   createClientPrompts,
@@ -821,6 +822,15 @@ export function RoleTabHeader(props: {
     );
   };
   const confirmCloudWarning = press.hold(readConfirmCloudWarning);
+  const confirmCost = () => {
+    const core = props.controls.client();
+    const named = confirmationAccount();
+    if (named && supportsPaymentTerms(core))
+      return accountCostHint(named.resolution.account);
+    return supportsPaymentTerms(core)
+      ? (pending()?.cost ?? confirmCloudWarning())
+      : (confirmCloudWarning() ?? pending()?.cost);
+  };
   const confirmAccountLine = press.hold(() => {
     const action = pending();
     const named = confirmationAccount();
@@ -1507,13 +1517,20 @@ export function RoleTabHeader(props: {
   const shownNow = (
     session: LaunchSession,
     resolution: ShownResolution | undefined,
-  ) =>
-    !local() && accountPlan.mode() !== "none"
+  ) => ({
+    ...(!local() && accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
       : {
           account_id: restoreLimit() ? currentAccount() : undefined,
           expect_account_id: resolution?.resolution.binding.account_id,
-        };
+        }),
+    ...(!local()
+      ? shownPayment(
+          props.controls.client(),
+          resolution?.resolution.account ?? sessionCostAccount(session),
+        )
+      : {}),
+  });
   const confirmationLookup = (
     session: LaunchSession,
     client: ResolveLaunch["client"],
@@ -1607,6 +1624,10 @@ export function RoleTabHeader(props: {
                 ...at,
                 ...(named && {
                   expect_account_id: named.resolution.binding.account_id,
+                  ...shownPayment(
+                    props.controls.client(),
+                    named.resolution.account,
+                  ),
                 }),
               },
               props.rosterStart ? true : undefined,
@@ -1861,7 +1882,13 @@ export function RoleTabHeader(props: {
       };
     const send = (at: RoleTarget, named?: ShownResolution) => {
       const args = { ...request.args, ...at };
-      if (named) args.expect_account_id = named.resolution.binding.account_id;
+      if (named) {
+        args.expect_account_id = named.resolution.binding.account_id;
+        Object.assign(
+          args,
+          shownPayment(props.controls.client(), named.resolution.account),
+        );
+      }
       const resolution = named ?? request.resolution;
       if (request.pack) {
         setReplaced(at.expect_generation);
@@ -2152,8 +2179,18 @@ export function RoleTabHeader(props: {
       props.controls.accounts()?.list(),
     );
   };
-  const sessionCost = (session: LaunchSession) =>
-    accountCostHint(sessionCostAccount(session));
+  const sessionCost = (session: LaunchSession) => {
+    const account = sessionCostAccount(session);
+    return (
+      accountCostHint(account) ??
+      (!account &&
+      !local() &&
+      supportsPaymentTerms(props.controls.client()) &&
+      (session !== "resume" || resumeAccount())
+        ? strings.core.launchAccount.maybePaidStart
+        : undefined)
+    );
+  };
   const startCostId = createUniqueId();
   const cost = useChargeNotice(
     startCostId,
@@ -2593,7 +2630,7 @@ export function RoleTabHeader(props: {
                 : text.confirmDetail(action().label))}
           </p>
           <Show when={confirmAccountLine()}>{(line) => <p>{line()}</p>}</Show>
-          <Show when={confirmCloudWarning() ?? action().cost}>
+          <Show when={confirmCost()}>
             {(line) => (
               <p id={confirmCloudId} class="role-launch-cost">
                 {line()}
@@ -2605,7 +2642,7 @@ export function RoleTabHeader(props: {
             class="danger"
             ref={(element) => (confirmButton = element)}
             aria-describedby={
-              confirmCloudWarning() || action().cost
+              confirmCost()
                 ? `${confirmNoteId} ${confirmCloudId}`
                 : confirmNoteId
             }

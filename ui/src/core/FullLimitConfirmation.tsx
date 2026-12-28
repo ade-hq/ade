@@ -29,7 +29,10 @@ type Refusal = {
   | { kind: "unknown"; offerId: string; accountName: string }
 );
 
-type Offer = Refusal & { accountName?: string; resume: boolean; cost?: string };
+type Offer = (
+  | (Refusal & { accountName?: string })
+  | { kind: "payment"; accountName: string; changes: readonly string[] }
+) & { resume: boolean; cost?: string };
 
 type Question = Offer & {
   here: () => boolean;
@@ -207,6 +210,8 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   onCleanup(() => pending()?.answer(undefined));
   const text = strings.core.launchAccount.fullLimit;
   const title = (question: Offer) => {
+    if (question.kind === "payment")
+      return strings.core.launchAccount.payment.changed;
     if (question.kind === "unknown") return text.unknown(question.accountName);
     if (question.staleUndated) return question.accountName ?? text.full();
     return question.fresh
@@ -214,6 +219,8 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
       : text.full(question.accountName);
   };
   const limitDetail = (question: Offer) => {
+    if (question.kind === "payment")
+      return `${question.accountName} · ${question.changes.join(", ")}`;
     if (question.kind === "unknown") return;
     if (question.staleUndated) return text.stale(question.readAt);
     const when = question.resetsAt;

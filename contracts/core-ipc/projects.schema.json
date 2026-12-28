@@ -846,7 +846,8 @@
           "required": ["args", "plan_hash"],
           "properties": {
             "args": { "$ref": "common.schema.json#/$defs/ProjectCreateArgs" },
-            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" },
+            "payment_terms": { "type": "object", "additionalProperties": { "$ref": "common.schema.json#/$defs/PaymentTerms" } }
           },
           "additionalProperties": false
         },
@@ -855,7 +856,8 @@
           "required": ["continue", "plan_hash"],
           "properties": {
             "continue": { "$ref": "common.schema.json#/$defs/Uuid7" },
-            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" },
+            "payment_terms": { "type": "object", "additionalProperties": { "$ref": "common.schema.json#/$defs/PaymentTerms" } }
           },
           "additionalProperties": false
         }
@@ -893,7 +895,8 @@
             "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "key": { "$ref": "common.schema.json#/$defs/Slug" },
             "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
-            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" },
+            "payment_terms": { "type": "object", "additionalProperties": { "$ref": "common.schema.json#/$defs/PaymentTerms" } }
           },
           "additionalProperties": false
         }

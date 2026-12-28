@@ -99,6 +99,7 @@ pub(crate) fn synthetic_account(
             overage: AccountOverage::Unknown,
             extra_charges: None,
             antigravity_google_cloud: false,
+            payment_terms: None,
             home: AccountHome {
                 path: home.to_str().unwrap().into(),
                 canonical_path: Some(canonical.as_str().into()),

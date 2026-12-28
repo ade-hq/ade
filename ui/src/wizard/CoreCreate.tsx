@@ -6,6 +6,13 @@
 // then the creation's steps, its failure with the next action, a retry or
 // another account under a new approval, and cancel while it runs.
 import {
+  changedPayment,
+  hasPaymentTerms,
+  paymentCost,
+  paymentSnapshot,
+} from "../core/payment-terms";
+import type { Common_PaymentTermsChanged } from "../ipc/wire.generated";
+import {
   For,
   Show,
   createEffect,
@@ -1213,10 +1220,14 @@ export function CorePlanStep(props: {
     blocked: createUniqueId(),
     account: createUniqueId(),
     cloudWarning: createUniqueId(),
+    paymentBack: createUniqueId(),
     setup: createUniqueId(),
     solved: createUniqueId(),
   };
   const [review, setReview] = createSignal<Review>({ kind: "new" });
+  const [revisedPayment, setRevisedPayment] = createSignal<
+    Common_PaymentTermsChanged[]
+  >([]);
   const [latestPlan, setPlanned] = createSignal<Planned | null>(null);
   /** What stopped the answers before the page's own next question failed. */
   const [stopped, setStopped] = createSignal<Planned | null>(null);
@@ -1442,6 +1453,28 @@ export function CorePlanStep(props: {
     if (admitted) return;
     const shown = reviewOf(approval);
     if (shown.kind === "new") changeDraft({ creation: null });
+    const payment = changedPayment(
+      Boolean(props.creation.paymentTerms?.()),
+      error,
+    );
+    if (payment) {
+      setRevisedPayment((current) => [
+        ...current.filter(
+          (prior) =>
+            prior.payment_terms.account_id !== payment.payment_terms.account_id,
+        ),
+        payment,
+      ]);
+      setReview(shown);
+      setPlanned({ plan: approval.plan, plan_hash: approval.args.plan_hash });
+      onSettled(() =>
+        (
+          document.getElementById(ids.paymentBack) ??
+          document.getElementById(ids.plan)
+        )?.focus(),
+      );
+      return;
+    }
     if (isPlan(details.plan) && typeof details.plan_hash === "string") {
       setPlanned({ plan: details.plan, plan_hash: details.plan_hash });
       setReview(shown);
@@ -1468,6 +1501,7 @@ export function CorePlanStep(props: {
           ? await props.creation.create(approval.args, approval.opId)
           : await props.creation.chooseAccount(approval.args, approval.opId);
       settle(approval);
+      setRevisedPayment([]);
       setRecord(result.creation);
       finish(result.creation);
     } catch (error) {
@@ -1489,6 +1523,10 @@ export function CorePlanStep(props: {
     if (shown.kind === "new" && args.code.kind === "clone") {
       if (args.code.url !== plan.clone_url) return;
     }
+    const terms = Object.fromEntries(
+      paymentRows().map(({ key, terms }) => [key, terms]),
+    );
+    const payment = Object.keys(terms).length ? { payment_terms: terms } : {};
     let approval: Approval;
     if (shown.kind === "choose") {
       if (!shown.accountId) return;
@@ -1501,6 +1539,7 @@ export function CorePlanStep(props: {
           key: shown.key,
           account_id: shown.accountId,
           plan_hash,
+          ...payment,
         },
       };
     } else
@@ -1510,8 +1549,8 @@ export function CorePlanStep(props: {
         plan,
         args:
           shown.kind === "continue"
-            ? { continue: shown.creationId, plan_hash }
-            : { args, plan_hash },
+            ? { continue: shown.creationId, plan_hash, ...payment }
+            : { args, plan_hash, ...payment },
       };
     setChanges(null);
     // Kept before it is sent (projects.md 6): every resend is this record,
@@ -1737,7 +1776,48 @@ export function CorePlanStep(props: {
     if (shown.kind !== "choose") return null;
     return planned()?.plan.roles.find((role) => role.key === shown.key) ?? null;
   };
+  const paymentRows = props.hold(() => {
+    if (!props.creation.paymentTerms?.()) return [];
+    const revised = revisedPayment();
+    return (planned()?.plan.roles ?? []).flatMap((role) => {
+      if (role.start !== "now" || role.local || !hasPaymentTerms(role.client))
+        return [];
+      const account = accounts().find((entry) => entry.id === role.account_id);
+      const change = revised.find(
+        (entry) => entry.payment_terms.account_id === role.account_id,
+      );
+      const terms = change?.payment_terms ?? paymentSnapshot(account);
+      return [
+        {
+          key: role.key,
+          terms,
+          change,
+          label: change?.account_label ?? account?.label ?? role.title,
+        },
+      ];
+    });
+  });
   const cloudWarning = props.hold(() => {
+    if (props.creation.paymentTerms?.()) {
+      return (
+        paymentRows()
+          .map(({ terms, change, label }) => {
+            const text = strings.core.launchAccount.payment;
+            const cost = paymentCost(terms, label);
+            return change
+              ? [
+                  text.changed,
+                  `${label}: ${change.changed.map((field) => text.fields[field]).join(", ")}.`,
+                  cost,
+                ]
+                  .filter(Boolean)
+                  .join(" ")
+              : cost;
+          })
+          .filter(Boolean)
+          .join(" ") || undefined
+      );
+    }
     const shown = review();
     const ids =
       shown.kind === "choose"
@@ -2013,12 +2093,17 @@ export function CorePlanStep(props: {
           )}
         </Show>
         <Show when={!bound() && !reviewing()}>
-          <button type="button" onClick={() => props.onBack()}>
+          <button
+            id={ids.paymentBack}
+            type="button"
+            onClick={() => props.onBack()}
+          >
             {strings.wizard.back}
           </button>
         </Show>
         <Show when={reviewing()}>
           <button
+            id={ids.paymentBack}
             type="button"
             onClick={() => {
               setReview({ kind: "new" });
@@ -2031,6 +2116,7 @@ export function CorePlanStep(props: {
         </Show>
         <Show when={bound() && !reviewing() && cancellable()}>
           <button
+            id={ids.paymentBack}
             type="button"
             disabled={cancelling() || current()?.state === "cancelling"}
             onClick={() => void cancel()}

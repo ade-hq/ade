@@ -27,7 +27,7 @@ use roles_approval::{LaunchApproval, resume_source};
 use crate::{
     accounts::{
         gate::{self, Gates},
-        unknown_limit,
+        payment_terms, unknown_limit,
     },
     agents::{
         antigravity,
@@ -76,6 +76,7 @@ pub(super) struct RoleLaunch {
     pub(super) plan: LaunchPlan,
     trust_project: Option<CanonicalPath>,
     pub(super) account: Option<AccountBinding>,
+    pub(super) account_kind: AccountKind,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
@@ -113,6 +114,7 @@ pub(super) struct RoleLaunch {
     /// This pin proves the payer for an account named by an agent. The approval
     /// still checks the person's current answer about extra charges.
     named_antigravity_pin: bool,
+    pub(super) payment_check: Option<payment_terms::Check>,
     /// Nobody named the account of this start, no plan takes it, and no session goes on there.
     unnamed: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
@@ -2436,6 +2438,18 @@ impl Manager {
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
+        if is_person(&receipt.request.principal) && !resumes_plain {
+            launch.payment_check = payment_terms::Check::read(
+                service,
+                store,
+                launch.account.as_ref(),
+                args.payment_terms.as_ref(),
+                attempt.pressed.wait(),
+            )?;
+            if let Some(payment) = &launch.payment_check {
+                payment.prepared(launch.account_kind)?;
+            }
+        }
         launch.choice = if args.local.is_some() {
             Choice::Plan
         } else {
@@ -3129,6 +3143,18 @@ impl Manager {
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
+        if is_person(&receipt.request.principal) && promotion.is_none() {
+            launch.payment_check = payment_terms::Check::read(
+                service,
+                store,
+                launch.account.as_ref(),
+                args.payment_terms.as_ref(),
+                attempt.pressed.wait(),
+            )?;
+            if let Some(payment) = &launch.payment_check {
+                payment.prepared(launch.account_kind)?;
+            }
+        }
         launch.choice = choice;
         launch.client_choice = client_choice;
         if pristine_account.is_some() || gates.confirmation_pointer().is_some() {
@@ -3324,6 +3350,9 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
+            if let Some(payment) = &launch.payment_check {
+                payment.recheck(service, &store)?;
+            }
             launch.check_model(service, &store, &receipt.request.principal)?;
             // The authority and its revision again under the launch fence.
             crate::supervisor::duty::check_relaunch(
@@ -3856,6 +3885,7 @@ impl Manager {
             mut plan,
             trust_project,
             account,
+            account_kind,
             task,
             task_cause,
             task_start,
@@ -3874,6 +3904,7 @@ impl Manager {
             rollback,
             non_metered,
             named_antigravity_pin,
+            payment_check,
             // Only the question before the start needs it.
             unnamed: _,
             mut handover,
@@ -3957,6 +3988,10 @@ impl Manager {
                 Some(pick) if admits => drop(pick.recheck(service, &store, None)?),
                 Some(pick) => drop(pick.recheck_admitted(service, &store, None)?),
                 None => {}
+            }
+            if let Some(payment) = &payment_check {
+                payment.prepared(account_kind)?;
+                payment.recheck(service, &store)?;
             }
             if let Some(account) = &account {
                 if adopting && gated {
@@ -5201,6 +5236,7 @@ fn plan_launch(
         record.remove("account_id");
         record.remove("resolved_by");
     }
+    let account_kind = account.kind;
     let account =
         (scenario.is_none() && !unregistered && role.local.is_none()).then_some(AccountBinding {
             account_id: account.account_id,
@@ -5218,6 +5254,7 @@ fn plan_launch(
         trust_project: (scenario.is_none() && location.checkout_root)
             .then(|| project.canonical_path.clone()),
         account,
+        account_kind,
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,
@@ -5232,6 +5269,7 @@ fn plan_launch(
         rollback: false,
         non_metered: false,
         named_antigravity_pin: false,
+        payment_check: None,
         unnamed: false,
         handover: None,
         move_preferences: None,

@@ -303,6 +303,7 @@ pub(crate) mod tests {
             overage: AccountOverage::Unknown,
             extra_charges: None,
             antigravity_google_cloud: false,
+            payment_terms: None,
             home: AccountHome {
                 path: canonical.as_str().into(),
                 canonical_path: Some(canonical.as_str().into()),

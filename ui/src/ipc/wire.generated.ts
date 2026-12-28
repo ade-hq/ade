@@ -281,6 +281,7 @@ export type Wire = {
         key: Common_Slug;
         account_id: Common_Uuid7;
         plan_hash: Common_Sha256Hex;
+        payment_terms?: Record<string, Common_PaymentTerms>;
       };
       result: Projects_creation_result;
       idempotent: true;
@@ -2060,10 +2061,12 @@ export type Projects_create_args =
   | {
       args: Common_ProjectCreateArgs;
       plan_hash: Common_Sha256Hex;
+      payment_terms?: Record<string, Common_PaymentTerms>;
     }
   | {
       continue: Common_Uuid7;
       plan_hash: Common_Sha256Hex;
+      payment_terms?: Record<string, Common_PaymentTerms>;
     };
 
 export type Projects_creation_result = {
@@ -2072,6 +2075,13 @@ export type Projects_creation_result = {
 };
 
 export type Common_Slug = string;
+
+export type Common_PaymentTerms = {
+  account_id?: Common_Uuid7;
+  payer: "subscription" | "key" | "unverified";
+  extra_charges: "none" | "possible" | "unchecked" | "unreadable";
+  google_cloud?: "off" | "on" | "unreadable";
+};
 
 export type Common_Worktree = {
   id: Common_Uuid7;
@@ -2351,6 +2361,7 @@ export type Common_adapter_start_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  payment_terms?: Common_PaymentTerms;
   confirm_full_limit?: Common_ConfirmFullLimit;
   confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel;
@@ -2377,6 +2388,7 @@ export type Common_adapter_relaunch_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  payment_terms?: Common_PaymentTerms;
   confirm_full_limit?: Common_ConfirmFullLimit;
   confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel | null;
@@ -4433,6 +4445,7 @@ export type Common_Account = {
   overage: Common_AccountOverage;
   extra_charges?: Common_ExtraCharges;
   antigravity_google_cloud?: boolean;
+  payment_terms?: Common_PaymentTerms;
   home: Common_AccountHome;
   is_default: boolean;
   sign_in: Common_AccountSignIn;
@@ -5152,6 +5165,7 @@ export type Common_AdapterHandoverConfirmStart = {
   handover_id: Common_Uuid7;
   action: "start";
   pack_sha256: Common_Sha256Hex;
+  payment_terms?: Common_PaymentTerms;
 };
 
 export type Common_AdapterHandoverConfirmOther = {
@@ -9416,6 +9430,13 @@ export type Common_RelaunchMoveFailureDetails = {
   move_id?: Common_Uuid7;
   outcome?: "rolled_back" | "old_lost";
   lost?: Common_AccountMoveLosses;
+};
+
+export type Common_PaymentTermsChanged = {
+  reason: "payment_terms_changed";
+  payment_terms: Common_PaymentTerms;
+  account_label: string;
+  changed: ("account" | "payer" | "extra_charges" | "google_cloud")[];
 };
 
 export type Common_ControlReceiptRequester =

@@ -1187,6 +1187,21 @@ export const en = {
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      payment: {
+        changed:
+          "The payment terms changed. Confirm the start with the new terms.",
+        required: "This start may cost money. Confirm it in the adehq window.",
+        cloudUnreadable:
+          "Could not check whether Google Cloud sign-in is on. If it is, work may be billed there instead of to the subscription.",
+        chargesUnreadable:
+          "Could not check whether extra charges are possible.",
+        fields: {
+          account: "account",
+          payer: "who pays",
+          extra_charges: "extra charges",
+          google_cloud: "Google Cloud sign-in",
+        },
+      },
       checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `Automatic: “${account}”`,
       byPlanNone: "Automatic: no account has room now",

@@ -12,6 +12,7 @@ import {
   WorktreeSandboxField,
   ClientStays,
 } from "./RoleControl";
+import { paymentWarning, shownPayment } from "./payment-terms";
 import { shownLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
 import {
@@ -1465,7 +1466,7 @@ export function StartForm(props: {
       ? text.launchOrderAccount(start.label)
       : text.launchOrder;
   };
-  const launchWarning = press.hold(() => {
+  const paymentAccount = press.hold(() => {
     if (local()) return;
     const resume = past.resume();
     const order = resolved();
@@ -1474,13 +1475,15 @@ export function StartForm(props: {
       : account() ||
         shownPlanned() ||
         (!planned() && order?.kind === "account" ? order.accountId : undefined);
-    return antigravityCloudWarning(
-      props.controls
-        .accounts()
-        ?.list()
-        .find((row) => row.id === id),
-    );
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
   });
+  const launchWarning = () =>
+    local()
+      ? undefined
+      : paymentWarning(props.controls.client(), paymentAccount());
   const launchOrderHint = () => {
     if (selection()?.managed) {
       const preview = selection()?.preview;
@@ -1608,6 +1611,9 @@ export function StartForm(props: {
                   : !resume && expected
                     ? { expect_account_id: expected }
                     : {}),
+              ...(!local()
+                ? shownPayment(props.controls.client(), paymentAccount())
+                : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },

@@ -11,6 +11,12 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useConsentRoute } from "../actions/consent-route";
+import {
+  changedPayment,
+  paymentCost,
+  shownPayment,
+  supportsPaymentTerms,
+} from "./payment-terms";
 import { createChangeEffect } from "../on-change";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
@@ -651,7 +657,12 @@ export function createProjectTerminals(
   }
 
   async function sendRoleOperation<
-    K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
+    K extends
+      | "agent.start"
+      | "agent.relaunch"
+      | "agent.stop"
+      | "role.remove"
+      | "agent.handover_confirm",
   >(
     connected: CoreClient,
     op: K,
@@ -669,6 +680,52 @@ export function createProjectTerminals(
       try {
         return await operation.attempt(connected);
       } catch (error) {
+        const payment = changedPayment(supportsPaymentTerms(connected), error);
+        if (
+          payment &&
+          askFullLimit &&
+          ("role" in sent || "session" in sent || "handover_id" in sent)
+        ) {
+          if (!mounted || client() !== connected || projectId() !== project)
+            return undefined;
+          const abort = new AbortController();
+          const question = { abort, client: connected, project };
+          setFullLimitQuestion(question);
+          const text = strings.core.launchAccount.payment;
+          const accepted = await askFullLimit(
+            {
+              kind: "payment",
+              accountName: payment.account_label,
+              changes: payment.changed.map((field) => text.fields[field]),
+              resume: "session" in sent && sent.session === "resume",
+              cost: paymentCost(payment.payment_terms, payment.account_label),
+            },
+            abort.signal,
+            here,
+          ).finally(() => {
+            if (fullLimitQuestion() === question)
+              setFullLimitQuestion(undefined);
+          });
+          if (
+            !accepted ||
+            !here() ||
+            !mounted ||
+            client() !== connected ||
+            projectId() !== project
+          ) {
+            if (accepted === false && here()) dismissed();
+            return undefined;
+          }
+          const { account_id } = payment.payment_terms;
+          sent = {
+            ...sent,
+            ...(!("handover_id" in sent)
+              ? { expect_account_id: account_id }
+              : {}),
+            payment_terms: payment.payment_terms,
+          };
+          continue;
+        }
         if (
           !askFullLimit ||
           (op !== "agent.start" && op !== "agent.relaunch") ||
@@ -697,10 +754,16 @@ export function createProjectTerminals(
           "session" in sent
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
-        const cost = refusal.mayChargeExtra
-          ? ((refusal.kind === "full" ? accountCostHint(account) : undefined) ??
-            strings.core.launchAccount.overageStart)
-          : undefined;
+        const paymentSnapshot = shownPayment(connected, account);
+        const cost =
+          (paymentSnapshot.payment_terms
+            ? paymentCost(paymentSnapshot.payment_terms, account?.label ?? "")
+            : undefined) ??
+          (refusal.mayChargeExtra
+            ? ((refusal.kind === "full" && !paymentSnapshot.payment_terms
+                ? accountCostHint(account)
+                : undefined) ?? strings.core.launchAccount.overageStart)
+            : undefined);
         if (!mounted || client() !== connected || projectId() !== project)
           return undefined;
         const abort = new AbortController();
@@ -729,6 +792,7 @@ export function createProjectTerminals(
         const accountClient = refusal.client ?? account?.client ?? sent.client;
         sent = {
           ...sent,
+          ...paymentSnapshot,
           ...(!resume &&
           accountClient &&
           (refusal.kind !== "full" ||
@@ -1021,9 +1085,20 @@ export function createProjectTerminals(
     if (!connected || handoverWork().get(roleId)?.running) return;
     clearRosterAttempt(roleId);
     setWork(roleId, { running: true });
-    const operation = prepareOperation(op, args);
-    void operation.attempt(connected).then(
+    const focus = rememberFullLimitOpener();
+    void sendRoleOperation(
+      connected,
+      op,
+      args,
+      () => undefined,
+      focus.dismiss,
+    ).then(
       (result) => {
+        if (!result) {
+          setWork(roleId, undefined);
+          focus.restore();
+          return;
+        }
         rememberHandover(roleId, result.handover);
         if ("move" in result && result.move) setMoved(result.move);
         setWork(roleId, undefined);

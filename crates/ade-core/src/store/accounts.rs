@@ -1066,6 +1066,7 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
             overage: person,
             extra_charges: None,
             antigravity_google_cloud: false,
+            payment_terms: None,
             home: AccountHome {
                 path: row.get("home_path")?,
                 canonical_path: Some(canonical.as_str().into()),

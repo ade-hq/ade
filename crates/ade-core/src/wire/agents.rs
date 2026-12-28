@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     JsonObject,
-    accounts::{AccountGateStop, AccountMove},
+    accounts::{AccountGateStop, AccountMove, PaymentTerms},
     common::{Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
     present, present_nullable,
@@ -838,6 +838,8 @@ pub struct StartArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expect_account_id: Option<Uuid7>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_terms: Option<PaymentTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_full_limit: Option<ConfirmFullLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_unknown_limit: Option<ConfirmUnknownLimit>,
@@ -878,6 +880,8 @@ pub struct RelaunchArgs {
     pub by_plan: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expect_account_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_terms: Option<PaymentTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_full_limit: Option<ConfirmFullLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1784,6 +1788,8 @@ pub struct HandoverConfirmArgs {
     pub role_id: Uuid7,
     pub handover_id: Uuid7,
     pub action: AdapterHandoverAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_terms: Option<super::accounts::PaymentTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_sha256: Option<String>,
 }

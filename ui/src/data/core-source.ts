@@ -1,6 +1,7 @@
 // The core-backed ProjectsSource: the desktop window's projects and worktrees
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
+import { supportsPaymentTerms } from "../core/payment-terms";
 import { createMemo, createSignal, untrack } from "solid-js";
 import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
@@ -941,6 +942,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   };
 
   const creation: CreationActions = {
+    paymentTerms: () => {
+      seen();
+      return supportsPaymentTerms(client);
+    },
     list: () => store.creations(),
     plan: (args) => ask("project.plan", args),
     create: async (args, opId) =>

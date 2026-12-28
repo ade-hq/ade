@@ -1,3 +1,4 @@
+import { paymentWarning } from "./payment-terms";
 import {
   Match,
   Show,
@@ -36,12 +37,7 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { canAskAboutFullLimit } from "./FullLimitConfirmation";
-import {
-  accountName,
-  antigravityCloudWarning,
-  chargeCheckHint,
-  isSlowed,
-} from "./launch-account";
+import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -501,7 +497,8 @@ export function SavedRoleStart(props: {
   const cloudWarning = props.hold(() => {
     if (legacyWords()?.cost) return;
     const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
-    return antigravityCloudWarning(
+    return paymentWarning(
+      controls.client(),
       controls
         .accounts()
         ?.list()

@@ -424,6 +424,10 @@ pub(super) struct PressedCharges {
 }
 
 impl PressedCharges {
+    pub(super) fn wait(&self) -> &PressedWait {
+        &self.wait
+    }
+
     pub(super) fn read(&self, account: &str) -> bool {
         self.read.contains_key(account)
     }

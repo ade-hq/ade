@@ -385,6 +385,7 @@ struct Features {
     accounts: bool,
     confirm_full_limit: bool,
     confirm_unknown_limit: bool,
+    payment_terms: bool,
     account_model_catalog: bool,
     account_model_catalog_passive: bool,
     account_profile_recovery: bool,
@@ -418,6 +419,7 @@ impl Features {
             accounts: has(crate::wire::accounts::FEATURE),
             confirm_full_limit: has(crate::wire::accounts::CONFIRM_FULL_LIMIT_FEATURE),
             confirm_unknown_limit: has(crate::wire::accounts::CONFIRM_UNKNOWN_LIMIT_FEATURE),
+            payment_terms: has(crate::wire::accounts::PAYMENT_TERMS_FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
             account_model_catalog_passive: has(crate::wire::accounts::PASSIVE_CATALOG_FEATURE),
@@ -460,6 +462,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         accounts,
         confirm_full_limit: _,
         confirm_unknown_limit: _,
+        payment_terms: _,
         account_model_catalog,
         account_model_catalog_passive: _,
         account_profile_recovery: _,
@@ -602,6 +605,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let accounts = requested.accounts && extension_caller;
     let confirm_full_limit = requested.confirm_full_limit && agents && accounts && owner;
     let confirm_unknown_limit = requested.confirm_unknown_limit && agents && accounts && owner;
+    let payment_terms = requested.payment_terms && agents && accounts && owner;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
     let account_model_catalog_passive =
         requested.account_model_catalog_passive && account_model_catalog;
@@ -665,6 +669,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 confirm_unknown_limit
                     .then(|| crate::wire::accounts::CONFIRM_UNKNOWN_LIMIT_FEATURE.to_owned()),
             )
+            .chain(payment_terms.then(|| crate::wire::accounts::PAYMENT_TERMS_FEATURE.to_owned()))
             .chain(
                 account_model_catalog
                     .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
@@ -726,6 +731,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 accounts,
                 confirm_full_limit,
                 confirm_unknown_limit,
+                payment_terms,
                 account_model_catalog,
                 account_model_catalog_passive,
                 account_profile_recovery,

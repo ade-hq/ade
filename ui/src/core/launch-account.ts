@@ -34,6 +34,7 @@ import {
   previewChargeAccounts,
 } from "./launch-charge-check";
 import { isOwnServerModel } from "./roster-model";
+import { paymentCost } from "./payment-terms";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -185,6 +186,8 @@ export function accountCostHint(
   account: Common_Account | undefined,
 ): string | undefined {
   if (!account) return undefined;
+  if (account.payment_terms)
+    return paymentCost(account.payment_terms, account.label);
   const cloud = antigravityCloudWarning(account);
   if (cloud) return cloud;
   const billing = paidBilling(account);

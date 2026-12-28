@@ -1,7 +1,7 @@
 //! `project.create` and `project.create_choose_account` (projects.md 2.2, 2.3, 5 and 7): the
 //! checks before admission, the steps with their journal, failure and the final transaction.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::accounts::{extra_usage::PressedWait, payment_terms};
 use crate::git::{CommandResult, GitContext, GitOutput, read_isolated};
 use crate::ipc::{Receipt, internal as ipc_internal, module_error};
 use crate::store::{
@@ -19,7 +20,7 @@ use crate::store::{
 };
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
-use crate::wire::accounts::{AccountBinding, ResolvedBy};
+use crate::wire::accounts::{AccountBinding, PaymentTerms, ResolvedBy};
 use crate::wire::agents::{AdapterCwd, AdapterRole, AdapterRoleState, RoleName, StartArgs};
 use crate::wire::common::{Error, ErrorCode};
 use crate::wire::events::SubscriptionData;
@@ -67,21 +68,32 @@ pub(crate) fn create(
     args: &CreateRequestArgs,
     steps: bool,
 ) -> Result<JsonObject, Error<ErrorCode>> {
-    let entry = match args {
-        CreateRequestArgs::New { args, plan_hash } => Entry::New {
+    let (entry, shown) = match args {
+        CreateRequestArgs::New {
             args,
             plan_hash,
-            steps,
-        },
+            payment_terms,
+        } => (
+            Entry::New {
+                args,
+                plan_hash,
+                steps,
+            },
+            payment_terms,
+        ),
         CreateRequestArgs::Continue {
             creation_id,
             plan_hash,
-        } => Entry::Continue {
-            creation_id,
-            plan_hash,
-        },
+            payment_terms,
+        } => (
+            Entry::Continue {
+                creation_id,
+                plan_hash,
+            },
+            payment_terms,
+        ),
     };
-    run(service, store, receipt, &entry)
+    run(service, store, receipt, &entry, shown)
 }
 
 /// `project.create_choose_account`.
@@ -101,6 +113,7 @@ pub(crate) fn choose_account(
             account_id: &args.account_id,
             plan_hash: &args.plan_hash,
         },
+        &args.payment_terms,
     )
 }
 
@@ -109,6 +122,7 @@ fn run(
     store: &SharedStore,
     receipt: &Receipt,
     entry: &Entry<'_>,
+    shown: &BTreeMap<String, PaymentTerms>,
 ) -> Result<JsonObject, Error<ErrorCode>> {
     // One creation at a time: the checks and the admission are inside this lock (projects.md 2.2).
     let _creating = service.creation_lock.lock().map_err(|_| ipc_internal())?;
@@ -120,7 +134,7 @@ fn run(
     }
     service
         .with_git_context(store, |context| {
-            checked_run(service, store, context, receipt, entry)
+            checked_run(service, store, context, receipt, entry, shown)
         })
         .map_err(module_error)
 }
@@ -131,6 +145,7 @@ fn checked_run(
     context: &GitContext<'_>,
     receipt: &Receipt,
     entry: &Entry<'_>,
+    shown: &BTreeMap<String, PaymentTerms>,
 ) -> Result<JsonObject, Error> {
     // A survivor flag the processes now prove clear is cleared first, so a continue is not
     // refused for a Git process that has ended (core IPC 4.4.8, 4.5.10).
@@ -194,7 +209,35 @@ fn checked_run(
     if hash != supplied {
         return Err(plan_changed(&plan, &hash));
     }
-    let mut run = match Run::admit(service, store, context, receipt, input, plan, hash, &kind)? {
+    let wait = PressedWait::default();
+    let mut checks = Vec::new();
+    for role in &plan.roles {
+        if role.start != CreateStart::Now
+            || role.local.is_some()
+            || input.record.as_ref().is_some_and(|record| {
+                record.steps.substeps.get(&format!("start:{}", role.key)) == Some(&Substep::Done)
+            })
+        {
+            continue;
+        }
+        let Some(account_id) = &role.account_id else {
+            continue;
+        };
+        let binding = AccountBinding {
+            client: role.client,
+            account_id: account_id.clone(),
+            resolved_by: ResolvedBy::Explicit,
+        };
+        let check =
+            payment_terms::Check::read(service, store, Some(&binding), shown.get(&role.key), &wait)
+                .map_err(plain)?;
+        if let Some(check) = check {
+            checks.push(check);
+        }
+    }
+    let mut run = match Run::admit(
+        service, store, context, receipt, input, plan, hash, &kind, &checks, shown,
+    )? {
         Admit::Running(run) => run,
         Admit::Replay(result) => return Ok(result),
     };
@@ -286,6 +329,7 @@ struct Run<'a, 'c> {
     record: CreationRecord,
     progress: OperationProgress,
     sequence: u64,
+    payment_terms: &'a BTreeMap<String, PaymentTerms>,
 }
 
 impl<'a, 'c> Run<'a, 'c> {
@@ -300,6 +344,8 @@ impl<'a, 'c> Run<'a, 'c> {
         plan: CreatePlan,
         hash: String,
         kind: &Kind,
+        checks: &[payment_terms::Check],
+        payment_terms: &'a BTreeMap<String, PaymentTerms>,
     ) -> Result<Admit<'a, 'c>, Error> {
         let at = now();
         let op_id = receipt.request.op_id;
@@ -407,6 +453,9 @@ impl<'a, 'c> Run<'a, 'c> {
                 }
                 Input::continuing(fresh, None, BTreeSet::new())?;
             }
+            for check in checks {
+                check.recheck(service, &guard).map_err(plain)?;
+            }
             let admitted = Receipt {
                 request: request.clone(),
             }
@@ -434,6 +483,7 @@ impl<'a, 'c> Run<'a, 'c> {
             record,
             progress,
             sequence: 0,
+            payment_terms,
         })))
     }
 
@@ -1126,6 +1176,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 account_id,
                 by_plan: false,
                 expect_account_id: None,
+                payment_terms: self.payment_terms.get(&wanted.key).cloned(),
                 confirm_full_limit: None,
                 confirm_unknown_limit: None,
                 model: wanted.model.clone(),

@@ -270,6 +270,9 @@ pub struct Account {
     /// The Antigravity launch may use Google Cloud instead of this subscription.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub antigravity_google_cloud: bool,
+    /// The current terms a person's launch form can show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_terms: Option<PaymentTerms>,
     pub home: AccountHome,
     pub is_default: bool,
     pub sign_in: AccountSignIn,
@@ -283,6 +286,51 @@ pub struct Account {
     pub projection_state: Option<AccountProjectionState>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+pub(crate) const PAYMENT_TERMS_FEATURE: &str = "payment_terms";
+
+wire_enum!(PaymentPayer {
+    Subscription,
+    Key,
+    Unverified
+});
+wire_enum!(PaymentExtraCharges {
+    None,
+    Possible,
+    Unchecked,
+    Unreadable
+});
+wire_enum!(PaymentGoogleCloud {
+    Off,
+    On,
+    Unreadable
+});
+wire_enum!(PaymentTerm {
+    Account,
+    Payer,
+    ExtraCharges,
+    GoogleCloud
+});
+
+/// What the window showed for one press. It carries no credential or durable consent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaymentTerms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    pub payer: PaymentPayer,
+    pub extra_charges: PaymentExtraCharges,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google_cloud: Option<PaymentGoogleCloud>,
+}
+
+/// An updated question, on a launch that has admitted nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentTermsChanged {
+    pub payment_terms: PaymentTerms,
+    pub account_label: String,
+    pub changed: Vec<PaymentTerm>,
 }
 
 wire_enum!(LimitGateState {

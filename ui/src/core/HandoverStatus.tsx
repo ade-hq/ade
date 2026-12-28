@@ -19,7 +19,7 @@ import type {
   Common_AdapterHandoverFile,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { requireFreshEnter } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import {
   dismissHandover,
@@ -38,6 +38,7 @@ import {
 import { launchProfileLines } from "./role-permission";
 import { PackView } from "./HandoverPack";
 import { ErrorMessage } from "./parts";
+import { paymentWarning, shownPayment } from "./payment-terms";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import "./handover.css";
 
@@ -71,6 +72,17 @@ export function HandoverStatus(props: {
 }) {
   const handover = () => props.handover;
   const roleId = () => props.terminal.agent!.role_id;
+  const press = createPress();
+  const account = press.hold(() =>
+    props.controls
+      .accounts()
+      ?.list()
+      .find((entry) => entry.id === handover().to.account_id),
+  );
+  const payment = () =>
+    handover().phase === "confirming"
+      ? paymentWarning(props.controls.client(), account())
+      : undefined;
   const clientName = () => strings.accounts.clients[handover().to.client];
   const working = () => props.controls.handoverRunning(roleId());
   const reviewId = createUniqueId();
@@ -192,7 +204,12 @@ export function HandoverStatus(props: {
     let args: Args<"agent.handover_confirm">;
     if (action !== "start") args = { ...ids, action };
     else if (current.state === "ready")
-      args = { ...ids, action, pack_sha256: current.sha };
+      args = {
+        ...ids,
+        action,
+        pack_sha256: current.sha,
+        ...shownPayment(props.controls.client(), account()),
+      };
     else return;
     setError(undefined);
     props.controls.runHandover(roleId(), "agent.handover_confirm", args, {
@@ -345,7 +362,7 @@ export function HandoverStatus(props: {
         </Match>
       </Switch>
       <Show when={open()}>
-        <div id={reviewId} class="handover-review">
+        <div id={reviewId} class="handover-review" onPointerDown={press.begin}>
           <PackView
             title={
               handover().phase === "confirming"
@@ -362,6 +379,9 @@ export function HandoverStatus(props: {
             actions={
               handover().phase === "confirming" ? (
                 <>
+                  <Show when={payment()}>
+                    {(cost) => <p class="role-launch-cost">{cost()}</p>}
+                  </Show>
                   <Show
                     when={needsRebuild()}
                     fallback={

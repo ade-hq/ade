@@ -85,6 +85,11 @@ import {
 import { createClientPrompts } from "./client-prompts";
 import { createLegacyResolution } from "./legacy-launch";
 import {
+  paymentCost,
+  shownPayment,
+  supportsPaymentTerms,
+} from "./payment-terms";
+import {
   createChargeProgress,
   createEarlyChargeCheck,
   pressChargeAccount,
@@ -431,19 +436,31 @@ export function CoreRoleForm(props: {
     version: () =>
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
   });
-  const googleCloudWarning = press.hold(() => {
+  const costAccount = press.hold(() => {
     if (local()) return;
+    const resolved = launchOrder.shown()?.resolution.account;
     const id = resume()
       ? props.defaults?.account_id
-      : selectedAccount() ||
-        shownPlanAccount() ||
-        launchOrder.shown()?.resolution.account.id;
-    const account = props.controls
-      .accounts()
-      ?.list()
-      .find((row) => row.id === id);
-    return antigravityCloudWarning(account);
+      : selectedAccount() || shownPlanAccount() || resolved?.id;
+    return (
+      props.controls
+        .accounts()
+        ?.list()
+        .find((row) => row.id === id) ??
+      (resolved?.id === id ? resolved : undefined)
+    );
   });
+  const googleCloudWarning = () => {
+    const account = costAccount();
+    if (!supportsPaymentTerms(props.controls.client()))
+      return antigravityCloudWarning(account);
+    if (local() || naming()) return;
+    const payment = shownPayment(
+      props.controls.client(),
+      account,
+    ).payment_terms;
+    return payment && paymentCost(payment, account?.label ?? "");
+  };
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -708,6 +725,10 @@ export function CoreRoleForm(props: {
                               : {}),
                           ...(chosenModel ? { model: chosenModel } : {}),
                           ...(chosenEffort ? { effort: chosenEffort } : {}),
+                          ...shownPayment(
+                            props.controls.client(),
+                            costAccount(),
+                          ),
                         }),
                     ...(managed() && writesInDialogue(startClient())
                       ? { managed: true }

@@ -46,7 +46,8 @@ async fn a_person_starts_on_the_only_antigravity_account_whatever_they_said_of_c
         let first = ok(&wizard)["plan"]["roles"][0]["account_id"].clone();
         came.push((overage, "the wizard", first));
 
-        let args = unnamed(&project, "worker", "antigravity");
+        let mut args = unnamed(&project, "worker", "antigravity");
+        args["payment_terms"] = shown_terms(&mut owner, &only).await;
         let pressed = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         println!("{overage}, the press: {pressed}");
         if pressed["ok"] == true {
@@ -501,11 +502,23 @@ pub(super) async fn the_person_starts(
     if named {
         args["account_id"] = json!(only.id);
     }
+    args["payment_terms"] = shown_terms(owner, only).await;
     let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     println!("the person, by name {named}: {started}");
     assert_account(ok(&started), only);
     launches.recv_timeout(BOUND).unwrap();
     ok(&started).clone()
+}
+
+async fn shown_terms(owner: &mut Client, account: &Account) -> Value {
+    let listed = owner.req("account.list", json!({})).await;
+    ok(&listed)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == account.id)
+        .expect("the account is in the registry")["payment_terms"]
+        .clone()
 }
 
 async fn restarts(agent: &mut Client, started: &Value, generation: u64, session: &str) -> Value {

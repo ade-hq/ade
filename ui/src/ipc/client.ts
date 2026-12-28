@@ -372,6 +372,7 @@ export class CoreClient {
         "accounts",
         "confirm_full_limit",
         "confirm_unknown_limit",
+        "payment_terms",
         "account_model_catalog",
         "account_model_catalog_passive",
         "account_profile_recovery",

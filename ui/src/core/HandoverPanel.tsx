@@ -1,3 +1,4 @@
+import { paymentWarning, shownPayment } from "./payment-terms";
 // S3-H5: the «Заменить агента» panel (handover.md 5.1, 5.2). It opens under
 // the role tab's header, as the move form does, and asks the core what a
 // target gets before the owner starts (`agent.handover_pack`, 4.2).
@@ -47,7 +48,6 @@ import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountCostHint,
-  antigravityCloudWarning,
   accountName,
   changedAccount,
   clientAtLimit,
@@ -839,8 +839,8 @@ export function HandoverPanel(props: {
           ? { expect_account_id: unread }
           : shownArgs(shown);
   };
-  const cloudWarning = press.hold(() => {
-    if (local() || legacyWords()?.cost) return;
+  const paymentAccount = press.hold(() => {
+    if (local()) return;
     const plan = planAccount();
     const id =
       planMode() === "none"
@@ -848,13 +848,18 @@ export function HandoverPanel(props: {
           shownLegacy()?.resolution.binding.account_id ||
           (sameClient() ? props.currentAccount() : defaultAccount()?.id)
         : (plan.account_id ?? plan.expect_account_id);
-    return antigravityCloudWarning(
+    return (
+      shownLegacy()?.resolution.account ??
       props.controls
         .accounts()
         ?.list()
-        .find((row) => row.id === id),
+        .find((row) => row.id === id)
     );
   });
+  const cloudWarning = () =>
+    local() || legacyWords()?.cost
+      ? undefined
+      : paymentWarning(props.controls.client(), paymentAccount());
   const accountHintId = createUniqueId();
   const cloudWarningId = createUniqueId();
   const send = () => {
@@ -924,13 +929,18 @@ export function HandoverPanel(props: {
             ...wait,
             ...expectation,
           };
-    const accountId = args.account_id ?? args.expect_account_id;
     const accountCost = local()
       ? undefined
       : (legacyWords()?.cost ??
-        accountCostHint(accounts().find((entry) => entry.id === accountId)));
+        accountCostHint(paymentAccount()) ??
+        paymentWarning(props.controls.client(), paymentAccount()));
     props.onSubmit({
-      args,
+      args: {
+        ...args,
+        ...(!local()
+          ? shownPayment(props.controls.client(), paymentAccount())
+          : {}),
+      },
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
       resolution,

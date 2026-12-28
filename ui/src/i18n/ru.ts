@@ -1190,6 +1190,20 @@ export const ru: typeof en = {
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      payment: {
+        changed:
+          "Условия оплаты изменились. Подтвердите запуск с новыми условиями.",
+        required: "Запуск может стоить денег. Подтвердите его в окне adehq.",
+        cloudUnreadable:
+          "Не удалось проверить, включён ли вход через Google Cloud. Если включён, работа может списываться там, а не с подписки.",
+        chargesUnreadable: "Не удалось проверить, возможна ли доплата.",
+        fields: {
+          account: "аккаунт",
+          payer: "кто платит",
+          extra_charges: "доплата",
+          google_cloud: "вход через Google Cloud",
+        },
+      },
       checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `Автоматически: «${account}»`,
       byPlanNone: "Автоматически: сейчас нет аккаунта с запасом",

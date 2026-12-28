@@ -582,6 +582,7 @@ export interface CoreActions {
 
 /** The creation operations (projects.md 2), on a core with `create_project`. */
 export interface CreationActions {
+  paymentTerms?(): boolean;
   /** Creations in progress, failed or cancelled, live from the `projects` topic. */
   list(): readonly Common_ProjectCreation[];
   plan(args: Args<"project.plan">): Promise<Result<"project.plan">>;

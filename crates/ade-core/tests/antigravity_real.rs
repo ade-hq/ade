@@ -168,6 +168,7 @@ impl Bench {
         let (command, file, prompt) = self.order("first");
         let args = json!({"project_id": self.project, "role": {"key": "agent", "title": "Agent"},
             "client": "antigravity", "account_id": self.account, "prompt": prompt,
+            "payment_terms": self.key_terms(),
             "profile": {"permission": permission}});
         let started = self.core.write("agent.start", args);
         Launch {
@@ -185,6 +186,7 @@ impl Bench {
         self.core.write("agent.stop", stopped);
         let (command, file, prompt) = self.order("resumed");
         let args = json!({"role_id": role, "expect_generation": generation, "session": "resume",
+            "payment_terms": self.key_terms(),
             "prompt": prompt, "profile": {"permission": permission}});
         let started = self.core.write("agent.relaunch", args);
         Launch {
@@ -192,6 +194,10 @@ impl Bench {
             command,
             file,
         }
+    }
+
+    fn key_terms(&self) -> Value {
+        json!({"account_id": self.account, "payer": "key", "extra_charges": "none"})
     }
 
     /// The client asks the person before the command and before the file, and does each only after
@@ -484,6 +490,7 @@ mod open_wait {
             "agent.start",
             json!({"project_id": bench.project, "role": {"key": "lead", "title": "Lead"},
                 "client": "antigravity", "account_id": bench.account, "prompt": PROMPT,
+                "payment_terms": {"account_id": bench.account, "payer": "key", "extra_charges": "none"},
                 "profile": {"permission": "full"}, "control": {"set": "lead"}}),
         );
         let id = &started["terminal"]["id"];

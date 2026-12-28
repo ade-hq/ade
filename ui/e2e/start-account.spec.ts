@@ -176,6 +176,7 @@ type Setup = FixtureBuild & {
   models?: Record<string, Result<"account.model_options">>;
   automaticPlan?: Preview;
   usageLimits?: Result<"usage.limits">;
+  paymentTerms?: true;
 };
 
 function bridge(setup: Setup) {
@@ -601,6 +602,7 @@ function bridge(setup: Setup) {
                   "account_plan",
                   "agents",
                   ...(setup.usageLimits ? ["usage"] : []),
+                  ...(setup.paymentTerms ? ["payment_terms"] : []),
                   ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
                 ],
@@ -637,6 +639,7 @@ async function open(
         | "terminal"
         | "automaticPlan"
         | "usageLimits"
+        | "paymentTerms"
       >
     >,
   /** A tab of the project, or the common «Агенты». */
@@ -2171,6 +2174,7 @@ async function openPlanForm(
     Pick<Setup, "byClient" | "past" | "planOf" | "planStays" | "models"> & {
       /** An account beside the ones that every such form has. */
       also?: Common_Account;
+      paymentTerms?: true;
     },
   width = 390,
 ) {
@@ -10027,5 +10031,74 @@ test(
         await page.close();
       }
     }
+  },
+);
+
+test(
+  "ADE-1083 a second press confirms the changed Antigravity payment terms",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const words = ru.core.launchAccount;
+    const shown = {
+      account_id: antigravitySubscription.id,
+      payer: "subscription",
+      extra_charges: "none",
+      google_cloud: "off",
+    } as const;
+    const current = { ...shown, google_cloud: "on" } as const;
+    const account = { ...antigravitySubscription, payment_terms: shown };
+    const refused = {
+      code: "conflict",
+      details: {
+        reason: "payment_terms_changed",
+        account_label: account.label,
+        payment_terms: current,
+        changed: ["google_cloud"],
+      },
+    };
+    const form = await openPlanForm(page, "new role", "ru", {
+      also: account,
+      unplanned: true,
+      paymentTerms: true,
+      previews: {
+        new: preview(null, "start"),
+        resume: preview(null, "resume"),
+      },
+      resolveAntigravity: resolvedLaunch(account, "client_default"),
+      refusals: [refused, refused],
+    });
+    await form.pick(form.client, "Antigravity");
+    await expect(
+      page.getByText(account.label, { exact: false }).first(),
+    ).toBeVisible();
+    await form.start.click();
+
+    const question = page.getByRole("dialog", { name: words.payment.changed });
+    const cancel = question.getByRole("button", {
+      name: words.fullLimit.cancel,
+    });
+    await expect(
+      question.getByText(account.label, { exact: false }),
+    ).toBeVisible();
+    await expect(
+      question.getByText(ru.core.antigravityRoute.warning),
+    ).toBeVisible();
+    expect(await form.asked()).toMatchObject([{ payment_terms: shown }]);
+    await expect(cancel).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(question).toHaveCount(0);
+    expect(await form.asked()).toHaveLength(1);
+
+    await form.start.click();
+    await question.getByRole("button", { name: words.fullLimit.start }).click();
+    await expect
+      .poll(form.asked)
+      .toMatchObject([
+        { payment_terms: shown },
+        { payment_terms: shown },
+        { expect_account_id: account.id, payment_terms: current },
+      ]);
   },
 );

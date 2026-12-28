@@ -5,12 +5,15 @@ use std::{collections::BTreeSet, io::Write};
 use crate::{
     accounts::{
         billing_route::AntigravityPin,
+        extra_usage::PressedWait,
         gate::{self, Gates},
         moves::{BillingCheck, skipped},
+        payment_terms,
     },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
     store::{
-        HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch, ProjectRecord,
+        HandoverAccount, HandoverRecord, HandoverRequestRecord, HandoverSide, PreparedLaunch,
+        ProjectRecord,
     },
     wire::accounts::{LimitVerdict, MoveSkipReason},
     wire::agents::{
@@ -312,6 +315,7 @@ struct Flow<'a> {
     project: String,
     pick: Option<Arc<managed_plan::Pick>>,
     antigravity_pin: Option<AntigravityPin>,
+    payment_check: Option<payment_terms::Check>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
     _replacing: Option<crate::pty::Replacing>,
@@ -571,6 +575,7 @@ impl Manager {
                 project,
                 pick: Some(args.pick),
                 antigravity_pin,
+                payment_check: None,
                 recovery: args.recovery,
                 source_stop,
                 _replacing: None,
@@ -794,6 +799,33 @@ impl Manager {
                 let project = role_project_record(&db, &project)?;
                 (role, terminal, snapshot, location, sandbox, project)
             };
+            let binding = payment_binding(&snapshot.to);
+            drop(_turn);
+            drop(_order);
+            let payment_check = payment_terms::Check::read(
+                service,
+                store,
+                binding.as_ref(),
+                args.payment_terms.as_ref(),
+                pressed.wait(),
+            )?;
+            let _order = operations.lock().expect("role operations poisoned");
+            let _turn = repository_turn(service, store, &project)?;
+            {
+                let db = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*db)? {
+                    return Ok(result);
+                }
+                let fresh = live_role(&db, &args.role_id)?;
+                refuse(&db, &fresh.id)?;
+                expect_generation(
+                    role_terminal(&db, &fresh)?.generation,
+                    Some(terminal.generation),
+                )?;
+                if fresh != role {
+                    return Err(stale());
+                }
+            }
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
             let id = Uuid::now_v7();
@@ -886,6 +918,10 @@ impl Manager {
                 (!wait.is_zero() && session.running().is_some()).then_some(wait),
             );
             let mut db = store.lock().expect("store poisoned");
+            if let Some(payment) = &payment_check {
+                payment.prepared(checked.account_kind)?;
+                payment.recheck(service, &db)?;
+            }
             let decision = (picked.as_ref()).and_then(|pick| pick.admitted(None, generation + 1));
             let mut changes = vec![Change::PutHandover(&row)];
             changes.extend(managed_plan::history::changes(decision.as_ref()));
@@ -902,6 +938,7 @@ impl Manager {
                 project,
                 pick: picked,
                 antigravity_pin,
+                payment_check,
                 recovery: None,
                 source_stop: None,
                 _replacing: None,
@@ -938,6 +975,28 @@ impl Manager {
     ) -> Result<JsonObject> {
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
+        let payment_check = if args.action == Action::Start {
+            let binding = {
+                let db = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*db)? {
+                    return Ok(result);
+                }
+                let row = db
+                    .handover(&args.handover_id)
+                    .map_err(store_failure)?
+                    .filter(|row| row.role_id == args.role_id && row.phase == Phase::Confirming);
+                row.and_then(|row| payment_binding(&row.request.to))
+            };
+            payment_terms::Check::read(
+                service,
+                store,
+                binding.as_ref(),
+                args.payment_terms.as_ref(),
+                &PressedWait::default(),
+            )?
+        } else {
+            None
+        };
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let mut db = store.lock().expect("store poisoned");
@@ -992,6 +1051,9 @@ impl Manager {
                 if args.pack_sha256.as_deref() != Some(expected) {
                     return Err(changed(expected));
                 }
+                if let Some(payment) = &payment_check {
+                    payment.recheck(service, &db)?;
+                }
                 phase(&mut row, Phase::Starting, None);
             } else {
                 phase(&mut row, Phase::Building, Some(service.handover_build));
@@ -1014,6 +1076,7 @@ impl Manager {
                 project,
                 pick: None,
                 antigravity_pin: None,
+                payment_check,
                 recovery: None,
                 source_stop: None,
                 _replacing: None,
@@ -1690,6 +1753,7 @@ impl Flow<'_> {
             launch.non_metered = true;
             launch.account_pick = Some(pick.clone());
         }
+        launch.payment_check = self.payment_check.take();
         launch.sandbox = sandbox;
         launch.handover = Some(self.row.clone());
         launch.recovery = self.recovery.take();
@@ -1755,6 +1819,14 @@ fn fresh_after_billing(recovery: Option<&roles::recovery::Admission>) -> Option<
 
 /// The launch of the agent that takes the role over. It is planned before the agent stops, so that
 /// whatever refuses the start leaves it working, and again for the start itself.
+fn payment_binding(target: &HandoverSide) -> Option<AccountBinding> {
+    Some(AccountBinding {
+        account_id: target.account_id.clone()?,
+        client: target.client,
+        resolved_by: crate::wire::accounts::ResolvedBy::Explicit,
+    })
+}
+
 fn plan_successor(
     service: &Service,
     mut role: AdapterRole,

@@ -25,6 +25,7 @@ mod models;
 #[cfg(test)]
 mod own_home_tests;
 mod own_skills;
+pub(crate) mod payment_terms;
 mod plan_editor;
 mod profile_recovery;
 pub(crate) use launch::{CODEX_OVERRIDES, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home};
@@ -1179,8 +1180,8 @@ impl Service {
     fn account_view(&self, mut row: AccountRecord) -> Account {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
+        payment_terms::show(self, &mut row);
         let mut account = row.account;
-        self.show_antigravity_billing(&mut account);
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
         account.ceiling = gate::ceiling(account.limit_ceiling_percent, account.limits.as_ref(), at);
@@ -1231,8 +1232,8 @@ impl Service {
     fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
+        payment_terms::show(self, &mut row);
         let mut account = row.account;
-        self.show_antigravity_billing(&mut account);
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
             account.limits.as_ref(),
@@ -1247,13 +1248,6 @@ impl Service {
             self.notifications
                 .extra_usage_enabled(self, &account.id, &account.label);
         }
-    }
-
-    fn show_antigravity_billing(&self, account: &mut Account) {
-        account.antigravity_google_cloud = account.client == AccountClient::Antigravity
-            && account.kind == AccountKind::Subscription
-            && crate::agents::antigravity::adc_enabled(self.platform.paths.home())
-                .is_ok_and(|enabled| enabled);
     }
 
     fn show_home(
@@ -1456,6 +1450,7 @@ fn new_account(
             overage: AccountOverage::Unknown,
             extra_charges: None,
             antigravity_google_cloud: false,
+            payment_terms: None,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),

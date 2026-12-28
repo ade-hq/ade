@@ -6,6 +6,7 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
+import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
   Common_AccountClient,
@@ -39,6 +40,7 @@ import {
   type ShownResolution,
 } from "./legacy-launch";
 import { useCore } from "./parts";
+import { paymentWarning, shownPayment } from "./payment-terms";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { rosterModel } from "./roster-model";
 
@@ -164,6 +166,7 @@ export function startWaitingRole(
     client_chosen?: true;
     /** Chosen on the card of a role that has none. */
     model?: string;
+    payment_terms?: Args<"agent.start">["payment_terms"];
   } = {},
   resolution?: ShownResolution,
   keepFullAccountUnpinned?: boolean,
@@ -184,6 +187,9 @@ export function startWaitingRole(
             },
           }
         : namedArgs(role)),
+      ...(role.local
+        ? {}
+        : shownPayment(controls.client(), resolution?.resolution.account)),
       ...shown,
     },
     undefined,
@@ -284,6 +290,15 @@ export function createWaitingLaunch(
     if (account() || isPaused(shown) || shown.choice?.applies) return;
     return shown;
   };
+  const paymentAccounts = hold(() => controls.accounts()?.list() ?? []);
+  const paymentAccount = hold(() => {
+    const sent = shownArgs(preview());
+    const id = sent.expect_account_id;
+    return (
+      shownLegacy()?.resolution.account ??
+      paymentAccounts().find((row) => row.id === id)
+    );
+  });
   return {
     naming,
     preview,
@@ -313,7 +328,11 @@ export function createWaitingLaunch(
     /** The account cell holds a sentence, too long for its column. */
     wholeRow: () => !naming() && needsWholeRow(preview()),
     resolved: () => Boolean(legacyWords()),
-    cost: () => legacyWords()?.cost,
+    cost: () =>
+      role().local
+        ? undefined
+        : (legacyWords()?.cost ??
+          paymentWarning(controls.client(), paymentAccount())),
     /** The account a person chose for the role, by its name, whether or not it can start now. */
     chosenAccount: () => {
       const choice = preview()?.choice;
@@ -387,6 +406,16 @@ export function createWaitingLaunch(
             ? { client_chosen: true }
             : {}),
           ...(model ? { model } : {}),
+          ...(role().local
+            ? {}
+            : shownPayment(
+                controls.client(),
+                picked || defaultFullAccount
+                  ? paymentAccounts().find(
+                      (row) => row.id === (picked ?? defaultFullAccount),
+                    )
+                  : (resolution?.resolution.account ?? paymentAccount()),
+              )),
         },
         resolution,
         Boolean(defaultFullAccount),
