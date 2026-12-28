@@ -975,7 +975,7 @@ impl Manager {
                 let (mut checked, program) = plan_successor(
                     service,
                     role.clone(),
-                    terminal.clone(),
+                    terminal,
                     location,
                     &project_record,
                     &row,
