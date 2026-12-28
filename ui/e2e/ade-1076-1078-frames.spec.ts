@@ -31,6 +31,7 @@ const words = {
   ru: {
     locale: "ru-RU",
     start: "Запустить",
+    dialogue: "Диалог",
     unknown: "adehq не знает, кто оплачивает работу.",
     paid: "Аккаунт платный: работа тратит деньги.",
     withContext: "Начата новая сессия, контекст ей передан.",
@@ -45,6 +46,7 @@ const words = {
   en: {
     locale: "en-US",
     start: "Start",
+    dialogue: "Dialogue",
     unknown: "adehq does not know who pays for the work.",
     paid: "This account is paid: work costs money.",
     withContext: "A new session was started and given the context.",
@@ -77,7 +79,7 @@ for (const [scene, language, width] of scenes) {
   test.describe(name, () => {
     test.use({
       locale: copy.locale,
-      viewport: { width, height: width === 390 ? 844 : 900 },
+      viewport: { width, height: width === 390 ? 940 : 900 },
     });
 
     test("capture the Codex tab @webkit", async ({ page }, info) => {
@@ -249,6 +251,15 @@ for (const [scene, language, width] of scenes) {
       await expect(page.locator("html")).toHaveAttribute("lang", language);
       const header = page.locator(".project-terminals .role-tab-header");
       await expect(header).toBeVisible();
+      if (!stopped) {
+        await page
+          .locator(".role-views")
+          .getByRole("button", {
+            name: copy.dialogue,
+            exact: true,
+          })
+          .click();
+      }
       if (payer) {
         await answerIsLate(page);
         await answerWith(page, "account.resolve", {
