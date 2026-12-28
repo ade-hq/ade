@@ -8,7 +8,7 @@ defaults:
   run:
     shell: bash
 env:
-  PRODUCT_HEAD: c1949ce51c935bcf4db02bf539e7741b0e9e845a
+  PRODUCT_HEAD: 266864913508511440591122ed19be370c534258
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
   CARGO_INCREMENTAL: "0"
