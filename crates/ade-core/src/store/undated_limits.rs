@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::params;
 use uuid::Uuid;
@@ -145,8 +145,10 @@ impl Store {
             params![account, from],
             |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),
         )?;
-        let mut newest: Option<NewestStop> = None;
+        let mut stops = Vec::new();
         let mut sessions = HashSet::new();
+        // When a turn of the session last ended well on this account, in whichever tab.
+        let mut went_well: HashMap<String, Millis> = HashMap::new();
         for (terminal, generation) in generations {
             let Some(state) = self.claude_generation(&terminal, generation)? else {
                 continue;
@@ -154,8 +156,13 @@ impl Store {
             let Some(session) = state.binding.session.id.clone() else {
                 continue;
             };
-            // A later generation of the same session says whether its stop still stands.
-            if !sessions.insert(session) {
+            if let Some(done) = state.ended_well_at() {
+                let last = went_well.entry(session.clone()).or_insert(done);
+                *last = done.max(*last);
+            }
+            // A later generation of the same session in this tab says whether its stop still
+            // stands. Another tab has only its own generations to say so.
+            if !sessions.insert((terminal.clone(), session.clone())) {
                 continue;
             }
             let limit = self
@@ -173,6 +180,16 @@ impl Store {
             if limit.resets_at.or(stop.resets_at).is_none()
                 && at - self.limit_began_at(&terminal, &stop)?
                     > undated_stop_ms(state.binding.client)
+            {
+                continue;
+            }
+            stops.push((session, stop));
+        }
+        let mut newest: Option<NewestStop> = None;
+        for (session, stop) in stops {
+            if went_well
+                .get(&session)
+                .is_some_and(|done| *done > stop.seen_at)
             {
                 continue;
             }

@@ -530,6 +530,10 @@ impl Store {
                     && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+            if !released && !same {
+                // What the session did on another account says nothing of a stop on this one.
+                continue;
+            }
             let ended = if codex {
                 crate::agents::codex_binding::own_turn_ended_at(&past)
             } else {
@@ -2322,12 +2326,29 @@ mod tests {
             let account = crate::pty::synthetic_account(paths, "one", &home, client, 0);
             let put = crate::store::Change::PutAccount(&account);
             fixture.store.apply(&[put]).unwrap();
+            let home = fixture._platform.paths.home().join("two");
+            fs::create_dir_all(&home).unwrap();
+            let paths = fixture._platform.paths.as_ref();
+            let account = crate::pty::synthetic_account(paths, "two", &home, client, 0);
+            let put = crate::store::Change::PutAccount(&account);
+            fixture.store.apply(&[put]).unwrap();
             Self { fixture, client }
         }
 
         /// A generation that began at `from` and works, unless it ended at `ended`.
         fn saves(
             &self,
+            n: u64,
+            times: (Millis, Option<Millis>),
+            change: impl FnOnce(&mut Generation),
+        ) {
+            self.saves_in((Self::AGENT, "one"), n, times, change);
+        }
+
+        /// The same in this tab and on this account.
+        fn saves_in(
+            &self,
+            (tab, account): (&str, &str),
             n: u64,
             (from, ended): (Millis, Option<Millis>),
             change: impl FnOnce(&mut Generation),
@@ -2349,7 +2370,7 @@ mod tests {
                 state.binding.state = AdapterState::Ended;
             }
             let launch = serde_json::json!({
-                "account_id": "one", "client": self.client, "resolved_by": "explicit",
+                "account_id": account, "client": self.client, "resolved_by": "explicit",
                 "adapter_version": self.client.definition().adapter.version(), "adapter": state,
             });
             let row = "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot, unit_kind,
@@ -2361,15 +2382,7 @@ mod tests {
                 ("running", None)
             };
             let n = sqlite_integer(n).unwrap();
-            let values = params![
-                Self::AGENT,
-                n,
-                word,
-                from,
-                ended,
-                reason,
-                launch.to_string()
-            ];
+            let values = params![tab, n, word, from, ended, reason, launch.to_string()];
             self.fixture.store.connection.execute(row, values).unwrap();
         }
 
@@ -2513,6 +2526,80 @@ mod tests {
             });
             assert!(stops.stands(7_000), "{client:?} before its reset");
             assert!(!stops.stands(9_000), "{client:?} stands past its reset");
+        }
+    }
+
+    /// The session goes on on another account and comes back. Its stop on the first one stands all
+    /// the while, until a turn on that account has ended well.
+    #[test]
+    fn a_turn_on_another_account_leaves_a_stop_where_it_was() {
+        for client in CLIENTS {
+            let stops = Stops::new(client);
+            stops.saves(1, (1_000, Some(2_500)), |agent| stops_at(agent, 2_000));
+            let away = (Stops::AGENT, "two");
+            stops.saves_in(away, 2, (3_000, Some(4_000)), |agent| {
+                agent.last_prompt_submit = Some(3_050);
+                agent.turn.remember_done(3_200);
+            });
+            assert!(stops.stands(9_000), "{client:?} works on another account");
+            for (state, done, stands) in [
+                (AdapterState::Running, None, true),
+                (AdapterState::WaitingApproval, None, true),
+                (AdapterState::Running, Some(5_200), false),
+            ] {
+                stops.saves(3, (5_000, None), |agent| {
+                    agent.last_prompt_submit = Some(5_050);
+                    if let Some(done) = done {
+                        agent.turn.remember_done(done);
+                    }
+                    agent.binding.state = state;
+                });
+                assert_eq!(
+                    stops.stands(9_000),
+                    stands,
+                    "{client:?} came back, {state:?}, a good turn since {done:?}"
+                );
+            }
+        }
+    }
+
+    /// A start from history opens the session in a second tab. Each tab has its own stop, and a good
+    /// turn of the session on the account ends both.
+    #[test]
+    fn a_session_in_a_second_tab_has_its_own_stop_and_ends_the_first_one() {
+        const SECOND: &str = "0197f5a0-0000-7000-8000-000000000002";
+        for client in CLIENTS {
+            let stops = Stops::new(client);
+            stops.saves(1, (1_000, Some(2_500)), |agent| {
+                agent.last_prompt_submit = Some(1_050);
+                agent.turn.remember_done(2_000);
+            });
+            assert!(!stops.stands(9_000), "{client:?} never stopped");
+            stops.saves_in((SECOND, "one"), 1, (3_000, None), |agent| {
+                stops_at(agent, 4_000);
+            });
+            assert!(stops.stands(9_000), "{client:?} stopped in the second tab");
+
+            let stops = Stops::new(client);
+            stops.saves(1, (1_000, Some(2_500)), |agent| stops_at(agent, 2_000));
+            for (account, done, stands) in [
+                ("one", None, true),
+                ("two", Some(3_200), true),
+                ("one", Some(3_200), false),
+            ] {
+                stops.saves_in((SECOND, account), 1, (3_000, None), |agent| {
+                    agent.last_prompt_submit = Some(3_050);
+                    if let Some(done) = done {
+                        agent.turn.remember_done(done);
+                    }
+                    agent.binding.state = AdapterState::Running;
+                });
+                assert_eq!(
+                    stops.stands(9_000),
+                    stands,
+                    "{client:?} goes on in a second tab on {account}, a good turn {done:?}"
+                );
+            }
         }
     }
 
