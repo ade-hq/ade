@@ -1166,6 +1166,10 @@
   overflow-wrap: anywhere;
 }
 
+.review-hold > button {
+  margin-block-start: var(--space-3);
+}
+
 .merge-item[data-state="fail"] .merge-item-reason {
   color: var(--danger-text, var(--danger));
 }

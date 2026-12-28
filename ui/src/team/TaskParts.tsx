@@ -961,7 +961,7 @@ function ReviewHoldDialog(props: {
             disabled={busy()}
             onClick={() => dialog?.close()}
           >
-            {detail.actions.cancel}
+            {splitRound ? words.keepReview : detail.actions.cancel}
           </button>
           <button type="submit" class="primary" disabled={busy()}>
             {title}

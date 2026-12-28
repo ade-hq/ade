@@ -3856,6 +3856,7 @@ export const en = {
           "Nobody is reviewing the remaining parts yet. Wait until a reviewer gets them, or call off the split review.",
         recall: "Recall reviewer",
         callOff: "Call off split review",
+        keepReview: "Keep the review",
         calledOff: "Split review called off",
         consequence:
           "The answers stay in the history. If this same commit was approved as a whole before, that approval counts again. If not, the task needs a new review.",

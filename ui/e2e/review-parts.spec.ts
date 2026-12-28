@@ -13,6 +13,11 @@ const id = (number: number) =>
 
 type ReviewState = "pending" | "changes" | "approved";
 
+async function shotAtRest(page: Page, path: string) {
+  await page.mouse.move(0, 0);
+  await shot(page, { path, animations: "disabled" });
+}
+
 function taskWithReviewParts(state: ReviewState): Common_TaskDetail {
   const task = everythingWaits().waiting.tasks[0]!;
   const subject = {
@@ -196,9 +201,10 @@ for (const width of [390, 1440]) {
             );
           }),
         ).toBe(true);
-        await shot(page, {
-          path: info.outputPath("review-parts-390-closed-ru.png"),
-        });
+        await shotAtRest(
+          page,
+          info.outputPath("review-parts-390-closed-ru.png"),
+        );
         await toggle.click();
         await expect(toggle.getByText(pending, { exact: true })).toBeHidden();
       } else {
@@ -226,9 +232,7 @@ for (const width of [390, 1440]) {
       );
       await expect(progress).toBeInViewport();
       await expect(lost).toBeInViewport();
-      await shot(page, {
-        path: info.outputPath(`review-parts-${width}-ru.png`),
-      });
+      await shotAtRest(page, info.outputPath(`review-parts-${width}-ru.png`));
     },
   );
 }
@@ -278,7 +282,7 @@ test(
     await reviewToggle.click();
     await expect(priorRound).toBeVisible();
     await current.scrollIntoViewIfNeeded();
-    await shot(page, { path: info.outputPath("review-path-390-ru.png") });
+    await shotAtRest(page, info.outputPath("review-path-390-ru.png"));
 
     const merge = page.getByRole("region", { name: "Слияние", exact: true });
     await merge.locator(".task-part-toggle").click();
@@ -292,14 +296,21 @@ test(
     });
     await expect(refusal).toBeVisible();
     await expect(button).toBeVisible();
-    await refusal.scrollIntoViewIfNeeded();
-    await shot(page, { path: info.outputPath("review-refusal-390-ru.png") });
+    await merge
+      .locator(".review-hold")
+      .evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await expect(refusal).toBeInViewport();
+    await expect(button).toBeInViewport();
+    await shotAtRest(page, info.outputPath("review-refusal-390-ru.png"));
     await button.click();
     const dialog = page.getByRole("dialog", {
       name: "Отменить ревью по частям",
       exact: true,
     });
-    const cancel = dialog.getByRole("button", { name: "Отмена", exact: true });
+    const cancel = dialog.getByRole("button", {
+      name: "Не отменять",
+      exact: true,
+    });
     await expect(dialog).toBeVisible();
     await expect(cancel).toBeFocused();
     await expect(
@@ -308,7 +319,7 @@ test(
         { exact: true },
       ),
     ).toBeVisible();
-    await shot(page, { path: info.outputPath("review-call-off-390-ru.png") });
+    await shotAtRest(page, info.outputPath("review-call-off-390-ru.png"));
     await cancel.click();
     await expect(dialog).toBeHidden();
     await expect(refusal).toBeVisible();
