@@ -581,6 +581,51 @@ test.describe("ADE-1096 outside review controls", () => {
   );
 
   test(
+    "a role form rejects a different default account named during its press",
+    engines,
+    async ({ page }) => {
+      const form = await openRoleForm(page);
+      const start = form.locator('button[type="submit"]');
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const box = (await start.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      const next = {
+        ...alternative,
+        is_default: true,
+        overage: "possible" as const,
+        updated_at: ago(0),
+      };
+      const resolved = resolution(next);
+      await answerWith(page, "account.resolve", {
+        ...resolved,
+        binding: { ...resolved.binding, resolved_by: "client_default" },
+      } satisfies Result<"account.resolve">);
+      await updateAccount(page, {
+        ...original,
+        is_default: false,
+        updated_at: ago(0),
+      });
+      await updateAccount(page, next);
+      await page.mouse.up();
+      await expectNoRequest(page, "agent.start");
+
+      await expect(
+        form.getByRole("combobox", { name: ru.terminal.single.account }),
+      ).toContainText(next.label);
+      await start.click();
+      await expect.poll(() => sentTimes(page, "agent.start")).toBe(1);
+      const requests = (await controlRequests(page)).filter(
+        ({ op }) => op === "agent.start",
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.args).toMatchObject({ expect_account_id: next.id });
+      await expectNoRequest(page, "agent.start", 1);
+    },
+  );
+
+  test(
     "holding Enter in the role name cannot start again after charges change",
     engines,
     async ({ page }) => {
