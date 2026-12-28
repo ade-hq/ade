@@ -100,13 +100,17 @@ pub(super) fn launch_program(
     cwd: &Path,
     env: &Environment,
 ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
-    let pin = pin().ok_or_else(|| package_error(Failure::Unqualified))?;
-    let program = Store::new(&service.platform)
-        .cached_npm(&pin)
-        .map_err(package_error)?;
+    let program = launch_program_path(service)?;
     let version = detect_version(&service.platform, &program, cwd, env);
     check_launch_version(version.as_deref())?;
     Ok((program, version))
+}
+
+pub(super) fn launch_program_path(service: &Service) -> Result<PathBuf, Error<ErrorCode>> {
+    let pin = pin().ok_or_else(|| package_error(Failure::Unqualified))?;
+    Store::new(&service.platform)
+        .cached_npm(&pin)
+        .map_err(package_error)
 }
 
 pub(crate) fn check_launch_version(version: Option<&str>) -> Result<(), Error<ErrorCode>> {

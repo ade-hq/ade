@@ -15,6 +15,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
+
+mod versions;
 use crate::{
     accounts::{agy_usage::LaunchVersion, gate::Gates},
     agents::{checkout::main_checkout, refused::Refused},
@@ -29,6 +31,8 @@ use crate::{
         common::{Error, ErrorCode},
     },
 };
+
+pub(crate) use versions::LaunchVersions;
 
 pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 234);
 
@@ -98,7 +102,16 @@ impl LaunchAccount {
         managed: bool,
         read: Option<LaunchRead<'_>>,
     ) -> Result<Self, Error<ErrorCode>> {
-        let client = args.client.definition();
+        Self::select(service, args, gates, managed, read)?.program(service, cwd, env, read, None)
+    }
+
+    pub(crate) fn select(
+        service: &Service,
+        args: &ResolveArgs,
+        gates: Gates,
+        managed: bool,
+        read: Option<LaunchRead<'_>>,
+    ) -> Result<LaunchSelection, Error<ErrorCode>> {
         let resolution = service
             .resolve_account_after_read(
                 args,
@@ -115,36 +128,13 @@ impl LaunchAccount {
                 }
                 failure
             })?;
-        let account = resolution.account;
-        let home = launch_home(&account)?;
-        let platform = &service.platform;
-        let (program, client_version) = if managed {
-            super::managed_package::launch_program(service, cwd, env)?
-        } else if args.client == AccountClient::OpenCode2 {
-            let home = home
-                .as_deref()
-                .ok_or_else(|| client_not_installed(args.client))?;
-            crate::agents::opencode::prepare_home(platform, home).map_err(|_| internal())?;
-            let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
-            let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
-            (program, Some(version))
-        } else if let Some(LaunchRead::NamedAntigravity { version, .. }) =
-            read.filter(|read| read.account() == account.id.as_str())
-        {
-            let program = crate::clients::start::find(platform, args.client, env)
-                .map_err(|_| client_not_installed(args.client))?;
-            let version = version.and_then(|read| read.for_program(platform, &program));
-            (program, version)
-        } else {
-            Self::program(service, args.client, cwd, env, client.launch_version_probe)?
-        };
-        Ok(Self {
+        Ok(LaunchSelection {
+            home: launch_home(&resolution.account)?,
             account_id: resolution.binding.account_id,
             resolved_by: resolution.binding.resolved_by,
-            program,
-            home,
-            kind: account.kind,
-            client_version,
+            kind: resolution.account.kind,
+            client: args.client,
+            managed,
         })
     }
 
@@ -155,18 +145,27 @@ impl LaunchAccount {
         env: &Environment,
         probe: bool,
     ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
-        let platform = &service.platform;
+        let program = Self::program_path(service, client, env)?;
+        let version = probe
+            .then(|| detect_version(&service.platform, &program, cwd, env))
+            .flatten();
+        Ok((program, version))
+    }
+
+    fn program_path(
+        service: &Service,
+        client: AccountClient,
+        env: &Environment,
+    ) -> Result<PathBuf, Error<ErrorCode>> {
         let preferred = (client == AccountClient::Codex)
             .then(|| service.preferred_codex_launcher())
             .flatten();
-        let program = preferred
-            .map_or_else(|| crate::clients::start::find(platform, client, env), Ok)
-            .map_err(|_| client_not_installed(client))?;
-
-        let version = probe
-            .then(|| detect_version(platform, &program, cwd, env))
-            .flatten();
-        Ok((program, version))
+        preferred
+            .map_or_else(
+                || crate::clients::start::find(&service.platform, client, env),
+                Ok,
+            )
+            .map_err(|_| client_not_installed(client))
     }
 
     /// An owner can continue a default-home session before registering that home.
@@ -197,6 +196,16 @@ impl LaunchAccount {
         cwd: &Path,
         scoped: &Environment,
     ) -> Result<(PathBuf, String), Error<ErrorCode>> {
+        Self::qualified_opencode_with(platform, scoped, |program, env| {
+            detect_version(platform, program, cwd, env)
+        })
+    }
+
+    fn qualified_opencode_with(
+        platform: &Platform,
+        scoped: &Environment,
+        mut version: impl FnMut(&Path, &Environment) -> Option<String>,
+    ) -> Result<(PathBuf, String), Error<ErrorCode>> {
         [AccountClient::OpenCode2.program(), "opencode"]
             .into_iter()
             .find_map(|name| {
@@ -204,11 +213,84 @@ impl LaunchAccount {
                     .shells
                     .resolve_program(OsStr::new(name), scoped)
                     .ok()?;
-                let version = detect_version(platform, &program, cwd, scoped)?;
+                let version = version(&program, scoped)?;
                 let version = crate::agents::opencode::version_in(&version);
                 crate::agents::opencode::pinned(version).then(|| (program, version.to_owned()))
             })
             .ok_or_else(|| client_not_installed(AccountClient::OpenCode2))
+    }
+}
+
+pub(crate) struct LaunchSelection {
+    account_id: String,
+    resolved_by: ResolvedBy,
+    kind: AccountKind,
+    home: Option<PathBuf>,
+    client: AccountClient,
+    managed: bool,
+}
+
+impl LaunchSelection {
+    pub(crate) fn program(
+        &self,
+        service: &Service,
+        cwd: &Path,
+        env: &Environment,
+        read: Option<LaunchRead<'_>>,
+        mut versions: Option<&mut LaunchVersions>,
+    ) -> Result<LaunchAccount, Error<ErrorCode>> {
+        let platform = &service.platform;
+        let version = |versions: Option<&mut LaunchVersions>, program: &Path, env: &Environment| {
+            match versions {
+                Some(versions) => versions.read(platform, program, cwd, env),
+                None => detect_version(platform, program, cwd, env),
+            }
+        };
+        let (program, client_version) = if self.managed {
+            let program = super::managed_package::launch_program_path(service)?;
+            let version = version(versions, &program, env);
+            super::managed_package::check_launch_version(version.as_deref())?;
+            (program, version)
+        } else if self.client == AccountClient::OpenCode2 {
+            let home = self
+                .home
+                .as_deref()
+                .ok_or_else(|| client_not_installed(self.client))?;
+            crate::agents::opencode::prepare_home(platform, home).map_err(|_| internal())?;
+            let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
+            let (program, version) =
+                LaunchAccount::qualified_opencode_with(platform, &scoped, |program, scoped| {
+                    version(versions.as_deref_mut(), program, scoped)
+                })?;
+            (program, Some(version))
+        } else if let Some(LaunchRead::NamedAntigravity { version: proof, .. }) =
+            read.filter(|read| read.account() == self.account_id.as_str())
+        {
+            let program = crate::clients::start::find(platform, self.client, env)
+                .map_err(|_| client_not_installed(self.client))?;
+            let version = match versions {
+                Some(versions) => versions.carried(platform, &program, cwd, env, proof),
+                None => proof.and_then(|read| read.for_program(platform, &program)),
+            };
+            (program, version)
+        } else {
+            let program = LaunchAccount::program_path(service, self.client, env)?;
+            let version = self
+                .client
+                .definition()
+                .launch_version_probe
+                .then(|| version(versions, &program, env))
+                .flatten();
+            (program, version)
+        };
+        Ok(LaunchAccount {
+            account_id: self.account_id.clone(),
+            resolved_by: self.resolved_by,
+            kind: self.kind,
+            program,
+            home: self.home.clone(),
+            client_version,
+        })
     }
 }
 
@@ -233,20 +315,28 @@ pub(super) fn detect_version(
     cwd: &Path,
     env: &Environment,
 ) -> Option<String> {
-    const BOUND: Duration = Duration::from_secs(2);
-    let spec = LaunchSpec {
+    let spec = version_spec(program, cwd, env);
+    let spec = crate::clients::start::expand(platform, &spec).ok()?;
+    read_version(platform, &spec)
+}
+
+fn version_spec(program: &Path, cwd: &Path, env: &Environment) -> LaunchSpec {
+    LaunchSpec {
         program: program.to_owned(),
         args: vec!["--version".into()],
         cwd: cwd.to_owned(),
         env: env.clone(),
         tag: "role-client-version".into(),
         sandbox: None,
-    };
-    let spec = crate::clients::start::expand(platform, &spec).ok()?;
+    }
+}
+
+fn read_version(platform: &Platform, spec: &LaunchSpec) -> Option<String> {
+    const BOUND: Duration = Duration::from_secs(2);
     let child = platform
         .processes
         .spawn_piped(
-            &spec,
+            spec,
             PipedStdio {
                 stdin: false,
                 stdout: true,
