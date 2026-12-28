@@ -6727,6 +6727,178 @@ async function stoppedCardWithAccount(
   return view;
 }
 
+const desktopStoppedCardCoverage = [
+  stoppedCardChargeCoverage,
+  {
+    type: "why-widths",
+    description:
+      "The 1200px split pane constrains the card while 1440px also exposes changes to its horizontal alignment.",
+  },
+];
+
+for (const width of [1200, 1440]) {
+  for (const mode of ["managed", "none"] as const) {
+    for (const press of ["without a press", "holding Show output"] as const) {
+      test(
+        `ADE-1092 desktop plan reply (${mode}) at ${width}px ${press}`,
+        { annotation: desktopStoppedCardCoverage },
+        async ({ page }) => {
+          await addLateAnswers(page, "account.plan.get");
+          const account = legacyIncluded;
+          const terminal = legacyStopped(false);
+          const view = await open(
+            page,
+            "ru",
+            width,
+            {
+              previews: {
+                new: preview(account, "start"),
+                resume: preview(account, "resume"),
+              },
+              planOf: [account],
+              unplanned: mode === "none" ? true : undefined,
+              resolves: true,
+              accounts: [account],
+              terminal,
+              roles: [savedLegacyRole(terminal)],
+            },
+            "terminals",
+            false,
+          );
+          await answerIsLate(page);
+          expect(await receivedTimes(page, "account.plan.get")).toBe(0);
+          if (mode === "none")
+            await answerWith(
+              page,
+              "account.resolve",
+              resolvedLaunch(account, "client_default"),
+            );
+          const { start, output, accountLine } = stoppedCardActions(page);
+          await expect(start).toBeVisible();
+          await expect(output).toBeEnabled();
+          await page.evaluate(() => document.fonts.ready);
+          const before = await Promise.all([
+            stoppedButtonBox(start),
+            stoppedButtonBox(output),
+          ]);
+          const [, point] = before;
+          const held = press === "holding Show output";
+          if (held) {
+            await page.mouse.move(point!.x, point!.y);
+            expect(
+              await output.evaluate(
+                (button, { x, y }) =>
+                  button.contains(document.elementFromPoint(x, y)),
+                point!,
+              ),
+              "The pointer must land on Show output",
+            ).toBe(true);
+            await page.mouse.down();
+          }
+          try {
+            await releaseAnswers(page);
+            const op =
+              mode === "managed" ? "account.plan.preview" : "account.resolve";
+            await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(0);
+            await settled(page);
+            expect(
+              await Promise.all([
+                stoppedButtonBox(start),
+                stoppedButtonBox(output),
+              ]),
+              "The plan reply keeps both desktop buttons in place",
+            ).toEqual(before);
+          } finally {
+            if (held) await page.mouse.up();
+          }
+          await expect(accountLine).toContainText(account.label);
+          if (held)
+            await expect(page.locator(".transcript-drawer")).toBeVisible();
+          else
+            expect(
+              await Promise.all([
+                stoppedButtonBox(start),
+                stoppedButtonBox(output),
+              ]),
+              "The named account keeps both desktop buttons in place",
+            ).toEqual(before);
+          expect(await view.relaunches()).toEqual([]);
+        },
+      );
+    }
+  }
+}
+
+test(
+  "ADE-1092 a desktop refusal stays below the stopped buttons",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const terminal = legacyStopped(false);
+    const plan = preview(null, "start", {
+      applies: true,
+      reason: "account_held",
+    });
+    plan.reason = "account_held";
+    const view = await open(
+      page,
+      "ru",
+      1200,
+      {
+        previews: { new: plan, resume: plan },
+        planOf: [chosen, planned],
+        accounts: [legacyIncluded, chosen, planned],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    const { start, output } = stoppedCardActions(page);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    await expect(card.locator(".stopped-plan-reason")).toBeVisible();
+    await expect(start).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    const before = await Promise.all([
+      stoppedButtonBox(start),
+      stoppedButtonBox(output),
+    ]);
+    await start.click();
+    const answer = page.locator(".role-view-terminal .stopped-answer");
+    await expect(answer).toBeVisible();
+    expect(
+      await Promise.all([stoppedButtonBox(start), stoppedButtonBox(output)]),
+      "The desktop refusal must not move the stopped buttons",
+    ).toEqual(before);
+    expect((await answer.boundingBox())!.y).toBeGreaterThan(before[1]!.y);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
+  "ADE-1092 a card resize keeps focus on Show output",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await stoppedCardWithAccount(page, 390, legacyIncluded, true, "error");
+    const { output } = stoppedCardActions(page);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    await expect(card).toHaveAttribute("data-narrow");
+    await output.focus();
+    await expect(output).toBeFocused();
+    await page.setViewportSize({ width: 1640, height: 960 });
+    await expect(card).not.toHaveAttribute("data-narrow");
+    await expect(
+      output,
+      "Show output keeps focus across the card resize",
+    ).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(card).toHaveAttribute("data-narrow");
+    await expect(
+      output,
+      "Show output keeps focus across the card resize",
+    ).toBeFocused();
+  },
+);
+
 for (const width of [390, 1200]) {
   for (const answer of ["ready", "next account", "blocked", "error"] as const) {
     test(
