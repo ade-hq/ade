@@ -529,10 +529,21 @@ export function createProjectTerminals(
   const operationError = () =>
     managedRefusal() || goOnRefusal() ? null : action.error();
   /**
-   * ADE-643: the role whose open replacement form made the last press. The form stands over the
-   * page, on a phone over all of it, and shows the refusal itself.
+   * ADE-643, ADE-746: the role and its open form, the replacement or the move, that made the last
+   * press. The form stands over the page, on a phone over all of it, and shows the refusal itself.
    */
-  const [pressedForm, setPressedForm] = createSignal<string>();
+  const [pressedForm, setPressedForm] = createSignal<{
+    roleId: string;
+    form: "replace" | "move";
+  }>();
+  const [moveRefused, setMoveRefused] = createSignal<{ error: unknown }>();
+  /** Why the last move was refused, until another operation ends. */
+  const moveRefusal = () => {
+    const refused = moveRefused();
+    return refused && action.error() === refused.error
+      ? refused.error
+      : undefined;
+  };
   // Without a connection the same terminal stays chosen, and the form waits.
   createEffect(
     () => terminal()?.id,
@@ -877,6 +888,7 @@ export function createProjectTerminals(
           .attempt(connected)
           .catch((error: unknown) => {
             refusal = error;
+            setMoveRefused({ error });
             throw error;
           });
         setMoved(result.move);
@@ -932,8 +944,16 @@ export function createProjectTerminals(
     pressedForm,
     setPressedForm,
     replaceDraft,
-    /** The same for the page, which shows no refusal that an open form shows. */
-    pageError: () => (pressedForm() ? null : operationError()),
+    moveRefusal,
+    /**
+     * The same for the page, which shows no refusal that an open form shows. The page's buttons
+     * work beside the move window, and their refusals stand on the page.
+     */
+    pageError: () =>
+      pressedForm()?.form === "replace" ||
+      (pressedForm()?.form === "move" && moveRefusal())
+        ? null
+        : operationError(),
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     /** Why the last start of the role was refused, until another operation ends. */

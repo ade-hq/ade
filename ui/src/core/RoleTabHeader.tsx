@@ -215,6 +215,18 @@ const dropRepeatedEnter = (event: KeyboardEvent) => {
   event.stopPropagation();
 };
 
+/**
+ * A refusal can open a dialog, which stands inside the form in the document: Escape there closes
+ * the dialog alone, and Enter in a field of it does not send the form.
+ */
+const keepInDialog = (event: KeyboardEvent) => {
+  const { target } = event;
+  if (!(target instanceof Element && target.closest("dialog"))) return;
+  event.stopPropagation();
+  if (event.key === "Enter" && target instanceof HTMLInputElement)
+    event.preventDefault();
+};
+
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
 
@@ -619,7 +631,8 @@ export function RoleTabHeader(props: {
       setPending(undefined);
     },
   );
-  const [restarted, setRestarted] = createSignal(false);
+  /** The agent was restarted under a question: the place that says so. */
+  const [restarted, setRestarted] = createSignal<"page" | "move">();
   let confirmButton: HTMLButtonElement | undefined;
   let confirmCancel: HTMLButtonElement | undefined;
   const guarded =
@@ -633,7 +646,7 @@ export function RoleTabHeader(props: {
       resolve?: Pick<ShownResolution, "request" | "session">,
     ) =>
     () => {
-      setRestarted(false);
+      setRestarted(undefined);
       const shown = target();
       if (props.terminal.state !== "running") {
         run(shown);
@@ -663,7 +676,9 @@ export function RoleTabHeader(props: {
       now.expect_generation !== action.target.expect_generation
     ) {
       setPending(undefined);
-      setRestarted(true);
+      setRestarted(
+        moving() && action.label === text.moveApply ? "move" : "page",
+      );
       return;
     }
     const named = confirmationAccount();
@@ -1742,12 +1757,14 @@ export function RoleTabHeader(props: {
       );
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
+  const pressIn = (form: "replace" | "move") =>
+    props.controls.setPressedForm({ roleId: agent().role_id, form });
   /** The session continued from the form, which closes when the core takes it. */
   const goOnInForm = (
     args: Args<"agent.relaunch">,
     resolution?: ShownResolution,
   ) => {
-    props.controls.setPressedForm(agent().role_id);
+    pressIn("replace");
     props.controls.mutateRole(
       "agent.relaunch",
       args,
@@ -1764,8 +1781,15 @@ export function RoleTabHeader(props: {
       resolution,
     );
   };
-  const pressedForm = () =>
-    replacing() && props.controls.pressedForm() === agent().role_id;
+  const pressedIn = (form: "replace" | "move") => {
+    const pressed = props.controls.pressedForm();
+    return (
+      panel() === form &&
+      pressed?.form === form &&
+      pressed.roleId === agent().role_id
+    );
+  };
+  const pressedForm = () => pressedIn("replace");
   const [pressedPack, setPressedPack] = createSignal<{ previous?: string }>();
   createEffect(replacing, (open) =>
     open
@@ -1774,6 +1798,24 @@ export function RoleTabHeader(props: {
           props.controls.setPressedForm(undefined);
         }
       : undefined,
+  );
+  // What the closed window said, the page says.
+  createEffect(moving, (open) =>
+    open
+      ? () => {
+          props.controls.setPressedForm(undefined);
+          setRestarted((place) => place && "page");
+        }
+      : undefined,
+  );
+  /** ADE-746: why the open move window's last press moved nothing. */
+  const moveRefusal = press.hold(() =>
+    pressedIn("move") ? props.controls.moveRefusal() : undefined,
+  );
+  const moveAnswer = createAnswerView(
+    moveRefusal,
+    () => props.controls.action.running(),
+    { error: () => props.controls.moveRefusal() },
   );
   createEffect(
     () => ({
@@ -1821,18 +1863,18 @@ export function RoleTabHeader(props: {
           },
         });
         if (pack) {
-          props.controls.setPressedForm(agent().role_id);
+          pressIn("replace");
           setPressedPack(pack);
         } else if (replacing()) closeOptions();
         return;
       }
       goOnInForm(args, resolution);
     };
-    setRestarted(false);
+    setRestarted(undefined);
     if (request.refusal) {
       const args = { ...request.args, ...target() };
       setReplaced(args.expect_generation);
-      props.controls.setPressedForm(agent().role_id);
+      pressIn("replace");
       props.controls.refuseLaunch(
         agent().role_id,
         { op: "agent.relaunch", args, replaces: true },
@@ -3487,7 +3529,8 @@ export function RoleTabHeader(props: {
                   const relied = billingUnverified()
                     ? {}
                     : { expect_billing_route_verified: true };
-                  guarded(text.moveApply, (at) =>
+                  guarded(text.moveApply, (at) => {
+                    pressIn("move");
                     props.controls.moveAccount(
                       {
                         terminal_id: props.terminal.id,
@@ -3504,8 +3547,8 @@ export function RoleTabHeader(props: {
                           setRefusedBilling(answer);
                         if (moving()) focusOptions();
                       },
-                    ),
-                  )();
+                    );
+                  })();
                 }}
               >
                 <div class="single-agent-start-head">
@@ -3577,6 +3620,23 @@ export function RoleTabHeader(props: {
                       }
                     />
                   </Show>
+                </Show>
+                <Show when={moveRefusal()}>
+                  {(error) => (
+                    <div onKeyDown={keepInDialog}>
+                      <StartError
+                        controls={props.controls}
+                        error={error()}
+                        texts={moveErrorText}
+                        place={moveAnswer.place}
+                      />
+                    </div>
+                  )}
+                </Show>
+                <Show when={restarted() === "move"}>
+                  <p class="role-tab-notice" role="status">
+                    {text.restartedMeanwhile}
+                  </p>
                 </Show>
                 <div class="core-form-actions">
                   <button
@@ -3725,7 +3785,7 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={!pressedForm()}>{handoverRefusal(handoverAnswer.place)}</Show>
       <Show when={!optionsOpen()}>{confirmation()}</Show>
-      <Show when={restarted()}>
+      <Show when={restarted() === "page"}>
         <p class="role-tab-notice" role="status">
           {text.restartedMeanwhile}
         </p>
