@@ -120,6 +120,7 @@ pub(crate) struct Manager {
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
     kept_off: Mutex<lifecycle::KeptOff>,
     questions: brought_back::Questions,
+    codex_key_checks: key_sign_in::codex::Pending,
 }
 
 struct Session {
@@ -459,6 +460,9 @@ impl Manager {
                 && adapter.owned_key_slot != slot
             {
                 adapter.owned_key_slot = slot;
+                if adapter.binding.client == AccountClient::Codex {
+                    adapter.owned_key_handed_at = Some(crate::supervisor::now());
+                }
                 store.save_claude(terminal_id, &adapter).ok()?;
             }
         }
@@ -963,6 +967,7 @@ impl Manager {
             unanswered: Mutex::default(),
             kept_off: Mutex::default(),
             questions: Default::default(),
+            codex_key_checks: Default::default(),
         }
     }
 

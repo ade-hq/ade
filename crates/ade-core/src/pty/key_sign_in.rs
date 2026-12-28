@@ -1,4 +1,6 @@
-//! The linked Claude key a current generation reported as refused.
+//! A linked key the vendor has refused for a generation.
+
+pub(super) mod codex;
 
 use super::{Manager, Running, brought_back::publish_letters};
 use crate::{
@@ -199,7 +201,12 @@ fn previous(
         let Some(binding) = store.claude_account(terminal, n)? else {
             break;
         };
-        if binding.account_id != account_id || binding.client != AccountClient::ClaudeCode {
+        if binding.account_id != account_id
+            || !matches!(
+                binding.client,
+                AccountClient::ClaudeCode | AccountClient::Codex
+            )
+        {
             break;
         }
         let Some(adapter) = store.claude_generation(terminal, n)? else {
@@ -237,7 +244,10 @@ pub(super) fn shown(
             .map(|reason| reason.account_id.clone()),
         State::Exited | State::Lost => {
             if let Some(binding) = store.claude_account(terminal, adapter.generation)?
-                && binding.client == AccountClient::ClaudeCode
+                && matches!(
+                    binding.client,
+                    AccountClient::ClaudeCode | AccountClient::Codex
+                )
                 && previous(store, terminal, adapter.generation, &binding.account_id)?
             {
                 Some(binding.account_id)
@@ -250,10 +260,14 @@ pub(super) fn shown(
     Ok(account_id.map(|account_id| Shown { account_id }))
 }
 
-pub(in crate::pty) fn refusal(account_id: &str) -> Error<ErrorCode> {
+pub(in crate::pty) fn refusal(account_id: &str, client: AccountClient) -> Error<ErrorCode> {
     super::error(
         ErrorCode::AccountUnusable,
-        "Claude Code could not sign in with the API key",
+        if client == AccountClient::Codex {
+            "Codex could not sign in with the API key"
+        } else {
+            "Claude Code could not sign in with the API key"
+        },
         false,
         json!({"account_id": account_id, "reason": REASON}),
     )

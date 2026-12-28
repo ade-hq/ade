@@ -30,19 +30,35 @@ pub(super) fn check(
     })
 }
 
-async fn list(url: Url, key: &SecretValue) -> Result<CheckedModels, Failure> {
+pub(super) fn key_is_unauthorized(service: &Service, url: Url, key: &SecretValue) -> bool {
+    service.runtime_handle.get().is_some_and(|runtime| {
+        runtime.block_on(async {
+            tokio::time::timeout(DEADLINE, request(url, key))
+                .await
+                .is_ok_and(|result| {
+                    result.is_ok_and(|answer| answer.status() == StatusCode::UNAUTHORIZED)
+                })
+        })
+    })
+}
+
+async fn request(url: Url, key: &SecretValue) -> Result<reqwest::Response, Failure> {
     let mut bearer = b"Bearer ".to_vec();
     bearer.extend_from_slice(key.expose());
     let mut authorization =
         HeaderValue::from_maybe_shared(bearer).map_err(|_| Why::AuthRequired)?;
     authorization.set_sensitive(true);
     let client = client().no_proxy().build().map_err(|_| Why::SourceFailed)?;
-    let mut response = client
+    Ok(client
         .get(url)
         .header(reqwest::header::AUTHORIZATION, authorization)
         .send()
         .await
-        .map_err(transport)?;
+        .map_err(transport)?)
+}
+
+async fn list(url: Url, key: &SecretValue) -> Result<CheckedModels, Failure> {
+    let mut response = request(url, key).await?;
     if response.status() != StatusCode::OK {
         return Err(response_failure(&response));
     }

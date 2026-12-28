@@ -682,7 +682,10 @@ impl Manager {
             .as_ref()
             .filter(|_| super::key_sign_in::held(&store, &adapter))
         {
-            return Err(super::key_sign_in::refusal(&refusal.account_id));
+            return Err(super::key_sign_in::refusal(
+                &refusal.account_id,
+                adapter.binding.client,
+            ));
         }
         let row = seat(&store, &tab.id, &adapter)
             .map_err(store_failure)?

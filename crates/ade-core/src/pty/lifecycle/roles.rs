@@ -3222,7 +3222,10 @@ impl Manager {
                     )
                     .map_err(store_failure)?
                 {
-                    return Err(crate::pty::key_sign_in::refusal(&record.account.id));
+                    return Err(crate::pty::key_sign_in::refusal(
+                        &record.account.id,
+                        role.client,
+                    ));
                 }
                 service.require_start_key(&record)?;
                 service.require_account_home(&record)?;
@@ -4360,7 +4363,7 @@ fn plan_launch(
                 plan.install_codex_account_key_helper(&forwarder)
             }
             .map_err(|cause| not_launched(role.client, &cause))?;
-            plan.generation.uses_owned_key = role.client == AccountClient::ClaudeCode;
+            plan.generation.uses_owned_key = true;
             owned_key = Some(crate::pty::account_key::Route::checked(
                 service,
                 role.client,

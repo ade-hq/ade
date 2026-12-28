@@ -529,6 +529,11 @@ fn matching_snapshot<'a>(catalogue: &'a Catalogue, tuple: &Tuple, at: i64) -> Op
 }
 
 impl Service {
+    pub(crate) fn openai_rejects_key(&self, key: &SecretValue) -> bool {
+        self.key_endpoint(openai::ENDPOINT)
+            .is_ok_and(|url| openai::key_is_unauthorized(self, url, key))
+    }
+
     pub(super) fn check_key_models(
         &self,
         client: AccountClient,

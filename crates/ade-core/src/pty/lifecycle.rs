@@ -2477,7 +2477,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
 /// gates of when the generation's usage grew, and whether the agent stands at a limit at which a
 /// person had stopped it: the plan leaves it there.
 fn update_adapter(
-    service: &Service,
+    service: &Arc<Service>,
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
@@ -2514,13 +2514,13 @@ fn update_adapter(
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    let turn_started = if adapter.profile.current() {
+    let (turn_started, key_turn) = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
-        let turn_started = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        let turns = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
-        turn_started
+        turns
     } else {
-        None
+        (None, None)
     };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
@@ -2567,10 +2567,21 @@ fn update_adapter(
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
+    let key_check = match key_turn.filter(|_| adapter.profile.current()) {
+        Some(turn) => super::key_sign_in::codex::observe(&store, &session.id, &mut adapter, turn)
+            .map_err(store_failure)?,
+        None => None,
+    };
     if adapter != before {
         store
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
+    }
+    if adapter.key_sign_in_refusal != before.key_sign_in_refusal {
+        super::key_sign_in::changed(service, &store, process, &adapter);
+    }
+    if let Some(check) = key_check {
+        service.pty.codex_key_checks.schedule(service, check);
     }
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);

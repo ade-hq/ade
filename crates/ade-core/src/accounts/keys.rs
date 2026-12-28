@@ -283,6 +283,16 @@ impl Service {
             .ok_or_else(|| unusable(&row.account.id, "key_missing"))
     }
 
+    pub(crate) fn key_for_unattended_check(
+        &self,
+        account: &str,
+        slot: Uuid,
+    ) -> Option<SecretValue> {
+        self.read_owned_key(account, Some(slot), Interaction::NotAllowed)
+            .ok()
+            .flatten()
+    }
+
     pub(super) fn delete_owned_key_entries(
         &self,
         store: &Mutex<Store>,

@@ -124,11 +124,19 @@ impl Scene {
                 .slot
                 .unwrap();
             assert_eq!(
-                core.db().execute(
-                    "UPDATE generations SET launch = json_set(launch, '$.adapter.owned_key_slot', ?3)
+                core.db()
+                    .execute(
+                        "UPDATE generations SET launch = json_set(launch,
+                        '$.adapter.owned_key_slot', ?3, '$.adapter.owned_key_handed_at', ?4)
                      WHERE terminal_id = ?1 AND n = ?2",
-                    params![terminal["id"].as_str(), terminal["generation"].as_i64(), slot.to_string()]
-                ).unwrap(),
+                        params![
+                            terminal["id"].as_str(),
+                            terminal["generation"].as_i64(),
+                            slot.to_string(),
+                            now()
+                        ]
+                    )
+                    .unwrap(),
                 1
             );
         }
