@@ -1307,6 +1307,9 @@ impl Manager {
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
                 observed_model: adapter.observed_model,
                 model_change,
+                document_language_delivery: store
+                    .document_language_at_launch(&terminal.id, terminal.generation)?
+                    .map(|language| language.delivery),
             });
         }
         Ok(terminal)

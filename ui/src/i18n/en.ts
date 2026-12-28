@@ -407,6 +407,15 @@ export const en = {
       `This launch did not set the reply language. The agent uses the language set in ${program}.`,
     willBe: (language: string) => `Language used with you: ${language}`,
   },
+  documentLanguage: {
+    inherit: (language: string) => `As for all projects (${language})`,
+    delivery: {
+      launch: "Included in the launch instructions",
+      first_task: "Included in the first task",
+      letter: "Queued in agent mail",
+      pending: "Waiting for the first task",
+    },
+  },
   rolePermission: {
     fullNoteGeneric:
       "The agent program will run commands and edit files without asking. With the worktree sandbox off, it can access every file you can access on this computer.",

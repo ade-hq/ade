@@ -12,9 +12,12 @@ use super::{Config, Service};
 use crate::{
     ipc::{error, internal},
     lan::records::write_private,
-    settings::{CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, definition},
+    settings::{
+        CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE,
+        PROJECT_DOCUMENT_LANGUAGE, definition,
+    },
     wire::{
-        agents::{AccountClient, RolePermission, RoleProfile, RoleProfileInput},
+        agents::{AccountClient, AnswerLanguage, RolePermission, RoleProfile, RoleProfileInput},
         common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{SetFolderTrustResult, SetProjectsRootResult},
@@ -27,6 +30,21 @@ type Preferences = serde_json::Map<String, serde_json::Value>;
 const ROOT_OP: &str = "core.set_projects_root";
 const TRUST_OP: &str = "core.set_folder_trust";
 pub(crate) const NEW_ROLES_PERMISSION: &str = "new_roles_permission";
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct DocumentLanguage {
+    pub(crate) language: AnswerLanguage,
+    pub(crate) project_choice: bool,
+}
+
+impl Default for DocumentLanguage {
+    fn default() -> Self {
+        Self {
+            language: AnswerLanguage::En,
+            project_choice: false,
+        }
+    }
+}
 
 /// The cleanup settings as they hold for one project (core-ipc 4.4.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,7 +314,44 @@ impl Service {
         change: Option<serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, RootError> {
         let _change = self.settings_change.lock().map_err(|_| internal())?;
-        self.stored_preference(id, project, change)
+        self.stored_preference(id, project, change.map(Some))
+    }
+
+    pub(crate) fn document_language_preference(
+        &self,
+        principal: &Principal,
+        id: &str,
+        project: Option<&str>,
+        change: Option<Option<serde_json::Value>>,
+    ) -> Result<Option<AnswerLanguage>, RootError> {
+        let _change = self.settings_change.lock().map_err(|_| internal())?;
+        let _device = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        Ok(self
+            .stored_preference(id, project, change)?
+            .and_then(|value| serde_json::from_value(value).ok()))
+    }
+
+    /// As with `chosen_language`, do one atomic file read without taking the settings lock.
+    /// Launch planning can run with the store locked.
+    pub(crate) fn document_language(&self, project: &str) -> DocumentLanguage {
+        let Ok((_, preferences)) = self.ui_preferences() else {
+            return DocumentLanguage::default();
+        };
+        let explicit: Option<AnswerLanguage> = saved(
+            &preferences,
+            PROJECT_DOCUMENT_LANGUAGE,
+            &project_key(project, PROJECT_DOCUMENT_LANGUAGE),
+        );
+        DocumentLanguage {
+            language: explicit
+                .or_else(|| saved(&preferences, DOCUMENT_LANGUAGE, DOCUMENT_LANGUAGE))
+                .unwrap_or(AnswerLanguage::En),
+            project_choice: explicit.is_some(),
+        }
     }
 
     /// The caller holds `settings_change`.
@@ -304,13 +359,17 @@ impl Service {
         &self,
         id: &str,
         project: Option<&str>,
-        change: Option<serde_json::Value>,
+        change: Option<Option<serde_json::Value>>,
     ) -> Result<Option<serde_json::Value>, RootError> {
         let paths = self.platform.paths.as_ref();
         let (path, mut preferences) = self.ui_preferences()?;
         let key = project.map_or_else(|| id.to_owned(), |project| project_key(project, id));
         if let Some(value) = change {
-            preferences.insert(key.clone(), value);
+            if let Some(value) = value {
+                preferences.insert(key.clone(), value);
+            } else if preferences.remove(&key).is_none() {
+                return Ok(None);
+            }
             let body = serde_json::to_vec(&preferences).map_err(|_| internal())?;
             write_private(paths, &path, &body).map_err(|_| internal())?;
         }
@@ -345,7 +404,7 @@ impl Service {
             .pass(principal)
             .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         if permission != self.new_roles_permission() {
-            self.stored_preference(NEW_ROLES_PERMISSION, None, Some(json!(permission)))?;
+            self.stored_preference(NEW_ROLES_PERMISSION, None, Some(Some(json!(permission))))?;
             let mut state = self.state.lock().map_err(|_| internal())?;
             state.new_roles_permission = Some(permission);
             self.hub

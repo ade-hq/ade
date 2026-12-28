@@ -6,6 +6,7 @@ import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { ProjectCleanupSettings } from "../core/CleanupSettings";
+import { DocumentLanguageSetting } from "../core/DocumentLanguageSetting";
 import { createAction, createAnswerView, ErrorMessage } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
 import {
@@ -81,6 +82,15 @@ export function SettingsTab(props: {
             </dd>
           </div>
         </dl>
+        <Show when={props.core}>
+          {(core) => (
+            <DocumentLanguageSetting
+              core={core()}
+              projectId={props.project.id}
+              open={props.open}
+            />
+          )}
+        </Show>
       </div>
       {props.run}
       <section class="settings-section" aria-labelledby={overviewId}>

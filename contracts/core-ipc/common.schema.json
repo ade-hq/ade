@@ -2536,6 +2536,10 @@
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfile" },
+        "document_language_delivery": {
+          "description": "How ADE supplied this generation's internal document language instruction, or pending while it waits for a first task. Absent for earlier generations.",
+          "enum": ["launch", "first_task", "letter", "pending"]
+        },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "session_mode": { "$ref": "#/$defs/AdapterSessionMode" },

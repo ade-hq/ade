@@ -2222,6 +2222,10 @@
   gap: 0.125rem;
 }
 
+.project-settings .facts + .document-language-setting {
+  border-block-start: 1px solid var(--glass-edge);
+}
+
 .project-settings .settings-row > .ov-button {
   flex-shrink: 0;
 }

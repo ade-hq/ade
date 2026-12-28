@@ -115,11 +115,12 @@ fn built_in_text_reaching_agents_has_no_cyrillic() {
         let line = continuation::launch_line(cause);
         assert!(!cyrillic.is_match(&continuation::launch_with_wait(&line)));
     }
+    let documents = crate::supervisor::settings::DocumentLanguage::default().instructions(None);
     let russian = Audience::for_launch(ControlSet::Pm, false, None, Language::Russian);
     assert_eq!(russian.language, AnswerLanguage::Ru);
     assert!(
         russian
-            .instructions()
+            .instructions(&documents)
             .starts_with("Speak with the owner in Russian,")
     );
     let worker = Audience::for_launch(
@@ -131,11 +132,11 @@ fn built_in_text_reaching_agents_has_no_cyrillic() {
     assert_eq!(worker.language, AnswerLanguage::En);
     assert!(
         worker
-            .instructions()
-            .contains("Write to other agents in English")
+            .instructions(&documents)
+            .contains("Use English if that file gives no clear language for this work.")
     );
     for audience in [russian, worker] {
-        assert!(!cyrillic.is_match(&audience.instructions()));
+        assert!(!cyrillic.is_match(&audience.instructions(&documents)));
     }
 }
 

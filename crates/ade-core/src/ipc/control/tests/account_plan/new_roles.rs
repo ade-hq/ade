@@ -137,7 +137,7 @@ async fn only_the_owner_changes_the_setting_or_applies_it() {
     assert_eq!(rows, 0);
 }
 
-/// The paired phone is the owner too, for this one setting and for its action.
+/// The paired phone may write the new-role permission and both document language settings.
 #[test]
 fn the_phone_changes_this_setting_and_no_other() {
     let phone = Principal {
@@ -161,7 +161,9 @@ fn the_phone_changes_this_setting_and_no_other() {
             ("settings.reset", json!({"id":setting.id})),
         ] {
             let result = answer(op, args);
-            if setting.id == SETTING {
+            if [SETTING, "document_language", "project_document_language"]
+                .contains(&setting.id.as_str())
+            {
                 result.unwrap();
             } else {
                 let refusal = result.expect_err(&setting.id);

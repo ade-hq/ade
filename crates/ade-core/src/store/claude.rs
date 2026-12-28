@@ -20,7 +20,7 @@ use crate::{
         Transcript, UsageRecord, compaction,
     },
     pick::{Allowed, CAPACITY_BLOCK_MS, CapacityBlock},
-    supervisor::now,
+    supervisor::{now, settings::DocumentLanguage},
     wire::{
         accounts::AccountBinding,
         agents::{
@@ -28,7 +28,7 @@ use crate::{
             AdapterVerification,
         },
         control::CompactionReread,
-        terminals::{Shell, State, Survivors},
+        terminals::{DocumentLanguageDelivery, Shell, State, Survivors},
     },
 };
 
@@ -66,6 +66,12 @@ pub struct PreparedLaunch {
     state: Generation,
     recorded: serde_json::Value,
     boundaries: Vec<(PathBuf, u64)>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DocumentLanguageAtLaunch {
+    pub(crate) delivery: DocumentLanguageDelivery,
+    pub(crate) snapshot: Option<DocumentLanguage>,
 }
 
 pub(crate) struct SessionLease {
@@ -208,6 +214,27 @@ impl Store {
         state.profile =
             self.generation_profile(state.binding.client, account.as_deref(), started_at)?;
         Ok(Some(state))
+    }
+
+    pub(crate) fn document_language_at_launch(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<DocumentLanguageAtLaunch>, StoreError> {
+        let value: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.document_language')
+             FROM generations WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, sqlite_integer(generation)?],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        value
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map_err(StoreError::from)
     }
 
     /// The model an OpenCode session last ran on, in whichever tab (adapters.md 6.8). A launch

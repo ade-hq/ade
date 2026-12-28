@@ -12,6 +12,9 @@ use tungstenite::{
 use super::*;
 use crate::settings::{CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE};
 
+#[path = "document_language_phone.rs"]
+mod document_language_phone;
+
 const FEATURE: &str = "worktree_cleanup";
 const LATER: &str = "Only on Linux for now.";
 
@@ -471,7 +474,15 @@ async fn a_paired_phone_reads_these_three_settings_and_no_other() {
         }
     }
     for setting in crate::settings::REGISTRY.iter() {
-        if ![CLEANUP_MODE, CLEANUP_DAYS, CLEANUP_PROJECT_MODE].contains(&setting.id.as_str()) {
+        if ![
+            CLEANUP_MODE,
+            CLEANUP_DAYS,
+            CLEANUP_PROJECT_MODE,
+            "document_language",
+            "project_document_language",
+        ]
+        .contains(&setting.id.as_str())
+        {
             let args = json!({"id": setting.id, "project_id": project});
             reason(&phone.req("settings.get", &args), "owner_only");
         }

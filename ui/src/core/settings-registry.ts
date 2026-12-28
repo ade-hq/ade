@@ -23,7 +23,7 @@ export function takesAutomaticCleanup(answer: { setting?: unknown }): boolean {
 
 export function settingText(
   id: string,
-  field: "label" | "description",
+  field: "label" | "description" | "effect",
 ): string {
   const setting = settingsRegistry.find((entry) => entry.id === id);
   if (!setting) throw new Error(`Unknown setting ${id}`);

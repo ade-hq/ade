@@ -254,7 +254,16 @@ pub struct TerminalAgent {
     pub observed_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_change: Option<super::agents::AdapterModelChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_language_delivery: Option<DocumentLanguageDelivery>,
 }
+
+wire_enum!(DocumentLanguageDelivery {
+    Launch,
+    FirstTask,
+    Letter,
+    Pending,
+});
 
 impl std::ops::Deref for TerminalAgent {
     type Target = super::agents::AdapterBinding;

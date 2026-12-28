@@ -239,19 +239,22 @@ pub(in crate::ipc) fn coarse(
         {
             return Ok(());
         }
-        // The one setting a paired phone changes and the three it reads; it has no other
-        // `settings.*` (core-ipc 20).
+        use crate::settings::{DOCUMENT_LANGUAGE, PROJECT_DOCUMENT_LANGUAGE};
+        let phone_writes = [
+            crate::supervisor::settings::NEW_ROLES_PERMISSION,
+            DOCUMENT_LANGUAGE,
+            PROJECT_DOCUMENT_LANGUAGE,
+        ];
+        // A paired phone has exact setting IDs in place of a generic `settings.*` grant.
         let open_to_phone = match request {
-            Request::SettingsSet(set) => {
-                set.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
-            }
-            Request::SettingsReset(reset) => {
-                reset.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
-            }
+            Request::SettingsSet(set) => phone_writes.contains(&set.args.id.as_str()),
+            Request::SettingsReset(reset) => phone_writes.contains(&reset.args.id.as_str()),
             Request::SettingsGet(get) => [
                 crate::settings::CLEANUP_MODE,
                 crate::settings::CLEANUP_DAYS,
                 crate::settings::CLEANUP_PROJECT_MODE,
+                DOCUMENT_LANGUAGE,
+                PROJECT_DOCUMENT_LANGUAGE,
             ]
             .contains(&get.args.id.as_str()),
             _ => false,

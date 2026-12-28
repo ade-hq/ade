@@ -5,12 +5,33 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 pub(crate) static REGISTRY: LazyLock<Vec<Definition>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("settings/registry.json")).expect("valid settings registry")
+    let mut registry: Vec<Definition> =
+        serde_json::from_str(include_str!("settings/registry.json"))
+            .expect("valid settings registry");
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../contracts/core-ipc/common.schema.json"
+    ))
+    .expect("valid common schema");
+    let languages = schema["$defs"]["AnswerLanguage"]["enum"]
+        .as_array()
+        .expect("explicit answer languages");
+    for setting in &mut registry {
+        if setting.id == DOCUMENT_LANGUAGE {
+            setting.allowed = Value::Array(languages.clone());
+        } else if setting.id == PROJECT_DOCUMENT_LANGUAGE {
+            let mut choices = vec![Value::from("inherit")];
+            choices.extend(languages.iter().cloned());
+            setting.allowed = Value::Array(choices);
+        }
+    }
+    registry
 });
 
 pub(crate) const CLEANUP_MODE: &str = "worktree_cleanup";
 pub(crate) const CLEANUP_DAYS: &str = "worktree_cleanup_days";
 pub(crate) const CLEANUP_PROJECT_MODE: &str = "worktree_cleanup_project";
+pub(crate) const DOCUMENT_LANGUAGE: &str = "document_language";
+pub(crate) const PROJECT_DOCUMENT_LANGUAGE: &str = "project_document_language";
 
 pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
     REGISTRY.iter().find(|entry| entry.id == id)
