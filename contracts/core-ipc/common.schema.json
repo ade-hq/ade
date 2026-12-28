@@ -4499,7 +4499,8 @@
       "properties": {
         "id": { "description": "Stays while this one change lasts. agent.go_on names it.", "type": "string", "minLength": 1, "maxLength": 200 },
         "since": { "$ref": "#/$defs/Timestamp" },
-        "paid_elsewhere": { "description": "What pays there now, or hides who pays. Absent: the client does not answer that.", "$ref": "#/$defs/PaidElsewhere" }
+        "paid_elsewhere": { "description": "What pays there now, or hides who pays. Absent: the client does not answer that, or signed_out says why there is no payer.", "$ref": "#/$defs/PaidElsewhere" },
+        "signed_out": { "description": "The client did answer: nobody is signed in to the account there, or its sign-in has expired. It waits for a new sign-in. Never with paid_elsewhere.", "enum": ["nobody", "expired"] }
       },
       "additionalProperties": false
     },

@@ -88,7 +88,8 @@ pub(super) enum Start {
 
 pub(super) enum Live {
     SignIn(AccountSignIn),
-    Nobody,
+    /// Nobody is signed in there, or the service has refused the sign-in, which is over then.
+    Nobody(AccountSignIn),
     NoAnswer,
     /// No answer to a move by hand, where nobody can ask for new numbers. The first word of the
     /// client counts for the whole try, so no later step of it asks again.
@@ -1070,7 +1071,10 @@ impl Service {
         // The service has just taken the sign-in, so nothing is left to renew.
         let proved = matches!(asked, Asked::Said(Some(Said::Fresh), _));
         let turn = match asked {
-            Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
+            Asked::Said(Some(said @ (Said::Nobody | Said::Refused)), _) => {
+                let stored = &current.account.sign_in;
+                return Ok(Live::Nobody(ended(stored, said == Said::Refused, now())));
+            }
             Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
                 return Ok(Live::SignIn(by_answer(now())));
             }
