@@ -46,6 +46,16 @@ impl Read<'_> {
     }
 
     pub(super) fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, Error> {
+        #[cfg(all(test, windows))]
+        let mut probe = crate::tasks::windows_rename_probe::PollRead::enter(
+            cwd,
+            &self.target.head,
+            match self.reason {
+                Reason::OpenTask => "open task",
+                Reason::ExplicitWait => "explicit wait",
+            },
+            args,
+        );
         let interrupted = || Error {
             code: "interrupted".into(),
             message: "The CI poll target changed".into(),
@@ -82,6 +92,10 @@ impl Read<'_> {
         // in flight when the mutex is released, and the next command must be admitted afresh.
         let _command = self.service.ci_receipts.poll_git.start(self.target);
         drop(store);
+        #[cfg(all(test, windows))]
+        if let Some(probe) = &mut probe {
+            probe.admitted();
+        }
         git(&self.service.git, cwd, args)
     }
 }

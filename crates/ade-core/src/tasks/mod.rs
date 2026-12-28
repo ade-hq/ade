@@ -184,6 +184,8 @@ pub(crate) fn invalid(pointer: &str, message: &str) -> TaskFault {
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_rename_probe;
 
 pub(crate) fn publish(service: &crate::supervisor::Service, store: &Store, after: u64) {
     publish_events(store, after, &|data| {

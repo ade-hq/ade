@@ -2722,14 +2722,22 @@ fn verify_ci_after_rebase(stacked: bool) {
         let root = core.root.path().canonicalize().unwrap();
         let path = root.join("shop");
         let config = root.join("global.gitconfig");
+        #[cfg(windows)]
+        let rename_probe = (!stacked)
+            .then(|| super::windows_rename_probe::Trace::watch(&path))
+            .flatten();
         let git_command = |args: &[&str]| {
-            Command::new("git")
+            let mut command = Command::new("git");
+            command
                 .args(args)
                 .current_dir(&path)
                 .env("GIT_CONFIG_GLOBAL", &config)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .unwrap()
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            #[cfg(windows)]
+            if let Some(probe) = &rename_probe {
+                return probe.git(&mut command, "direct fixture").unwrap();
+            }
+            command.output().unwrap()
         };
         let git = |args: &[&str]| {
             let output = git_command(args);
@@ -2756,17 +2764,26 @@ fn verify_ci_after_rebase(stacked: bool) {
         let fixture_config = config.clone();
         let git_calls = Arc::new(AtomicUsize::new(0));
         let observed = git_calls.clone();
+        #[cfg(windows)]
+        let fixture_probe = rename_probe.clone();
         core.machine.register_program(
             root.join("git-fixture"),
             Arc::new(move |ctx: ProcCtx, args| {
                 observed.fetch_add(1, Ordering::Relaxed);
-                let output = Command::new("git")
+                let mut command = Command::new("git");
+                command
                     .args(args)
                     .current_dir(&fixture_path)
                     .env("GIT_CONFIG_GLOBAL", &fixture_config)
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .output()
-                    .unwrap();
+                    .env("GIT_CONFIG_NOSYSTEM", "1");
+                #[cfg(windows)]
+                let output = match &fixture_probe {
+                    Some(probe) => probe.git(&mut command, &format!("stand-in pid={}", ctx.pid())),
+                    None => command.output(),
+                };
+                #[cfg(not(windows))]
+                let output = command.output();
+                let output = output.unwrap();
                 ctx.write_out(&output.stdout).unwrap();
                 ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
             }),
@@ -2933,6 +2950,10 @@ fn verify_ci_after_rebase(stacked: bool) {
                 .apply(&[Change::MutateTask(&task, &mutation)])
                 .unwrap();
         }
+        #[cfg(windows)]
+        if let Some(probe) = &rename_probe {
+            probe.note("fixture committed task close directly");
+        }
         let assert_closed = || {
             let count = git_calls.load(Ordering::Relaxed);
             let detail = call(&pm, "task.get", json!({"task":{"task_id":id}})).unwrap();
@@ -2951,6 +2972,20 @@ fn verify_ci_after_rebase(stacked: bool) {
             assert_eq!(list["tasks"][0]["review"], verified["task"]["review"]);
         };
         assert_closed();
+        #[cfg(windows)]
+        {
+            let destination = root.join("removed-shop");
+            std::fs::rename(&path, &destination)
+                .inspect_err(|error| {
+                    if error.raw_os_error() == Some(32)
+                        && let Some(probe) = &rename_probe
+                    {
+                        probe.rename_failed(&path, &destination);
+                    }
+                })
+                .unwrap();
+        }
+        #[cfg(not(windows))]
         std::fs::rename(&path, root.join("removed-shop")).unwrap();
         assert_closed();
     });
