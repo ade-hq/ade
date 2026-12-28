@@ -1389,6 +1389,7 @@
                       "key_locked",
                       "key_rejected",
                       "key_sign_in",
+                      "key_balance",
                       "key_spending_off",
                       "key_route",
                       "key_removing",
@@ -2331,6 +2332,30 @@
           "required": ["account_id"],
           "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
           "additionalProperties": false
+        },
+        "key_balance_refusal": {
+          "description": "A typed provider refusal for this generation's linked key. Sent only with key_balance_wait.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["account_id", "kind"],
+              "properties": {
+                "account_id": { "$ref": "#/$defs/Uuid7" },
+                "kind": { "const": "balance" }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["account_id", "kind", "scope"],
+              "properties": {
+                "account_id": { "$ref": "#/$defs/Uuid7" },
+                "kind": { "const": "spend_limit" },
+                "scope": { "enum": ["key", "project", "organization"] }
+              },
+              "additionalProperties": false
+            }
+          ]
         },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
@@ -4516,7 +4541,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed", "key_balance_refused"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
@@ -4574,12 +4599,12 @@
       }
     },
     "Waits": {
-      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits. The reason try_failed comes only with the feature try_failed_wait, and the reason unread only with the feature unread_wait: without it such a tab has no waits. The reason payer_changed comes only with the feature payer_changed_wait: another payer than the plan came during the work, and paid_elsewhere names it. The reason key_sign_in requires key_sign_in_wait and names a running role whose linked API key was refused.",
+      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits. The reason try_failed comes only with the feature try_failed_wait, and the reason unread only with the feature unread_wait: without it such a tab has no waits. The reason payer_changed comes only with the feature payer_changed_wait: another payer than the plan came during the work, and paid_elsewhere names it. The reason key_sign_in requires key_sign_in_wait and names a running role whose linked API key was refused. The reason key_balance requires key_balance_wait and names a running role waiting after a vendor balance or spending refusal.",
       "type": "object",
       "required": ["id", "reason", "since"],
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset", "unread", "try_failed", "payer_changed", "key_sign_in"] },
+        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset", "unread", "try_failed", "payer_changed", "key_sign_in", "key_balance"] },
         "since": { "$ref": "#/$defs/Timestamp" },
         "obstacle": { "$ref": "#/$defs/RestartObstacle" },
         "paid_elsewhere": { "$ref": "#/$defs/PaidElsewhere" },
@@ -6266,7 +6291,7 @@
       "nudge": { "oneOf": [{ "type": "object", "required": ["at", "result"], "properties": { "at": { "$ref": "#/$defs/Timestamp" }, "result": { "enum": ["confirmed", "unconfirmed", "no_source", "pending"] } } }, { "type": "null" }] },
       "failed": { "enum": ["role_removed", "not_acknowledged", null] },
       "kept": { "$ref": "#/$defs/TaskMailKept" } } },
-    "TaskMailKept": { "description": "Why a queued letter waits for its agent though nothing else holds it (accounts.md 1.7): key, the work may be billed to an API key; unknown, it is not known who pays. It comes once the plan pays again or a person lets the agent go on. asking: the client was asked who pays 3 seconds ago or earlier and has not answered; the letter goes or gets its reason after that. key_sign_in: the linked API key needs repair under accounts.md 1.9. Absent otherwise, also before those 3 seconds are over.", "enum": ["key", "unknown", "asking", "key_sign_in"] },
+    "TaskMailKept": { "description": "Why a queued letter waits for its agent though nothing else holds it (accounts.md 1.7): key, the work may be billed to an API key; unknown, it is not known who pays. It comes once the plan pays again or a person lets the agent go on. asking: the client was asked who pays 3 seconds ago or earlier and has not answered; the letter goes or gets its reason after that. key_sign_in: the linked API key needs repair under accounts.md 1.9. key_balance: the linked key wait keeps letters until the person continues, the key is replaced, or the agent moves. Absent otherwise, also before those 3 seconds are over.", "enum": ["key", "unknown", "asking", "key_sign_in", "key_balance"] },
     "TaskMail": { "type": "object", "required": ["id", "project_id", "task_id", "origin", "from", "to", "kind", "notice", "text", "reply_to", "sent_at", "delivery"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "origin": { "description": "core-ipc 7: the installation the message was written on, kept when another forwards it.", "type": "object", "required": ["installation_id"], "properties": { "installation_id": { "$ref": "#/$defs/Uuid7" } } },

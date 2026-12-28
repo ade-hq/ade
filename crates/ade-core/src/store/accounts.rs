@@ -186,12 +186,29 @@ impl Store {
         account: &str,
         slot: uuid::Uuid,
     ) -> Result<bool, StoreError> {
+        self.claim_key_notice(account, slot, "$.refusal_notified")
+    }
+
+    pub(crate) fn claim_key_balance_notice(
+        &self,
+        account: &str,
+        slot: uuid::Uuid,
+    ) -> Result<bool, StoreError> {
+        self.claim_key_notice(account, slot, "$.balance_notified")
+    }
+
+    fn claim_key_notice(
+        &self,
+        account: &str,
+        slot: uuid::Uuid,
+        marker: &str,
+    ) -> Result<bool, StoreError> {
         Ok(self.connection.execute(
-            "UPDATE accounts SET key_binding = json_set(key_binding, '$.refusal_notified', json('true'))
+            "UPDATE accounts SET key_binding = json_set(key_binding, ?3, json('true'))
              WHERE id = ?1 AND removed_at IS NULL
                AND json_extract(key_binding, '$.slot') = ?2
-               AND json_extract(key_binding, '$.refusal_notified') IS NOT 1",
-            params![account, slot.to_string()],
+               AND json_extract(key_binding, ?3) IS NOT 1",
+            params![account, slot.to_string(), marker],
         )? == 1)
     }
 
@@ -1124,9 +1141,10 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           extra_charge_contradicted = excluded.extra_charge_contradicted,
           extra_charge_evidence = excluded.extra_charge_evidence,
           key_binding = CASE
-            WHEN json_extract(accounts.key_binding, '$.refusal_notified') = 1
-             AND json_extract(accounts.key_binding, '$.slot') = json_extract(excluded.key_binding, '$.slot')
-            THEN json_set(excluded.key_binding, '$.refusal_notified', json('true'))
+            WHEN json_extract(accounts.key_binding, '$.slot') = json_extract(excluded.key_binding, '$.slot')
+            THEN json_patch(excluded.key_binding, json_object(
+              'refusal_notified', accounts.key_binding -> '$.refusal_notified',
+              'balance_notified', accounts.key_binding -> '$.balance_notified'))
             ELSE excluded.key_binding END
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![

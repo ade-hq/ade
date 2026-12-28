@@ -9,6 +9,7 @@ mod hand_session;
 #[cfg(test)]
 pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};
 mod input;
+pub(crate) mod key_balance;
 pub(crate) mod key_sign_in;
 mod launch_state;
 pub(crate) mod lifecycle;
@@ -816,6 +817,12 @@ impl Manager {
         if accepted && verified {
             let new_prompt = state.last_prompt_submit != before.last_prompt_submit;
             key_sign_in::observe(store, process, &mut state, report, at, new_prompt)?;
+            if report.source == AdapterReportSource::ClaudeHook
+                && !report.truncated
+                && report.event.as_deref() == Some("StopFailure")
+            {
+                key_balance::observe_claude(store, &report.terminal_id, &mut state)?;
+            }
         }
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
@@ -852,6 +859,7 @@ impl Manager {
             store.save_claude(&report.terminal_id, &state)?;
             if before.key_sign_in_refusal.as_ref().map(|reason| reason.at)
                 != state.key_sign_in_refusal.as_ref().map(|reason| reason.at)
+                || before.key_balance_refusal != state.key_balance_refusal
             {
                 key_sign_in::changed(service, store, process, &state);
             }
@@ -1325,7 +1333,8 @@ impl Manager {
             }
             terminal.key_sign_in_refusal =
                 key_sign_in::shown(store, &terminal.id, &adapter, terminal.state)?;
-            if terminal.key_sign_in_refusal.is_none() {
+            terminal.key_balance_refusal = key_balance::shown(store, &adapter);
+            if terminal.key_sign_in_refusal.is_none() && terminal.key_balance_refusal.is_none() {
                 terminal.letters_held = self.letters_held(service, store, &terminal, unread > 0)?;
             }
             let at = now();

@@ -285,7 +285,7 @@ pub(super) fn changed(service: &Service, store: &Store, process: &Running, adapt
 impl Manager {
     pub(crate) fn linked_key_holds(&self, store: &Store, tab: (&str, u64)) -> bool {
         match store.claude_generation(tab.0, tab.1) {
-            Ok(Some(adapter)) => held(store, &adapter),
+            Ok(Some(adapter)) => super::brought_back::linked_key_kept(store, &adapter).is_some(),
             Ok(None) => false,
             Err(_) => true,
         }
@@ -294,8 +294,10 @@ impl Manager {
     /// Publish the tab and mail changes and reconsider unattended recovery after commit.
     pub(crate) fn owned_key_repaired(&self, service: &Service, store: &mut Store, id: &str) {
         if crate::supervisor::duty::look_again_waiting(store, |_, episode| {
-            episode.wait_reason.as_deref() == Some(REASON)
-                && episode.account_id.as_deref() == Some(id)
+            matches!(
+                episode.wait_reason.as_deref(),
+                Some(REASON | super::key_balance::REASON)
+            ) && episode.account_id.as_deref() == Some(id)
         })
         .is_err()
         {
@@ -314,17 +316,30 @@ impl Manager {
             match row.state {
                 State::Running => {
                     if let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation)
-                        && adapter.key_sign_in_refusal.is_some()
-                        && !held(store, &adapter)
+                        && (adapter.key_sign_in_refusal.is_some()
+                            || adapter.key_balance_refusal.is_some())
+                        && super::brought_back::linked_key_kept(store, &adapter).is_none()
                     {
                         let _ = self.publish_updated(service, store, row);
                         publish_letters(service, store, &adapter.binding.role_id);
                     }
                 }
                 State::Exited | State::Lost => {
-                    if let Ok(Some(refusal)) = previous_refusal(store, &row.id, row.generation, id)
-                        && still_refused(store, &refusal).is_ok_and(|held| !held)
-                    {
+                    let repaired_sign_in = previous_refusal(store, &row.id, row.generation, id)
+                        .is_ok_and(|refusal| {
+                            refusal.is_some_and(|refusal| {
+                                still_refused(store, &refusal).is_ok_and(|held| !held)
+                            })
+                        });
+                    let repaired_balance = store
+                        .claude_generation(&row.id, row.generation)
+                        .is_ok_and(|adapter| {
+                            adapter.is_some_and(|adapter| {
+                                adapter.key_balance_refusal.is_some()
+                                    && super::key_balance::active(store, &adapter).is_none()
+                            })
+                        });
+                    if repaired_sign_in || repaired_balance {
                         let _ = self.publish_updated(service, store, row);
                     }
                 }

@@ -7,7 +7,10 @@ use super::{Notifications, client_name};
 use crate::{
     remote,
     supervisor::Service,
-    wire::terminals::{RestartObstacle, WaitReason, Waits},
+    wire::{
+        accounts::AccountClient,
+        terminals::{KeyBalanceKind, KeySpendingScope, RestartObstacle, WaitReason, Waits},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -34,6 +37,7 @@ pub(crate) enum Asks {
     /// Another payer came during the agent's work (accounts.md 1.7).
     PayerChanged,
     KeySignIn,
+    KeyBalance,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -53,6 +57,7 @@ impl From<WaitReason> for Asks {
             WaitReason::TryFailed => Self::TryFailed,
             WaitReason::PayerChanged => Self::PayerChanged,
             WaitReason::KeySignIn => Self::KeySignIn,
+            WaitReason::KeyBalance => Self::KeyBalance,
         }
     }
 }
@@ -205,6 +210,14 @@ impl Asks {
                 "Проверьте или замените ключ в настройках аккаунта.",
                 "Открыть настройки аккаунта",
             ),
+            (Self::KeyBalance, Language::English) => (
+                "Check billing at the vendor, then continue the agent yourself.",
+                "Open account settings",
+            ),
+            (Self::KeyBalance, Language::Russian) => (
+                "Проверьте счёт у поставщика, потом продолжите агента сами.",
+                "Открыть настройки аккаунта",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -233,6 +246,7 @@ impl Asks {
             Self::IdleUnread => "notifications.owner_idle_unread",
             Self::PayerChanged => "notifications.owner_payer_changed",
             Self::KeySignIn => "notifications.owner_key_sign_in",
+            Self::KeyBalance => "notifications.owner_key_balance",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }
@@ -308,6 +322,85 @@ impl Notifications {
             (title, text),
             service.remote.account_key_link(&account.id),
             label,
+            Some(remote::account_key_address(&account.id)),
+        );
+    }
+
+    pub(super) fn key_balance(
+        &self,
+        service: &Arc<Service>,
+        terminal: &str,
+        generation: u64,
+        wait: &str,
+    ) {
+        let Some(shared) = service.store_handle() else {
+            return;
+        };
+        let claimed = {
+            let store = shared.lock().expect("store poisoned");
+            crate::pty::key_balance::claim_notice(&store, terminal, generation, wait)
+        };
+        let (account, kind) = match claimed {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => return,
+            Err(_) => {
+                service.trace("notifications.owner_key_balance_claim_failed");
+                return;
+            }
+        };
+        let name = &account.label;
+        let vendor = if account.client == AccountClient::ClaudeCode {
+            "Anthropic"
+        } else {
+            "OpenAI"
+        };
+        let language = Language::chosen(service);
+        let (title, text) = match (kind, language) {
+            (KeyBalanceKind::Balance, Language::English) => (
+                format!("Key balance used up for “{name}”"),
+                format!(
+                    "{vendor} refused the request: the key's balance is used up. Add funds at {vendor}, then continue the agent yourself."
+                ),
+            ),
+            (KeyBalanceKind::Balance, Language::Russian) => (
+                format!("На ключе аккаунта «{name}» кончились деньги"),
+                format!(
+                    "{vendor} отклонил запрос: на счёте ключа кончились деньги. Пополните счёт у {vendor}, потом продолжите агента сами."
+                ),
+            ),
+            (KeyBalanceKind::SpendLimit { scope }, Language::English) => {
+                let scope = match scope {
+                    KeySpendingScope::Key => "key",
+                    KeySpendingScope::Project => "project",
+                    KeySpendingScope::Organization => "organization",
+                };
+                (
+                    format!("Spending limit reached for “{name}”"),
+                    format!(
+                        "OpenAI refused the request: the spending limit of the {scope} is reached. Raise the limit at OpenAI, then continue the agent yourself."
+                    ),
+                )
+            }
+            (KeyBalanceKind::SpendLimit { scope }, Language::Russian) => {
+                let scope = match scope {
+                    KeySpendingScope::Key => "ключа",
+                    KeySpendingScope::Project => "проекта",
+                    KeySpendingScope::Organization => "организации",
+                };
+                (
+                    format!("Достигнут предел расходов на аккаунте «{name}»"),
+                    format!(
+                        "OpenAI отклонил запрос: достигнут предел расходов {scope}. Поднимите предел у OpenAI, потом продолжите агента сами."
+                    ),
+                )
+            }
+        };
+        service.trace(Asks::KeyBalance.stage());
+        self.deliver_labelled(
+            service,
+            (title, text),
+            service.remote.account_key_link(&account.id),
+            Asks::KeyBalance.words(language).1,
             Some(remote::account_key_address(&account.id)),
         );
     }

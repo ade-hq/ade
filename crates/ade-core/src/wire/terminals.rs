@@ -15,6 +15,7 @@ pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
 pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
 pub(crate) const PAYER_CHANGED_WAIT_FEATURE: &str = "payer_changed_wait";
 pub(crate) const KEY_SIGN_IN_WAIT_FEATURE: &str = "key_sign_in_wait";
+pub(crate) const KEY_BALANCE_WAIT_FEATURE: &str = "key_balance_wait";
 pub(crate) const LIMIT_GOES_ON_FEATURE: &str = "limit_goes_on";
 
 /// The reasons of `Waits` that came after the first list, and which of them a connection knows. A
@@ -26,6 +27,7 @@ pub(crate) struct LateWaits {
     pub try_failed: bool,
     pub payer_changed: bool,
     pub key_sign_in: bool,
+    pub key_balance: bool,
     pub limit_goes_on: bool,
 }
 
@@ -35,6 +37,7 @@ impl LateWaits {
             && self.try_failed
             && self.payer_changed
             && self.key_sign_in
+            && self.key_balance
             && self.limit_goes_on
     }
 
@@ -44,6 +47,7 @@ impl LateWaits {
             WaitReason::TryFailed => self.try_failed,
             WaitReason::PayerChanged => self.payer_changed,
             WaitReason::KeySignIn => self.key_sign_in,
+            WaitReason::KeyBalance => self.key_balance,
             _ => true,
         }
     }
@@ -80,7 +84,8 @@ wire_enum!(WaitReason {
     Unread,
     TryFailed,
     PayerChanged,
-    KeySignIn
+    KeySignIn,
+    KeyBalance
 });
 
 wire_enum!(RestartObstacle {
@@ -230,6 +235,9 @@ pub struct Terminal {
     /// This generation's linked Claude key needs checking or replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_sign_in_refusal: Option<KeySignInRefusal>,
+    /// The linked key used by this generation reached a vendor balance or spending limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_balance_refusal: Option<KeyBalanceRefusal>,
 
     /// Another payer than the plan came during the agent's work, or its client does not say who pays,
     /// so adehq hands over no letter and no event there (accounts.md 1.7).
@@ -275,6 +283,39 @@ pub struct KeyRouteRefusal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeySignInRefusal {
     pub account_id: Uuid7,
+}
+
+wire_enum!(KeySpendingScope {
+    Key,
+    Project,
+    Organization
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum KeyBalanceKind {
+    Balance,
+    SpendLimit { scope: KeySpendingScope },
+}
+
+impl KeyBalanceKind {
+    pub(crate) fn codex(code: &str) -> Option<Self> {
+        let scope = match code {
+            "usage_limit_exceeded" => return Some(Self::Balance),
+            "api_key_spend_limit_exceeded" => KeySpendingScope::Key,
+            "project_spend_limit_exceeded" => KeySpendingScope::Project,
+            "organization_spend_limit_exceeded" => KeySpendingScope::Organization,
+            _ => return None,
+        };
+        Some(Self::SpendLimit { scope })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBalanceRefusal {
+    pub account_id: Uuid7,
+    #[serde(flatten)]
+    pub kind: KeyBalanceKind,
 }
 
 impl Terminal {
@@ -368,6 +409,9 @@ impl Terminal {
         }
         if !agents || !accounts || !late.limit_goes_on {
             self.limit_goes_on = None;
+        }
+        if !agents || !accounts || !late.key_balance {
+            self.key_balance_refusal = None;
         }
     }
 }

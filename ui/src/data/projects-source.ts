@@ -159,7 +159,9 @@ export function firstOwnerWait<T>(
   reason: (item: T) => string | undefined,
 ): T | undefined {
   const first = waiting[0];
-  if (first === undefined || reason(first) !== "key_sign_in") return first;
+  if (first === undefined) return first;
+  const oldest = reason(first);
+  if (oldest !== "key_sign_in" && oldest !== "key_balance") return first;
   return waiting.find((item) => isPromptWait(reason(item))) ?? first;
 }
 

@@ -219,7 +219,7 @@ export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
   // It still goes by itself where the plan pays.
   if (unread.kept === "asking") return words.dispatchKept.asking;
   const next =
-    unread.kept === "key_sign_in"
+    unread.kept === "key_sign_in" || unread.kept === "key_balance"
       ? words.dispatchInspect
       : unread.kept
         ? words.dispatchKept[unread.kept]

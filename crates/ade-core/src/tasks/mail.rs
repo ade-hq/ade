@@ -489,7 +489,12 @@ fn reach(
         .takes(&message.project_id, &holder, message)
         && !matches!(
             kept,
-            Some(TaskMailKept::Key | TaskMailKept::KeySignIn | TaskMailKept::Unknown)
+            Some(
+                TaskMailKept::Key
+                    | TaskMailKept::KeySignIn
+                    | TaskMailKept::KeyBalance
+                    | TaskMailKept::Unknown
+            )
         )
     {
         Reach::Waiting

@@ -5,6 +5,7 @@ import { followInApp } from "../shell/section-list";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { keyBalanceWords, keyBilling } from "./key-balance";
 import { heldLine } from "./letters-held";
 import { useCore } from "./parts";
 import { RoleAction } from "./RoleTabHeader";
@@ -20,6 +21,7 @@ export function LettersHeldLine(props: {
   stop: { label: string; reason: string | undefined; run: () => void };
 }) {
   const refusal = () => props.terminal.key_sign_in_refusal;
+  const balance = () => props.terminal.key_balance_refusal;
   const core = useCore();
   const repairAccount = () =>
     core
@@ -27,6 +29,14 @@ export function LettersHeldLine(props: {
       ?.list()
       .find(({ id, key }) => id === refusal()?.account_id && key)?.id;
   const held = () => (refusal() ? undefined : props.terminal.letters_held);
+  const balanceWait = () =>
+    balance() &&
+    props.terminal.waits?.reason === "key_balance" &&
+    props.client?.welcome.features.includes("letters_held")
+      ? props.terminal.waits
+      : undefined;
+  const pressId = () => (balanceWait() ?? held())?.id;
+  const billing = () => keyBilling(props.terminal.agent);
   const href = accountKeySettingsHref;
   /** adehq cannot hold the turn that the end of the agent's own background work begins. */
   const ownWork = () => {
@@ -49,12 +59,12 @@ export function LettersHeldLine(props: {
       (event.repeat || !["Enter", " "].includes(event.key))
     )
       return;
-    seen = held()?.id;
+    seen = pressId();
   };
 
   async function goOn() {
     const { client, terminal } = props;
-    const id = terminal.letters_held?.id;
+    const id = pressId();
     const other = seen !== undefined && seen !== id;
     seen = undefined;
     if (!client || !id || other || pressed() === id) return;
@@ -106,7 +116,7 @@ export function LettersHeldLine(props: {
       )}
     </Show>
   );
-  return (
+  const signIn = (
     <Show when={refusal()} fallback={payer}>
       <div class="role-tab-limit" data-key-sign-in-refusal="">
         <p role="status">
@@ -130,6 +140,42 @@ export function LettersHeldLine(props: {
           </Show>
         </p>
       </div>
+    </Show>
+  );
+  return (
+    <Show when={balance()} fallback={signIn}>
+      {(reason) => (
+        <div
+          class="role-tab-limit"
+          data-key-balance-refusal=""
+          ref={(element) => {
+            element.addEventListener("keydown", dropRepeatedEnter, true);
+            element.addEventListener("keydown", begins, true);
+            element.addEventListener("pointerdown", begins, true);
+          }}
+        >
+          <p role="status">{keyBalanceWords(reason(), props.terminal.agent)}</p>
+          <a href={billing().href} target="_blank" rel="noreferrer">
+            {strings.terminal.role.openKeyBilling(billing().vendor)}
+          </a>
+          <Show when={balanceWait()}>
+            {(wait) => (
+              <>
+                <RoleAction
+                  label={strings.terminal.role.keyBalanceGoOn}
+                  reason={pressed() === wait().id ? text.going : props.busy}
+                  run={() => void goOn()}
+                  keepFocus={pressed() === wait().id}
+                  compact
+                />
+                <Show when={failed() === wait().id}>
+                  <span role="status">{text.failed}</span>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+      )}
     </Show>
   );
 }

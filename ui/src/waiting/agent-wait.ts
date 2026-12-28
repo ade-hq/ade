@@ -18,7 +18,10 @@ export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
 
 // Read at each call, since the person can change the language.
 const titles = (): Record<
-  Exclude<Common_Waits["reason"], "move_blocked" | "key_sign_in">,
+  Exclude<
+    Common_Waits["reason"],
+    "move_blocked" | "key_sign_in" | "key_balance"
+  >,
   (role: string, letters: number) => string
 > => ({
   permission: strings.waiting.asksPermission,
@@ -66,8 +69,8 @@ export const refusedAgain = (wait: Common_Waits) =>
 
 export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (wait.reason === "move_blocked") return moveBlockedText(terminal);
-  if (wait.reason === "key_sign_in")
-    return strings.terminal.single.waiting.key_sign_in;
+  if (wait.reason === "key_sign_in" || wait.reason === "key_balance")
+    return strings.terminal.single.waiting[wait.reason];
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);

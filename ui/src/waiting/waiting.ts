@@ -261,9 +261,9 @@ export function createWaiting(source: ProjectsSource) {
   });
 
   const permissions = createMemo((): WaitingRows<AgentWaitRow> => {
-    const offersKeyWait = core
-      ?.terminalClient()
-      ?.welcome.features.includes("key_sign_in_wait");
+    const features = core?.terminalClient()?.welcome.features;
+    const offersKeyWait = features?.includes("key_sign_in_wait");
+    const offersBalanceWait = features?.includes("key_balance_wait");
     const linkedAccounts = new Set(
       core
         ?.accounts()
@@ -273,22 +273,38 @@ export function createWaiting(source: ProjectsSource) {
     );
     const list = tabs(
       (tab) =>
-        Boolean(agentWait(tab) || (offersKeyWait && tab.key_sign_in_refusal)),
+        Boolean(
+          agentWait(tab) ||
+          (offersKeyWait && tab.key_sign_in_refusal) ||
+          (offersBalanceWait && tab.key_balance_refusal),
+        ),
       waitsSince.permissions,
     );
     const rows: AgentWaitRow[] = [];
     const accounts = new Map<string, AgentWaitRow>();
     for (const terminal of list.rows) {
       const wait = agentWait(terminal);
-      if (wait && wait.reason !== "key_sign_in")
+      if (
+        wait &&
+        wait.reason !== "key_sign_in" &&
+        wait.reason !== "key_balance"
+      )
         rows.push({ id: terminal.id, terminal, wait });
-      const account = terminal.key_sign_in_refusal?.account_id;
+      const balance =
+        offersBalanceWait || wait?.reason === "key_balance"
+          ? terminal.key_balance_refusal
+          : undefined;
+      const signIn =
+        offersKeyWait || wait?.reason === "key_sign_in"
+          ? terminal.key_sign_in_refusal
+          : undefined;
+      const account = (balance ?? signIn)?.account_id;
       if (
         terminal.state === "running" &&
         account &&
         linkedAccounts.has(account) &&
-        (offersKeyWait || wait?.reason === "key_sign_in") &&
-        !accounts.has(account)
+        (!accounts.has(account) ||
+          (balance && !accounts.get(account)?.terminal.key_balance_refusal))
       ) {
         accounts.set(account, { id: account, terminal, account });
       }

@@ -3214,6 +3214,17 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 if !by_person
+                    && crate::pty::key_balance::unattended_refused(
+                        &store,
+                        &row.id,
+                        row.generation.saturating_sub(1),
+                        &record.account.id,
+                    )
+                    .map_err(store_failure)?
+                {
+                    return Err(crate::pty::key_balance::refusal(&record.account.id));
+                }
+                if !by_person
                     && crate::pty::key_sign_in::unattended_refused(
                         &store,
                         &row.id,

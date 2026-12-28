@@ -212,6 +212,7 @@ wire_enum!(InstallFailure {
     NotFoundAfter
 });
 wire_enum!(MoveSignal {
+    KeyBalanceRefused,
     ClaudeStopFailureRateLimit,
     ClaudeUsageLimitLine,
     CodexUsageLimitExceeded,

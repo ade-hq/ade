@@ -265,6 +265,9 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         _ if policy == Some(crate::pty::key_sign_in::REASON) => {
             wait(crate::pty::key_sign_in::REASON)
         }
+        _ if policy == Some(crate::pty::key_balance::REASON) => {
+            wait(crate::pty::key_balance::REASON)
+        }
         _ if policy == Some(PAUSED) => wait(PAUSED),
         // Whether the project is paused is unknown until the file is repaired.
         _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE),
@@ -2240,6 +2243,16 @@ impl Manager {
             .is_some_and(|account| account.account.client != binding.client)
         {
             return give_up(RecoveryEndReason::BindingChanged);
+        }
+        if crate::pty::key_balance::unattended_refused(store, &row.id, row.generation, &source)
+            .map_err(store_failure)?
+        {
+            return stop(Attempt::Wait {
+                reason: crate::pty::key_balance::REASON,
+                until: None,
+                evidence: false,
+                account: Some(source),
+            });
         }
         if crate::pty::key_sign_in::unattended_refused(store, &row.id, row.generation, &source)
             .map_err(store_failure)?

@@ -540,6 +540,7 @@ impl LaunchPlan {
                 owned_key_handed_at: None,
                 last_codex_key_check: None,
                 key_sign_in_refusal: None,
+                key_balance_refusal: None,
                 owned_key_succeeded: false,
                 key_sign_in_mail_turn: None,
                 failback_plan: None,

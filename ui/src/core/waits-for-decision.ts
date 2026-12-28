@@ -18,5 +18,6 @@ export const waitsForDecision = (terminal: Common_Terminal): boolean =>
   terminal.state === "running" &&
   !hasOpenDecision(terminal) &&
   (!!terminal.key_sign_in_refusal ||
+    !!terminal.key_balance_refusal ||
     (terminal.agent?.state === "waiting_input" &&
       !!terminal.letters_held?.paid_elsewhere));

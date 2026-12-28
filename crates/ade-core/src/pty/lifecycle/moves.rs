@@ -142,6 +142,7 @@ pub(super) struct PromptKey {
     pub(super) input: Option<i64>,
     /// Claude Code may be waiting for the reset by itself: it has not said that it is idle.
     may_wait: bool,
+    pub(super) balance: bool,
 }
 
 /// The automatic moves of one generation. Each stop at a limit gives one try, and more of them only
@@ -194,13 +195,34 @@ impl LimitTries {
     }
 }
 
-pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Option<PromptKey> {
+pub(super) fn prompt_key(
+    store: &Store,
+    adapter: &Generation,
+    process: &Running,
+    at: i64,
+) -> Option<PromptKey> {
     if adapter.binding.session.verification != AdapterVerification::Verified
         || adapter.binding.session.id.is_none()
     {
         return None;
     }
     let input = process.writer.last_write();
+    if let Some(refusal) = crate::pty::key_balance::active(store, adapter) {
+        return (adapter.binding.state == AdapterState::WaitingInput
+            && adapter
+                .turn
+                .end
+                .as_ref()
+                .is_some_and(|end| end.at == refusal.at)
+            && input.is_none_or(|input| input <= refusal.at)
+            && !process.writer.line_stands())
+        .then_some(PromptKey {
+            at: refusal.at,
+            input,
+            may_wait: false,
+            balance: true,
+        });
+    }
     let may_wait = may_wait(adapter, input);
     let prompt_at = if adapter.binding.client == AccountClient::Codex {
         codex_binding::limit_prompt_at(adapter, input, at).ok()?
@@ -224,7 +246,15 @@ pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Op
         at: prompt_at,
         input,
         may_wait,
+        balance: false,
     })
+}
+
+pub(super) fn balance_target(store: &Store, id: &str) -> Result<bool> {
+    Ok(store
+        .account(id)
+        .map_err(store_failure)?
+        .is_some_and(|row| row.account.key.is_none() && row.account.plan_may_take()))
 }
 
 pub(super) fn codex_openai_thread(service: &Service, adapter: &Generation) -> bool {
@@ -1286,7 +1316,7 @@ impl Manager {
             return;
         }
         let at = now();
-        let adapter = {
+        let (adapter, prompt) = {
             let store = store.lock().expect("store poisoned");
             let Ok(Some(row)) = store.terminal(&session.id) else {
                 return;
@@ -1316,13 +1346,16 @@ impl Manager {
                 return;
             };
             let switching = store.moves_by_itself(&project).unwrap_or(false);
-            if adapter.binding.state != AdapterState::AtLimit || !switching {
+            if !switching {
                 return;
             }
-            adapter
-        };
-        let Some(prompt) = prompt_key(&adapter, process, at) else {
-            return;
+            let Some(prompt) = prompt_key(&store, &adapter, process, at) else {
+                return;
+            };
+            if !prompt.balance && adapter.binding.state != AdapterState::AtLimit {
+                return;
+            }
+            (adapter, prompt)
         };
         if !tries.due(prompt, at, service.accounts.limits.min_interval_ms)
             || prompt.may_wait && awaits_command(service, &session.id, process, &adapter, at)
@@ -1383,7 +1416,7 @@ impl Manager {
             let ordered = || !matches!(store.recovery_mark(&row.id, row.generation), Ok(mark) if mark.stop.is_none());
             match process {
                 // A line that stands unsent is left alone, and its limit gets a try of its own.
-                Some(process) => match prompt_key(&adapter, &process, now()) {
+                Some(process) => match prompt_key(&store, &adapter, &process, now()) {
                     Some(prompt) => Some(prompt),
                     None => return false,
                 },
@@ -1493,6 +1526,7 @@ impl Manager {
         automatic: Option<(PromptKey, Apart)>,
     ) -> Result<JsonObject> {
         let (automatic, apart) = automatic.unzip();
+        let balance = automatic.is_some_and(|prompt| prompt.balance);
         // Without a checked account such an agent stays: it may go on by itself after the reset.
         let stays = automatic.is_some_and(|prompt| prompt.may_wait);
         let Apart {
@@ -1574,7 +1608,15 @@ impl Manager {
                 Some((receipt, _)) => restore_move_limit(&store, receipt, &row)?,
                 None => None,
             };
-            if restore_limit.is_none() {
+            if balance {
+                if process
+                    .as_ref()
+                    .and_then(|process| prompt_key(&store, &adapter, process, now()))
+                    != automatic
+                {
+                    return Err(unsupported("not_at_limit"));
+                }
+            } else if restore_limit.is_none() {
                 idle_at_limit(
                     &adapter,
                     running,
@@ -1641,7 +1683,7 @@ impl Manager {
                 let process = session.running();
                 let key = adapter
                     .zip(process.filter(|process| process.generation == generation))
-                    .and_then(|(adapter, process)| prompt_key(&adapter, &process, now()));
+                    .and_then(|(adapter, process)| prompt_key(&store, &adapter, &process, now()));
                 Ok(key == automatic)
             };
         let mut skipped_targets = Vec::new();
@@ -1685,7 +1727,7 @@ impl Manager {
             {
                 return Err(unsupported("not_at_limit"));
             }
-            if role.client == AccountClient::Codex {
+            if role.client == AccountClient::Codex && !balance {
                 let trace_unverified =
                     |_: &Failure| service.trace("account.auto_move_source_reading_unverified");
                 service
@@ -1770,6 +1812,13 @@ impl Manager {
                         Err(error) => return Err(error),
                     };
                     let account_id = &pick.selected.account_id;
+                    if balance {
+                        let db = store.lock().expect("store poisoned");
+                        if !balance_target(&db, account_id)? {
+                            excluded.insert(account_id.clone());
+                            continue;
+                        }
+                    }
                     let checked = if pick.selected.tuple.client == role.client {
                         admit(account_id, false, Some(billing)).and_then(|account| {
                             check_history(&account)?;
@@ -1861,6 +1910,9 @@ impl Manager {
                                 excluded.insert(account_id);
                             }
                             if current.state == State::Exited {
+                                if balance {
+                                    return Err(error);
+                                }
                                 self.move_at_boundary(
                                     service,
                                     store,
@@ -1894,6 +1946,14 @@ impl Manager {
                 );
                 for entry in &settings.allowed {
                     if entry.client != Some(role.client) || entry.account_id == source.account_id {
+                        continue;
+                    }
+                    if balance
+                        && !balance_target(
+                            &store.lock().expect("store poisoned"),
+                            &entry.account_id,
+                        )?
+                    {
                         continue;
                     }
                     match admit(&entry.account_id, false, Some(billing)).and_then(|account| {
@@ -2025,7 +2085,7 @@ impl Manager {
                         .is_some()
                     || process
                         .as_ref()
-                        .and_then(|process| prompt_key(&adapter, process, at))
+                        .and_then(|process| prompt_key(&store, &adapter, process, at))
                         != Some(expected)
                     || adapter.binding.session.id.as_deref() != Some(&id)
                     || settings_at_admission.as_ref()
@@ -2041,7 +2101,7 @@ impl Manager {
             if restored != restore_limit.is_some() {
                 return Err(unsupported("not_at_limit"));
             }
-            let resets = if restored {
+            let resets = if restored || balance {
                 None
             } else {
                 idle_at_limit(
@@ -2058,7 +2118,15 @@ impl Manager {
                 .account(&source.account_id)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
-            let evidence = if let Some(reset) = restore_limit {
+            let evidence = if balance {
+                limit_until = None;
+                AccountMoveEvidence {
+                    signal: MoveSignal::KeyBalanceRefused,
+                    detail: "The vendor refused this turn because the linked key could not spend"
+                        .into(),
+                    reading: None,
+                }
+            } else if let Some(reset) = restore_limit {
                 limit_until = reset.as_deref().and_then(parse_limit_timestamp);
                 let signal = match client {
                     AccountClient::Codex => MoveSignal::CodexUsageLimitLine,
@@ -2087,6 +2155,10 @@ impl Manager {
                 evidence
             };
             let Some(target) = target else {
+                if balance {
+                    // The account wait already tells the person why the turn ended.
+                    return Ok(JsonObject::new());
+                }
                 let keys = managed_plan::kept_off::named_keys(
                     service,
                     &store,
@@ -2243,6 +2315,9 @@ impl Manager {
                 }
                 return Ok(JsonObject::new());
             };
+            if balance && !balance_target(&store, &target.account.id)? {
+                return Err(skipped(&target.account.id, MoveSkipReason::Unavailable));
+            }
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
                 op_id: manual.map(|(receipt, _)| receipt.request.op_id),
@@ -2529,6 +2604,9 @@ impl Run {
         else {
             return;
         };
+        if prompt.balance && row.state != State::Running {
+            return;
+        }
         let result = if row.state == State::Running {
             service
                 .pty
@@ -2664,6 +2742,7 @@ impl Run {
     /// `waiting_turn_end`: a session at the limit prompt has ended its turn.
     /// The step ends by holding the tab's input.
     fn wait_turn_end(&mut self) -> Step<relaunch::InputHold> {
+        let balance = self.automatic.is_some_and(|prompt| prompt.balance);
         let deadline = Instant::now() + self.service.accounts.moves.turn_wait;
         loop {
             self.begin_step()?;
@@ -2688,24 +2767,19 @@ impl Run {
                     {
                         return Err(Exit::Failed(unsupported("no_session_id")));
                     }
-                    codex_limit_reset(
-                        self.record
-                            .evidence
-                            .as_ref()
-                            .and_then(|evidence| evidence.reading.as_ref()),
-                        now(),
-                        self.service.accounts.limits.fresh_ms,
-                    )
-                    .map_err(|reason| Exit::Failed(unsupported(reason)))?;
+                    if !balance {
+                        codex_limit_reset(
+                            self.record
+                                .evidence
+                                .as_ref()
+                                .and_then(|evidence| evidence.reading.as_ref()),
+                            now(),
+                            self.service.accounts.limits.fresh_ms,
+                        )
+                        .map_err(|reason| Exit::Failed(unsupported(reason)))?;
+                    }
                 }
                 let last_write = process.writer.last_write();
-                if let Some(expected) = self.automatic
-                    && (prompt_key(&adapter, &process, now()) != Some(expected)
-                        || adapter.binding.session.id.as_deref()
-                            != Some(&self.record.vendor_session_id))
-                {
-                    return Err(Exit::Failed(unsupported("not_at_limit")));
-                }
                 self.check_automatic_setting()?;
                 // Keep the return acceptance and an automatic move's writer fence ordered.
                 let mut automatic_store = self
@@ -2727,7 +2801,7 @@ impl Run {
                             .claude_generation(&self.record.terminal_id, self.record.generation)
                             .map_err(|_| Exit::Failed(internal()))?
                             .ok_or(Exit::Failed(internal()))?;
-                        if prompt_key(&fresh, &process, now()) != self.automatic
+                        if prompt_key(store, &fresh, &process, now()) != self.automatic
                             || fresh.binding.session.id.as_deref()
                                 != Some(&self.record.vendor_session_id)
                         {
@@ -2737,7 +2811,7 @@ impl Run {
                     }
                     None => adapter,
                 };
-                if idle_at_limit(&adapter, true, last_write, now()).is_ok()
+                if (balance || idle_at_limit(&adapter, true, last_write, now()).is_ok())
                     && process.writer.check_handover_idle(last_write, true)
                 {
                     if may_wait(&adapter, last_write)
@@ -2851,7 +2925,22 @@ impl Run {
             .map_err(Exit::Failed)?;
             check_lease(&db, &role, &row, &self.binding, true).map_err(Exit::Failed)?;
         }
-        if let Some(pick) = &self.plan_pick
+        if let Some(prompt) = self.automatic.filter(|prompt| prompt.balance) {
+            let db = self.store.lock().expect("store poisoned");
+            let adapter = db
+                .claude_generation(&self.record.terminal_id, self.record.generation)
+                .map_err(store_failure)
+                .map_err(Exit::Failed)?
+                .ok_or(Exit::Failed(internal()))?;
+            if self
+                .session
+                .running()
+                .and_then(|process| prompt_key(&db, &adapter, &process, now()))
+                != Some(prompt)
+            {
+                return Err(Exit::Failed(unsupported("not_at_limit")));
+            }
+        } else if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()
         {
             let mut db = self.store.lock().expect("store poisoned");
@@ -2901,8 +2990,8 @@ impl Run {
             codex_rights::read_on_account(&self.service, &role, account, &location, &project)
         };
         let target = read(&self.record.to_account_id)?;
-        // The plan does not start the source again.
-        if self.unattended_pick() {
+        // Neither the plan nor a move away from an exhausted key starts the source again.
+        if self.unattended_pick() || self.automatic.is_some_and(|prompt| prompt.balance) {
             return Ok(CodexRights {
                 target,
                 source: None,
@@ -3221,6 +3310,14 @@ impl Run {
         self.check_automatic_setting()?;
         let (row, permission) = {
             let store = self.store.lock().expect("store poisoned");
+            if self.automatic.is_some_and(|prompt| prompt.balance)
+                && !balance_target(&store, &self.record.to_account_id).map_err(Exit::Failed)?
+            {
+                return Err(Exit::Failed(skipped(
+                    &self.record.to_account_id,
+                    MoveSkipReason::Unavailable,
+                )));
+            }
             let row = store
                 .terminal(&self.record.terminal_id)
                 .map_err(|_| Exit::Failed(internal()))?
@@ -3586,7 +3683,7 @@ impl Run {
             self.ended(generation, started).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
-        if self.unattended_pick() {
+        if self.unattended_pick() || self.automatic.is_some_and(|prompt| prompt.balance) {
             // The verified limit stopped this managed source. Let R6 use the
             // settled generation and current gates before any further launch.
             return Err(Exit::Failed(unsupported("managed_source_stopped")));

@@ -1141,6 +1141,7 @@ export const ru: typeof en = {
       expired: "Вход в аккаунт истёк",
       key_missing: "На этом устройстве нет ключа.",
       key_sign_in: "Не удалось войти по ключу API.",
+      key_balance: "Деньги или предел ключа исчерпаны.",
       key_locked: "Ключ не прочитан: хранилище ключей закрыто.",
       key_removing: "Дождитесь удаления ключа.",
       key_rejected: "Поставщик отклонил этот ключ.",
@@ -2267,6 +2268,18 @@ export const ru: typeof en = {
       keySignInRefused: (program: string) =>
         `${program} не смог войти по ключу API.`,
       keySignInRepair: "Проверьте или замените ключ в настройках аккаунта.",
+      keyBalanceRefused: (vendor: string) =>
+        `${vendor} отклонил запрос: на счёте ключа кончились деньги. Пополните счёт у ${vendor}, потом продолжите агента сами.`,
+      keySpendingRefused: (scope: "key" | "project" | "organization") => {
+        const label = {
+          key: "ключа",
+          project: "проекта",
+          organization: "организации",
+        }[scope];
+        return `OpenAI отклонил запрос: достигнут предел расходов ${label}. Поднимите предел у OpenAI, потом продолжите агента сами.`;
+      },
+      openKeyBilling: (vendor: string) => `Открыть счёт у ${vendor}`,
+      keyBalanceGoOn: "Продолжить агента",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Ждёт",
     },
@@ -2398,6 +2411,7 @@ export const ru: typeof en = {
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
         payer_changed: "Работа может идти не по подписке",
         key_sign_in: "Ключ API отклонён",
+        key_balance: "Деньги или предел ключа исчерпаны",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -2977,6 +2991,10 @@ export const ru: typeof en = {
       `${role}: работа может идти не по подписке, решите, продолжать ли`,
     keySignIn: (account?: string) =>
       account ? `Ключ API аккаунта «${account}» отклонён` : "Ключ API отклонён",
+    keyBalance: (account: string, spending: boolean) =>
+      spending
+        ? `Достигнут предел расходов на аккаунте «${account}»`
+        : `На ключе аккаунта «${account}» кончились деньги`,
     openKeyAccount: "Открыть настройки аккаунта",
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
@@ -5079,6 +5097,7 @@ export const ru: typeof en = {
         try_failed: "попытка не удалась, запустите агента",
         payer_changed: "работа может идти не по подписке",
         key_sign_in: "ключ API отклонён",
+        key_balance: "деньги или предел ключа исчерпаны",
         unread: "есть непрочитанные письма",
       },
     },

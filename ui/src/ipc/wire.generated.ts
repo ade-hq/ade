@@ -2008,6 +2008,16 @@ export type Common_Terminal = {
   key_sign_in_refusal?: {
     account_id: Common_Uuid7;
   };
+  key_balance_refusal?:
+    | {
+        account_id: Common_Uuid7;
+        kind: "balance";
+      }
+    | {
+        account_id: Common_Uuid7;
+        kind: "spend_limit";
+        scope: "key" | "project" | "organization";
+      };
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };
@@ -4632,7 +4642,8 @@ export type Common_Waits = {
     | "unread"
     | "try_failed"
     | "payer_changed"
-    | "key_sign_in";
+    | "key_sign_in"
+    | "key_balance";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
   paid_elsewhere?: Common_PaidElsewhere;
@@ -7411,7 +7422,8 @@ export type Common_AccountMoveEvidence = {
     | "qwen_quota_exhausted"
     | "account_held"
     | "model_overloaded"
-    | "slowed";
+    | "slowed"
+    | "key_balance_refused";
   detail: string;
   reading: Common_AccountLimitReading | null;
 };
@@ -8653,7 +8665,8 @@ export type Common_ErrorV1 = Common_Error & {
   Common_TaskDetailsByCode &
   unknown;
 
-export type Common_TaskMailKept = "key" | "unknown" | "asking" | "key_sign_in";
+export type Common_TaskMailKept =
+  "key" | "unknown" | "asking" | "key_sign_in" | "key_balance";
 
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;

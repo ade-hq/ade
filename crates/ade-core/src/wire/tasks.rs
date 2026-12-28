@@ -870,6 +870,7 @@ wire_enum!(TaskMailDeliveryNudgeResult {
 wire_enum!(TaskMailKept {
     Key,
     KeySignIn,
+    KeyBalance,
     Unknown,
     Asking
 });

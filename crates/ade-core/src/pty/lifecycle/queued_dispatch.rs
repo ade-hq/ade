@@ -132,6 +132,16 @@ impl Manager {
         else {
             return Ok(false);
         };
+        if crate::pty::key_balance::unattended_refused(
+            store,
+            &row.id,
+            row.generation,
+            &binding.account_id,
+        )
+        .map_err(store_failure)?
+        {
+            return Ok(true);
+        }
         crate::pty::key_sign_in::unattended_refused(
             store,
             &row.id,

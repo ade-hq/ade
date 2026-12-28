@@ -184,8 +184,10 @@ pub(crate) fn read_with_mail(
         return Ok(wait.map(Reading::from));
     }
     if tab.state == State::Running
-        && let Some(wait) =
-            adapter.and_then(|adapter| crate::pty::key_sign_in::wait(store, adapter))
+        && let Some(wait) = adapter.and_then(|adapter| {
+            crate::pty::key_balance::wait(store, adapter)
+                .or_else(|| crate::pty::key_sign_in::wait(store, adapter))
+        })
     {
         return Ok(Some(wait.into()));
     }

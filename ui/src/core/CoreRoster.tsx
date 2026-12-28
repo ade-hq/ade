@@ -96,7 +96,7 @@ export function rosterTone(
   terminal: Common_Terminal,
   recovery?: Common_RoleRecovery,
 ): Tone {
-  if (terminal.key_sign_in_refusal)
+  if (terminal.key_sign_in_refusal || terminal.key_balance_refusal)
     return terminal.state === "running"
       ? "warn"
       : terminal.state === "lost"

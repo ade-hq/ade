@@ -22,6 +22,7 @@ use crate::{
             AdapterBoundBy, AdapterReportSource, AdapterSessionMode, AdapterState,
             AdapterVerification, ReportArgs,
         },
+        terminals::KeyBalanceKind,
     },
 };
 
@@ -118,6 +119,7 @@ struct RolloutState {
     completed_turn: Option<String>,
     turn_started: Option<i64>,
     key_turn_answered: Option<bool>,
+    key_balance: Option<KeyBalanceKind>,
     /// When the last turn began.
     began: Option<i64>,
     /// The turn ended by itself, without an error.
@@ -135,13 +137,18 @@ pub(crate) struct KeyTurn {
     pub(crate) answered: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct RolloutObservation {
+    pub(crate) began: Option<i64>,
+    pub(crate) key_turn: Option<KeyTurn>,
+    pub(crate) key_balance: Option<(i64, KeyBalanceKind)>,
+}
+
 fn key_turn_answered(payload: &Value, end: Option<&(TurnOutcome, Option<String>)>) -> Option<bool> {
     let (outcome, code) = end?;
     if matches!(outcome, TurnOutcome::Interrupted | TurnOutcome::Refused)
-        || matches!(
-            code.as_deref(),
-            Some("usage_limit_exceeded" | "rate_limit_exceeded")
-        )
+        || code.as_deref() == Some("rate_limit_exceeded")
+        || code.as_deref().and_then(KeyBalanceKind::codex).is_some()
         || payload
             .pointer("/error/codex_error_info/response_too_many_failed_attempts/http_status_code")
             .and_then(Value::as_u64)
@@ -266,6 +273,14 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             .filter(|(id, _)| Some(id) == completed_turn.as_ref())
             .map(|(_, start)| *start);
         let end = turn_end(payload);
+        let key_balance = end
+            .as_ref()
+            .and_then(|(_, code)| code.as_deref())
+            .and_then(KeyBalanceKind::codex)
+            .filter(|_| {
+                turn.as_ref()
+                    .is_some_and(|(id, _)| payload["turn_id"].as_str() == Some(id.as_str()))
+            });
         shown = Some(RolloutState {
             shown: next,
             recorded: at,
@@ -273,6 +288,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             completed_turn,
             turn_started,
             key_turn_answered: key_turn_answered(payload, end.as_ref()),
+            key_balance,
             began: turn.as_ref().map(|(_, start)| *start),
             done,
             end,
@@ -433,24 +449,27 @@ pub(crate) fn follow_hook_review(state: &mut Generation, open: Option<bool>, at:
 /// The display state of a verified Codex binding from its bound session's rollout (adapters.md
 /// 6.3). An approval shown by the bound session's hook stays until a later record of that rollout.
 /// Returns a turn start after binding for launch confirmation and any linked-key turn completion.
-pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> (Option<i64>, Option<KeyTurn>) {
+pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> RolloutObservation {
     if state.binding.client != AccountClient::Codex || state.binding.state == AdapterState::Ended {
-        return (None, None);
+        return RolloutObservation::default();
     }
     let Some(rollout) = bound_rollout(state) else {
-        return (None, None);
+        return RolloutObservation::default();
     };
     // A start timestamp equal to the binding cannot establish which happened first.
     let began = rollout
         .began
         .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
-    let mut key_turn = None;
+    let mut observation = RolloutObservation {
+        began,
+        ..RolloutObservation::default()
+    };
     if follows_rollout(state, &rollout) {
         let carried = state.carried_limit.is_some();
         if carried || rollout.shown == AdapterState::AtLimit {
             let recorded = parse_limit_timestamp(&rollout.recorded);
             if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
-                return (began, None);
+                return observation;
             }
         }
         if carried {
@@ -469,18 +488,36 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> (Option<i64>, O
             && let Some(ended) =
                 parse_limit_timestamp(&rollout.recorded).filter(|end| *end >= started && *end <= at)
         {
-            key_turn = Some(KeyTurn {
+            observation.key_turn = Some(KeyTurn {
                 id,
                 started,
                 ended,
                 answered,
             });
         }
-        if carried || rollout.shown != state.binding.state {
-            state.state(rollout.shown, at);
+        if state.uses_owned_key
+            && let Some(kind) = rollout.key_balance
+            && let Some(started) = began
+            && let Some(ended) =
+                parse_limit_timestamp(&rollout.recorded).filter(|end| *end >= started && *end <= at)
+        {
+            observation.key_balance = Some((ended, kind));
+        }
+        let shown = if observation.key_balance.is_some_and(|(ended, _)| {
+            state
+                .key_balance_refusal
+                .as_ref()
+                .is_some_and(|refusal| refusal.at == ended)
+        }) {
+            AdapterState::WaitingInput
+        } else {
+            rollout.shown
+        };
+        if carried || shown != state.binding.state {
+            state.state(shown, at);
         }
     }
-    (began, key_turn)
+    observation
 }
 
 fn follows_rollout(state: &Generation, rollout: &RolloutState) -> bool {

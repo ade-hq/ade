@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
+import { keyBalanceWords } from "../core/key-balance";
 import {
   AddMakerLink,
   ErrorMessage,
@@ -378,9 +379,10 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   try_failed: TerminalIcon,
   payer_changed: TerminalIcon,
   key_sign_in: ShieldIcon,
+  key_balance: UnplugIcon,
 };
 
-export function KeySignInRow(props: {
+export function KeyAccountWaitRow(props: {
   account: string;
   terminal: Common_Terminal;
 }) {
@@ -395,12 +397,26 @@ export function KeySignInRow(props: {
       account()?.client ?? props.terminal.agent?.client ?? "claude_code"
     ];
   const words = strings.terminal.role;
+  const balance = () => props.terminal.key_balance_refusal;
+  const description = () => {
+    const refusal = balance();
+    return refusal
+      ? keyBalanceWords(refusal, props.terminal.agent)
+      : `${words.keySignInRefused(program())} ${words.keySignInRepair}`;
+  };
   return (
     <LinkRow
       id={props.account}
       icon={<ShieldIcon />}
-      title={text.keySignIn(account()?.label)}
-      where={[`${words.keySignInRefused(program())} ${words.keySignInRepair}`]}
+      title={
+        balance()
+          ? text.keyBalance(
+              account()?.label ?? "",
+              balance()?.kind === "spend_limit",
+            )
+          : text.keySignIn(account()?.label)
+      }
+      where={[description()]}
       whole
       wide
       at={props.terminal.waits?.since ?? props.terminal.created_at}

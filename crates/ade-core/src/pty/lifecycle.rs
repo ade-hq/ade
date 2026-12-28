@@ -1738,6 +1738,16 @@ impl Manager {
             }
             captured = handovers::capture(service, &store, &row, &adapter)?;
             if adapter.profile.current() {
+                if adapter.uses_owned_key {
+                    let rollout = crate::agents::codex_binding::follow_rollout(&mut adapter, at);
+                    if let Some((ended, kind)) = rollout.key_balance {
+                        super::key_balance::record(&store, &row.id, &mut adapter, ended, kind)
+                            .map_err(store_failure)?;
+                    } else {
+                        super::key_balance::observe_claude(&store, &row.id, &mut adapter)
+                            .map_err(store_failure)?;
+                    }
+                }
                 limited = crate::store::held_limit(&adapter);
                 adapter.read_turn_end();
             }
@@ -2514,13 +2524,13 @@ fn update_adapter(
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    let (turn_started, key_turn) = if adapter.profile.current() {
+    let rollout = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
         let turns = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
         turns
     } else {
-        (None, None)
+        Default::default()
     };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
@@ -2567,7 +2577,16 @@ fn update_adapter(
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
-    let key_check = match key_turn.filter(|_| adapter.profile.current()) {
+    if adapter.profile.current() {
+        if let Some((ended, kind)) = rollout.key_balance {
+            super::key_balance::record(&store, &session.id, &mut adapter, ended, kind)
+                .map_err(store_failure)?;
+        } else {
+            super::key_balance::observe_claude(&store, &session.id, &mut adapter)
+                .map_err(store_failure)?;
+        }
+    }
+    let key_check = match rollout.key_turn.filter(|_| adapter.profile.current()) {
         Some(turn) => super::key_sign_in::codex::observe(&store, &session.id, &mut adapter, turn)
             .map_err(store_failure)?,
         None => None,
@@ -2577,7 +2596,9 @@ fn update_adapter(
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
     }
-    if adapter.key_sign_in_refusal != before.key_sign_in_refusal {
+    if adapter.key_sign_in_refusal != before.key_sign_in_refusal
+        || adapter.key_balance_refusal != before.key_balance_refusal
+    {
         super::key_sign_in::changed(service, &store, process, &adapter);
     }
     if let Some(check) = key_check {
@@ -2613,7 +2634,7 @@ fn update_adapter(
                 && adapter.binding.session.verification == AdapterVerification::Verified
             {
                 confirmed = confirmed
-                    || turn_started.is_some_and(|at| {
+                    || rollout.began.is_some_and(|at| {
                         launch.confirm_from(process.generation, "turn_start", at)
                     })
                     || (used_tokens && launch.confirm_from(process.generation, "usage", now()));

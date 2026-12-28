@@ -208,7 +208,8 @@ export function deliveryLabel(message: TaskMessage): string | null {
   if (!delivery) return null;
   if (delivery.state === "queued") {
     const kept = delivery.kept;
-    if (kept === "key_sign_in") return detail.delivery.queued.waiting;
+    if (kept === "key_sign_in" || kept === "key_balance")
+      return detail.delivery.queued.waiting;
     return kept
       ? detail.delivery.kept[kept]
       : detail.delivery.queued[delivery.reach];

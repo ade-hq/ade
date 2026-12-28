@@ -311,6 +311,7 @@ struct Flow<'a> {
     pick: Option<Arc<managed_plan::Pick>>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
+    balance_prompt: Option<super::moves::PromptKey>,
     _replacing: Option<crate::pty::Replacing>,
     row: HandoverRecord,
 }
@@ -498,7 +499,13 @@ impl Manager {
                         && adapter.binding.session.verification == AdapterVerification::Verified
                 })
                 .ok_or_else(stale)?;
-            let source_stop = if matches!(args.source, ManagedSource::Prompt(_)) {
+            let balance_prompt = match args.source {
+                ManagedSource::Prompt(prompt) if prompt.balance => Some(prompt),
+                _ => None,
+            };
+            let source_stop = if matches!(args.source, ManagedSource::Prompt(_))
+                && balance_prompt.is_none()
+            {
                 let account_id = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
                 let reading = db
                     .account(account_id)
@@ -526,7 +533,13 @@ impl Manager {
             match (args.source, &process) {
                 (ManagedSource::Prompt(expected), Some(process))
                     if process.generation == args.generation
-                        && super::moves::prompt_key(&source, process, now()) == Some(expected)
+                        && super::moves::prompt_key(&db, &source, process, now())
+                            == Some(expected)
+                        && (balance_prompt.is_none()
+                            || super::moves::balance_target(
+                                &db,
+                                &args.pick.selected.account_id,
+                            )?)
                         && process.writer.check_handover_idle(expected.input, true) => {}
                 (ManagedSource::Idle(input), Some(process))
                     if process.generation == args.generation
@@ -561,6 +574,7 @@ impl Manager {
                 pick: Some(args.pick),
                 recovery: args.recovery,
                 source_stop,
+                balance_prompt,
                 _replacing: None,
                 row,
             };
@@ -877,6 +891,7 @@ impl Manager {
                 pick: picked,
                 recovery: None,
                 source_stop: None,
+                balance_prompt: None,
                 _replacing: None,
                 row,
             };
@@ -988,6 +1003,7 @@ impl Manager {
                 pick: None,
                 recovery: None,
                 source_stop: None,
+                balance_prompt: None,
                 _replacing: None,
                 row,
             };
@@ -1280,6 +1296,32 @@ impl Flow<'_> {
             active(&db, &self.row)?;
             if let Err(cause) = self
                 .check_sandbox(&db, &live_role(&db, &self.row.role_id)?)
+                .and_then(|()| {
+                    let Some(expected) = self.balance_prompt else {
+                        return Ok(());
+                    };
+                    let fresh = db
+                        .claude_generation(&self.row.terminal_id, self.row.from_generation)
+                        .map_err(store_failure)?;
+                    let prompt =
+                        fresh
+                            .as_ref()
+                            .zip(process.as_ref())
+                            .and_then(|(adapter, process)| {
+                                super::moves::prompt_key(&db, adapter, process, now())
+                            });
+                    let target = self
+                        .row
+                        .request
+                        .to
+                        .account_id
+                        .as_deref()
+                        .ok_or_else(stale)?;
+                    if prompt != Some(expected) || !super::moves::balance_target(&db, target)? {
+                        return Err(stale());
+                    }
+                    Ok(())
+                })
                 .and_then(|_| refuse_held(&db, self.row.request.to.account_id.as_deref()))
                 .and_then(|()| match &self.pick {
                     // The outgoing agent goes on when the account no longer takes the new one.

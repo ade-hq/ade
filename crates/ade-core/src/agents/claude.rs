@@ -242,6 +242,8 @@ pub struct Generation {
     pub(crate) last_codex_key_check: Option<(Uuid, Uuid)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key_sign_in_refusal: Option<KeySignInRefusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_balance_refusal: Option<KeyBalanceRefusal>,
     /// A proven turn of a manual retry ends the earlier refusal on the same account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) owned_key_succeeded: bool,
@@ -423,7 +425,31 @@ pub(crate) struct KeySignInRefusal {
     pub(crate) retry_prompt: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeyBalanceRefusal {
+    pub(crate) account_id: String,
+    pub(crate) slot: Uuid,
+    pub(crate) kind: crate::wire::terminals::KeyBalanceKind,
+    pub(crate) at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) continued: bool,
+}
+
 impl Generation {
+    pub(crate) fn settle_key_balance_limit(&mut self, at: i64) {
+        if self.binding.state == AdapterState::AtLimit {
+            self.binding.limit = None;
+            self.state(AdapterState::WaitingInput, at);
+        }
+    }
+
+    pub(crate) fn continue_after_key_balance(&mut self, at: i64) {
+        if let Some(refusal) = &mut self.key_balance_refusal {
+            refusal.continued = true;
+        }
+        self.settle_key_balance_limit(at);
+    }
+
     /// The check of the project's plan stopped this generation at the end of a turn.
     pub(crate) fn stopped_by_plan(&self) -> bool {
         self.binding.gate_stop.is_some() || self.removed_from_plan
@@ -438,6 +464,7 @@ impl Generation {
             owned_key_handed_at: None,
             last_codex_key_check: None,
             key_sign_in_refusal: None,
+            key_balance_refusal: None,
             owned_key_succeeded: false,
             key_sign_in_mail_turn: None,
             failback_plan: None,

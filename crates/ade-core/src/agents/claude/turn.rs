@@ -222,6 +222,10 @@ fn refusal(path: &Path, prompt: i64) -> Option<Option<String>> {
 /// prompt, `Some(None)` when the entry has none, as for a refused connection. The client's own
 /// retries are entries of another kind.
 fn api_error(path: &Path, prompt: i64) -> Option<Option<u64>> {
+    api_error_record(path, prompt).map(|row| row["apiErrorStatus"].as_u64())
+}
+
+fn api_error_record(path: &Path, prompt: i64) -> Option<Value> {
     overload::tail(path, TAIL)?
         .lines()
         .rev()
@@ -236,5 +240,18 @@ fn api_error(path: &Path, prompt: i64) -> Option<Option<u64>> {
                     .and_then(parse_limit_timestamp)
                     .is_some_and(|at| at >= prompt)
         })
-        .map(|row| row["apiErrorStatus"].as_u64())
+}
+
+impl Generation {
+    pub(crate) fn claude_billing_failure(&self) -> bool {
+        let Some(prompt) = self.last_prompt_submit else {
+            return false;
+        };
+        let Ok(Some(transcript)) = self.transcript() else {
+            return false;
+        };
+        api_error_record(&transcript.path, prompt).is_some_and(|row| {
+            row["apiErrorStatus"].as_u64() == Some(400) && row["error"] == "billing_error"
+        }) && self.profile.current()
+    }
 }

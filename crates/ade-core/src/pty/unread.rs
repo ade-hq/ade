@@ -114,7 +114,7 @@ fn reads_now(
     adapter: &Generation,
     task: Option<&str>,
 ) -> bool {
-    if super::key_sign_in::held(store, adapter)
+    if brought_back::linked_key_kept(store, adapter).is_some()
         || keeps_letters(service, store, terminal, process, adapter).is_some()
     {
         // An open wait hands nothing over there either.
@@ -336,13 +336,13 @@ impl Manager {
         else {
             return Ok(DispatchReadiness::Mail);
         };
-        if super::key_sign_in::held(store, &adapter) {
+        if let Some(reason) = brought_back::linked_key_kept(store, &adapter) {
             return Ok(DispatchReadiness::Unread(TaskUnreadDispatch {
                 role: role.key.clone(),
                 title: role.shown_title().into(),
                 resume: false,
                 resume_by_owner: false,
-                kept: Some(TaskMailKept::KeySignIn),
+                kept: Some(reason),
             }));
         }
         let state = adapter.binding.state;
@@ -471,8 +471,8 @@ impl Manager {
             return None;
         }
         let adapter = store.claude_generation(&terminal, generation).ok()??;
-        if super::key_sign_in::held(store, &adapter) {
-            return Some(LetterWay::Kept(TaskMailKept::KeySignIn));
+        if let Some(reason) = brought_back::linked_key_kept(store, &adapter) {
+            return Some(LetterWay::Kept(reason));
         }
         if self.turn_runs(store, (&terminal, generation)) {
             return None;

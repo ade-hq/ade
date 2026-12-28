@@ -114,7 +114,7 @@ impl Drop for Vendor {
     }
 }
 
-fn mark_handoff(core: &Core, account: &Account, terminal: &Value) {
+pub(super) fn mark_handoff(core: &Core, account: &Account, terminal: &Value) {
     let handle = core.service().store_handle().unwrap();
     let store = handle.lock().unwrap();
     let slot = store

@@ -209,7 +209,7 @@ export function roleStateLabel(
   recovery?: Common_RoleRecovery,
   now?: number,
 ): string {
-  if (terminal.key_sign_in_refusal) {
+  if (terminal.key_sign_in_refusal || terminal.key_balance_refusal) {
     if (terminal.state === "lost") return text.lost;
     if (terminal.state === "exited") return text.state.ended;
     if (hasOpenDecision(terminal)) return text.state.waiting_approval;
@@ -2916,6 +2916,7 @@ export function RoleTabHeader(props: {
       <Show
         when={
           !props.terminal.key_sign_in_refusal &&
+          !props.terminal.key_balance_refusal &&
           props.terminal.key_route_refusal
         }
       >

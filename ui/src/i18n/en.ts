@@ -1140,6 +1140,7 @@ export const en = {
       expired: "The account's sign-in has expired",
       key_missing: "The key is missing on this device.",
       key_sign_in: "Could not sign in with the API key.",
+      key_balance: "The API key balance or spending limit is used up.",
       key_locked: "The key was not read: the key store is locked.",
       key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
@@ -2269,6 +2270,12 @@ export const en = {
       keySignInRefused: (program: string) =>
         `${program} could not sign in with the API key.`,
       keySignInRepair: "Check or replace the key in the account settings.",
+      keyBalanceRefused: (vendor: string) =>
+        `${vendor} refused the request: the key's balance is used up. Add funds at ${vendor}, then continue the agent yourself.`,
+      keySpendingRefused: (scope: "key" | "project" | "organization") =>
+        `OpenAI refused the request: the spending limit of the ${scope} is reached. Raise the limit at OpenAI, then continue the agent yourself.`,
+      openKeyBilling: (vendor: string) => `Open billing at ${vendor}`,
+      keyBalanceGoOn: "Continue agent",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Waiting",
     },
@@ -2397,6 +2404,7 @@ export const en = {
         try_failed: "the try after the limit reset failed, start the agent",
         payer_changed: "Work may not be on the subscription",
         key_sign_in: "API key rejected",
+        key_balance: "Key balance or spending limit used up",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -2991,6 +2999,10 @@ export const en = {
       `${role}: work may not be on the subscription, decide whether to go on`,
     keySignIn: (account?: string) =>
       account ? `API key rejected for “${account}”` : "API key rejected",
+    keyBalance: (account: string, spending: boolean) =>
+      spending
+        ? `Spending limit reached for “${account}”`
+        : `Key balance used up for “${account}”`,
     openKeyAccount: "Open account settings",
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
@@ -5043,6 +5055,7 @@ export const en = {
         try_failed: "the try failed, start the agent",
         payer_changed: "work may not be on the subscription",
         key_sign_in: "API key rejected",
+        key_balance: "key balance or spending limit used up",
         unread: "has unread messages",
       },
     },

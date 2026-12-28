@@ -274,7 +274,7 @@ pub(super) fn may_begin(
     adapter: &Generation,
     stands: bool,
 ) -> bool {
-    if super::key_sign_in::held(store, adapter) {
+    if linked_key_kept(store, adapter).is_some() {
         return false;
     }
     let (keeps, known) = {
@@ -465,6 +465,13 @@ pub(crate) enum LetterWay {
     Kept(TaskMailKept),
 }
 
+pub(super) fn linked_key_kept(store: &Store, adapter: &Generation) -> Option<TaskMailKept> {
+    if super::key_balance::active(store, adapter).is_some() {
+        return Some(TaskMailKept::KeyBalance);
+    }
+    super::key_sign_in::held(store, adapter).then_some(TaskMailKept::KeySignIn)
+}
+
 /// Whether a letter that would begin a turn there waits until the client has said who pays. Nobody is
 /// asked for this look.
 pub(super) fn asks_first(
@@ -474,8 +481,8 @@ pub(super) fn asks_first(
     process: &Running,
     adapter: &Generation,
 ) -> LetterWay {
-    if super::key_sign_in::held(store, adapter) {
-        return LetterWay::Kept(TaskMailKept::KeySignIn);
+    if let Some(reason) = linked_key_kept(store, adapter) {
+        return LetterWay::Kept(reason);
     }
     if adapter.binding.client != AccountClient::ClaudeCode
         || may_begin(service, store, terminal, process, adapter, false)
@@ -499,8 +506,8 @@ pub(super) fn kept(
     adapter: &Generation,
 ) -> Option<TaskMailKept> {
     use PaidElsewhereKind::{Key, KeyCommand};
-    if super::key_sign_in::held(store, adapter) {
-        return Some(TaskMailKept::KeySignIn);
+    if let Some(reason) = linked_key_kept(store, adapter) {
+        return Some(reason);
     }
     match keeps_letters(service, store, terminal, process, adapter) {
         Some(payer) if matches!(payer.kind, Key | KeyCommand) => Some(TaskMailKept::Key),
@@ -669,14 +676,29 @@ impl Manager {
     ) -> Result<GoOnResult> {
         let _pass = enter(&service.lan.fence, principal)?;
         let shared = service.store_handle().ok_or_else(internal)?;
-        let store = shared.lock().expect("store poisoned");
+        let mut store = shared.lock().expect("store poisoned");
         let tab = terminal(&store, &args.terminal_id)?;
         let session = self.session(&tab)?;
         let process = session.running().ok_or_else(|| input::ended(0))?;
-        let adapter = store
+        let mut adapter = store
             .claude_generation(&tab.id, process.generation)
             .map_err(store_failure)?
             .ok_or_else(internal)?;
+        if matches!(
+            principal.kind,
+            crate::wire::common::PrincipalKind::Owner | crate::wire::common::PrincipalKind::Phone
+        ) && let Some(refusal) = adapter.key_balance_refusal.as_ref()
+            && super::key_balance::wait_id(adapter.generation, refusal) == args.id
+        {
+            if !refusal.continued {
+                adapter.continue_after_key_balance(now());
+                store
+                    .save_claude(&tab.id, &adapter)
+                    .map_err(store_failure)?;
+                super::key_sign_in::changed(service, &store, &process, &adapter);
+            }
+            return Ok(GoOnResult {});
+        }
         if let Some(refusal) = adapter
             .key_sign_in_refusal
             .as_ref()
@@ -750,7 +772,7 @@ impl Manager {
             return true;
         };
         match store.claude_generation(terminal, generation) {
-            Ok(Some(adapter)) if super::key_sign_in::held(store, &adapter) => false,
+            Ok(Some(adapter)) if linked_key_kept(store, &adapter).is_some() => false,
             Ok(Some(adapter)) if ends => {
                 let may = may_begin(service, store, terminal, &process, &adapter, true);
                 process.holds_event(!may);

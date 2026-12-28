@@ -17,7 +17,7 @@ import { strings } from "../strings";
 import {
   AgentRow,
   CiRow,
-  KeySignInRow,
+  KeyAccountWaitRow,
   MergeRow,
   MoveRow,
   NotDoneRow,
@@ -146,7 +146,7 @@ export function WaitingOverview(props: {
                     <Switch>
                       <Match when={row().account}>
                         {(account) => (
-                          <KeySignInRow
+                          <KeyAccountWaitRow
                             account={account()}
                             terminal={row().terminal}
                           />

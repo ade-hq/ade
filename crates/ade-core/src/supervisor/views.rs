@@ -303,6 +303,7 @@ pub(crate) fn terminal(
         waits: None,
         key_route_refusal: None,
         key_sign_in_refusal: None,
+        key_balance_refusal: None,
         letters_held: None,
         restore_limit: None,
         return_stop_pending: false,

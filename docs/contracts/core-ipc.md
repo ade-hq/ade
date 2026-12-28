@@ -247,6 +247,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `key_sign_in_wait` adds `key_sign_in` for an owner window or paired phone that offers both `agents` and `accounts`. It shows a running role waiting for repair to its linked API key. An older connection receives the tab without that wait reason.
 
+`key_balance_wait` uses the same connection rules. It adds `key_balance` and the optional terminal field `key_balance_refusal`, containing the account ID, either `balance` or `spend_limit`, and, for a spending limit, the scope. The field can remain on a stopped tab. It contains no key-store entry or value.
+
 `letters_held` requires `agents`. It adds the operation `agent.go_on` (4.5.17). Only the local owner and a paired phone can negotiate it. The page offers the button only with it.
 
 `wait_end` requires `tasks`. It adds the argument `ends_in_ms` of `event.wait` (tasks.md 4.2). Every caller of that operation can negotiate it. Event: `ade` was replaced with an update, and the core of the version before still runs.
@@ -1271,6 +1273,8 @@ An agent at rest whose `letters_held` has `paid_elsewhere` waits for the person'
 1. The person's word is about this `id` already: `{}`, and nothing more happens. Event: the button is pressed twice.
 2. The tab does not show this `id` any more, because another payer came or the plan pays again: `conflict` with `reason: "payer_changed"`, and nothing comes. Event: the person reads that a token pays, and a key takes its place before they press.
 3. Otherwise the letters and events go on in this session, until the word ends by accounts.md 1.7. The word is kept in memory with the running session.
+
+The person can also pass the current `key_balance` wait ID to continue the running generation after addressing the billing refusal. The acknowledged refusal is recorded with the generation, and a later refusal can hold it again.
 
 It starts no agent, moves none and confirms no payment. Errors: `not_found`, `terminal_not_running`, `conflict`. Events: `terminal.updated`, and `mail.updated` for each letter that waited.
 

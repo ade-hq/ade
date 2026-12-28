@@ -12,6 +12,9 @@ async fn a_claude_billing_failure_waits_only_for_a_linked_key_account() {
         let mut owner = core.hello(core.owner_pid, None, &features).await.0;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let mut session = Session::start(&core, &mut owner, &pair, linked).await;
+        if linked {
+            super::codex_check::mark_handoff(&core, &pair.first, session.terminal());
+        }
         session
             .reports("UserPromptSubmit", json!({"prompt":"Review the change"}))
             .await;

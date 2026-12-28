@@ -17,6 +17,7 @@ import type {
   Common_TaskEvent,
   Common_TaskDetail,
   Common_TaskMail,
+  Common_TaskMailKept,
   Common_task_create_args,
   Common_task_events_result,
   Common_strictness_get_result,
@@ -128,7 +129,7 @@ export interface Delivery {
   reach: "waiting" | "nudge" | "on_read" | "stopped" | "owner";
   failed?: "role_removed" | "not_acknowledged" | null;
   /** What keeps a queued message from its agent (accounts.md 1.7). */
-  kept?: "key" | "unknown" | "asking" | "key_sign_in";
+  kept?: Common_TaskMailKept;
 }
 
 export interface TaskMessage {

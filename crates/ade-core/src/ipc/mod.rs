@@ -450,6 +450,7 @@ impl Features {
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
                 payer_changed: has(crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE),
                 key_sign_in: has(crate::wire::terminals::KEY_SIGN_IN_WAIT_FEATURE),
+                key_balance: has(crate::wire::terminals::KEY_BALANCE_WAIT_FEATURE),
                 limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
             },
         }
@@ -644,6 +645,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         try_failed: requested.late_waits.try_failed && agents && owner,
         payer_changed: requested.late_waits.payer_changed && agents && owner,
         key_sign_in: requested.late_waits.key_sign_in && agents && accounts && owner,
+        key_balance: requested.late_waits.key_balance && agents && accounts && owner,
         limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
     };
     let control = requested.control
@@ -718,6 +720,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 late_waits
                     .key_sign_in
                     .then(|| crate::wire::terminals::KEY_SIGN_IN_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .key_balance
+                    .then(|| crate::wire::terminals::KEY_BALANCE_WAIT_FEATURE.to_owned()),
             )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .chain(
