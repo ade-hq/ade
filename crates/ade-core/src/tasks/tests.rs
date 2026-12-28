@@ -2946,9 +2946,13 @@ fn verify_ci_after_rebase(stacked: bool) {
                         Some(_) if git_head == task_head => "same_head",
                         Some(_) => "different_head",
                     };
-                    println!(
+                    use std::io::Write as _;
+                    // Send just this sample to the suite log, including on a pass.
+                    writeln!(
+                        std::io::stdout().lock(),
                         "ADE-1015 CLOSE state={state} task_head={task_head} git_head={git_head} closing_read={closing_read} original={original} rebased={failed_head}"
-                    );
+                    )
+                    .expect("write the Git close sample");
                 },
             )
         };
