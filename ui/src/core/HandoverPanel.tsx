@@ -159,6 +159,7 @@ export function HandoverPanel(props: {
   /** The refusal offers a start by the plan, which is the form's one bright button then. */
   planOffered?: boolean;
   onClose: () => void;
+  onAccountChange: () => void;
   onSubmit: (request: HandoverSubmit) => void;
   ref?: (form: HTMLFormElement) => void;
 }) {
@@ -219,6 +220,7 @@ export function HandoverPanel(props: {
   const clientLine = () => clientAtLimit(atLimit(), pickedClient(), false);
   const [picked, setPicked] = fields.picked;
   const pickAccount = (id: string) => {
+    if (id !== picked()) props.onAccountChange();
     setListed(id);
     setPicked(id);
   };
@@ -249,6 +251,7 @@ export function HandoverPanel(props: {
 
   const chooseClient = (next: Common_AccountClient) => {
     if (next === client()) return;
+    props.onAccountChange();
     setClient(next);
     const back = next === current();
     setListed(back ? (props.currentAccount() ?? "") : "");
@@ -1062,6 +1065,7 @@ export function HandoverPanel(props: {
               checked={local()}
               disabled={props.controls.busy()}
               onChange={(enabled) => {
+                props.onAccountChange();
                 setLocal(enabled);
                 setDestination(undefined);
               }}
