@@ -75,6 +75,56 @@ pub(super) fn write_billing_record(session: &Session, prompt: i64, status: u16) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_completed_claude_turn_clears_the_balance_wait() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    drop(core.owner().await);
+    let features = [FEATURES, &["key_balance_wait"]].concat();
+    let mut owner = core.hello(core.owner_pid, None, &features).await.0;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    super::codex_check::mark_handoff(&core, &pair.first, session.terminal());
+    session
+        .reports("UserPromptSubmit", json!({"prompt":"Review the change"}))
+        .await;
+    let prompt = wait("the admitted Claude prompt", || {
+        adapter(&core, session.terminal())?["last_prompt_submit"].as_i64()
+    })
+    .await;
+    write_billing_record(&session, prompt, 400);
+    session
+        .reports("StopFailure", json!({"error":"billing_error"}))
+        .await;
+    let refused = wait("the balance refusal was recorded", || {
+        adapter(&core, session.terminal())?["key_balance_refusal"]["at"].as_i64()
+    })
+    .await;
+    wait("the next Claude turn begins later", || {
+        (now() > refused).then_some(())
+    })
+    .await;
+    session
+        .reports("UserPromptSubmit", json!({"prompt":"Try again"}))
+        .await;
+    wait("the new prompt was admitted", || {
+        let at = adapter(&core, session.terminal())?["last_prompt_submit"].as_i64()?;
+        (at > refused).then_some(())
+    })
+    .await;
+    session.reports("Stop", json!({})).await;
+    wait("the Claude turn completed", || {
+        let at = adapter(&core, session.terminal())?["last_stop"].as_i64()?;
+        (at > refused).then_some(())
+    })
+    .await;
+    let tab = session.tab(&mut owner).await;
+    assert!(
+        tab["key_balance_refusal"].is_null(),
+        "a successfully completed turn releases the balance wait"
+    );
+    assert_ne!(tab["waits"]["reason"], "key_balance");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_balance_hook_needs_a_400_record_and_the_current_slot() {
     for (status, changed_slot) in [(None, false), (Some(429), false), (Some(400), true)] {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
