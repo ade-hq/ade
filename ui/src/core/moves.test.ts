@@ -441,6 +441,38 @@ describe("the accounts a move offers", () => {
   });
 });
 
+test.each([
+  {
+    locale: "en",
+    metered: "Work on this account can cost money.",
+    unverified: "Subscription billing could not be verified.",
+  },
+  {
+    locale: "ru",
+    metered: "Работа на этом аккаунте может стоить денег.",
+    unverified: "Не удалось подтвердить оплату по подписке.",
+  },
+] as const)(
+  "$locale keeps the wording of stored skips without an explanation",
+  ({ locale, metered, unverified }) => {
+    const previous = language();
+    setLanguage(locale);
+    flush();
+    try {
+      const account_id = "01a254bc-f780-7006-8006-5eed00000008";
+      expect(displayedMoveSkipText({ account_id, reason: "metered" })).toBe(
+        metered,
+      );
+      expect(
+        displayedMoveSkipText({ account_id, reason: "billing_route_unknown" }),
+      ).toBe(unverified);
+    } finally {
+      setLanguage(previous);
+      flush();
+    }
+  },
+);
+
 test.each(["en", "ru"] as const)(
   "%s names the Antigravity candidate's billing refusal on the tab",
   (locale) => {

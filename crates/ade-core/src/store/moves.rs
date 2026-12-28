@@ -126,6 +126,26 @@ fn read_skips(row: &Row<'_>) -> Result<Vec<AccountMoveSkip>, StoreError> {
     Ok(read.collect())
 }
 
+#[cfg(test)]
+#[test]
+fn a_stored_move_block_without_explanations_keeps_its_words() {
+    let connection = Connection::open_in_memory().unwrap();
+    let stored = r#"[
+        {"account_id":"unchecked","reason":"metered"},
+        {"account_id":"unverified","reason":"billing_route_unknown"}
+    ]"#;
+    let skipped = read_one(&connection, "SELECT ?1 AS skipped", [stored], read_skips)
+        .unwrap()
+        .unwrap();
+    assert!(skipped.iter().all(|skip| skip.explanation.is_none()));
+    assert_eq!(
+        crate::tasks::stop_text::test_move_refusal(&skipped, &MoveBilling::new()),
+        "No other account can take it by itself.\n\
+         Another account: Work on this account can cost money.\n\
+         Another account: Subscription billing could not be verified."
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MoveSkipBilling {

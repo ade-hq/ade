@@ -2671,7 +2671,9 @@ fn prepare(
             } else if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
-                service.move_billing_verified(&row, cwd, billing)
+                service.inspect_move_billing(&row, cwd, billing, || {
+                    observed_billing.insert(row.account.id.clone(), MoveSkipBilling::Key(client));
+                })
             };
             let token =
                 works_on == Some(&row.account.id) && service.pays_by_token(&row, cwd, billing);

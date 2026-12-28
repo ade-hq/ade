@@ -276,10 +276,31 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
+        self.inspect_move_billing(row, cwd, billing, || {})
+    }
+
+    /// Keep a key named by the existing route check without changing its verdict.
+    pub(crate) fn inspect_move_billing(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        observe_key: impl FnOnce(),
+    ) -> bool {
+        if !non_metered(row) {
+            return false;
+        }
         let codex = CodexBilling::Move {
             openai: billing.codex_openai_thread,
         };
-        self.prepare_billing(row, cwd, &mut billing.env.clone(), codex, Whose::Any)
+        match self.route_shown(row, cwd, &mut billing.env.clone(), codex, Whose::Any) {
+            Ok(()) => true,
+            Err(NoPlan::Named(payer)) if payer.is_key() => {
+                observe_key();
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     /// Whether the token of a subscription pays there: it stands in the settings, and nothing beside
