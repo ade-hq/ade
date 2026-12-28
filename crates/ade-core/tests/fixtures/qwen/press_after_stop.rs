@@ -212,6 +212,44 @@ impl Setup {
             (self.fixture.qw_tab(&tab)["state"] == "exited").then_some(())
         });
     }
+
+    /// The agent works in a team, and the owner's connection gives tasks.
+    fn in_a_team(&mut self) {
+        let mut connection = self.fixture.core.connect();
+        let mut greeting = hello();
+        greeting["features"] = json!(["agents", "accounts", "tasks", "control"]);
+        self.fixture.core.write(&mut *connection, &greeting);
+        let welcome = self.fixture.core.read(&mut *connection);
+        assert_eq!(welcome["features"], greeting["features"]);
+        self.fixture.connection = connection;
+        let db = self.fixture.db();
+        let team = "UPDATE projects SET agent_mode = 'team' WHERE id = ?1";
+        let changed = db.execute(team, [self.fixture.project.as_str()]);
+        assert_eq!(changed.unwrap(), 1);
+        let seat = "UPDATE roles SET seat = 'worker' WHERE id = ?1";
+        let changed = db.execute(seat, [self.first["role"]["id"].as_str()]);
+        assert_eq!(changed.unwrap(), 1);
+    }
+
+    /// A task for the agent, which comes to it as a letter.
+    fn gives(&mut self, title: &str) {
+        let task = json!({"project_id":self.fixture.project, "kind":"research", "title":title});
+        let task = ok(self.fixture.write("task.create", task))["task"]["id"].clone();
+        let given = json!({"task_id":task, "purpose":"work",
+            "to":{"kind":"role", "role_id":self.first["role"]["id"]}});
+        let given = self.fixture.write("task.dispatch", given);
+        println!("ADE1105 the task {title}: {given}");
+        assert_eq!(given["ok"], true, "{given}");
+    }
+
+    /// Nothing of a limit keeps the agent or its letters.
+    fn free(&mut self, when: &str) {
+        let tab = self.tab();
+        let tab = self.fixture.qw_tab(&tab);
+        println!("ADE1105 {when}: {} {}", tab["agent"]["state"], tab["waits"]);
+        assert_ne!(tab["agent"]["state"], "at_limit", "{when}: {tab}");
+        assert_ne!(tab["waits"]["reason"], "limit", "{when}: {tab}");
+    }
 }
 
 /// A good turn ended the stop, and the end of that agent does not bring it back.
@@ -230,4 +268,35 @@ fn a_press_after_a_good_turn_asks_nobody_also_once_that_agent_has_ended() {
     let answer = setup.fixture.write("agent.relaunch", args);
     println!("ADE1105 after a good turn and the end of the agent: {answer}");
     assert_eq!(answer["ok"], true, "an ended stop came back: {answer}");
+}
+
+/// The letter that waited at the limit goes with the start that the person said yes to, and none
+/// waits for that limit after it.
+#[test]
+fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
+    for ended in [false, true] {
+        let mut setup = stopped("unknown", true);
+        setup.in_a_team();
+        setup.gives("Count the rows");
+        let first = setup.generation();
+        if ended {
+            setup.ends(first);
+        }
+        let args = resume_of(&setup, first);
+        let asked = setup.fixture.write("agent.relaunch", args);
+        says_yes(&mut setup, &asked, true);
+        let told = setup.launches.lock().unwrap()[1].args.clone();
+        assert!(
+            told.iter().any(|arg| arg.contains("ade mail inbox")),
+            "the letter did not go with the yes: {told:?}"
+        );
+        setup.free("after the yes");
+        let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
+            "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
+                "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
+        let end = json!({"hook_event_name":"Stop"});
+        turn(&mut setup, &answered.to_string(), end, "waiting_input");
+        setup.gives("Count the columns");
+        setup.free("with the next letter");
+    }
 }
