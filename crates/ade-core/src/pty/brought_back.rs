@@ -344,7 +344,8 @@ fn the_word(
         read.word = None;
         return None;
     }
-    let mut goes_on = word.signed_in.still_stands(service, Some(&row));
+    let nobody = (service.pty.silence(service, &row)).is_some_and(|one| one.signed_out.is_some());
+    let mut goes_on = !nobody && word.signed_in.still_stands(service, Some(&row));
     if !goes_on && word.payer.is_some() && service.pty.asked_about(service, &row) {
         word.signed_in = SignedIn::before(&row, service.sign_in_mark(&row));
         goes_on = true;
@@ -376,13 +377,15 @@ fn held(
     }
     let waiting = letters || read.holds_event();
     let row = row.filter(|row| waiting && row.account.client == AccountClient::ClaudeCode)?;
+    let silence = service.pty.silence(service, row);
+    let nobody = (silence.as_ref()).is_some_and(|one| one.signed_out.is_some());
     let goes_on = match &read.word {
-        Some(word) => word.signed_in.still_stands(service, Some(row)),
+        Some(word) => !nobody && word.signed_in.still_stands(service, Some(row)),
         // It was there from the start.
         None => read.elsewhere.is_some(),
     };
     drop(read);
-    let silence = service.pty.silence(service, row)?;
+    let silence = silence?;
     (!goes_on && !service.pty.plan_pays(service, row)).then(|| LettersHeld {
         id: silence.id(generation),
         since: timestamp(silence.since),
@@ -772,6 +775,15 @@ impl Manager {
             return Ok(GoOnResult {});
         }
         let shown = shown.filter(|shown| shown.id == args.id);
+        // A turn would only fail there, and the letter would be spent on it.
+        if (shown.as_ref()).is_some_and(|shown| shown.signed_out.is_some()) {
+            return Err(error(
+                ErrorCode::Conflict,
+                "Nobody is signed in to the agent's account",
+                false,
+                json!({"reason": "signed_out"}),
+            ));
+        }
         // Of a silent client the person was shown only the sign-in that it was asked about.
         let signed_in = row.zip(shown).and_then(|(row, shown)| {
             if shown.paid_elsewhere.is_some() {

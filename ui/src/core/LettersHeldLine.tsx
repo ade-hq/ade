@@ -10,7 +10,7 @@ import { waitsForDecision } from "./waits-for-decision";
 
 const text = strings.terminal.role.lettersHeld;
 
-/** Why the letters of this tab wait, with the two ways out of it. */
+/** Why the letters of this tab wait, with the ways out of it. */
 export function LettersHeldLine(props: {
   terminal: Common_Terminal;
   client: CoreClient | null | undefined;
@@ -97,7 +97,13 @@ export function LettersHeldLine(props: {
               />
             )}
           </Show>
-          <Show when={props.client?.welcome.features.includes("letters_held")}>
+          {/* Without a sign-in a turn would fail, and the letter with it. */}
+          <Show
+            when={
+              !now().signed_out &&
+              props.client?.welcome.features.includes("letters_held")
+            }
+          >
             <RoleAction
               label={text.goOn}
               reason={pressed() === now().id ? text.going : props.busy}
