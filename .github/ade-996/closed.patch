@@ -341,7 +341,7 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..67b6e9b3b15450307501c8b058ef876f
                      // The client is asked once before its silence counts for nothing.
                      let unread = !first
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 82d59fb989207a576a17c5de35d2c24916b65d31..01780bd6c01b376e659c2289801166f133a4fa51 100644
+index 82d59fb989207a576a17c5de35d2c24916b65d31..2c68cd608f5ec33adc17c5b9ee6e9ac6eb650250 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
 @@ -415,8 +415,12 @@ impl Service {
@@ -398,6 +398,70 @@ index 82d59fb989207a576a17c5de35d2c24916b65d31..01780bd6c01b376e659c2289801166f1
                  .is_none()
          };
          if counts {
+@@ -1278,6 +1295,63 @@ mod qwen_tests {
+         }
+     }
+ 
++    /// A used-up window asked for at 8, and room asked for at 10. The two overlap when the window was
++    /// seen at 10 or later, and then it stays, whichever answer comes first.
++    #[test]
++    fn a_used_up_window_stays_against_an_overlapping_question_in_either_order() {
++        for (client, source) in [
++            (AccountClient::Codex, LimitSource::CodexAppServer),
++            (AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl),
++            (AccountClient::Antigravity, LimitSource::AgyUsage),
++            (AccountClient::OpenCode2, LimitSource::OpenCode2Console),
++        ] {
++            let reading = |percent: u32, reset: Option<i64>, at| {
++                let window = AccountLimitWindow {
++                    name: "primary".into(),
++                    model: None,
++                    used_percent: Some(Number::from(percent)),
++                    resets_at: reset.map(timestamp),
++                    window_minutes: None,
++                    reached: percent == 100,
++                };
++                Policy::default().reading(source, vec![window], true, at)
++            };
++            for reset in [Some(AT + 3_600_000), None] {
++                // When the window was seen, whether it comes first, when the second answer is saved,
++                // whether the window stays.
++                for (seen, first, saved, stays) in [
++                    (AT + 12, true, AT + 15, true),
++                    (AT + 12, false, AT + 15, true),
++                    (AT + 10, true, AT + 15, true),
++                    (AT + 10, false, AT + 15, true),
++                    (AT + 9, true, AT + 15, false),
++                    (AT + 9, false, AT + 15, false),
++                    // The clock was set back after the room had come: nothing says which was first.
++                    (AT + 9, false, AT + 9, true),
++                ] {
++                    let mut fx = account_fixture(client);
++                    let full = reading(100, reset, seen);
++                    let room = reading(20, Some(AT + 3_600_000), AT + 14);
++                    let mut answers = [(full.clone(), AT + 8), (room.clone(), AT + 10)];
++                    if !first {
++                        answers.reverse();
++                    }
++                    for ((answer, asked), at) in answers.into_iter().zip([AT + 14, saved]) {
++                        fx.store
++                            .save_limit_answer(&mut fx.row, answer, None, asked, at)
++                            .unwrap();
++                    }
++                    let id = fx.row.account.id.clone();
++                    assert_eq!(
++                        fx.store.account(&id).unwrap().unwrap().account.limits,
++                        Some(if stays { full } else { room }),
++                        "{client:?}: used up until {reset:?}, seen at {seen}, first {first}, then saved at {saved}"
++                    );
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn codex_room_asked_before_the_stop_does_not_replace_it() {
+         keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);
 diff --git a/crates/ade-core/src/accounts/unknown_limit.rs b/crates/ade-core/src/accounts/unknown_limit.rs
 index adadc2d307cf14ec1f95944a56fe3ed978cb7f86..d00979ab1a7662121636f5432d4fc457f20917e9 100644
 --- a/crates/ade-core/src/accounts/unknown_limit.rs
@@ -3028,8 +3092,39 @@ index cdcf141c51392873a5bb1ff9fec9f94c46b0ef96..d0967b8e5d09f4b4a489eb557c1d6e08
              move_threads: Mutex::default(),
              gate_clock: Arc::default(),
              wait_changed: Arc::default(),
+diff --git a/crates/ade-core/src/store/accounts.rs b/crates/ade-core/src/store/accounts.rs
+index 5837a793d6e7b5db4f7129758fe68bc5c05f75c7..18157ae7b686b9132cf2dda07d77ba6601deb4d5 100644
+--- a/crates/ade-core/src/store/accounts.rs
++++ b/crates/ade-core/src/store/accounts.rs
+@@ -481,13 +481,20 @@ impl Store {
+         let late = match (evidence_at, row.account.limits.as_ref()) {
+             (Some(incoming), Some(stored)) => {
+                 let used_up = |reading: &AccountLimitReading| reading.used_up_at(at);
+-                if used_up(stored) && !reading.as_ref().is_some_and(used_up) {
+-                    parse_limit_timestamp(&stored.read_at)
+-                        .is_some_and(|seen| seen >= incoming && seen <= at)
+-                } else {
+-                    self.limit_evidence_at(&row.account.id, stored)?
++                let full = reading.as_ref().filter(|reading| used_up(reading));
++                let overlaps = used_up(stored)
++                    && full.is_none()
++                    && parse_limit_timestamp(&stored.read_at)
++                        .is_some_and(|seen| seen >= incoming && seen <= at);
++                // The same in the other order of arrival: a used-up window is late only if it was
++                // seen before the question of the stored answer began.
++                let incoming = full
++                    .and_then(|full| parse_limit_timestamp(&full.read_at))
++                    .unwrap_or(incoming);
++                overlaps
++                    || self
++                        .limit_evidence_at(&row.account.id, stored)?
+                         .is_some_and(|current| current > incoming && current <= at)
+-                }
+             }
+             _ => false,
+         };
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
-index e15ea745a2b38636e69c08e2239bd59034846c48..f632bdd8a92cf3a0657ca7c72dd0efc9f58591a7 100644
+index e15ea745a2b38636e69c08e2239bd59034846c48..98a48996e5b85d9fa8f41f43aec8e3e6bd0c37a2 100644
 --- a/crates/ade-core/src/store/claude.rs
 +++ b/crates/ade-core/src/store/claude.rs
 @@ -452,6 +452,32 @@ impl Store {
@@ -3090,7 +3185,74 @@ index e15ea745a2b38636e69c08e2239bd59034846c48..f632bdd8a92cf3a0657ca7c72dd0efc9
                  continue;
              }
              if !same || past.ended_in != Some(AdapterState::AtLimit) {
-@@ -2101,6 +2128,83 @@ mod tests {
+@@ -1997,6 +2024,66 @@ mod tests {
+         assert!(limit(&fixture.store).is_none());
+     }
+ 
++    /// The clock was set back while the question that brought the used-up window was under way, so
++    /// its reading lies ahead of the clock. Room asked for before that question still proves nothing.
++    #[test]
++    fn a_used_up_window_ahead_of_the_clock_gives_way_only_to_a_later_question() {
++        use crate::{
++            accounts::limits::Policy,
++            pty::synthetic_account,
++            store::Change,
++            wire::accounts::{AccountLimitWindow, LimitSource},
++        };
++
++        const AT: Millis = 2_000;
++        let mut fixture = fixture();
++        let client = AccountClient::Codex;
++        let home = fixture._platform.paths.home().join(client.plain_home());
++        fs::create_dir_all(&home).unwrap();
++        let mut account =
++            synthetic_account(fixture._platform.paths.as_ref(), "codex", &home, client, 0);
++        let store = &mut fixture.store;
++        store.apply(&[Change::PutAccount(&account)]).unwrap();
++        let reading = |used, sampled| {
++            Policy::default().reading(
++                LimitSource::CodexAppServer,
++                vec![AccountLimitWindow {
++                    name: "primary".into(),
++                    model: None,
++                    used_percent: Some(serde_json::Number::from(used)),
++                    resets_at: Some(timestamp(60_000)),
++                    window_minutes: None,
++                    reached: used == 100_u32,
++                }],
++                true,
++                sampled,
++            )
++        };
++        let stored = |store: &Store| store.account("codex").unwrap().unwrap().account.limits;
++
++        let full = reading(100, AT + 12);
++        store
++            .save_limit_answer(&mut account, full.clone(), None, AT + 9, AT + 12)
++            .unwrap();
++        store
++            .save_limit_answer(&mut account, reading(20, AT + 11), None, AT + 8, AT + 11)
++            .unwrap();
++        assert_eq!(
++            stored(store),
++            Some(full),
++            "room from an earlier question took the place of the used-up window"
++        );
++        let room = reading(20, AT + 14);
++        store
++            .save_limit_answer(&mut account, room.clone(), None, AT + 13, AT + 14)
++            .unwrap();
++        assert_eq!(
++            stored(store),
++            Some(room),
++            "a later question did not open it"
++        );
++    }
++
+     #[test]
+     fn claude_full_window_dates_only_a_stop_inside_the_window() {
+         use crate::{
+@@ -2101,6 +2188,83 @@ mod tests {
          assert_eq!(ended_mark.resets_at, None);
      }
  
@@ -3805,9 +3967,18 @@ index 0000000000000000000000000000000000000000..271468aa0dadc278f935749f666df06d
 +    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
 +}
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..3e1aee510efa94a1d04456baffb415cad4bc596f 100644
+index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..c5f54ab74eb3f6ec1c0dc28095f5034ccce3762f 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
+@@ -521,7 +521,7 @@ A reading older than the stored one is not taken. When the client gave no answer
+ 
+ A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
+ 
+-An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the time of that reading. Of two questions that overlap, or began in the same millisecond, the used-up window stays.
++An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the time of that reading. Of two questions that overlap, or began in the same millisecond, the used-up window stays, whichever answer comes first: an answer with a used-up window is late only if that window was read before the question of the stored answer began.
+ 
+ Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
+ 
 @@ -653,9 +653,10 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
  **A start that somebody asked for, on an account that nobody can ask (ADE-835).** adehq cannot ask Claude Code for the limits of some accounts: on Windows, in a folder with an organisation's managed settings, and on a plan without a limits probe ([recovery.md](recovery.md#account-eligibility-and-wakeups)). An account that can be asked and did not answer is not one of them. A start is asked for when a person makes it in the window or on a phone, or a role makes it through its command: a start, a relaunch, a resume, a past session and «Restart and go on» alike. For such a start:
  

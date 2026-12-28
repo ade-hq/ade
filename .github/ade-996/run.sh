@@ -15,9 +15,11 @@ by=
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
 }
-if [ "${1:-}" = suites ]; then
+if [[ ${1:-} =~ ^(suites|store|accounts)$ ]]; then
+  filters=(accounts:: store:: usage:: agents:: account_plan::)
+  [ "$1" = suites ] || filters=("$1::")
   cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
-    -- accounts:: store:: usage:: agents:: account_plan:: > logs/suites.log 2>&1
+    -- "${filters[@]}" > logs/suites.log 2>&1
   code=$?
   if [ "${RUNNER_OS:-}" = Windows ]; then
     # A case that returns at once on Windows counts as not run, whatever the harness prints.
@@ -258,7 +260,27 @@ all() {
   shift
   for name in "$@"; do rounds "$name" "$times"; done
 }
+# The two cases of the order in which answers about the limits come. Each red arm fells its own one.
+ahead() {
+  module=store::claude::tests
+  all "$1" a_used_up_window_ahead_of_the_clock_gives_way_only_to_a_later_question
+}
+order() {
+  module=accounts::limits::qwen_tests
+  all "$1" a_used_up_window_stays_against_an_overlapping_question_in_either_order
+}
 case ${1:?} in
+  answers) ahead 10; order 10 ;;
+  without-ahead)
+    order 3
+    must=fall by='room from an earlier question took the place of the used-up window'
+    ahead 3
+    ;;
+  without-order)
+    ahead 3
+    must=fall by='used up until .*, seen at [0-9]+, first false, then saved at'
+    order 3
+    ;;
   plain) all 25 $plain ;;
   who) all 50 $plain ;;
   order)

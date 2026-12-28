@@ -1,0 +1,18 @@
+--- a/crates/ade-core/src/store/accounts.rs
++++ b/crates/ade-core/src/store/accounts.rs
+@@ -491,12 +491,10 @@
+                 let incoming = full
+                     .and_then(|full| parse_limit_timestamp(&full.read_at))
+                     .unwrap_or(incoming);
+-                if used_up(stored) && full.is_none() {
+-                    overlaps
+-                } else {
+-                    self.limit_evidence_at(&row.account.id, stored)?
++                overlaps
++                    || self
++                        .limit_evidence_at(&row.account.id, stored)?
+                         .is_some_and(|current| current > incoming && current <= at)
+-                }
+             }
+             _ => false,
+         };
