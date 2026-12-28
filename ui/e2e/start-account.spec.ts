@@ -6688,10 +6688,12 @@ async function stoppedCardWithAccount(
   account: Common_Account,
   initiallyStopped: boolean,
   answer: "held" | "error" = "held",
+  language: Language = "ru",
+  resume = false,
 ) {
   await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
   if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
-  const saved = legacyStopped(false);
+  const saved = legacyStopped(resume);
   const ended = {
     ...saved,
     agent: { ...saved.agent, state: "ended" },
@@ -6704,7 +6706,7 @@ async function stoppedCardWithAccount(
   };
   const view = await open(
     page,
-    "ru",
+    language,
     width,
     {
       previews: byPlan,
@@ -6727,10 +6729,18 @@ async function stoppedCardWithAccount(
   return view;
 }
 
-for (const width of [390, 1200]) {
-  for (const answer of ["ready", "next account", "blocked", "error"] as const) {
+for (const [width, height] of [
+  [390, 844],
+  [390, 740],
+  [1200, 960],
+] as const) {
+  const answers =
+    height === 740
+      ? (["next account", "blocked"] as const)
+      : (["ready", "next account", "blocked", "error"] as const);
+  for (const answer of answers) {
     test(
-      `ADE-1092 late plan status (${answer}) leaves the stopped controls in place at ${width}px`,
+      `ADE-1092 late plan status (${answer}) leaves the stopped controls in place at ${width}px${height === 740 ? " short" : ""}`,
       {
         annotation: [
           stoppedCardChargeCoverage,
@@ -6741,7 +6751,7 @@ for (const width of [390, 1200]) {
           },
         ],
       },
-      async ({ page }) => {
+      async ({ page }, info) => {
         await addLateAnswers(page, "account.plan.preview");
         const terminal = legacyStopped(false);
         const next = { ...planned, overage: "none" } satisfies Common_Account;
@@ -6774,6 +6784,7 @@ for (const width of [390, 1200]) {
           "terminals",
           false,
         );
+        await page.setViewportSize({ width, height });
         await answerIsLate(page);
         const { start, output } = stoppedCardActions(page);
         const card = page.locator(".role-view-terminal .stopped-role");
@@ -6989,9 +7000,237 @@ for (const width of [390, 1200]) {
         }
         for (const description of descriptions)
           if (description.status === "rejected") throw description.reason;
+        if (answer === "next account" || blocked) {
+          await shot(page, {
+            path: info.outputPath(
+              `ade-1092-ru-${width}x${height}-plan-${blocked ? "blocked" : "next"}.png`,
+            ),
+            animations: "disabled",
+          });
+        }
       },
     );
   }
+}
+
+test("ADE-1092 frame ru 390 saved Codex without another payer", async ({
+  page,
+}) => {
+  const account = { ...legacyIncluded, label: "Рабочая подписка Codex" };
+  const view = await stoppedCardWithAccount(
+    page,
+    390,
+    account,
+    true,
+    "held",
+    "ru",
+    true,
+  );
+  await answerWith(
+    page,
+    "account.resolve",
+    resolvedLaunch(account, "client_default"),
+  );
+  await releaseAnswers(page);
+  const { start, cost, accountLine } = stoppedCardActions(page);
+  await expect(accountLine).toContainText(account.label);
+  await expect(cost).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  await shot(page, {
+    path: "artifacts/ade-1092/ru-390-saved-codex-no-other-payer.png",
+    animations: "disabled",
+  });
+});
+
+for (const [language, width] of [
+  ["ru", 320],
+  ["ru", 390],
+  ["ru", 1200],
+  ["en", 390],
+] as const) {
+  for (const state of ["checking", "cost-known", "payer-unknown"] as const) {
+    test(`ADE-1092 frame ${language} ${width} ${state}`, async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        label:
+          language === "ru"
+            ? "Рабочая подписка Codex"
+            : "Codex work subscription",
+        overage: "possible",
+      };
+      const view = await stoppedCardWithAccount(
+        page,
+        width,
+        account,
+        true,
+        state === "payer-unknown" ? "error" : "held",
+        language,
+      );
+      const card = page.locator(".role-view-terminal .stopped-role");
+      const start = card.getByRole("button", {
+        name: view.role.start,
+        exact: true,
+      });
+      const cost = card.locator(".role-launch-cost");
+      if (state === "cost-known") {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+        await expect(cost).toHaveText(view.words.narrowOveragePossible);
+      } else if (state === "payer-unknown") {
+        await expect(cost).toHaveText(view.words.maybePaidStart);
+      }
+      if (state === "checking") await expect(start).toBeDisabled();
+      else await expect(start).toBeEnabled();
+      await expect(start).toBeInViewport({ ratio: 1 });
+      const output = card.getByRole("button", {
+        name: catalogs[language].terminal.transcript.show,
+        exact: true,
+      });
+      await expect(output).toBeInViewport({ ratio: 1 });
+      if (width === 1200) {
+        const startBox = await stoppedButtonBox(start);
+        const outputBox = await stoppedButtonBox(output);
+        expect(startBox.y, "The narrow card keeps its buttons on one row").toBe(
+          outputBox.y,
+        );
+      }
+      if (width === 320) {
+        const startBox = (await start.boundingBox())!;
+        const outputBox = (await output.boundingBox())!;
+        expect(
+          startBox.x + startBox.width <= outputBox.x ||
+            startBox.y + startBox.height <= outputBox.y,
+          "The two controls have no overlap at 320px",
+        ).toBe(true);
+      }
+      if (state !== "checking") await expect(cost).toBeInViewport({ ratio: 1 });
+      await shot(page, {
+        path: `artifacts/ade-1092/${language}-${width}-${state}.png`,
+        animations: "disabled",
+      });
+    });
+  }
+}
+
+for (const [frame, height, failed] of [
+  ["390x740 cost-known", 740, false],
+  ["390 crash-with-cost", 844, true],
+] as const) {
+  test(`ADE-1092 frame ru ${frame}`, async ({ page }) => {
+    const account: Common_Account = {
+      ...legacyIncluded,
+      label: "Рабочая подписка Codex",
+      overage: "possible",
+    };
+    const view = await stoppedCardWithAccount(page, 390, account, true);
+    await page.setViewportSize({ width: 390, height });
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    const { start, output, cost, accountLine } = stoppedCardActions(page);
+    await expect(start).toBeEnabled();
+    await expect(cost).toHaveText(view.words.narrowOveragePossible);
+    await expect(accountLine).toContainText(account.label);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    await page.evaluate(() => document.fonts.ready);
+    if (failed) {
+      const reason = card.locator(".stopped-role-cause");
+      await expect(reason).toHaveCount(0);
+      const boxes = async () => [
+        await start.boundingBox(),
+        await output.boundingBox(),
+      ];
+      const before = await boxes();
+      const saved = legacyStopped(false);
+      await publishEvent(page, "terminal.updated", 805, {
+        terminal: {
+          ...saved,
+          agent: { ...saved.agent, state: "ended" },
+          exit: {
+            reason: "exited",
+            status: { kind: "unix_code", code: 1 },
+            forced: false,
+            at: new Date().toISOString(),
+          },
+        } satisfies Common_Terminal,
+      });
+      await expect(reason).toHaveText(ru.terminal.stoppedRole.code(1));
+      expect(
+        await boxes(),
+        "A late crash reason cannot move either button",
+      ).toEqual(before);
+      expect(await view.relaunches()).toEqual([]);
+    }
+    const geometry = await card.evaluate((element) => {
+      const selectors = [
+        ".stopped-role-actions",
+        ".role-launch-cost",
+        ".stopped-role-cause",
+        "[data-launch-account]",
+        ".stopped-role-state",
+      ];
+      return selectors.flatMap((selector) => {
+        const line = element.querySelector(selector);
+        if (!line) return [];
+        const r = line.getBoundingClientRect();
+        return [
+          {
+            selector,
+            top: r.top,
+            bottom: r.bottom,
+            colour: getComputedStyle(line).color,
+            role: line.getAttribute("role"),
+          },
+        ];
+      });
+    });
+    console.info(`ADE-1092 frame ${frame}: ${JSON.stringify(geometry)}`);
+    await shot(page, {
+      path: `artifacts/ade-1092/ru-${frame.replaceAll(" ", "-")}.png`,
+      animations: "disabled",
+    });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(output).toBeInViewport({ ratio: 1 });
+    await expect(cost).toBeInViewport({ ratio: 1 });
+    if (failed) {
+      const reason = card.locator(".stopped-role-cause");
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      expect(geometry[2]?.colour).not.toBe(geometry.at(-1)?.colour);
+    }
+    expect(geometry.map((line) => line.selector)).toEqual([
+      ".stopped-role-actions",
+      ".role-launch-cost",
+      ...(failed ? [".stopped-role-cause"] : []),
+      "[data-launch-account]",
+      ".stopped-role-state",
+    ]);
+    for (const [index, line] of geometry.entries()) {
+      if (index)
+        expect(line.top).toBeGreaterThanOrEqual(geometry[index - 1]!.bottom);
+    }
+    expect(
+      await card.evaluate((element) =>
+        Array.from(
+          element.querySelectorAll(
+            ".stopped-role-actions, .role-launch-cost, .stopped-role-cause, [data-launch-account], .stopped-role-state",
+          ),
+        ).map((child) => child.textContent?.trim()),
+      ),
+    ).toEqual([
+      expect.stringMatching(/Запустить.*Показать вывод/s),
+      view.words.narrowOveragePossible,
+      ...(failed ? [ru.terminal.stoppedRole.code(1)] : []),
+      expect.stringContaining(account.label),
+      expect.stringContaining(ru.terminal.stoppedRole.stopped),
+    ]);
+  });
 }
 
 for (const [width, overage] of [
