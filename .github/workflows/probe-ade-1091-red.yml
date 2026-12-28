@@ -1,0 +1,99 @@
+name: ADE-1091 red cases
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-1091-red
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+jobs:
+  compile:
+    name: Compile tests with Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - run: cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
+  core:
+    name: Core stall marker
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the single core case
+        run: |
+          cargo test --locked -p ade-core --lib --features sandbox \
+            ipc::control::tests::account_plan::check_stalled::a_claude_check_that_will_not_end_is_reported_only_while_it_is_alive \
+            -- --exact --nocapture
+  browser:
+    name: Settings red in ${{ matrix.engine }}
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - chromium
+          - webkit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the two localized settings cases
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          bash scripts/browser-e2e.sh --project "$ENGINE" --reporter=line --trace=on \
+            ui/e2e/account-check-stalled.spec.ts
+      - name: Upload browser failure evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1091-red-${{ matrix.engine }}
+          path: artifacts/browser/
+          if-no-files-found: ignore
+          retention-days: 7
