@@ -178,6 +178,14 @@ impl Manager {
         self.project_role_operations(&format!("{project}/{key}"))
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_role_turn_is_held(&self, project: &str, key: &str) -> bool {
+        matches!(
+            self.role_turn(project, key).try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// The answer to a request that ended with `cause` before it was admitted. `seen`: the agent as
     /// it was when a client was asked, if the request has not looked at it since. A refusal for an
     /// agent that a person has stopped or removed meanwhile would offer them a start that they have

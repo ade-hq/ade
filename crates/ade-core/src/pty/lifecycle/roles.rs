@@ -1719,6 +1719,9 @@ impl Manager {
         }
         // Another start of the same agent waits for this one. One of another agent does not: the
         // project's order is given back while a client is asked.
+        let operations = self.project_role_operations(&args.project_id);
+        let own_turn = self.role_turn(&args.project_id, &args.role.key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
         // The vendor read must finish before the project, repository or tab is locked.
         let antigravity = if client == AccountClient::Antigravity
             && managed_plan.is_none()
@@ -1748,6 +1751,13 @@ impl Manager {
                     )?;
                 }
                 check_pause(service, &store, principal, &args.project_id)?;
+                if let Some(role) = &existing {
+                    let row = role
+                        .terminal_id
+                        .as_ref()
+                        .and_then(|_| role_terminal(&store, role).ok());
+                    first.sees(self, &store, role, row.as_ref())?;
+                }
                 let resolve = ResolveArgs {
                     client,
                     account_id: args.account_id.clone(),
@@ -1760,9 +1770,6 @@ impl Manager {
         } else {
             None
         };
-        let operations = self.project_role_operations(&args.project_id);
-        let own_turn = self.role_turn(&args.project_id, &args.role.key);
-        let _own_turn = own_turn.lock().expect("role turn poisoned");
         let order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
         let past = args
@@ -2719,6 +2726,7 @@ impl Manager {
             {
                 let (role, row, binding, _) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
+                first.sees(self, &store, &role, Some(&row))?;
                 let account_id = if args.account_id.is_some() {
                     args.account_id.clone()
                 } else if let Some(binding) = &binding {

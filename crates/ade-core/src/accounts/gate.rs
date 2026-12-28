@@ -1180,11 +1180,28 @@ pub(crate) fn full_limit_key(service: &Service, row: &AccountRecord) -> bool {
 }
 
 pub(crate) fn full_limit_may_charge(service: &Service, row: &AccountRecord) -> bool {
+    full_limit_may_charge_with(row, || antigravity_charge_settings(service, row))
+}
+
+pub(super) fn antigravity_charge_settings(
+    service: &Service,
+    row: &AccountRecord,
+) -> (Option<bool>, Option<bool>) {
+    (
+        super::agy_usage::credits_at(row.canonical.as_path()).ok(),
+        crate::agents::antigravity::adc_enabled(service.platform.paths.home()).ok(),
+    )
+}
+
+pub(super) fn full_limit_may_charge_with(
+    row: &AccountRecord,
+    antigravity: impl FnOnce() -> (Option<bool>, Option<bool>),
+) -> bool {
     row.account.is_metered()
-        || row.account.client == AccountClient::Antigravity
-            && (super::agy_usage::credits_at(row.canonical.as_path()).unwrap_or(true)
-                || crate::agents::antigravity::adc_enabled(service.platform.paths.home())
-                    .unwrap_or(true))
+        || row.account.client == AccountClient::Antigravity && {
+            let (credits, cloud) = antigravity();
+            credits.unwrap_or(true) || cloud.unwrap_or(true)
+        }
         || row.account.client == AccountClient::Codex
             && !row.account.limits.as_ref().is_some_and(|reading| {
                 reading.codex_credits.as_ref().is_some_and(|credits| {

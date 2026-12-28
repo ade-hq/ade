@@ -9,7 +9,7 @@ use std::{
 
 use crate::accounts::{
     billing_route::{self, AntigravityReading, AntigravityRefusal, CodexBilling},
-    extra_usage::PressedWait,
+    extra_usage::{PressedLimitAnswer, PressedWait},
     moves::BillingCheck,
 };
 use crate::{
@@ -450,8 +450,12 @@ impl PressedCharges {
     }
 
     pub(super) fn note_gate_read(&mut self, account: &str) {
-        self.seen.insert(account.into());
-        self.read.entry(account.into()).or_default();
+        if let Some(answer) = self.wait.take_gate_read(account) {
+            self.keep_limits(account.into(), answer);
+        } else {
+            self.seen.insert(account.into());
+            self.read.entry(account.into()).or_default();
+        }
     }
 
     fn may_ask(&self, account: &str) -> bool {
@@ -511,8 +515,12 @@ impl PressedCharges {
     }
 
     fn read_limits(&mut self, service: &Service, account: String) {
-        self.seen.insert(account.clone());
         let answer = self.wait.ask_with_proof(service, account.clone());
+        self.keep_limits(account, answer);
+    }
+
+    fn keep_limits(&mut self, account: String, answer: PressedLimitAnswer) {
+        self.seen.insert(account.clone());
         if let Some(proof) = answer.proof {
             self.agy.insert(
                 account.clone(),
@@ -523,6 +531,8 @@ impl PressedCharges {
                     preflight_sign_in: None,
                 }),
             );
+        } else {
+            self.agy.remove(&account);
         }
         self.read.insert(account, answer.fresh);
     }

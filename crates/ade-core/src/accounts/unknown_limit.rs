@@ -58,9 +58,9 @@ pub(crate) struct Press {
 impl Press {
     pub(crate) fn agrees(self, service: &Service, row: &AccountRecord) -> bool {
         Uuid::parse_str(&row.account.id).ok() == Some(self.account)
-            && self
-                .terms
-                .is_some_and(|shown| terms(service, row) == Some(shown))
+            && self.terms.is_some_and(|shown| {
+                terms(service, row).is_some_and(|(current, _)| current == shown)
+            })
     }
 }
 
@@ -73,8 +73,16 @@ pub(crate) fn retry() -> Error<ErrorCode> {
     )
 }
 
-fn terms(service: &Service, row: &AccountRecord) -> Option<[u8; 32]> {
+fn terms(service: &Service, row: &AccountRecord) -> Option<([u8; 32], bool)> {
     let account = &row.account;
+    let antigravity = if account.client == AccountClient::Antigravity {
+        gate::antigravity_charge_settings(service, row)
+    } else {
+        (None, None)
+    };
+    let (credits, cloud) = antigravity;
+    // The warning and the hash describe the same settings read.
+    let may_charge = gate::full_limit_may_charge_with(row, || antigravity);
     let shown = json!({
         "label": account.label,
         "client": account.client,
@@ -88,14 +96,11 @@ fn terms(service: &Service, row: &AccountRecord) -> Option<[u8; 32]> {
         "identity": account.sign_in.identity,
         "plan": account.sign_in.plan,
         "overage": account.overage,
-        "may_charge_extra": gate::full_limit_may_charge(service, row),
-        "antigravity_google_cloud": if account.client == AccountClient::Antigravity {
-            crate::agents::antigravity::adc_enabled(service.platform.paths.home()).ok()
-        } else {
-            None
-        },
+        "may_charge_extra": may_charge,
+        "antigravity_credits": credits,
+        "antigravity_google_cloud": cloud,
     });
-    hash_arguments(shown.as_object()?).ok()
+    Some((hash_arguments(shown.as_object()?).ok()?, may_charge))
 }
 
 impl Scope {
@@ -149,10 +154,9 @@ impl Offers {
         if gate::full_limit_key(service, &row) {
             return cause;
         }
-        let Some(terms) = terms(service, &row) else {
+        let Some((terms, may_charge)) = terms(service, &row) else {
             return cause;
         };
-        let may_charge = gate::full_limit_may_charge(service, &row);
         let issued = Uuid::now_v7();
         {
             let now = Instant::now();

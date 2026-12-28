@@ -1027,6 +1027,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The question keeps a press that begins while its confirmation is disabled. */
+.role-tab-header .core-confirm > .danger:disabled {
+  pointer-events: none;
+}
+
 /* ADE-685: above the list, the branch that stayed when its folder went. */
 .wt-branch-kept {
   display: grid;

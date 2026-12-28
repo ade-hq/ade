@@ -512,3 +512,79 @@ async fn unchanged_charge_terms_keep_the_unknown_offer_when_room_is_known() {
     let reply = case.press("agent.start", &press).await;
     case.started(&reply, &account);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_different_account_gets_its_own_unknown_limit_offer() {
+    let mut case = Case::new().await;
+    let first = case.account("first").await;
+    let second = case.account("second").await;
+    case.plan(&[(&first, None), (&second, None)]);
+    case.unknown(&first);
+    case.unknown(&second);
+
+    let args = case.args("worker", Some(&first));
+    let response = case.press("agent.start", &args).await;
+    let old = case.offered(&response, &first);
+    let args = consent(&case.args("worker", Some(&second)), &second, old.clone());
+    let refused = case.press("agent.start", &args).await;
+    assert_ne!(case.offered(&refused, &second), old);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_claude_resume_keeps_its_unknown_limit_consent() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account =
+        Account::register(&core, &mut owner, "work", AccountClient::ClaudeCode, false).await;
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    let (first, launch) = core
+        .launch(&mut owner, &project, &account.id, "worker", "worker")
+        .await;
+    let _peer = verified_claude(&core, &first["terminal"], &launch, false).await;
+    ok(&owner
+        .mutation("agent.stop", stop(&first), Uuid::now_v7())
+        .await);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let role = first["role"]["id"].as_str().unwrap();
+    assert_eq!(
+        core.service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .role_choice(role)
+            .unwrap(),
+        Some((AccountClient::ClaudeCode, account.id.clone())),
+    );
+
+    // The fixture performs the same gate check on platforms where Claude quota probing is disabled.
+    crate::supervisor::duty::ASKABLE
+        .lock()
+        .unwrap()
+        .push(account.id.clone());
+    let at = now() - 60 * 60 * 1000;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    let mut args = stop(&first);
+    args["session"] = json!("resume");
+    let question = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let details = &question["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_unknown", "{question}");
+    assert_eq!(details["account_id"], account.id, "{question}");
+    let offer = &details[OFFER];
+    assert!(offer["offer_id"].is_string(), "{question}");
+    assert_eq!(offer["may_charge_extra"], false, "{question}");
+    assert_no_launch(&core);
+
+    let mut args = consent(&args, &account, offer["offer_id"].clone());
+    args[OFFER]["confirm_extra_charge"] = json!(false);
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    crate::supervisor::duty::ASKABLE
+        .lock()
+        .unwrap()
+        .retain(|id| id != &account.id);
+    assert_account(ok(&answer), &account);
+    assert_resume(&last_launch(&core), &account, &launch);
+}
