@@ -47,6 +47,7 @@ import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { accountRemainingPercent } from "../accounts/limit-left";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
+import { sameStamp } from "../data/kept";
 import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
@@ -624,7 +625,7 @@ export function RoleTabHeader(props: {
     accountId?: string;
     resolve?: Pick<ShownResolution, "request" | "session">;
     conversation?:
-      | { source: "plan" }
+      | { source: "plan"; awaiting?: () => boolean }
       | { source: "resolve" }
       | { source: "recent"; paidElsewhere?: Common_PaidElsewhere };
   }>();
@@ -690,7 +691,13 @@ export function RoleTabHeader(props: {
         checksCharges,
         accountId,
         resolve,
-        conversation,
+        conversation:
+          conversation?.source === "plan"
+            ? {
+                source: "plan",
+                awaiting: launchPreviews.resume.checkFresh(PAYER_REPLY_MS),
+              }
+            : conversation,
       });
       onSettled(() => {
         if (here?.() !== false)
@@ -846,10 +853,17 @@ export function RoleTabHeader(props: {
       clearTimeout(timer);
     };
   });
+  const waitingForPlanPayer = () => {
+    const conversation = pending()?.conversation;
+    return (
+      conversation?.source === "plan" &&
+      (conversation.awaiting?.() || launchPreviews.resume.loading())
+    );
+  };
   const payerPending = () => {
     const action = pending();
     if (action?.conversation?.source === "plan")
-      return launchPreviews.resume.loading() && !planPayerExpired();
+      return waitingForPlanPayer() && !planPayerExpired();
     const ask = action?.resolve;
     return Boolean(ask && confirmLookup()?.ask !== ask);
   };
@@ -897,7 +911,8 @@ export function RoleTabHeader(props: {
           : undefined;
     const unknown =
       (action.conversation.source === "resolve" && !named) ||
-      (action.conversation.source === "plan" && !plan);
+      (action.conversation.source === "plan" &&
+        (!plan || waitingForPlanPayer()));
     const warning =
       unknown && !payerPending()
         ? strings.core.launchAccount.maybePaidStart
@@ -1528,8 +1543,17 @@ export function RoleTabHeader(props: {
     props.terminal.accounts?.find(
       (binding) => binding.client === agent().session.client,
     )?.account_id;
-  const resolutionOf = (session: LaunchSession) =>
-    createLegacyResolution({
+  const resolutionOf = (session: LaunchSession) => {
+    const version = createMemo(
+      () => [
+        props.controls.accounts()?.projectRevision(props.controls.projectId()),
+        ...(session === "resume"
+          ? [props.terminal.generation, agent().session.id]
+          : []),
+      ],
+      { equals: sameStamp },
+    );
+    return createLegacyResolution({
       actions: props.controls.accounts,
       request: () =>
         !local() &&
@@ -1554,13 +1578,9 @@ export function RoleTabHeader(props: {
       refusal: () =>
         props.controls.roleRefusal("agent.relaunch", agent().role_id),
       retry: props.controls.launchResolutionRetry,
-      version: () => [
-        props.controls.accounts()?.projectRevision(props.controls.projectId()),
-        ...(session === "resume"
-          ? [props.terminal.generation, agent().session.id]
-          : []),
-      ],
+      version,
     });
+  };
   const heldResolutionOf = (session: LaunchSession) => {
     const resolution = resolutionOf(session);
     return {
