@@ -853,6 +853,10 @@ async fn codex_resume_offer_after_adopting_or_before_first_turn(
     full: bool,
     provider: &str,
 ) {
+    codex_resume_offer(adopted, full, Some(provider), false).await;
+}
+
+async fn codex_resume_offer(adopted: bool, full: bool, provider: Option<&str>, compare: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = if adopted {
         fake_codex_with_default_limit_home(&core)
@@ -951,7 +955,27 @@ async fn codex_resume_offer_after_adopting_or_before_first_turn(
             )
             .await);
     }
-    put_thread(&account.home.join("state_5.sqlite"), &session, provider);
+    let database = account.home.join("state_5.sqlite");
+    if let Some(provider) = provider {
+        put_thread(&database, &session, provider);
+    } else {
+        fs::write(&database, "unreadable payer database").unwrap();
+    }
+    let preview = if compare {
+        account.reading(&core, 20, now() + FIVE_HOURS);
+        let mut picker = directory_test_picker(&core).await;
+        let preview = picker
+            .req(
+                "account.resolve",
+                json!({"project_id":project,"role_id":args["role_id"],
+                    "client":"codex","account_id":account.id}),
+            )
+            .await;
+        assert_eq!(ok(&preview)["binding"]["account_id"], account.id);
+        Some(preview)
+    } else {
+        None
+    };
     let at = now() - FIVE_HOURS;
     account.reading_at(&core, 20, at + FIVE_HOURS, at);
     let mut limits = json!({"rateLimits":{
@@ -987,7 +1011,14 @@ async fn codex_resume_offer_after_adopting_or_before_first_turn(
         launches.try_recv().is_err(),
         "the offer must not launch Codex"
     );
-    if provider == "openai" {
+    if let Some(preview) = preview {
+        assert_eq!(
+            ok(&preview)["paid_elsewhere"],
+            details[offer]["paid_elsewhere"],
+            "the line before Resume and the limit offer must name the same payer: {preview}; {response}"
+        );
+    }
+    if provider == Some("openai") {
         assert!(details[offer].get("paid_elsewhere").is_none(), "{response}");
     } else {
         assert_eq!(
@@ -1026,6 +1057,36 @@ async fn a_codex_resume_after_adoption_names_the_payer_at_an_unknown_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_resume_after_adoption_omits_a_verified_subscription_payer() {
     codex_resume_offer_after_adopting_or_before_first_turn(true, false, "openai").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pristine_codex_preview_and_offer_name_the_same_foreign_payer() {
+    codex_resume_offer(false, true, Some("local-ollama"), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_adopted_codex_preview_and_offer_name_the_same_foreign_payer() {
+    codex_resume_offer(true, true, Some("local-ollama"), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pristine_codex_preview_and_offer_omit_the_verified_subscription_payer() {
+    codex_resume_offer(false, true, Some("openai"), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_adopted_codex_preview_and_offer_omit_the_verified_subscription_payer() {
+    codex_resume_offer(true, true, Some("openai"), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pristine_codex_preview_and_offer_report_an_unreadable_payer() {
+    codex_resume_offer(false, true, None, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_adopted_codex_preview_and_offer_report_an_unreadable_payer() {
+    codex_resume_offer(true, true, None, true).await;
 }
 
 async fn codex_history_at_a_limit(full: bool, single: bool) {
