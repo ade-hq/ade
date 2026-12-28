@@ -8567,6 +8567,8 @@ export const ru: typeof en = {
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
+        nextOn: (account: string, reset: string) =>
+          `adehq запустит агента снова, следующая попытка на «${account}»: ${moment(reset)}`,
         /** The time of the next try has come. */
         later: "adehq запустит агента снова",
         /** The same beside the agent's mark in the list of projects. */

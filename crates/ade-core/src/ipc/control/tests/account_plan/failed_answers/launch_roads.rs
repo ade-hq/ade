@@ -624,6 +624,118 @@ async fn a_limit_recovery_waits_for_antigravity_and_starts_with_credits_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_asks_antigravity_again_before_another_accounts_reset() {
+    const MINUTE: i64 = 60_000;
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    let third = Account::register(
+        &core,
+        &mut owner,
+        "full-successor",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let reset = now() + 2 * 60 * MINUTE;
+    third.reading(&core, 100, reset);
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&third, None)],
+        &[],
+        true,
+    );
+    let role = &team.started["role"]["id"];
+    let recovery = owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":role,"on_reboot":false,"on_crash":false,"on_reset":true,
+                "authority":"ade","expect_revision":0
+            }),
+        )
+        .await;
+    ok(&recovery);
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let episode = || {
+        store
+            .lock()
+            .unwrap()
+            .open_episode(role.as_str().unwrap())
+            .unwrap()
+    };
+    team.reaches_limit(&core);
+    let checked = wait("the source waits for its limit", || {
+        crate::supervisor::duty::tick(&service);
+        let row = episode()?;
+        (row.wait_reason.as_deref() == Some("limit")).then_some(row.checked_at?)
+    })
+    .await;
+    wait("the account edit can wake the recovery", || {
+        (now() > checked).then_some(())
+    })
+    .await;
+
+    check(&mut owner, &team.antigravity).await;
+    team.vendor.silent.store(true, Ordering::Release);
+    team.vendor.version_silent.store(true, Ordering::Release);
+    fs::write(core.root.path().join("bin/agy"), b"updated").unwrap();
+    age_antigravity_reading(&core, &team.antigravity);
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&third, None)],
+        &[&team.antigravity],
+        true,
+    );
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": team.claude.id, "overage": "possible"}),
+        )
+        .await);
+    let began = now();
+    crate::supervisor::duty::tick(&service);
+    let after = episode().expect("the recovery still waits");
+    assert_eq!(
+        after.wait_reason.as_deref(),
+        Some("antigravity_subscription_unverified"),
+        "the proof wait keeps its own reason beside a later reset: {after:?}"
+    );
+    assert_eq!(
+        after.account_id.as_deref(),
+        Some(team.antigravity.id.as_str())
+    );
+    assert_eq!(after.wait_due_at, Some(reset), "{after:?}");
+    let next = after.due_at.expect("the next read is scheduled");
+    assert!(
+        (began + MINUTE..=now() + MINUTE).contains(&next),
+        "{after:?}"
+    );
+    let response = owner
+        .req("role.list", json!({"project_id": team.project}))
+        .await;
+    let recovery = &ok(&response)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == *role)
+        .expect("the stopped role is listed")["recovery"];
+    assert_eq!(
+        recovery["waiting"], "antigravity_subscription_unverified",
+        "{recovery}"
+    );
+    assert!(team.vendor.launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &team.started["terminal"], 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
     use crate::ipc::control::tests::stop_reasons::Lead;
 

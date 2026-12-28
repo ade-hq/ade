@@ -829,6 +829,144 @@ async fn the_source_becomes_paid(core: &Core, owner: &mut Client, pair: &Pair) {
     crate::supervisor::duty::tick(&core.service());
 }
 
+async fn limit_recovery_on_wire(owner: &mut Client, pair: &Pair, worker: &Worker) -> Value {
+    let response = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    ok(&response)["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["id"] == worker.started["role"]["id"])
+        .expect("the stopped role is listed")["recovery"]
+        .clone()
+}
+
+fn lose_the_successor_reading(core: &Core, pair: &Pair, worker: &Worker) {
+    let episode = episode_for(core, worker);
+    let store = store(core);
+    {
+        let _held = store.lock().unwrap();
+        let db = core.db();
+        db.execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&pair.second.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE recovery_episodes SET due_at = ?1 WHERE id = ?2",
+            params![now() - 1, episode.id],
+        )
+        .unwrap();
+    }
+    crate::supervisor::duty::tick(&core.service());
+    let after = episode_for(core, worker);
+    assert_eq!(after.account_id.as_deref(), Some(pair.second.id.as_str()));
+    assert_eq!(after.wait_reason.as_deref(), Some("reading"), "{after:?}");
+    assert!(after.wait_due_at.is_none(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recovery_names_only_another_accounts_known_limit_reset() {
+    let (core, mut owner, pair, worker, reset) = before_successor_choice().await;
+    let own = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(own["waiting"], "limit", "{own}");
+    assert!(own.get("waiting_reset_account_id").is_none(), "{own}");
+    assert!(own.get("waiting_reset_at").is_none(), "{own}");
+
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let other = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(other["waiting_reset_account_id"], pair.second.id, "{other}");
+    assert_eq!(other["waiting_reset_at"], timestamp(reset), "{other}");
+    assert_ne!(other["next_check_at"], other["waiting_reset_at"], "{other}");
+    assert!(other.get("waiting_account_id").is_none(), "{other}");
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(
+        tab["agent"]["gate_stop"]["resets_at"],
+        timestamp(reset + HOUR),
+        "the vendor stop still describes the source account: {tab}"
+    );
+
+    lose_the_successor_reading(&core, &pair, &worker);
+    let reading = limit_recovery_on_wire(&mut owner, &pair, &worker).await;
+    assert_eq!(reading["waiting"], "reading", "{reading}");
+    assert!(
+        reading.get("waiting_reset_account_id").is_none(),
+        "{reading}"
+    );
+    assert!(reading.get("waiting_reset_at").is_none(), "{reading}");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_a_timed_reset_sends_one_undecided_tab_answer_on_the_same_account() {
+    let (core, mut owner, pair, worker, _) = before_successor_choice().await;
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let mut window = limit_tab_events(&core).await;
+    window.keep_events();
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+
+    lose_the_successor_reading(&core, &pair, &worker);
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![Value::Null],
+        "the open tab loses the timed answer exactly once"
+    );
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paid_source_asks_for_sign_in_again_before_another_accounts_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, mut owner, pair, worker, reset) = before_successor_choice().await;
+    let silent = Account::register(
+        &core,
+        &mut owner,
+        "silent",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    silent.reading(&core, 20, reset);
+    fs::write(silent.home.join("auth-method"), "silent").unwrap();
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&silent, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    core.service().accounts.proofs.age(6 * MINUTE);
+    let began = now();
+    the_source_becomes_paid(&core, &mut owner, &pair).await;
+    let after = episode_for(&core, &worker);
+    assert!(
+        silent.home.join("asked").is_file(),
+        "the account with room was asked who is signed in: {after:?}"
+    );
+    assert_eq!(
+        after.wait_reason.as_deref(),
+        Some("sign_in_check"),
+        "{after:?}"
+    );
+    assert!(after.wait_due_at.is_none(), "{after:?}");
+    let next = after
+        .due_at
+        .expect("the next sign-in question is scheduled");
+    assert!(
+        (began + MINUTE..=now() + MINUTE).contains(&next),
+        "{after:?}"
+    );
+    assert_eq!(after.attempts, 0);
+    assert_no_launch(&core);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paid_source_waits_for_the_first_eligible_reset_including_a_hold() {
     for held in [false, true] {

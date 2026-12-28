@@ -1303,6 +1303,8 @@ fn schedule_wait(
     };
     // The end of a hold has no time of its own, and the tab has other words after it.
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
+    let was_timed_limit =
+        episode.wait_reason.as_deref() == Some("limit") && episode.wait_due_at.is_some();
     let account_changed = account.is_some() && episode.account_id != account;
     let changed = episode.wait_reason.as_deref() != Some(reason)
         || episode.wait_due_at != shown(until)
@@ -1426,7 +1428,10 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     leave_the_start_for_later(service, store, &episode)?;
-    if timed || was_held && changed || account_changed && matches!(reason, "limit" | "reading") {
+    if timed
+        || (was_held || was_timed_limit) && changed
+        || account_changed && matches!(reason, "limit" | "reading")
+    {
         publish_tab(service, store, &episode.terminal_id);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
