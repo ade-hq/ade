@@ -6446,7 +6446,7 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
   const list = await openSmallList(page, "ru", long());
   await expect.poll(() => sideOf(page, list)).toBe("above");
   // The form scrolls until there is more room under the field than over it.
-  await scrollForm(page, 100);
+  await scrollForm(page, 120);
   await framesPassed(page);
   const at = await underHeading(page);
   expect(600 - at.field.y - at.field.height).toBeGreaterThan(
