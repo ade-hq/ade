@@ -102,22 +102,31 @@ struct Scene {
 
 impl Scene {
     async fn new() -> Self {
+        Self::start(true).await
+    }
+
+    async fn start(linked: bool) -> Self {
         let core = Core::start(FakeContainment::Cgroup);
         let launches = fake_codex(&core);
         drop(core.owner().await);
         let features = [FEATURES, &["key_sign_in_wait", "unread_wait"]].concat();
         let mut owner = core.hello(core.owner_pid, None, &features).await.0;
         let project = core.project("codex-key-check");
-        let account = Account::create_codex(&mut owner, "Linked Codex").await;
+        let label = if linked {
+            "Linked Codex"
+        } else {
+            "Codex subscription"
+        };
+        let account = Account::create_codex(&mut owner, label).await;
         account.catalogue(&["gpt-6.2-sol"]);
         let started = start_codex(&mut owner, &project, &account, "worker").await;
         let terminal = started["terminal"].clone();
         let launch = launches.recv_timeout(BOUND).unwrap();
         write_codex_rollout(&account, &launch);
         prove_codex(&core, &terminal, &launch, false).await;
-        mark_linked(&core, &account, &terminal);
-        let handle = core.service().store_handle().unwrap();
-        {
+        if linked {
+            mark_linked(&core, &account, &terminal);
+            let handle = core.service().store_handle().unwrap();
             let store = handle.lock().unwrap();
             let slot = store
                 .account(&account.id)
@@ -273,6 +282,39 @@ async fn a_stopped_answered_limited_or_locked_codex_turn_does_not_send_a_key_che
     vendor.quiet().await;
     assert_eq!(scene.core.machine.prompts_shown(), prompts);
     scene.no_refusal().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_subscription_or_a_persons_stop_does_not_send_a_key_check() {
+    for linked in [false, true] {
+        let mut scene = Scene::start(linked).await;
+        let mut vendor = Vendor::start(&scene.core).await;
+        if linked {
+            let handle = scene.core.service().store_handle().unwrap();
+            let _store = handle.lock().unwrap();
+            assert_eq!(
+                scene
+                    .core
+                    .db()
+                    .execute(
+                        "UPDATE generations SET launch = json_set(launch,
+                        '$.adapter.stopped_by_person', json('true'))
+                     WHERE terminal_id = ?1 AND n = ?2",
+                        params![
+                            scene.terminal["id"].as_str(),
+                            scene.terminal["generation"].as_i64()
+                        ],
+                    )
+                    .unwrap(),
+                1
+            );
+        }
+        scene
+            .closes("task_complete", Value::Null, Value::Null)
+            .await;
+        vendor.quiet().await;
+        scene.no_refusal().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
