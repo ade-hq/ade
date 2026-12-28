@@ -74,6 +74,17 @@ async fn changing_document_language_reaches_the_next_launch_and_preserves_the_cu
     let running = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
     let launch = last_launch(&core);
     assert!(told(&launch).contains("Use English if that file gives no clear language"));
+    let terminal = running["terminal"]["id"].as_str().unwrap();
+    let recorded_launch = || {
+        core.db()
+            .query_row(
+                "SELECT launch FROM generations WHERE terminal_id = ?1 AND n = 1",
+                [terminal],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    let before = recorded_launch();
     let set = owner
         .req(
             "settings.set",
@@ -81,7 +92,8 @@ async fn changing_document_language_reaches_the_next_launch_and_preserves_the_cu
         )
         .await;
     assert_eq!(ok(&set)["value"], "ru");
-    assert_eq!(last_launch(&core).args, launch.args);
+    assert_no_launch(&core);
+    assert_eq!(recorded_launch(), before);
     let relaunched = relaunch(&mut owner, &running, "new").await;
     assert_eq!(relaunched["terminal"]["generation"], 2);
     assert_eq!(
@@ -101,7 +113,7 @@ async fn unsupported_qwen_carries_document_language_in_the_task_or_a_core_letter
         program,
         Arc::new(move |ctx: ProcCtx, args: Vec<String>| {
             if args == ["--version"] {
-                ctx.write_out(b"qwen 0.29.8\n").unwrap();
+                ctx.write_out(b"0.29.8\n").unwrap();
                 return;
             }
             sent.send(args).unwrap();

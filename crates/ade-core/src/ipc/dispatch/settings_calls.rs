@@ -3,10 +3,14 @@ use serde_json::{Value, json};
 use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
     settings::{
-        CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE, Definition,
-        PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope, definition,
+        CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE,
+        DOCUMENT_LANGUAGE_INHERIT, Definition, PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope,
+        definition,
     },
-    supervisor::{Service, settings::NEW_ROLES_PERMISSION},
+    supervisor::{
+        Service,
+        settings::{DocumentLanguage, NEW_ROLES_PERMISSION},
+    },
     wire::{
         JsonObject,
         common::{Error, ErrorCode, Principal, PrincipalKind},
@@ -74,7 +78,9 @@ impl Service {
                 Some(SettingChange::Set(value)) if !setting.accepts(value) => {
                     return Err(invalid_value(setting));
                 }
-                Some(SettingChange::Set(value)) if value.as_str() != Some("inherit") => {
+                Some(SettingChange::Set(value))
+                    if value.as_str() != Some(DOCUMENT_LANGUAGE_INHERIT) =>
+                {
                     Some(Some(value.clone()))
                 }
                 Some(_) => Some(None),
@@ -82,7 +88,10 @@ impl Service {
             let saved = self.document_language_preference(principal, id, project, change)?;
             return Ok(object(SettingResult {
                 setting: setting.clone(),
-                value: saved.map_or_else(|| setting.default.clone(), |value| json!(value)),
+                value: saved.map_or_else(
+                    || DocumentLanguage::default_preference(setting.scope),
+                    |value| json!(value),
+                ),
                 configured: saved.is_some(),
             }));
         }

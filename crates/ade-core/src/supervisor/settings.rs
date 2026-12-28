@@ -14,7 +14,7 @@ use crate::{
     lan::records::write_private,
     settings::{
         CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE,
-        PROJECT_DOCUMENT_LANGUAGE, definition,
+        DOCUMENT_LANGUAGE_INHERIT, PROJECT_DOCUMENT_LANGUAGE, Scope, definition,
     },
     wire::{
         agents::{AccountClient, AnswerLanguage, RolePermission, RoleProfile, RoleProfileInput},
@@ -42,6 +42,15 @@ impl Default for DocumentLanguage {
         Self {
             language: AnswerLanguage::En,
             project_choice: false,
+        }
+    }
+}
+
+impl DocumentLanguage {
+    pub(crate) fn default_preference(scope: Scope) -> serde_json::Value {
+        match scope {
+            Scope::App => json!(Self::default().language),
+            Scope::Project => json!(DOCUMENT_LANGUAGE_INHERIT),
         }
     }
 }
@@ -349,7 +358,7 @@ impl Service {
         DocumentLanguage {
             language: explicit
                 .or_else(|| saved(&preferences, DOCUMENT_LANGUAGE, DOCUMENT_LANGUAGE))
-                .unwrap_or(AnswerLanguage::En),
+                .unwrap_or_else(|| DocumentLanguage::default().language),
             project_choice: explicit.is_some(),
         }
     }
@@ -509,6 +518,14 @@ mod tests {
             ("terminal_option_as_meta", json!(false)),
             ("skip_folder_trust", json!(config.skip_folder_trust)),
             ("new_roles_permission", json!(RolePermission::default())),
+            (
+                DOCUMENT_LANGUAGE,
+                DocumentLanguage::default_preference(Scope::App),
+            ),
+            (
+                PROJECT_DOCUMENT_LANGUAGE,
+                DocumentLanguage::default_preference(Scope::Project),
+            ),
             (
                 "start_at_login",
                 json!(matches!(

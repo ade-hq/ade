@@ -453,6 +453,27 @@ test(
       name: "Internal document language",
       exact: true,
     });
+    const frame = async (
+      picker: typeof language,
+      width: number,
+      name: string,
+      inherited: boolean,
+    ) => {
+      await page.setViewportSize({ width, height: 844 });
+      await picker.scrollIntoViewIfNeeded();
+      if (inherited) {
+        const value = picker.locator(".dropdown-value");
+        await expect
+          .poll(() =>
+            value.evaluate((label) => label.scrollWidth <= label.clientWidth),
+          )
+          .toBe(true);
+      }
+      await page.screenshot({
+        path: info.outputPath(`ade-1152-${name}.png`),
+        animations: "disabled",
+      });
+    };
     const frames = async (
       view: "general" | "project",
       stage: "before" | "saved",
@@ -460,12 +481,12 @@ test(
       if (info.project.name !== "webkit") return;
       // Capture the product's responsive layouts during this same settings case.
       for (const width of [390, 1024, 1200, 1440]) {
-        await page.setViewportSize({ width, height: 844 });
-        await language.scrollIntoViewIfNeeded();
-        await page.screenshot({
-          path: info.outputPath(`ade-1152-${view}-${width}-${stage}.png`),
-          animations: "disabled",
-        });
+        await frame(
+          language,
+          width,
+          `${view}-${width}-${stage}`,
+          view === "project" && stage === "before",
+        );
       }
       await page.setViewportSize({ width: 390, height: 844 });
     };
@@ -489,6 +510,7 @@ test(
     await project.click();
     await page.getByRole("tab", { name: "Settings", exact: true }).click();
     await expect(language).toHaveText("As for all projects (Russian)");
+    const projectSettingsUrl = page.url();
     await frames("project", "before");
     await choose("English");
     await frames("project", "saved");
@@ -500,5 +522,27 @@ test(
     await page.getByRole("link", { name: /^General/ }).click();
     await expect(language).toHaveText("Russian");
     await choose("English");
+
+    if (info.project.name === "webkit") {
+      await page.evaluate(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await page.goto(projectSettingsUrl);
+      const russianLanguage = page.getByRole("combobox", {
+        name: "Язык внутренних документов",
+        exact: true,
+      });
+      await expect(russianLanguage).toHaveText(
+        "Как у всех проектов (английский)",
+      );
+      for (const width of [390, 1440]) {
+        await frame(
+          russianLanguage,
+          width,
+          `project-${width}-inherit-ru`,
+          true,
+        );
+      }
+    }
   },
 );

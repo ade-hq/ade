@@ -19,7 +19,7 @@ pub(crate) static REGISTRY: LazyLock<Vec<Definition>> = LazyLock::new(|| {
         if setting.id == DOCUMENT_LANGUAGE {
             setting.allowed = Value::Array(languages.clone());
         } else if setting.id == PROJECT_DOCUMENT_LANGUAGE {
-            let mut choices = vec![Value::from("inherit")];
+            let mut choices = vec![Value::from(DOCUMENT_LANGUAGE_INHERIT)];
             choices.extend(languages.iter().cloned());
             setting.allowed = Value::Array(choices);
         }
@@ -32,6 +32,7 @@ pub(crate) const CLEANUP_DAYS: &str = "worktree_cleanup_days";
 pub(crate) const CLEANUP_PROJECT_MODE: &str = "worktree_cleanup_project";
 pub(crate) const DOCUMENT_LANGUAGE: &str = "document_language";
 pub(crate) const PROJECT_DOCUMENT_LANGUAGE: &str = "project_document_language";
+pub(crate) const DOCUMENT_LANGUAGE_INHERIT: &str = "inherit";
 
 pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
     REGISTRY.iter().find(|entry| entry.id == id)
