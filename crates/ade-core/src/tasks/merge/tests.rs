@@ -7,6 +7,7 @@ use super::*;
 use crate::wire::{common::Principal, tasks::TaskHolder};
 
 mod no_checks_tests;
+mod opening_probe;
 
 const ORIGIN: &str = "https://github.com/ade-hq/ade.git";
 
@@ -25,6 +26,10 @@ struct Repo {
 
 impl Repo {
     async fn new() -> Self {
+        Self::with_git_pause(None).await
+    }
+
+    async fn with_git_pause(pause: Option<Arc<opening_probe::GitPause>>) -> Self {
         let core = Core::start_with_ci(true);
         let root = core.root.path().canonicalize().unwrap();
         let path = root.join("shop");
@@ -34,6 +39,11 @@ impl Repo {
         core.machine.register_program(
             root.join("git-fixture"),
             Arc::new(move |ctx: ProcCtx, args| {
+                if let Some(pause) = &pause
+                    && args.iter().any(|arg| arg == "ls-remote")
+                {
+                    pause.wait();
+                }
                 if args.ends_with(&["remote".into(), "get-url".into(), "origin".into()]) {
                     ctx.write_out(format!("{ORIGIN}\n").as_bytes()).unwrap();
                     ctx.exit(0);
