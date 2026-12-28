@@ -310,7 +310,10 @@ async fn a_crash_after_a_missing_stop_id_recovers_once_fresh_room_is_read() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_old_prompts_late_stop_leaves_the_new_turn_running() {
-    use crate::wire::agents::{AdapterReportSource, ReportArgs};
+    use crate::{
+        ipc::object,
+        wire::agents::{AdapterReportSource, ReportArgs},
+    };
 
     let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
     core.service().pty.test_queue_turn_gates();
