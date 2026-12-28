@@ -104,6 +104,86 @@ test(
 );
 
 test(
+  "a resume in a project without a plan of accounts asks in Russian about unknown limits",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const account = {
+      ...accounts[0]!,
+      label: "Рабочая подписка",
+      overage: "unknown",
+    } as const;
+    const tab = terminals[0]!;
+    const offerId = "01a254bc-f780-7777-8000-5eed00000001";
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "ru");
+    });
+    // The core offers no `account_plan`, so the page knows of no plan in the project.
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [account],
+      roles: [roles[1]!],
+      terminals: [
+        {
+          ...tab,
+          state: "lost",
+          title: "Worker",
+          title_user: "Worker",
+          agent: {
+            ...tab.agent!,
+            session: {
+              ...tab.agent!.session,
+              verification: "verified",
+              resumable: true,
+            },
+          },
+        },
+      ],
+      launches: ["started"],
+      unknownLimit: {
+        account: account.id,
+        name: account.label,
+        offerId,
+        mayChargeExtra: true,
+      },
+    });
+    await page.goto("/?section=agents");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await page
+      .locator(".global-roster-relaunch")
+      .getByRole("button", { name: "Продолжить" })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Лимиты аккаунта «Рабочая подписка» неизвестны.",
+    });
+    await expect(
+      dialog.getByText("Сверх подписки возможна доплата.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByText("Всё равно продолжить?", { exact: true }),
+    ).toBeVisible();
+    const requests = async () =>
+      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
+    await expect.poll(requests).toHaveLength(1);
+    const pressed = (await requests())[0]?.args;
+    expect(pressed).toMatchObject({ session: "resume" });
+    expect(pressed).not.toHaveProperty("confirm_unknown_limit");
+    await dialog
+      .getByRole("button", { name: "Продолжить", exact: true })
+      .click();
+    await expect.poll(requests).toHaveLength(2);
+    expect((await requests())[1]?.args).toMatchObject({
+      session: "resume",
+      expect_account_id: account.id,
+      confirm_unknown_limit: { offer_id: offerId, confirm_extra_charge: true },
+    });
+    await expect(dialog).toHaveCount(0);
+  },
+);
+
+test(
   "leaving an unknown-limit question sends no consent",
   { tag: "@webkit" },
   async ({ page }) => {
