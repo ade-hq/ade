@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{
     Result,
     billing_route::{CodexBilling, CodexResumeStore, NoPlan},
-    claude_question::{Live, Start},
+    claude_question::{Live, Start, by_answer},
     claude_usage::gets_no_numbers,
     departure::By,
     gate::Gates,
@@ -141,6 +141,14 @@ impl From<NotNamed> for RouteFailure {
             NotNamed::SignedOut(_) => Self::GiveUp(RecoveryEndReason::SignIn),
             NotNamed::Route(cause) => cause,
         }
+    }
+}
+
+fn signed_out(state: SignInState) -> Option<SignedOut> {
+    match state {
+        SignInState::SignedOut => Some(SignedOut::Nobody),
+        SignInState::Expired => Some(SignedOut::Expired),
+        _ => None,
     }
 }
 
@@ -1167,15 +1175,43 @@ impl Service {
             Err(NotNamed::Route(RouteFailure::Wait(_))) => PaysNow::Untold(None),
             Err(_) if !self.payers(row, cwd, env).is_empty() => PaysNow::Another,
             // After it has refused a sign-in, the client says no more than that nobody is signed in.
-            Err(NotNamed::SignedOut(state)) => PaysNow::Untold(Some(
-                if [state, row.account.sign_in.state].contains(&SignInState::Expired) {
-                    SignedOut::Expired
-                } else {
-                    SignedOut::Nobody
-                },
-            )),
+            Err(NotNamed::SignedOut(state)) => PaysNow::Untold(
+                signed_out(row.account.sign_in.state)
+                    .filter(|stored| *stored == SignedOut::Expired)
+                    .or_else(|| signed_out(state)),
+            ),
             Err(NotNamed::Route(RouteFailure::GiveUp(_))) => PaysNow::Untold(None),
         }
+    }
+
+    /// The limits and the word about extra charges are those of one sign-in (accounts.md 1.7). Where
+    /// the client has just said that it is over and adehq did not know, they go now. Where it names the
+    /// plan after that, they are read anew before its word counts: once, since the new sign-in is
+    /// stored first. A reading that fails leaves them unknown and holds nothing.
+    pub(crate) fn renews_what_is_known(&self, id: &str, said: PaysNow) -> PaysNow {
+        let stored = || {
+            let handle = self.store_handle()?;
+            get(&handle.lock().expect("store poisoned"), id).ok()
+        };
+        let Some(row) = stored() else {
+            return said;
+        };
+        let state = row.account.sign_in.state;
+        if matches!(said, PaysNow::Untold(Some(_))) && state == SignInState::SignedIn {
+            let _ = self.check_sign_in(id, None);
+        } else if said == PaysNow::Plan
+            && signed_out(state).is_some()
+            // A token of the settings is no sign-in of the folder.
+            && self.accounts.proofs.names_the_plan(&row)
+            && self.store_live_sign_in(&row, by_answer(now())).is_ok()
+        {
+            let _ = self.read_limits_beside_session(id);
+            // It can be over again by now.
+            if let Some(why) = stored().and_then(|row| signed_out(row.account.sign_in.state)) {
+                return PaysNow::Untold(Some(why));
+            }
+        }
+        said
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused

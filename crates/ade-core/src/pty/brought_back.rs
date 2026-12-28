@@ -569,6 +569,9 @@ struct Question {
     /// Once that is long: whether some letter has said so.
     said: Option<bool>,
     asked_at: Option<i64>,
+    /// It is being asked, and what adehq knows of the account may be read anew. Until that is over no
+    /// word of the client counts.
+    asking: bool,
     /// The sign-in that was there then.
     about: Option<SignedIn>,
     /// When the client said that the plan pays, and for which sign-in.
@@ -646,6 +649,13 @@ fn publish_letters(service: &Service, store: &Store, role: &str) {
 impl Manager {
     /// Whether the client said lately that the plan pays, for the sign-in that is there now.
     fn plan_pays(&self, service: &Service, row: &AccountRecord) -> bool {
+        let asking = {
+            let questions = self.questions.0.lock().expect("questions poisoned");
+            (questions.get(&row.account.id)).is_some_and(|question| question.asking)
+        };
+        if asking {
+            return false;
+        }
         if service.plan_just_named(row) {
             return true;
         }
@@ -877,6 +887,7 @@ impl Manager {
                 .filter_map(|(account, question)| {
                     let wanted = question.wanted.take()?;
                     question.asked_at = Some(now());
+                    question.asking = true;
                     Some((account.clone(), wanted))
                 })
                 .collect()
@@ -888,7 +899,7 @@ impl Manager {
                 // Nobody was asked, so the next letter there need not wait for its turn.
                 let mut questions = self.questions.0.lock().expect("questions poisoned");
                 let question = questions.entry(account.clone()).or_default();
-                question.asked_at = None;
+                (question.asked_at, question.asking) = (None, false);
                 let said = question.settles();
                 drop(questions);
                 if said {
@@ -899,7 +910,7 @@ impl Manager {
             let mut questions = self.questions.0.lock().expect("questions poisoned");
             let question = questions.entry(account.clone()).or_default();
             let said = question.settles();
-            (question.about, question.paid) = (None, None);
+            (question.about, question.paid, question.asking) = (None, None, false);
             let mut signed_out = None;
             let silence = match answer {
                 Said::Plan(signed_in) => {
@@ -1075,7 +1086,8 @@ impl Manager {
             return None;
         }
         let before = service.sign_in_mark(&row);
-        Some(match pays_now(service, &row, tab.cwd_canonical.as_path()) {
+        let said = pays_now(service, &row, tab.cwd_canonical.as_path());
+        Some(match service.renews_what_is_known(account, said) {
             PaysNow::Plan => Said::Plan(SignedIn::answered(service, &row, before)),
             PaysNow::Untold(signed_out) => {
                 service.trace("changed_payer.unanswered");
