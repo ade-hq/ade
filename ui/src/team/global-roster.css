@@ -279,6 +279,10 @@
 }
 
 @container (width < 52rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) .agent-row-state {
+    flex-basis: 100%;
+  }
+
   .global-roster-relaunch > .role-tab-action > button {
     justify-self: end;
   }
