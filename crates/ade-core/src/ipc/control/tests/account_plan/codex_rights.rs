@@ -519,7 +519,10 @@ async fn codex_starts_with_a_missing_revision(file_appears: bool) {
         true,
         "the launch did not use the current Codex version"
     );
-    assert!(launches.try_recv().is_err(), "Codex launched more than once");
+    assert!(
+        launches.try_recv().is_err(),
+        "Codex launched more than once"
+    );
 }
 
 /// A version answer received during an upgrade describes the executable that answered it.
