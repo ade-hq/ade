@@ -59,6 +59,7 @@ async fn a_claude_billing_failure_waits_only_for_a_linked_key_account() {
                 "the measured Claude billing failure waits on the linked key account"
             );
             assert_eq!(tab["key_balance_refusal"]["account_id"], pair.first.id);
+            assert_eq!(tab["key_balance_refusal"]["kind"], "balance");
         } else {
             assert_ne!(tab["waits"]["reason"], "key_balance");
             assert!(tab["key_balance_refusal"].is_null());

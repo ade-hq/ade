@@ -15,6 +15,7 @@ import {
   ago,
   controlRequests,
   heldRelaunches,
+  keyAccount,
   mainAccount,
   nightAccount,
   planQuestions,
@@ -144,6 +145,7 @@ async function open(
     | "accountMove"
     | "handoverFiles"
     | "holdRelaunch"
+    | "keyBalanceWait"
   > & {
     localRole?: string;
     roleModels?: Record<string, string | null>;
@@ -404,6 +406,167 @@ test("a lost tab keeps its lost label beside the linked-key refusal", async ({
     ru.terminal.role.lost,
   );
 });
+
+const linkedBalanceCopy = [
+  {
+    name: "Codex exhausted funds",
+    client: "codex",
+    refusal: { kind: "balance" },
+    ru: "OpenAI отклонил запрос: на счёте ключа кончились деньги. Пополните счёт у OpenAI, потом продолжите агента сами.",
+    en: "OpenAI refused the request: the key's balance is used up. Add funds at OpenAI, then continue the agent yourself.",
+  },
+  {
+    name: "Codex key spending limit",
+    client: "codex",
+    refusal: { kind: "spend_limit", scope: "key" },
+    ru: "OpenAI отклонил запрос: достигнут предел расходов ключа. Поднимите предел у OpenAI, потом продолжите агента сами.",
+    en: "OpenAI refused the request: the spending limit of the key is reached. Raise the limit at OpenAI, then continue the agent yourself.",
+  },
+  {
+    name: "Codex project spending limit",
+    client: "codex",
+    refusal: { kind: "spend_limit", scope: "project" },
+    ru: "OpenAI отклонил запрос: достигнут предел расходов проекта. Поднимите предел у OpenAI, потом продолжите агента сами.",
+    en: "OpenAI refused the request: the spending limit of the project is reached. Raise the limit at OpenAI, then continue the agent yourself.",
+  },
+  {
+    name: "Codex organization spending limit",
+    client: "codex",
+    refusal: { kind: "spend_limit", scope: "organization" },
+    ru: "OpenAI отклонил запрос: достигнут предел расходов организации. Поднимите предел у OpenAI, потом продолжите агента сами.",
+    en: "OpenAI refused the request: the spending limit of the organization is reached. Raise the limit at OpenAI, then continue the agent yourself.",
+  },
+  {
+    name: "Claude exhausted funds",
+    client: "claude_code",
+    refusal: { kind: "balance" },
+    ru: "Anthropic отклонил запрос: на счёте ключа кончились деньги. Пополните счёт у Anthropic, потом продолжите агента сами.",
+    en: "Anthropic refused the request: the key's balance is used up. Add funds at Anthropic, then continue the agent yourself.",
+  },
+] as const;
+
+for (const language of ["ru", "en"] as const) {
+  for (const { name, client, refusal, ...words } of linkedBalanceCopy) {
+    test(`${name} has its own billing words in ${language}`, async ({
+      page,
+    }) => {
+      const accountId = client === "codex" ? keyAccount : mainAccount;
+      const fixture = accounts.find(({ id }) => id === accountId)!;
+      const linked: Common_Account = {
+        ...fixture,
+        kind: "api_key",
+        key: {
+          state: "stored",
+          added_at: fixture.created_at,
+          checked_at: fixture.updated_at,
+        },
+      };
+      const source = terminals[0]!;
+      const tab = {
+        ...source,
+        id: id(96),
+        accounts: [{ account_id: accountId, client, resolved_by: "explicit" }],
+        agent: {
+          ...source.agent!,
+          client,
+          role_id: id(97),
+          state: "waiting_input",
+        },
+      } satisfies Common_Terminal;
+      await open(
+        page,
+        [tab],
+        {
+          accounts: accounts.map((account) =>
+            account.id === linked.id ? linked : account,
+          ),
+          keyBalanceWait: true,
+        },
+        "agents",
+        language,
+      );
+      await opener(page, tab).click();
+      const refused = {
+        ...tab,
+        key_balance_refusal: { account_id: accountId, ...refusal },
+      };
+      await publishTerminal(page, refused);
+      const header = page.locator(".role-tab-header:visible");
+      await expect(
+        header.getByText(words[language], { exact: true }),
+      ).toBeVisible();
+      const vendor = client === "codex" ? "OpenAI" : "Anthropic";
+      await expect(
+        header.getByRole("link", {
+          name:
+            language === "ru"
+              ? `Открыть счёт у ${vendor}`
+              : `Open billing at ${vendor}`,
+          exact: true,
+        }),
+      ).toHaveAttribute(
+        "href",
+        client === "codex"
+          ? "https://platform.openai.com/settings/organization/billing/overview"
+          : "https://platform.claude.com/spending/billing",
+      );
+    });
+  }
+
+  test(`only an undated Claude 429 on a linked key gets the spending hint in ${language}`, async ({
+    page,
+  }) => {
+    const note =
+      language === "ru"
+        ? "Возможно, достигнут предел расходов ключа: проверьте его у Anthropic."
+        : "The key's spending limit may be reached: check it at Anthropic.";
+    const subscription = accounts.find(({ id }) => id === mainAccount)!;
+    const linked: Common_Account = {
+      ...subscription,
+      kind: "api_key",
+      key: {
+        state: "stored",
+        added_at: subscription.created_at,
+        checked_at: subscription.updated_at,
+      },
+    };
+    const source = terminals[0]!;
+    const tab = {
+      ...source,
+      id: id(96),
+      agent: {
+        ...source.agent!,
+        role_id: id(97),
+        state: "at_limit",
+        limit: { kind: "rate_limit", source: "forwarder", resets_at: null },
+      },
+    } satisfies Common_Terminal;
+    await open(page, [tab], {}, "agents", language);
+    await opener(page, tab).click();
+    const header = page.locator(".role-tab-header:visible");
+    const limit = header.locator(".role-tab-limit:visible", {
+      hasText: subscription.label,
+    });
+    await expect(limit).toBeVisible();
+    await expect(limit).not.toContainText(note);
+
+    await updateAccount(page, linked);
+    await publishTerminal(page, {
+      ...tab,
+      agent: {
+        ...tab.agent,
+        limit: { ...tab.agent.limit, resets_at: ahead(3600) },
+      },
+    });
+    await expect(limit).toContainText(
+      language === "ru" ? "сброс" : "It resets",
+    );
+    await expect(limit).not.toContainText(note);
+
+    await publishTerminal(page, tab);
+    await expect(limit).toContainText(note);
+  });
+}
 
 test(
   "a stopped agent starts from its roster row and the page stays on Agents",
