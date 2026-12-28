@@ -7517,6 +7517,7 @@ for (const scene of [
           await tab.focus();
           await page.keyboard.press("ArrowRight");
           await expect(neighbour).toHaveAttribute("aria-selected", "true");
+          await expect(neighbour).toBeFocused();
           expect(await oldStart!.evaluate((button) => button.isConnected)).toBe(
             false,
           );
