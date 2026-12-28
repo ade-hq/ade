@@ -710,9 +710,10 @@ async fn codex_payer_at_a_limit(full: bool) {
             "UPDATE threads SET model_provider = 'openai' WHERE id = ?1",
             [&session],
         )
-            .unwrap(),
+        .unwrap(),
         1
     );
+    drop(db);
     let free_resume = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     answers.push((free_resume, &Value::Null));
 
@@ -727,7 +728,7 @@ async fn codex_payer_at_a_limit(full: bool) {
         assert_eq!(details["account_id"], account.id, "{answer}");
         assert_ne!(details[offer]["may_charge_extra"], true, "{answer}");
         assert_eq!(
-            &details["paid_elsewhere"], expected,
+            &details[offer]["paid_elsewhere"], expected,
             "the limit offer must show the conversation payer: {answer}"
         );
     }
@@ -741,6 +742,53 @@ async fn a_full_codex_limit_offer_names_the_conversation_payer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
     codex_payer_at_a_limit(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let session = Uuid::now_v7().to_string();
+    let dir = account.home.join("sessions/2026/01/02");
+    fs::create_dir_all(&dir).unwrap();
+    let cwd = core.root.path().join("team").canonicalize().unwrap();
+    let meta = json!({"type":"session_meta","payload":{
+        "id":session,"cwd":cwd,"model_provider":"openai",
+    }});
+    fs::write(
+        dir.join(format!("rollout-{session}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .unwrap();
+    put_thread(
+        &account.home.join("state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+
+    account.reading(&core, 100, now() + FIVE_HOURS);
+    let args = json!({
+        "project_id":project, "role":{"key":"worker","title":"Worker"},
+        "client":"codex", "model":MODEL,"effort":"high",
+        "resume_past":{"client":"codex","session_id":session,"account_id":account.id},
+    });
+    let answer = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let details = &answer["error"]["details"];
+    assert_eq!(answer["error"]["admitted"], false, "{answer}");
+    assert_eq!(details["account_id"], account.id, "{answer}");
+    assert!(
+        details["confirm_full_limit"]["read_at"].is_string(),
+        "{answer}"
+    );
+    assert_eq!(
+        details["confirm_full_limit"]["paid_elsewhere"],
+        json!({"kind":"way"}),
+        "the limit offer must show the conversation payer: {answer}"
+    );
+    assert!(launches.try_recv().is_err());
 }
 
 #[cfg(unix)]
