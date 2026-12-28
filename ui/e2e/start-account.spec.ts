@@ -7883,12 +7883,12 @@ test(
       resolvedLaunch(unchecked, "client_default"),
     );
     await releaseAnswers(page);
+    const card = page.locator(".stopped-role");
+    const accountLine = card.locator("[data-launch-account]");
     await expect(
-      page.getByText(
-        `Not checked: whether “${unchecked.label}” charges extra once the plan's limit is used up.`,
-        { exact: true },
-      ),
+      card.getByText(view.words.narrowOverageUnknown, { exact: true }),
     ).toBeVisible();
+    await expect(accountLine).toContainText(unchecked.label);
     await holdAnswers(page, "account.read_limits");
     await page.getByRole("button", { name: "Check", exact: true }).click();
     const dialog = page.getByRole("dialog");
@@ -7954,8 +7954,9 @@ test(
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     const header = page.locator(".role-tab-header");
-    const cost = page.locator(".stopped-role .role-launch-cost");
-    await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
+    const cost = card.locator(".role-launch-cost");
+    await expect(cost).toHaveText(view.words.narrowOveragePossible);
+    await expect(accountLine).toContainText(unchecked.label);
     await expect(header).toBeFocused();
 
     for (const [sequence, extra_charges] of [
@@ -7965,7 +7966,8 @@ test(
       await publishEvent(page, "account.updated", sequence, {
         account: { ...unchecked, extra_charges } satisfies Common_Account,
       });
-      await expect(cost).toHaveText(view.words.overageUnknown(unchecked.label));
+      await expect(cost).toHaveText(view.words.narrowOverageUnknown);
+      await expect(accountLine).toContainText(unchecked.label);
     }
     expect(await view.changes()).toEqual([]);
   },
