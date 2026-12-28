@@ -45,12 +45,12 @@ import {
 } from "../accounts/extra-charges";
 import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { accountRemainingPercent } from "../accounts/limit-left";
-import { usesPaidBilling } from "../accounts/paid-billing";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
+  Common_PaidElsewhere,
   Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
@@ -137,6 +137,7 @@ import {
   accountCostHint,
   accountName,
   changedAccount,
+  conversationPayerWarning,
   createLaunchPreview,
   launchCostAccount,
   launchLine,
@@ -608,7 +609,11 @@ export function RoleTabHeader(props: {
   const [pending, setPending] = createSignal<{
     label: string;
     target: RoleTarget;
-    run: (target: RoleTarget, named?: ShownResolution) => void;
+    run: (
+      target: RoleTarget,
+      named?: ShownResolution,
+      planAccount?: string,
+    ) => void;
     /** What is lost, where the usual warning does not say it. */
     warning?: string;
     /** The account it starts on, in a project with a plan. */
@@ -618,6 +623,10 @@ export function RoleTabHeader(props: {
     checksCharges?: () => boolean;
     accountId?: string;
     resolve?: Pick<ShownResolution, "request" | "session">;
+    conversation?:
+      | { source: "plan" }
+      | { source: "resolve" }
+      | { source: "recent"; paidElsewhere?: Common_PaidElsewhere };
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
@@ -646,13 +655,18 @@ export function RoleTabHeader(props: {
   const guarded =
     (
       label: string,
-      run: (target: RoleTarget, named?: ShownResolution) => void,
+      run: (
+        target: RoleTarget,
+        named?: ShownResolution,
+        planAccount?: string,
+      ) => void,
       warning?: string,
       account?: string,
       cost?: string,
       checksCharges?: () => boolean,
       accountId?: string,
       resolve?: Pick<ShownResolution, "request" | "session">,
+      conversation?: NonNullable<ReturnType<typeof pending>>["conversation"],
     ) =>
     () => {
       setRestarted(false);
@@ -661,7 +675,10 @@ export function RoleTabHeader(props: {
         run(shown);
         return;
       }
-      const here = cost || resolve || accountId ? consentRoute() : undefined;
+      const here =
+        cost || resolve || accountId || conversation
+          ? consentRoute()
+          : undefined;
       setPending({
         label,
         target: shown,
@@ -673,11 +690,12 @@ export function RoleTabHeader(props: {
         checksCharges,
         accountId,
         resolve,
+        conversation,
       });
       onSettled(() => {
         if (here?.() !== false)
           focusQuietly(
-            cost || resolve || readConfirmCost()
+            cost || resolve || checkingPayer() || readConfirmCost()
               ? confirmCancel
               : confirmButton,
           );
@@ -688,6 +706,7 @@ export function RoleTabHeader(props: {
       props.controls.busy() ||
       checkingPayer() ||
       readConfirmationAccount() !== confirmationAccount() ||
+      readPlanAccount() !== confirmPlanAccount() ||
       readConfirmCost() !== confirmCost()
     )
       return;
@@ -705,9 +724,10 @@ export function RoleTabHeader(props: {
       return;
     }
     const named = confirmationAccount();
+    const planAccount = confirmPlanAccount();
     if (action.checksCharges?.()) setConfirmedCharge(true);
     else setPending(undefined);
-    action.run(action.target, named);
+    action.run(action.target, named, planAccount);
   };
   const agent = () => props.terminal.agent!;
   const tabModel = () =>
@@ -785,45 +805,52 @@ export function RoleTabHeader(props: {
     ask: NonNullable<NonNullable<ReturnType<typeof pending>>["resolve"]>;
     named?: ShownResolution;
   }>();
-  createEffect(
-    () => pending()?.resolve,
-    (ask) => {
-      setConfirmLookup(undefined);
-      if (!ask) return;
-      const actions = untrack(props.controls.accounts);
-      if (!actions) {
-        setConfirmLookup({ ask });
-        return;
-      }
-      let active = true;
-      const finish = (named?: ShownResolution) => {
-        if (!active) return;
-        active = false;
-        clearTimeout(timer);
-        setConfirmLookup({ ask, named });
-      };
-      const timer = setTimeout(() => finish(), PAYER_REPLY_MS);
-      void actions.resolve(ask.request).then(
-        (resolution) => {
-          const expected = ask.request.account_id;
-          finish(
-            hasBinding(resolution) &&
-              resolution.binding.client === ask.request.client &&
-              (!expected || resolution.binding.account_id === expected)
-              ? { ...ask, resolution }
-              : undefined,
-          );
-        },
-        () => finish(),
-      );
-      return () => {
-        active = false;
-        clearTimeout(timer);
-      };
-    },
-  );
+  const [planPayerExpired, setPlanPayerExpired] = createSignal(false);
+  createEffect(pending, (action) => {
+    setConfirmLookup(undefined);
+    setPlanPayerExpired(false);
+    if (action?.conversation?.source === "plan") {
+      const timer = setTimeout(() => setPlanPayerExpired(true), PAYER_REPLY_MS);
+      return () => clearTimeout(timer);
+    }
+    const ask = action?.resolve;
+    if (!ask) return;
+    const actions = untrack(props.controls.accounts);
+    if (!actions) {
+      setConfirmLookup({ ask });
+      return;
+    }
+    let active = true;
+    const finish = (named?: ShownResolution) => {
+      if (!active) return;
+      active = false;
+      clearTimeout(timer);
+      setConfirmLookup({ ask, named });
+    };
+    const timer = setTimeout(() => finish(), PAYER_REPLY_MS);
+    void actions.resolve(ask.request).then(
+      (resolution) => {
+        const expected = ask.request.account_id;
+        finish(
+          hasBinding(resolution) &&
+            resolution.binding.client === ask.request.client &&
+            (!expected || resolution.binding.account_id === expected)
+            ? { ...ask, resolution }
+            : undefined,
+        );
+      },
+      () => finish(),
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  });
   const payerPending = () => {
-    const ask = pending()?.resolve;
+    const action = pending();
+    if (action?.conversation?.source === "plan")
+      return launchPreviews.resume.loading() && !planPayerExpired();
+    const ask = action?.resolve;
     return Boolean(ask && confirmLookup()?.ask !== ask);
   };
   const shownPayerPending = press.hold(payerPending);
@@ -833,18 +860,53 @@ export function RoleTabHeader(props: {
     return result?.ask === pending()?.resolve ? result?.named : undefined;
   };
   const confirmationAccount = press.hold(readConfirmationAccount);
+  const readConfirmPlan = () =>
+    pending()?.conversation?.source === "plan"
+      ? launchPreviews.resume.preview()
+      : undefined;
+  const readPlanAccount = () => shownAccount(readConfirmPlan());
+  const confirmPlanAccount = press.hold(readPlanAccount);
   const readConfirmCost = () => {
     const action = pending();
+    if (!action) return;
     const actions = props.controls.accounts();
     const named = readConfirmationAccount();
-    if (named)
-      return accountCostHint(liveResolution(named.resolution, actions).account);
-    if (action?.resolve)
-      return payerPending()
-        ? undefined
+    const plan = readConfirmPlan();
+    const id = shownAccount(plan) ?? action.accountId;
+    const account = named
+      ? liveResolution(named.resolution, actions).account
+      : actions?.list().find((row) => row.id === id);
+    const accountCost = account
+      ? accountCostHint(account)
+      : id === action.accountId
+        ? action.cost
         : strings.core.launchAccount.maybePaidStart;
-    const account = actions?.list().find((row) => row.id === action?.accountId);
-    return account ? accountCostHint(account) : action?.cost;
+    if (!action.conversation) {
+      if (action.resolve && !named)
+        return payerPending()
+          ? undefined
+          : strings.core.launchAccount.maybePaidStart;
+      return accountCost;
+    }
+    const payer = named
+      ? named.resolution.paid_elsewhere
+      : action.conversation.source === "plan"
+        ? plan?.paid_elsewhere
+        : action.conversation.source === "recent"
+          ? action.conversation.paidElsewhere
+          : undefined;
+    const unknown =
+      (action.conversation.source === "resolve" && !named) ||
+      (action.conversation.source === "plan" && !plan);
+    const warning =
+      unknown && !payerPending()
+        ? strings.core.launchAccount.maybePaidStart
+        : conversationPayerWarning(payer, account);
+    return (
+      [warning, warning !== accountCost ? accountCost : undefined]
+        .filter(Boolean)
+        .join(" ") || undefined
+    );
   };
   const confirmCost = press.hold(readConfirmCost);
   createEffect(readConfirmCost, (cost, previous) => {
@@ -855,7 +917,9 @@ export function RoleTabHeader(props: {
     const named = confirmationAccount();
     return named
       ? resolutionLine(named.resolution, named.session)
-      : pending()?.account;
+      : pending()?.conversation?.source === "plan"
+        ? (launchAccount("resume") ?? pending()?.account)
+        : pending()?.account;
   });
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
@@ -1490,14 +1554,19 @@ export function RoleTabHeader(props: {
       refusal: () =>
         props.controls.roleRefusal("agent.relaunch", agent().role_id),
       retry: props.controls.launchResolutionRetry,
-      version: () =>
+      version: () => [
         props.controls.accounts()?.projectRevision(props.controls.projectId()),
+        ...(session === "resume"
+          ? [props.terminal.generation, agent().session.id]
+          : []),
+      ],
     });
   const heldResolutionOf = (session: LaunchSession) => {
     const resolution = resolutionOf(session);
     return {
       shown: press.hold(resolution.shown),
       retrying: press.hold(resolution.retrying),
+      fresh: resolution.fresh,
     };
   };
   const resolutions = {
@@ -1510,10 +1579,17 @@ export function RoleTabHeader(props: {
       session,
       props.controls.savedModel(agent().role_id).model,
     );
-  /** The core has not named the account yet: a press starts nothing until it has. */
+  const runningCodexResume = (session: LaunchSession) =>
+    !local() &&
+    !props.sandbox &&
+    !stopped() &&
+    session === "resume" &&
+    agent().session.client === "codex";
+  /** For a running Codex resume, the question itself can wait for the plan's answer. */
   const naming = (session: LaunchSession) =>
     !local() &&
-    (accountPlan.mode() === "loading" || launchPreviews[session].loading())
+    (accountPlan.mode() === "loading" ||
+      (launchPreviews[session].loading() && !runningCodexResume(session)))
       ? strings.accounts.plan.checking
       : undefined;
   const launchAccount = (session: LaunchSession) => {
@@ -1546,6 +1622,7 @@ export function RoleTabHeader(props: {
     client: ResolveLaunch["client"],
     accountId: string | undefined,
     payerKnown: boolean,
+    checkConversation = false,
   ) => {
     // A resume without a registered source must not acquire the launch-order default.
     const id =
@@ -1554,7 +1631,7 @@ export function RoleTabHeader(props: {
       client === "antigravity" && !accountId && accountPlan.mode() === "none";
     if (
       props.sandbox ||
-      (payerKnown && !needsCloudAccount) ||
+      (payerKnown && !needsCloudAccount && !checkConversation) ||
       (!id && (session === "resume" || accountPlan.mode() !== "none"))
     )
       return undefined;
@@ -1635,9 +1712,28 @@ export function RoleTabHeader(props: {
         !local() && !props.sandbox && props.terminal.state === "running"
           ? (payerId ?? costAccount?.id)
           : undefined;
-      const lookup = local()
-        ? undefined
-        : confirmationLookup(session, client, accountId, Boolean(costAccount));
+      const codexResume = runningCodexResume(session);
+      const planPayer = codexResume && accountPlan.enabled();
+      const legacyPayer =
+        codexResume && !planPayer
+          ? resolutions.resume.fresh(PAYER_REPLY_MS)
+          : undefined;
+      const freshPayer =
+        legacyPayer?.resolution.binding.account_id === payerId &&
+        legacyPayer?.resolution.binding.client === "codex"
+          ? legacyPayer.resolution
+          : undefined;
+      const checkConversation = codexResume && !planPayer && !freshPayer;
+      const lookup =
+        local() || planPayer
+          ? undefined
+          : confirmationLookup(
+              session,
+              client,
+              checkConversation ? payerId : accountId,
+              Boolean(costAccount),
+              checkConversation,
+            );
       const chargeAccount = () =>
         pressChargeAccount(
           launchPreviews[session].preview(),
@@ -1651,11 +1747,13 @@ export function RoleTabHeader(props: {
       then(
         guarded(
           label,
-          (at, named) => {
+          (at, named, planAccount) => {
             const checking = chargeAccount();
             chargeProgress.begin(Boolean(checking), checking);
             const expected =
-              named?.resolution.binding.account_id ?? expectedAccount;
+              named?.resolution.binding.account_id ??
+              planAccount ??
+              expectedAccount;
             props.controls.relaunch(
               {
                 ...shown,
@@ -1676,6 +1774,13 @@ export function RoleTabHeader(props: {
           () => Boolean(chargeAccount()),
           local() ? undefined : (payerId ?? costAccount?.id),
           lookup,
+          codexResume
+            ? planPayer
+              ? { source: "plan" }
+              : freshPayer
+                ? { source: "recent", paidElsewhere: freshPayer.paid_elsewhere }
+                : { source: "resolve" }
+            : undefined,
         ),
       );
     };
@@ -2235,11 +2340,7 @@ export function RoleTabHeader(props: {
       accountPlan.mode() === "none"
         ? resolutions.resume.shown()?.resolution.paid_elsewhere
         : launchPreviews.resume.preview()?.paid_elsewhere;
-    if (payer?.kind === "key" && !payer.path && !payer.variable) {
-      const account = sessionCostAccount(session);
-      if (account && usesPaidBilling(account)) return undefined;
-    }
-    return payer && strings.waiting.payer.unknown(payer);
+    return conversationPayerWarning(payer, sessionCostAccount(session));
   };
   const sessionCost = (session: LaunchSession) =>
     [payerWarning(session), accountCostHint(sessionCostAccount(session))]

@@ -10,7 +10,10 @@ import {
 } from "solid-js";
 import { accountClients } from "../accounts/clients";
 import { CoreError, type CoreClient } from "../ipc/client";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_PaidElsewhere,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { LaunchPreview } from "./launch-account";
 
@@ -18,6 +21,7 @@ type Refusal = {
   accountId: string;
   client?: Common_AccountClient;
   mayChargeExtra: boolean;
+  paidElsewhere?: Common_PaidElsewhere;
 } & (
   | {
       kind: "full";
@@ -29,7 +33,12 @@ type Refusal = {
   | { kind: "unknown"; offerId: string; accountName: string }
 );
 
-type Offer = Refusal & { accountName?: string; resume: boolean; cost?: string };
+type Offer = Refusal & {
+  accountName?: string;
+  resume: boolean;
+  payer?: string;
+  cost?: string;
+};
 
 type Question = Offer & {
   here: () => boolean;
@@ -87,6 +96,30 @@ export function canAskAboutFullLimit(
   );
 }
 
+function paidElsewhere(value: unknown): Common_PaidElsewhere | undefined {
+  if (!value || typeof value !== "object" || !("kind" in value)) return;
+  const kind = value.kind;
+  if (
+    kind !== "key" &&
+    kind !== "key_command" &&
+    kind !== "address" &&
+    kind !== "way" &&
+    kind !== "unreadable"
+  )
+    return;
+  return {
+    kind,
+    path:
+      "path" in value && typeof value.path === "string"
+        ? value.path
+        : undefined,
+    variable:
+      "variable" in value && typeof value.variable === "string"
+        ? value.variable
+        : undefined,
+  };
+}
+
 export function fullLimitRefusal(
   client: CoreClient,
   error: unknown,
@@ -124,6 +157,10 @@ export function fullLimitRefusal(
       client: chosenClient,
       offerId: unknown.offer_id,
       accountName: unknown.account_name,
+      paidElsewhere:
+        "paid_elsewhere" in unknown
+          ? paidElsewhere(unknown.paid_elsewhere)
+          : undefined,
       mayChargeExtra:
         "may_charge_extra" in unknown && unknown.may_charge_extra === true,
     };
@@ -148,6 +185,10 @@ export function fullLimitRefusal(
     staleUndated:
       "stale_undated" in confirmation && confirmation.stale_undated === true,
     client: chosenClient,
+    paidElsewhere:
+      "paid_elsewhere" in confirmation
+        ? paidElsewhere(confirmation.paid_elsewhere)
+        : undefined,
     mayChargeExtra:
       "may_charge_extra" in confirmation &&
       confirmation.may_charge_extra === true,
@@ -255,6 +296,9 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
               <div id={details}>
                 <Show when={limitDetail(question())}>
                   {(detail) => <p>{detail()}</p>}
+                </Show>
+                <Show when={question().payer}>
+                  {(payer) => <p>{payer()}</p>}
                 </Show>
                 <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>
                 <p>

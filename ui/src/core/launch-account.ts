@@ -14,7 +14,7 @@ import {
   leftToPerson,
   type LeftToPerson,
 } from "../accounts/extra-charges";
-import { paidBilling } from "../accounts/paid-billing";
+import { paidBilling, usesPaidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit, PlanMode } from "../accounts/AccountPlanStatus";
 import { sameStamp } from "../data/kept";
@@ -26,6 +26,7 @@ import type {
   Common_AccountClient,
   Common_AccountModelOption,
   Common_AdapterRole,
+  Common_PaidElsewhere,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
@@ -180,6 +181,22 @@ export const antigravityCloudWarning = (account: Common_Account | undefined) =>
   account?.client === "antigravity" && account.antigravity_google_cloud
     ? strings.core.antigravityRoute.warning
     : undefined;
+
+export function conversationPayerWarning(
+  payer: Common_PaidElsewhere | undefined,
+  account: Common_Account | undefined,
+): string | undefined {
+  if (!payer) return;
+  if (
+    payer.kind === "key" &&
+    !payer.path &&
+    !payer.variable &&
+    account &&
+    usesPaidBilling(account)
+  )
+    return;
+  return strings.waiting.payer.unknown(payer);
+}
 
 export function accountCostHint(
   account: Common_Account | undefined,

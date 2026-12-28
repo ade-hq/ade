@@ -204,6 +204,7 @@ export function createLegacyResolution(input: {
     actions: AccountActions;
     key: string;
     resolution: AccountResolution;
+    readAt?: number;
   }>();
   createEffect(
     () => ({
@@ -216,7 +217,9 @@ export function createLegacyResolution(input: {
     }),
     ({ actions, key, retry, hasOrder }) => {
       setAnswer((held) =>
-        held?.actions === actions && held?.key === key ? held : undefined,
+        held?.actions === actions && held?.key === key
+          ? { ...held, readAt: undefined }
+          : undefined,
       );
       const args = input.request();
       if (!actions || !key || !args || retry || hasOrder) return;
@@ -225,7 +228,9 @@ export function createLegacyResolution(input: {
         (resolution) => {
           if (active)
             setAnswer(
-              hasBinding(resolution) ? { actions, key, resolution } : undefined,
+              hasBinding(resolution)
+                ? { actions, key, resolution, readAt: Date.now() }
+                : undefined,
             );
         },
         () => {
@@ -261,5 +266,20 @@ export function createLegacyResolution(input: {
         }
       : undefined;
   };
-  return { shown, retrying: () => retried() !== undefined };
+  return {
+    shown,
+    fresh(maxAge: number) {
+      const held = answer();
+      const at = held?.readAt;
+      return at !== undefined &&
+        Date.now() - at < maxAge &&
+        held?.actions === input.actions() &&
+        held?.key === key() &&
+        !retried() &&
+        !input.order?.()
+        ? shown()
+        : undefined;
+    },
+    retrying: () => retried() !== undefined,
+  };
 }
