@@ -285,12 +285,15 @@ function RuleRow(props: {
     props.manualEditor.close(manualHintId);
     onSettled(() => document.getElementById(id + "-model")?.focus());
   };
-  const changeModel = (value: string) => {
+  const changeModel = (value: string, keepEffort = true) => {
     if (value === model()) return;
     props.onChange({
       ...props.row,
       model: value,
-      effort: availableEfforts(value).includes(effort()) ? effort() : null,
+      effort:
+        keepEffort && availableEfforts(value).includes(effort())
+          ? effort()
+          : null,
       tier: tierFor(value) ?? null,
     });
   };
@@ -303,7 +306,9 @@ function RuleRow(props: {
       return;
     }
     endManualEdit();
-    changeModel(value);
+    const knownModel =
+      modelEntry(models(), value) || ruleFamily(client(), value);
+    changeModel(value, Boolean(knownModel));
   };
   const needsTier = () => Boolean(model()) && tierFor(model()) === undefined;
   const reference = () => strengthReference(client());

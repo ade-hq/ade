@@ -865,6 +865,11 @@ for (const language of ["en", "ru"] as const) {
       await expect(
         rules.last().getByRole("combobox", { name: text.model }),
       ).toHaveText("Claude Sonnet 5.5");
+      const comparison = { name: text.strengthComparison, exact: true };
+      await expect(rules.getByRole("combobox", comparison)).toHaveCount(1);
+      await expect(
+        rules.last().getByRole("combobox", comparison),
+      ).toBeVisible();
       await expect(
         rules.first().getByRole("combobox", { name: text.effort }),
       ).toHaveText(language === "ru" ? "Очень высокое" : "Extra high");
@@ -935,6 +940,11 @@ for (const language of ["en", "ru"] as const) {
             const controls = await rule
               .getByRole("combobox")
               .or(rule.getByRole("button"))
+              .and(
+                rule.locator(
+                  `:not([aria-label=${JSON.stringify(text.strengthComparison)}])`,
+                ),
+              )
               .all();
             expect(controls).toHaveLength(6);
             const baseline = await rule

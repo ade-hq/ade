@@ -3265,7 +3265,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await effort.click();
     const savedEffort = form
       .getByRole("listbox", { name: "Усилие" })
-      .getByRole("option", { name: "Высокое" });
+      .getByRole("option", { name: "Высокое", exact: true });
     await expect(savedEffort).toHaveAttribute("aria-selected", "true");
     await expect(savedEffort).toBeEnabled();
     await effort.press("Escape");
