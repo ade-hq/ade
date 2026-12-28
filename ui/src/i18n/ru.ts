@@ -6091,6 +6091,20 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      renewalFailed: (time: string) =>
+        `Не удаётся узнать лимит с ${moment(time)}`,
+      renewalWorking: "Не спрашиваем, пока агент работает",
+      renewalWhy: {
+        claude_client_missing: "Установите Claude Code.",
+        claude_auth_unverified: "Войдите снова в этот аккаунт в Claude Code.",
+        claude_output_unrecognised:
+          "Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code.",
+        claude_probe_failed: "Claude Code не ответил на запрос лимитов.",
+        codex_no_windows:
+          "Codex не вернул данные о лимитах. Проверьте вход в Codex.",
+        agy_no_windows: "Проверьте установку agy и вход.",
+        no_reading: "Программа не вернула данные о лимитах.",
+      } as Partial<Record<Common_UsageNoneWhy, string>>,
       agyOpenForRefresh:
         "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",

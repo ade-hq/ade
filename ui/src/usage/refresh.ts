@@ -241,6 +241,13 @@ export function createLimitsRule(): EventRule<LimitsResult> {
           seen.set(terminal.id, next);
           return changed || event.name === "terminal.added";
         }
+        case "usage.limits.updated":
+          return (
+            result === undefined ||
+            result.accounts.some(
+              ({ account_id }) => account_id === event.data.account_id,
+            )
+          );
         case "usage.changed": {
           const touched = new Set(event.data.account_ids);
           return (

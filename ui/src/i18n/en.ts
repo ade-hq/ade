@@ -6044,6 +6044,21 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      renewalFailed: (time: string) =>
+        `Could not read the limit since ${moment(time)}`,
+      renewalWorking:
+        "Waiting for the agent to finish working before checking limits",
+      renewalWhy: {
+        claude_client_missing: "Install Claude Code.",
+        claude_auth_unverified: "Sign in again to this account in Claude Code.",
+        claude_output_unrecognised:
+          "Claude Code returned limits in an unrecognized format. Update adehq or Claude Code.",
+        claude_probe_failed: "Claude Code did not answer the limits request.",
+        codex_no_windows:
+          "Codex returned no usable limits. Check your Codex sign-in.",
+        agy_no_windows: "Check that agy is installed and signed in.",
+        no_reading: "The program returned no limits.",
+      } as Partial<Record<Common_UsageNoneWhy, string>>,
       agyOpenForRefresh:
         "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       readFailed: "Could not read this account's limits.",

@@ -9,6 +9,7 @@ pub(crate) mod claude_usage;
 pub mod codex;
 pub(crate) mod departure;
 mod detection;
+pub(crate) mod display_limits;
 pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;

@@ -1,3 +1,4 @@
+import { createStartLimits } from "../usage/start-limits";
 // Single-agent mode (adapters.md 9, ADE-65): the project's one agent on its
 // «Обзор», where a team project shows its team. Before the first start a
 // short form asks for the agent CLI, the account and the model, each set to
@@ -1481,16 +1482,40 @@ export function StartForm(props: {
         .find((row) => row.id === id),
     );
   });
+  const [accountListOpen, setAccountListOpen] = createSignal(false);
+  const quotaAccountId = () => {
+    const start = resolved();
+    return (
+      account() ||
+      plannedAccount() ||
+      (start?.kind === "account" ? start.accountId : undefined)
+    );
+  };
+  const visibleQuota = createStartLimits(
+    () =>
+      props.open &&
+      !props.collapsed &&
+      !local() &&
+      ownClient() &&
+      !past.selected()
+        ? props.controls.projectId()
+        : null,
+    () =>
+      accountListOpen()
+        ? accounts().map(({ id }) => id)
+        : [quotaAccountId() ?? ""],
+  );
+  const describedAccounts = () => accounts().map(visibleQuota.account);
   const launchOrderHint = () => {
     if (selection()?.managed) {
       const preview = selection()?.preview;
       return plannedAccount() === preview?.next?.account_id
-        ? previewAccountHint(preview, accounts(), limitNow())
+        ? previewAccountHint(preview, describedAccounts(), limitNow())
         : undefined;
     }
     const start = resolved();
     if (start?.kind !== "account" || !start.accountId) return undefined;
-    const next = accounts().find(({ id }) => id === start.accountId);
+    const next = describedAccounts().find(({ id }) => id === start.accountId);
     return next && previewLimitLeft(next, named.model(), limitNow());
   };
   /** What stops the default start before the core is asked. */
@@ -1705,7 +1730,7 @@ export function StartForm(props: {
                     describeSelectedOption={(id) =>
                       !id ||
                       describeAccountLimit(
-                        pickedAccount(),
+                        describedAccounts().find((row) => row.id === id),
                         { client: client(), model: named.model() },
                         limitNow(),
                       )
@@ -1731,17 +1756,22 @@ export function StartForm(props: {
                         disabled: !!charged(),
                       },
                       ...accountOptions(
-                        accounts(),
+                        describedAccounts(),
                         planGivesClient(),
                         { client: client(), model: named.model() },
                         limitNow(),
                       ),
                       ...goneOption(unoffered()),
                     ]}
+                    onOpen={() => setAccountListOpen(true)}
+                    onClose={() => setAccountListOpen(false)}
                     onChange={(id) =>
                       setOwnAccount(accountChoice(accounts(), id))
                     }
                   />
+                  <Show when={visibleQuota.note(quotaAccountId())}>
+                    {(line) => <small class="handover-why">{line()}</small>}
+                  </Show>
                   <Show when={unoffered()?.why}>
                     {(why) => (
                       <small id={ids.goneAccount} class="handover-why">

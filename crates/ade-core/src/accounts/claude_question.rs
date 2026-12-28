@@ -775,7 +775,9 @@ impl Service {
         if let Some(why) = claude_usage::unaskable(row) {
             return Ok(Asked::Unable(why, turn));
         }
-        let question = match claude_usage::prepare(&self.platform, row, timeout) {
+        let question = match claude_usage::prepare(&self.platform, row, |program, env| {
+            super::detection::version(&self.platform, env, program, timeout)
+        }) {
             Ok(question) => question,
             // It can go well the next time, so nothing else may run in its place.
             Err(why @ UsageNoneWhy::ClaudeProbeFailed) => {
@@ -922,7 +924,7 @@ impl Service {
 
     /// The file in which the client keeps its own state: in the account's folder, but beside the
     /// client's default one.
-    fn claude_state_file(&self, row: &AccountRecord) -> PathBuf {
+    pub(super) fn claude_state_file(&self, row: &AccountRecord) -> PathBuf {
         let folder = if row.account.home.location == HomeLocation::ClientDefault {
             self.platform.paths.home()
         } else {

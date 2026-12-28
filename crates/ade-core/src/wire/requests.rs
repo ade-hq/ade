@@ -200,6 +200,7 @@ requests! {
     MergeApprove(IdempotentCall<tasks::MergeApproveArgs>) => "merge.approve", "tasks", "merge_approve_request";
     MergeRecord(IdempotentCall<tasks::MergeRecordArgs>) => "merge.record", "tasks", "merge_record_request";
     UsageLimits(Call<usage::UsageLimitsArgs>) => "usage.limits", "usage", "limits_request";
+    UsageLimitsWatch(Call<usage::UsageLimitsWatchArgs>) => "usage.limits.watch", "usage", "limits_watch_request";
     UsageSpend(Call<usage::UsageSpendArgs>) => "usage.spend", "usage", "spend_request";
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";
