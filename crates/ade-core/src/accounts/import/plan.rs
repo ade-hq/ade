@@ -804,7 +804,7 @@ impl Pins<'_, '_> {
                 plan.at,
                 snapshot.fresh_ms,
             )?;
-            if !account.plan_may_take() || limits.unavailable.is_some() {
+            if limits.unavailable.is_some() {
                 continue;
             }
             labels.insert(id, &account.label);
@@ -817,6 +817,7 @@ impl Pins<'_, '_> {
                 client: account.client,
                 pool,
                 unavailable: None,
+                vendor_off: record.vendor_off(plan.at).is_some(),
                 ceiling: account.limit_ceiling_percent,
                 hold_until: None,
                 reading: account.limits.clone(),

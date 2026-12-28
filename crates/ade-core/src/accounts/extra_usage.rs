@@ -13,7 +13,7 @@ use crate::{
     supervisor::{Service, now},
     wire::accounts::{
         Account, AccountClient, AccountKind, AccountOverage, AccountSignIn, CodexCredits,
-        CodexTopUp, ExtraChargeSource, ExtraCharges, LastKnownExtraCharges, SignInState,
+        CodexTopUp, ExtraChargeSource, ExtraCharges, LastKnownExtraCharges, Payer, SignInState,
     },
 };
 
@@ -224,6 +224,40 @@ pub struct Answers {
     pub(crate) evidence: Evidence,
     pub(crate) codex_top_up: Option<CodexTopUp>,
     pub(crate) contradicted: bool,
+    /// The store's freshness policy. Neither this nor a classification is saved as evidence.
+    pub(crate) fresh_ms: i64,
+}
+
+impl AccountRecord {
+    /// Evidence that the vendor itself will stop this subscription without charging extra.
+    /// In particular neither a person's answer nor Codex's zero balance is such evidence.
+    /// Antigravity's off reading belongs to its launch pin, not the stored account.
+    pub(crate) fn vendor_off(&self, at: i64) -> Option<Observation> {
+        let account = &self.account;
+        if account.client != AccountClient::ClaudeCode
+            || ade_platform::host_os() == ade_platform::HostOs::Windows
+            || account.kind != AccountKind::Subscription
+            || account.payer() != Payer::Plan
+            || account.sign_in.state != SignInState::SignedIn
+            || account.sign_in.method.as_deref() != Some("claude.ai")
+            || self.charges.person(account) == AccountOverage::Possible
+        {
+            return None;
+        }
+        self.charges.evidence.program.filter(|answer| {
+            answer.source == ExtraChargeSource::ClaudeUsage
+                && answer.answer == ProgramAnswer::None
+                && answer.fresh(at, self.charges.fresh_ms)
+        })
+    }
+
+    pub(crate) fn may_charge(&self, at: i64) -> bool {
+        self.account.is_metered() && self.vendor_off(at).is_none()
+    }
+
+    pub(crate) fn plan_may_take(&self, at: i64) -> bool {
+        !self.may_charge(at) && self.account.payer() != Payer::Token
+    }
 }
 
 impl Answers {
@@ -339,7 +373,8 @@ impl Answers {
         })
     }
 
-    pub(crate) fn reconcile(&self, account: &mut Account, at: i64, fresh_ms: i64) {
+    pub(crate) fn reconcile(&mut self, account: &mut Account, at: i64, fresh_ms: i64) {
+        self.fresh_ms = fresh_ms;
         let person = self.person(account);
         let observation = self.evidence.program.filter(|one| one.fresh(at, fresh_ms));
         let program_answer = observation.and_then(|one| self.program_overage(one.answer));

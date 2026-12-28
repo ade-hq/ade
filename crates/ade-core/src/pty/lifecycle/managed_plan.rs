@@ -290,6 +290,7 @@ pub(super) fn unchecked_account(
         Some(bound) => bound == client,
         None => options.iter().any(|option| option.client == client),
     };
+    let at = now();
     let mut open = Vec::new();
     for (id, _) in gate::managed::entries(plan) {
         let row = store.account(id).map_err(store_failure)?;
@@ -304,7 +305,7 @@ pub(super) fn unchecked_account(
             && !matches!(asker, Asker::Core);
         let taken = match asker {
             _ if unseen => false,
-            _ if row.account.plan_may_take() => true,
+            _ if row.plan_may_take(at) => true,
             Asker::Person => false,
             Asker::Agent(works_on) => works_on.as_deref() == Some(id),
             Asker::Core => true,
@@ -921,7 +922,7 @@ impl Criteria {
             let signed_in = row.account.sign_in.state == SignInState::SignedIn;
             if self.excluded.contains(id)
                 || !signed_in
-                || row.account.plan_may_take()
+                || row.plan_may_take(at)
                 || row.account.has_no_plan()
                 || client.is_some_and(|client| client != row.account.client)
                 || gate::refuse_held(store, id).is_err()

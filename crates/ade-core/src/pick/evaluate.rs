@@ -367,6 +367,8 @@ pub struct PlanAccount {
     pub pool: Pool,
     /// Removal, sign-in, home or billing rules the account out.
     pub unavailable: Option<&'static str>,
+    /// Current vendor evidence that extra usage is off. It cannot prove who pays for a launch.
+    pub vendor_off: bool,
     pub ceiling: Option<u8>,
     pub hold_until: Option<i64>,
     pub starts: Vec<RecentStart>,
@@ -398,7 +400,9 @@ impl PlanAccount {
                     !window.reached
                         && reset(window).is_none_or(|reset| reset > at)
                         && gate::percent(window).is_some_and(|used| {
-                            used < 100.0 && used <= ceiling && !room.full(Purpose::Start, used)
+                            used < 100.0
+                                && used <= ceiling
+                                && !room.full_for(Purpose::Start, used, self.vendor_off)
                         })
                 })
         };
@@ -683,6 +687,7 @@ impl Snapshot {
                 client,
                 pool,
                 unavailable: Some("account_removed"),
+                vendor_off: false,
                 ceiling: None,
                 hold_until: inputs
                     .holds
@@ -698,7 +703,9 @@ impl Snapshot {
             if let Some(mut row) = row {
                 // The store keeps no folder state; a launch checks the folder too.
                 row.account.home.state = home_state(row.canonical.as_path());
-                account.unavailable = unavailable(&row, inputs.billing_verified.contains(id));
+                account.unavailable =
+                    unavailable(&row, inputs.at, inputs.billing_verified.contains(id));
+                account.vendor_off = row.vendor_off(inputs.at).is_some();
                 account.ceiling = row.account.limit_ceiling_percent;
                 account.starts = store
                     .account_session_starts(id, inputs.at - BURST_SPAN_MS)?
@@ -781,7 +788,7 @@ fn review_refusal(task: &TaskRecord, subject: &TaskSubjectRef) -> Option<&'stati
 }
 
 /// Version 1 routes only onto a subscription the launch is verified to bill (accounts.md 5.1).
-fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
+fn unavailable(row: &AccountRecord, at: i64, verified: bool) -> Option<&'static str> {
     let account = &row.account;
     if let Some(reason) = unusable_reason(account) {
         return Some(reason);
@@ -789,7 +796,7 @@ fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
     if account.payer() == Payer::Key {
         return Some("billing_unverified");
     }
-    if account.is_metered() {
+    if row.may_charge(at) {
         return Some("metered");
     }
     let method = match account.client {
@@ -1220,13 +1227,14 @@ struct Slowing<'a> {
 
 impl Slowing<'_> {
     /// What the account keeps back near its limits, for a start of this kind.
-    fn margins(&self, account: &str, new_session: bool) -> Vec<Margin> {
+    fn margins(&self, account: &PlanAccount, new_session: bool) -> Vec<Margin> {
         let (room, purpose) = (self.room, self.purpose);
+        let proved_off = account.vendor_off;
         let mut margins = vec![Margin {
             reason: SlowReason::NoRoom,
-            full: Box::new(move |used| room.full(purpose, used)),
+            full: Box::new(move |used| room.full_for(purpose, used, proved_off)),
         }];
-        let rule = self.policy.account_rule(account);
+        let rule = self.policy.account_rule(&account.id);
         let stop = 100.0 - f64::from(rule.reserve_pct);
         if rule.reserve_pct > 0 {
             margins.push(Margin {
@@ -1262,7 +1270,7 @@ impl Slowing<'_> {
             .filter(|gate| gate.kind == LimitGateKind::OverflowMaximum)
             .filter(|gate| gate.gate.window.as_deref() == Some(window))
             .map(|gate| gate.limit_percent);
-        let room = self.room.percent(self.purpose);
+        let room = self.room.percent_for(self.purpose, account.vendor_off);
         let stops = [Some(room), account.ceiling, margin];
         f64::from(
             stops
@@ -1379,7 +1387,7 @@ impl ForNewWorkers<'_> {
             })
             .collect();
         // The high-risk margin comes last, after the ones that hold at any risk.
-        let margins = self.slowing(Risk::High).margins(&account.id, true);
+        let margins = self.slowing(Risk::High).margins(account, true);
         let mut slowed = Vec::new();
         for window in account.reading.iter().flat_map(|reading| &reading.windows) {
             let Some(used) = gate::percent(window) else {
@@ -1895,6 +1903,11 @@ impl Pick<'_> {
         }
         let (_, item) = ranked.iter().find(|(key, _)| *key == wanted)?;
         let account_id = item.account_id.clone()?;
+        let account = self
+            .snapshot
+            .accounts
+            .iter()
+            .find(|row| row.id == account_id)?;
         let slowed = |reason, window: &WindowUse, until| SlowedFrom {
             account_id: account_id.clone(),
             reason,
@@ -1907,7 +1920,7 @@ impl Pick<'_> {
         let mut last: Option<SlowedFrom> = None;
         for margin in self
             .slowing()
-            .margins(&account_id, item.session == SessionUse::New)
+            .margins(account, item.session == SessionUse::New)
         {
             for window in item.windows.iter().filter(|window| {
                 window.used_percent.is_some_and(|used| (margin.full)(used))
@@ -2171,7 +2184,7 @@ impl Pick<'_> {
             // The launch gate's rule, over the windows of the model's group.
             blockers.extend(over("vendor_limit_reached", &|used| used >= 100.0));
         }
-        let margins = self.slowing().margins(&account.id, new_session);
+        let margins = self.slowing().margins(account, new_session);
         let (room, margins) = margins.split_at(1);
         let room = room
             .iter()

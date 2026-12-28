@@ -39,9 +39,7 @@ use crate::{
     },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{
-            AccountLimitReading, LimitVerdict, PaidElsewhere, ResolveArgs, parse_limit_timestamp,
-        },
+        accounts::{LimitVerdict, PaidElsewhere, ResolveArgs, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
@@ -297,7 +295,7 @@ impl Manager {
             .lock()
             .expect("standing roles poisoned")
             .contains_key(&role.terminal);
-        let (reading, answer_at, held, spent) = {
+        let (account, answer_at, held, spent) = {
             let store = store.lock().expect("store poisoned");
             let account = store.account(&role.account).map_err(store_failure)?;
             if let Some(account) = account.as_ref()
@@ -310,8 +308,10 @@ impl Manager {
                     .remember_live_limit_reset(&role.terminal, role.generation, role.since, reset)
                     .map_err(store_failure)?;
             }
-            let reading = account.and_then(|account| account.account.limits);
-            let answer_at = match &reading {
+            let answer_at = match account
+                .as_ref()
+                .and_then(|account| account.account.limits.as_ref())
+            {
                 Some(reading) => store
                     .limit_evidence_at(&role.account, reading)
                     .map_err(store_failure)?,
@@ -319,13 +319,16 @@ impl Manager {
             };
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             let spent = new && spent(&store, role).map_err(store_failure)?;
-            (reading, answer_at, hold.is_some(), spent)
+            (account, answer_at, hold.is_some(), spent)
         };
+        let reading = account
+            .as_ref()
+            .and_then(|account| account.account.limits.as_ref());
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             one.spent |= spent;
             let before = one.proved();
-            let read = one.observe(reading.as_ref(), answer_at, at);
+            let read = one.observe(reading, answer_at, at);
             let stands = one.still_stands(role.busy, at);
             (
                 read,
@@ -341,7 +344,7 @@ impl Manager {
             service.trace("recovery.stands_after_reset");
         }
         if !role.dialogue {
-            read |= self.restart(service, store, role, reading.as_ref())?;
+            read |= self.restart(service, store, role, account.as_ref())?;
         } else if let Some(reset) = undecided {
             let outcome = self.decide(service, store, role, reset)?;
             if outcome.is_some() {
@@ -385,7 +388,7 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         role: &AtLimit,
-        reading: Option<&AccountLimitReading>,
+        account: Option<&AccountRecord>,
     ) -> Result<bool> {
         let at = now();
         let (stood, refused) = self.with_standing(role, |one| {
@@ -422,7 +425,10 @@ impl Manager {
             if obstacle == Some(Obstacle::NoReading) {
                 return one.may_ask(at);
             }
-            one.answered(used_up_until(service, reading, at), at);
+            one.answered(
+                account.and_then(|account| used_up_until(service, account, at)),
+                at,
+            );
             false
         });
         if read {
@@ -761,10 +767,8 @@ impl Manager {
         // Figures without room hold until their reset, however old they are. Only room has to be
         // fresh.
         let at = now();
-        let verdict = service.start_verdict(&record);
-        if verdict == LimitVerdict::Full
-            || used_up_until(service, record.account.limits.as_ref(), at).is_some()
-        {
+        let verdict = service.start_verdict_at(&record, at);
+        if verdict == LimitVerdict::Full || used_up_until(service, &record, at).is_some() {
             return Ok(Some(Obstacle::LimitAgain));
         }
         let project = terminal_row(store, terminal)?.project_id;
@@ -1055,8 +1059,8 @@ fn refused_for(refusal: &Failure) -> Option<Obstacle> {
 }
 
 /// When the windows that the last reading shows as used up will all have reset, if they have not.
-fn used_up_until(service: &Service, reading: Option<&AccountLimitReading>, at: i64) -> Option<i64> {
-    let until = service.accounts.limits.closed_until(reading?)?;
+fn used_up_until(service: &Service, account: &AccountRecord, at: i64) -> Option<i64> {
+    let until = service.start_closed_until(account, at)?;
     (until > at).then_some(until)
 }
 

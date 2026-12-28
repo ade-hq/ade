@@ -93,7 +93,7 @@ pub(crate) fn launch_reasons(
     project: &str,
     account: &crate::store::AccountRecord,
 ) -> Result<Vec<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
-    use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
+    use crate::wire::control::ControlApprovalReason;
     let client = account.account.client.definition();
     if account.account.kind != AccountKind::Subscription
         || account.account.payer() == Payer::Key
@@ -102,7 +102,7 @@ pub(crate) fn launch_reasons(
         return Ok(vec![ControlApprovalReason::ApiAccount]);
     }
     let mut reasons = Vec::new();
-    if account.account.overage != AccountOverage::None {
+    if account.may_charge(now()) {
         let allowed = store
             .control_consents(project)
             .map_err(|_| internal())?

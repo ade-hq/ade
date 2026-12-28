@@ -1007,8 +1007,7 @@ impl Press {
         if service.start_verdict(&row) != LimitVerdict::Full {
             return Ok(());
         }
-        let reading = row.account.limits.as_ref();
-        let until = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+        let until = service.start_closed_until(&row, now());
         let mut refusal = unusable(id, NO_ROOM);
         let until = until.map(crate::supervisor::timestamp);
         refusal.details.insert("until".into(), json!(until));

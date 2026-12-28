@@ -517,8 +517,9 @@ impl Service {
         let windows = (self.accounts.answers).read(row, |named| named.undated.clone())??;
         let (limits, at) = (&self.accounts.limits, now());
         let reading = limits.reading(LimitSource::ClaudeUsageControl, windows, true, at);
-        let verdict = limits.start_verdict(Some(&reading), at);
-        Some((verdict, limits.closed_until(&reading)))
+        let proved_off = row.vendor_off(at).is_some();
+        let verdict = limits.start_verdict_at(Some(&reading), at, proved_off);
+        Some((verdict, limits.closed_until(&reading, proved_off)))
     }
 
     pub(crate) fn undated_room(&self, row: &AccountRecord) -> bool {

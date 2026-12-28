@@ -1166,6 +1166,7 @@ mod tests {
             client: crate::wire::agents::AccountClient::Codex,
             pool,
             unavailable,
+            vendor_off: false,
             ceiling: None,
             hold_until: None,
             starts: Vec::new(),

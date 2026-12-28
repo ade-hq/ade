@@ -1156,6 +1156,7 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
             evidence: optional_json(row, "extra_charge_evidence")?.unwrap_or_default(),
             codex_top_up: optional_text(row, "codex_top_up")?,
             contradicted: row.get("extra_charge_contradicted")?,
+            fresh_ms,
         },
         limit_failure,
         canonical,

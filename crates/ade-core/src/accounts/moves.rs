@@ -249,7 +249,7 @@ fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
-    !row.account.is_metered() && row.account.client.definition().capabilities.plan_may_choose
+    !row.may_charge(now()) && row.account.client.definition().capabilities.plan_may_choose
 }
 
 /// The refusal of a move's target that is not a subscription without
@@ -805,12 +805,24 @@ impl Service {
     /// bound, since work already started goes on (pick.md, "The two bounds of room"). Another
     /// account for a session goes by `recovery_verdict`.
     pub(crate) fn start_verdict(&self, row: &AccountRecord) -> LimitVerdict {
+        self.start_verdict_at(row, now())
+    }
+
+    pub(crate) fn start_verdict_at(&self, row: &AccountRecord, at: i64) -> LimitVerdict {
         if row.account.client == AccountClient::QwenCode {
             return self.recovery_verdict(row);
         }
+        self.accounts.limits.start_verdict_at(
+            row.account.limits.as_ref(),
+            at,
+            row.vendor_off(at).is_some(),
+        )
+    }
+
+    pub(crate) fn start_closed_until(&self, row: &AccountRecord, at: i64) -> Option<i64> {
         self.accounts
             .limits
-            .start_verdict(row.account.limits.as_ref(), now())
+            .closed_until(row.account.limits.as_ref()?, row.vendor_off(at).is_some())
     }
 
     /// `recovery_route` for a new session on another account that nobody pressed for (accounts.md
