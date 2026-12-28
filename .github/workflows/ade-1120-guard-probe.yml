@@ -103,7 +103,6 @@ jobs:
         engine: [chromium, webkit]
     env:
       ADE_PROBE_ENGINE: ${{ matrix.engine }}
-      ADE_PROBE_RENDERER: webgl
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
@@ -121,7 +120,7 @@ jobs:
           mkdir -p artifacts
           node node_modules/@playwright/test/cli.js test ui/e2e/terminal.spec.ts \
             ui/e2e/terminal-focus.spec.ts ui/e2e/terminal-keys.spec.ts ui/e2e/terminal-look.spec.ts \
-            ui/e2e/terminal-return.spec.ts ui/e2e/terminal-blank-after-resize.spec.ts \
+            ui/e2e/terminal-return.spec.ts \
             ui/e2e/navigation-focus.spec.ts ui/e2e/projects-terminal-opening.spec.ts \
             --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
             --reporter=list --output=artifacts/regression 2>&1 | tee artifacts/regression.log
@@ -130,6 +129,85 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ade-1120-regression-${{ matrix.engine }}-attempt-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  paint-types:
+    name: Compile the write and render probe
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *node
+      - *setup
+      - *deps
+      - name: Check publishable source before printing diagnostics
+        run: node scripts/check-public.mjs
+      - &paint-instrument
+        name: Observe xterm writes and renders in the hosted checkout
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const file = "ui/src/terminal/view.tsx";
+          let source = readFileSync(file, "utf8");
+          function inject(marker, lines) {
+            if (source.split(marker).length !== 2) throw Error("Missing or ambiguous paint trace site: " + marker);
+            source = source.replace(marker, marker + "\n" + lines.join("\n"));
+          }
+          inject("    const output = terminal.onRender(() => {", [
+            "      const trace = window.terminalPaintTrace;",
+            "      if (trace) {",
+            "        trace.rendered = trace.parsed;",
+            "        trace.renders++;",
+            "      }",
+          ]);
+          inject("          terminal.write(bytes, () => {", [
+            "            if (window.terminalPaintTrace) window.terminalPaintTrace.parsed++;",
+          ]);
+          writeFileSync(file, source);
+          JS
+      - name: Check the instrumented probe types
+        run: bun run types
+
+  paint:
+    name: Slow attach and resize probe / ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    needs: paint-types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PROBE_ENGINE: ${{ matrix.engine }}
+      ADE_PROBE_RENDERER: webgl
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - *setup
+      - *deps
+      - *paint-instrument
+      - name: Build with write and render counters
+        run: bun run build
+      - name: Install the selected browser
+        run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
+      - name: Run the whole slow attach and resize probe
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test ui/e2e/terminal-blank-after-resize.spec.ts \
+            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
+            --reporter=list --output=artifacts/paint 2>&1 | tee artifacts/paint.log
+      - name: Retain the paint trace and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1120-paint-${{ matrix.engine }}-attempt-${{ github.run_attempt }}
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
