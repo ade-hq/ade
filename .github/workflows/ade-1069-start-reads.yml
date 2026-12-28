@@ -1,0 +1,116 @@
+name: ADE-1069 dispatch and launch reads
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-start-reads]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  core:
+    name: ${{ matrix.platform }} Clippy and full core library
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 76
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+      - name: Prove the launch and dispatch cases
+        id: cases
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan
+          tests=(cargo test --locked -p ade-core --features test-loopback,sandbox --lib)
+          cases=(
+            codex_rights::another_agent_in_the_project_can_stop_while_codex_reads_its_rights
+            codex_rights::a_codex_replaced_during_version_read_is_asked_again_before_launch
+            codex_rights::a_codex_config_write_during_the_resume_read_gets_one_more_question
+            standing::restart::a_standing_codex_recovery_tries_soon_after_two_config_writes
+            dispatch_wake::a_project_dispatches_two_queued_entries_in_order
+            dispatch_wake::an_entry_recalled_while_its_project_is_waiting_never_starts
+            dispatch_wake::a_persons_queued_antigravity_dispatch_on_a_key_settles_as_paid_key
+            dispatch_wake::a_preflighted_antigravity_new_session_reads_limits_only_once
+          )
+          failed=0
+          for test in "${cases[@]}"; do
+            log="ade-1069-${test##*::}.log"
+            printf 'Running %s\n' "$test"
+            if ! "${tests[@]}" "$prefix::$test" -- --exact --nocapture 2>&1 | tee "$log" ||
+               ! grep -Eq '^test result: ok\. 1 passed; 0 failed;' "$log"; then
+              echo "::error::$test did not pass exactly one case."
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Run the whole core library with and without loopback
+        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          failed=0
+          group() {
+            local name=$1
+            shift
+            local log="ade-1069-core-$name.log"
+            if ! cargo test --locked -p ade-core --no-fail-fast --lib "$@" 2>&1 | tee "$log"; then
+              failed=1
+            fi
+            if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"; then
+              echo "::error::The $name core library did not report passing cases."
+              failed=1
+            fi
+          }
+          group native
+          group loopback --features test-loopback,sandbox
+          exit "$failed"
+      - name: Upload case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-start-reads-${{ matrix.platform }}
+          path: ade-1069-*.log
+          if-no-files-found: ignore
+          retention-days: 7
