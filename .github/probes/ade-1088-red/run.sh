@@ -19,15 +19,13 @@ case_log() {
     code=$?
   fi
   printf '\n%s\n' "$name"
-  rg -n '^test result: |panicked at |^running [0-9]+ tests?$' "$log" || true
+  cat "$log"
   if [[ -z $expected_error ]]; then
-    if (( code != 0 )) || ! rg -q '^test result: ok\. 1 passed; 0 failed;' "$log"; then
-      tail -n 80 "$log"
+    if (( code != 0 )) || ! grep -qE '^test result: ok\. 1 passed; 0 failed;' "$log"; then
       unexpected=1
     fi
-  elif (( code != 101 )) || ! rg -q '^test result: FAILED\. 0 passed; 1 failed;' "$log" \
-    || ! rg -nF "$expected_error" "$log"; then
-    tail -n 80 "$log"
+  elif (( code != 101 )) || ! grep -qE '^test result: FAILED\. 0 passed; 1 failed;' "$log" \
+    || ! grep -nF "$expected_error" "$log"; then
     unexpected=1
   fi
 }
