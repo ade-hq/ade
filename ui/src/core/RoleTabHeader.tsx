@@ -660,7 +660,7 @@ export function RoleTabHeader(props: {
         run(shown);
         return;
       }
-      const here = cost ? consentRoute() : undefined;
+      const here = cost || resolve || accountId ? consentRoute() : undefined;
       setPending({
         label,
         target: shown,
