@@ -558,20 +558,34 @@ index 6e056150b4072a0d5540ed8800e1f2169c0c2591..1cc37edb47479c541dd3af91cfbd3e43
  }
  
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
-index ed9d55fb6646ade46080fa767398431543e5355c..7e3653365977d2ead706147e2ef0c887e41da2a8 100644
+index ed9d55fb6646ade46080fa767398431543e5355c..d73a3e8ed498eb0e79fac6a4d76c3f907f83cef8 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan.rs
-@@ -54,6 +54,7 @@ mod who_chose;
+@@ -54,8 +54,13 @@ mod who_chose;
  mod window_close;
  
  use std::{
 +    cell::Cell,
      collections::HashMap,
-     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
++    panic::Location,
++    sync::{
++        TryLockError,
++        atomic::{AtomicBool, AtomicUsize, Ordering},
++    },
      time::Instant,
-@@ -125,6 +126,11 @@ impl Account {
+ };
+ 
+@@ -120,11 +125,18 @@ impl Account {
+         }
      }
  
++    #[track_caller]
+     fn reading(&self, core: &Core, percent: u8, reset: i64) {
+         self.reading_at(core, percent, reset, now());
+     }
+ 
++    #[track_caller]
      fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
 +        under_lock(core, || self.write_reading(core, percent, reset, at));
 +    }
@@ -581,13 +595,17 @@ index ed9d55fb6646ade46080fa767398431543e5355c..7e3653365977d2ead706147e2ef0c887
          let source = if self.client == AccountClient::Codex {
              "codex_app_server"
          } else {
-@@ -166,6 +172,27 @@ impl Account {
+@@ -166,6 +178,41 @@ impl Account {
      }
  }
  
++const STORE_BOUND: Duration = Duration::from_secs(20);
++
 +/// Changes the store under the core's own lock. The core reads a generation, an account or a
 +/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
-+/// One inside another belongs to the outer hold.
++/// One inside another belongs to the outer hold. A caller that has locked the store in another way
++/// would wait for itself, so the wait is bounded and names it.
++#[track_caller]
 +fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
 +    thread_local!(static HELD: Cell<bool> = const { Cell::new(false) });
 +    struct Release;
@@ -600,7 +618,17 @@ index ed9d55fb6646ade46080fa767398431543e5355c..7e3653365977d2ead706147e2ef0c887
 +        return write();
 +    }
 +    let store = core.service().store_handle().unwrap();
-+    let _held = store.lock().unwrap();
++    let (caller, bound) = (Location::caller(), Instant::now() + STORE_BOUND);
++    let _held = loop {
++        match store.try_lock() {
++            Ok(held) => break held,
++            Err(TryLockError::WouldBlock) => {
++                assert!(Instant::now() < bound, "the store stays locked at {caller}");
++                std::thread::sleep(Duration::from_millis(1));
++            }
++            Err(TryLockError::Poisoned(_)) => panic!("store poisoned at {caller}"),
++        }
++    };
 +    HELD.set(true);
 +    let _release = Release;
 +    write()
@@ -1910,10 +1938,112 @@ index a8036b20e2b6ce25edf78811551ae65d1016274e..94c5a0830879aa2bcc180925a9c21caf
      service
          .pty
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs b/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs
-index dad154e09ca94a954d59ea0acd4680c5c8c3aca1..c9904cc0d52477f51c73914e7eccd5911b7203fb 100644
+index dad154e09ca94a954d59ea0acd4680c5c8c3aca1..7bd5134dffdf594506a425690adc01d118eadd14 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs
-@@ -738,7 +738,7 @@ fn own_reset_comes(core: &Core, account: &Account) {
+@@ -109,25 +109,26 @@ fn kept(core: &Core, terminal: &Value) -> Vec<Value> {
+ 
+ /// Every end that the block has comes now, together with what `change` writes. The core reads both
+ /// under its own lock of the store.
++#[track_caller]
+ fn ends(core: &Core, terminal: &Value, change: impl FnOnce()) {
+-    let store = store(core);
+-    let _held = store.lock().unwrap();
+-    change();
+-    let mut skipped = kept(core, terminal);
+-    for skip in &mut skipped {
+-        if skip["until"].is_string() {
+-            skip["until"] = json!(timestamp(now() - 1));
++    under_lock(core, || {
++        change();
++        let mut skipped = kept(core, terminal);
++        for skip in &mut skipped {
++            if skip["until"].is_string() {
++                skip["until"] = json!(timestamp(now() - 1));
++            }
+         }
+-    }
+-    let changed = core
+-        .db()
+-        .execute(
+-            "UPDATE account_move_blocks SET skipped = ?2
+-             WHERE terminal_id = ?1 AND cleared_at IS NULL",
+-            params![terminal["id"].as_str(), json!(skipped).to_string()],
+-        )
+-        .unwrap();
+-    assert_eq!(changed, 1);
++        let changed = core
++            .db()
++            .execute(
++                "UPDATE account_move_blocks SET skipped = ?2
++                 WHERE terminal_id = ?1 AND cleared_at IS NULL",
++                params![terminal["id"].as_str(), json!(skipped).to_string()],
++            )
++            .unwrap();
++        assert_eq!(changed, 1);
++    })
+ }
+ 
+ /// An agent on the first account, idle in a verified session that the second one can carry on.
+@@ -583,32 +584,33 @@ const SILENT: &str = "notifications.sign_in_unanswered";
+ 
+ /// The core first found the accounts unread `since` minutes ago, and its next look at them was due
+ /// `due` minutes after that. `change` is written with it. Returns the time of that first look.
++#[track_caller]
+ fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl FnOnce()) -> i64 {
+-    let store = store(core);
+-    let _held = store.lock().unwrap();
+-    change();
+-    let first = now() - since * MINUTE;
+-    let mut skipped = kept(core, terminal);
+-    let mut unread = 0;
+-    for skip in &mut skipped {
+-        if skip["unread_since"].is_string() {
+-            assert!(skip["until"].is_string(), "the core still looks: {skip}");
+-            skip["unread_since"] = json!(timestamp(first));
+-            skip["until"] = json!(timestamp(first + due * MINUTE));
+-            unread += 1;
++    under_lock(core, || {
++        change();
++        let first = now() - since * MINUTE;
++        let mut skipped = kept(core, terminal);
++        let mut unread = 0;
++        for skip in &mut skipped {
++            if skip["unread_since"].is_string() {
++                assert!(skip["until"].is_string(), "the core still looks: {skip}");
++                skip["unread_since"] = json!(timestamp(first));
++                skip["until"] = json!(timestamp(first + due * MINUTE));
++                unread += 1;
++            }
+         }
+-    }
+-    assert!(unread > 0, "{skipped:?}");
+-    let changed = core
+-        .db()
+-        .execute(
+-            "UPDATE account_move_blocks SET skipped = ?2
+-             WHERE terminal_id = ?1 AND cleared_at IS NULL",
+-            params![terminal["id"].as_str(), json!(skipped).to_string()],
+-        )
+-        .unwrap();
+-    assert_eq!(changed, 1);
+-    first
++        assert!(unread > 0, "{skipped:?}");
++        let changed = core
++            .db()
++            .execute(
++                "UPDATE account_move_blocks SET skipped = ?2
++                 WHERE terminal_id = ?1 AND cleared_at IS NULL",
++                params![terminal["id"].as_str(), json!(skipped).to_string()],
++            )
++            .unwrap();
++        assert_eq!(changed, 1);
++        first
++    })
+ }
+ 
+ /// What the standing block says of this account, once it is like this.
+@@ -738,7 +740,7 @@ fn own_reset_comes(core: &Core, account: &Account) {
      }
      let launched = "UPDATE generations SET launch = replace(launch, ?1, ?2)";
      db.execute(launched, [&was, &timestamp(at)]).unwrap();
@@ -1939,6 +2069,73 @@ index 4635b34ece7df95c01c3766f3969ffe035bcfbf2..d0c0b207265974da5195100931a5ecbc
      let response = window.req("account.plan.preview", preview.clone()).await;
      let row = &ok(&response)["automatic_accounts"][0];
      assert!(
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs
+index 40f5295fa1b7d297a195c284b84aa65e8a188591..8ca911c7dedc93e255cc6b6c51cd0a10f0432af4 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/by_task/unknown_charges.rs
+@@ -193,3 +193,44 @@ async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
+     assert!(terminal_generation(&case.core, &started["terminal"], 2).is_none());
+     still_unknown(&case, &mut owner).await;
+ }
++
++/// The core starts again where nobody can ask for the limits and extra charges are not ruled out.
++/// No agent comes back by itself, and a person's press with the terms that it showed starts one.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_restart_brings_nobody_back_and_a_press_with_the_shown_terms_starts_one() {
++    const OFFER: &str = "confirm_unknown_limit";
++    let mut case = Case::new(AccountClient::ClaudeCode).await;
++    let role = case.working().await;
++    reboot_policy(&mut case.owner, &role.started).await;
++    let row = ("subscription", "unknown", Some("claude.ai"));
++    case.without_numbers(row, Some("claude.ai")).await;
++    cannot_be_asked(&case);
++    case.core.restart();
++    let mut owner = case.core.owner().await;
++    let id = role.started["role"]["id"].as_str().unwrap();
++    let last = wait_recovery(&mut owner, &case.project, &role.started, "failed").await;
++    println!("ADE1105 after the restart: {last}");
++    assert_eq!(last["reason"], "extra_charges_unchecked", "{last}");
++    case.nobody_launched();
++    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
++
++    // In a plan of accounts the press asks about limits that nobody can read.
++    plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
++    let mut args = json!({"role_id":id, "expect_generation":1, "grace_ms":0, "session":"resume"});
++    let asked = owner
++        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++        .await;
++    println!("ADE1105 the press after the restart: {asked}");
++    assert_eq!(asked["ok"], false, "started without a question: {asked}");
++    case.nobody_launched();
++    let offer = &asked["error"]["details"][OFFER];
++    assert_eq!(offer["may_charge_extra"], true, "{asked}");
++    args[OFFER] = json!({"offer_id":offer["offer_id"], "confirm_extra_charge":true});
++    args["expect_account_id"] = json!(case.own.id);
++    let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++    assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
++    assert_account(ok(&started), &case.own);
++    assert_eq!(case.launched().session, role.launch.session);
++    case.nobody_launched();
++    assert!(terminal_generation(&case.core, role.terminal(), 2).is_some());
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs b/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs
+index ed1166a0eace9c2f8005192b3b3a9057f8278f2f..e1adce12563cb5d78a8eaf1c6f42a0cb4a07e804 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/room_wakes.rs
+@@ -27,11 +27,10 @@ fn core(tick: u32) -> Core {
+ }
+ 
+ /// Writes under the store's lock, later than every look made before the call.
++#[track_caller]
+ fn later<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+     std::thread::sleep(Duration::from_millis(2));
+-    let store = store(core);
+-    let _held = store.lock().unwrap();
+-    write()
++    under_lock(core, write)
+ }
+ 
+ fn read(core: &Core, account: &Account, percent: u8) {
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
 index 9dc2bf18c6633131e1a6012dd5046c12ee2c64f9..9e04217e9a4ee4ef4749feef6e113562b56b27be 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
@@ -2085,6 +2282,109 @@ index 052b175c2eaf6e24841dc335337e266fca2a5d77..78275d7eb585a97b6f20f40566347065
      let reset = now() + 60 * MINUTE;
      for role in [&mut left, &mut cut] {
          used_up(&core, role, reset).await;
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs
+index da2396f552e50e60e33cbeacb80960be76716cf8..40846466a1fbd2dd65d37b3bc92e6ce8fa1904ee 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity.rs
+@@ -1,5 +1,6 @@
+ //! The same bounds for Antigravity: its own `Stop` ends the turn (docs/contracts/accounts.md 4.4).
+ use super::*;
++mod ended_stop;
+ mod reading_time;
+ 
+ const USAGE: &[u8] = include_bytes!(concat!(
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity/ended_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity/ended_stop.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..876679daeec5ee12553c9b5023cef1ee6cdace37
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/command/antigravity/ended_stop.rs
+@@ -0,0 +1,86 @@
++//! Antigravity names the end of a turn and not its start. Its stop at a limit outlives the agent.
++use super::*;
++
++const OFFER: &str = "confirm_unknown_limit";
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_after_an_antigravity_stop_asks_also_once_the_agent_has_ended() {
++    for ends in [false, true] {
++        let core = Core::start_fixture(
++            FakeContainment::Cgroup,
++            "recovery_tick_ms = 600000\n",
++            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++        );
++        let service = core.service();
++        service.pty.test_queue_turn_gates();
++        let mut owner = core.owner().await;
++        let agent = Agy::start(&core, &mut owner).await;
++        let home = &agent.account.home;
++        let transcript = crate::agents::antigravity::transcript_path(home, &agent.session);
++        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
++        fs::write(transcript, "").unwrap();
++        agent.reports(&core, "SessionStart", json!({}));
++        wait("the Antigravity session can be resumed", || {
++            let stored = adapter(&core, &agent.terminal)?;
++            (stored["binding"]["session"]["resumable"] == true).then_some(())
++        })
++        .await;
++        let terms = json!({"account_id":agent.account.id, "overage":"unknown"});
++        ok(&owner.req("account.update", terms).await);
++        // From now on the client gives no numbers.
++        let (sent, launches) = mpsc::channel();
++        core.machine.register_program(
++            core.root.path().join("bin/agy"),
++            Arc::new(move |ctx: ProcCtx, args| {
++                if args == ["--version"] {
++                    ctx.write_out(b"1.5.32\n").unwrap();
++                } else if args == ["usage", "--json"] {
++                    ctx.exit(1);
++                } else {
++                    sent.send(()).unwrap();
++                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
++                        ctx.next_event(true, BOUND)
++                    {}
++                }
++            }),
++        );
++        let stop_at_limit = json!({"terminationReason":"ERROR",
++            "error":"Error 429: RESOURCE_EXHAUSTED"});
++        agent.reports(&core, "Stop", stop_at_limit);
++        let stored = adapter(&core, &agent.terminal).unwrap();
++        assert_eq!(stored["binding"]["state"], "at_limit", "{stored}");
++        let stands = || {
++            let shared = store(&core);
++            let store = shared.lock().unwrap();
++            let stop = store.newest_limit_stop(&agent.account.id, None, now());
++            stop.unwrap()
++        };
++        let stop = stands().expect("Antigravity stands at its limit");
++        let mut args = json!({"role_id":stored["binding"]["role_id"],
++            "expect_generation":agent.terminal["generation"], "grace_ms":0});
++        if ends {
++            ok(&owner
++                .mutation("agent.stop", args.clone(), Uuid::now_v7())
++                .await);
++            stopped(&core, &agent.terminal).await;
++            let still = stands().is_some_and(|now| now.same_as(stop));
++            assert!(still, "the stop went with its agent");
++        }
++        args["session"] = json!("resume");
++        let asked = owner
++            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++            .await;
++        println!("ADE1105 Antigravity, ended {ends}: {asked}");
++        assert_eq!(asked["ok"], false, "started without a question: {asked}");
++        assert!(launches.try_recv().is_err(), "started without a question");
++        let offer = &asked["error"]["details"][OFFER];
++        assert_eq!(offer["may_charge_extra"], true, "{asked}");
++        args[OFFER] = json!({"offer_id":offer["offer_id"], "confirm_extra_charge":true});
++        args["expect_account_id"] = json!(agent.account.id);
++        let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++        println!("ADE1105 Antigravity after the yes, ended {ends}: {started}");
++        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
++        launches.recv_timeout(BOUND).unwrap();
++        assert!(launches.try_recv().is_err(), "one yes starts once");
++    }
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
 index 91188fa58da7394ff2e38970ed65217d24bb7c8f..e92216451f3b7d599fefa165a0db0707ab130625 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
@@ -2618,6 +2918,109 @@ index cdcf141c51392873a5bb1ff9fec9f94c46b0ef96..d0967b8e5d09f4b4a489eb557c1d6e08
              move_threads: Mutex::default(),
              gate_clock: Arc::default(),
              wait_changed: Arc::default(),
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index e15ea745a2b38636e69c08e2239bd59034846c48..79215dcd463e547c2a35841fb21ec2862310d630 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -564,10 +564,10 @@ impl Store {
+                 }
+                 resets_at = resets_at.or(mark.resets_at);
+             }
+-            // A Codex launch can record its turn's end in the rollout without a prompt hook.
+-            let codex_turn = codex && ended.is_some();
+-            // One that saw no turn leaves the session where it stood.
+-            if !past.began_turn() && !codex_turn {
++            // One that saw no turn leaves the session where it stood. A turn can be known by its
++            // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
++            // Antigravity report no start.
++            if !past.began_turn() && ended.is_none() {
+                 continue;
+             }
+             if !same || past.ended_in != Some(AdapterState::AtLimit) {
+@@ -2101,6 +2101,83 @@ mod tests {
+         assert_eq!(ended_mark.resets_at, None);
+     }
+ 
++    /// Qwen Code and Antigravity report how a turn ended and not that it began. The last turn of the
++    /// session says whether its stop stands, and a generation without one leaves it as it was.
++    #[test]
++    fn a_stop_goes_by_the_last_turn_of_a_client_that_names_only_its_end() {
++        use crate::{
++            agents::turn_end::{Named, TurnOutcome},
++            pty::synthetic_account,
++            store::Change,
++        };
++
++        for client in [AccountClient::QwenCode, AccountClient::Antigravity] {
++            let mut fixture = fixture();
++            let home = fixture._platform.paths.home().join(client.plain_home());
++            fs::create_dir_all(&home).unwrap();
++            let account =
++                synthetic_account(fixture._platform.paths.as_ref(), "one", &home, client, 0);
++            let put = Change::PutAccount(&account);
++            fixture.store.apply(&[put]).unwrap();
++            let store = &fixture.store;
++            let stop = CarriedLimit {
++                generation: 1,
++                since: 2_000,
++                resets_at: None,
++                by_person: false,
++            };
++            // An ended generation: the state it ended in, the end of its turn, what it took over.
++            let saves = |n: u64, ended_in, turn: Option<(i64, TurnOutcome)>, carried| {
++                let mut state = generation();
++                state.generation = n;
++                state.binding.client = client;
++                state.binding.session.client = client;
++                state.binding.session.verification = AdapterVerification::Verified;
++                state.binding.state = AdapterState::Ended;
++                state.ended_in = Some(ended_in);
++                state.carried_limit = carried;
++                if let Some((at, outcome)) = turn {
++                    let named = Named::default();
++                    state.turn.ended_by_client(at, outcome, None, named, false);
++                }
++                assert!(!state.began_turn(), "{client:?} names a start");
++                let launch = serde_json::json!({
++                    "account_id": &account.account.id, "client": client, "resolved_by": "explicit",
++                    "adapter_version": client.definition().adapter.version(), "adapter": state,
++                });
++                let row = "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot,
++                       unit_kind, cwd_canonical, core_instance, started_at, ended_at, end_reason,
++                       launch)
++                     VALUES (?1, ?2, 'ended', 'boot', 'session', '/', 'core', 0, 9000, 'exited', ?3)";
++                let n = sqlite_integer(n).unwrap();
++                let values = params![TERMINAL, n, launch.to_string()];
++                store.connection.execute(row, values).unwrap();
++                state.binding.session
++            };
++            let stands = |generation, binding: &AdapterSession| {
++                store
++                    .limit_left_by_session(TERMINAL, generation, binding, Some("one"))
++                    .unwrap()
++            };
++            let failed = Some((2_000, TurnOutcome::Failed));
++            let session = saves(1, AdapterState::AtLimit, failed, None);
++            assert_eq!(stands(2, &session), Some(stop.clone()), "{client:?}");
++            for carried in [None, Some(stop.clone())] {
++                saves(2, AdapterState::AtLimit, None, carried.clone());
++                let left = stands(3, &session);
++                assert_eq!(left, Some(stop.clone()), "{client:?} had no turn since");
++                let done = Some((3_000, TurnOutcome::Done));
++                saves(2, AdapterState::WaitingInput, done, carried);
++                let left = stands(3, &session);
++                assert_eq!(left, None, "{client:?} had a good turn since");
++            }
++            let again = Some((4_000, TurnOutcome::Failed));
++            saves(3, AdapterState::AtLimit, again, None);
++            let left = stands(4, &session).map(|limit| (limit.generation, limit.since));
++            assert_eq!(left, Some((3, 4_000)), "{client:?} came to a new stop");
++        }
++    }
++
+     struct Fixture {
+         root: TempDir,
+         _platform: Platform,
 diff --git a/crates/ade-core/src/store/mod.rs b/crates/ade-core/src/store/mod.rs
 index af0d4a8b12e7d9bd37704629875a269458d24d07..0a5a3f959a0d783b0300c124c0ea0a40e8859bd9 100644
 --- a/crates/ade-core/src/store/mod.rs
@@ -2866,10 +3269,10 @@ index def1a57106636005043577676dcc17e1d09cb38c..a45f73eb4315d0d2bce992e0607be43c
  
 diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..04f0d5f30dbaf7fbab9b938817424240ecf421c2
+index 0000000000000000000000000000000000000000..7405eec6d49c92eb1e4c77e2055cf5496c0c736f
 --- /dev/null
 +++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,302 @@
 +//! A person's press on a Qwen Code account after its subscription's 402. adehq has no way to ask Qwen
 +//! Code for its limits, so the press puts a question at once where work may cost money.
 +
@@ -3070,6 +3473,106 @@ index 0000000000000000000000000000000000000000..04f0d5f30dbaf7fbab9b938817424240
 +            &asked["error"]["details"]["confirm_full_limit"]
 +        };
 +        assert_ne!(offer[field], first[field], "{answer}");
++    }
++}
++
++impl Setup {
++    /// This generation of the agent is stopped by a person, and its client has exited.
++    fn ends(&mut self, generation: u64) {
++        let args = json!({"role_id":self.first["role"]["id"],
++            "expect_generation":generation, "grace_ms":0});
++        ok(self.fixture.write("agent.stop", args));
++        let tab = self.tab();
++        poll("the end of the agent", || {
++            (self.fixture.qw_tab(&tab)["state"] == "exited").then_some(())
++        });
++    }
++
++    /// The agent works in a team, and the owner's connection gives tasks.
++    fn in_a_team(&mut self) {
++        let mut connection = self.fixture.core.connect();
++        let mut greeting = hello();
++        greeting["features"] = json!(["agents", "accounts", "tasks", "control"]);
++        self.fixture.core.write(&mut *connection, &greeting);
++        let welcome = self.fixture.core.read(&mut *connection);
++        assert_eq!(welcome["features"], greeting["features"]);
++        self.fixture.connection = connection;
++        let db = self.fixture.db();
++        let team = "UPDATE projects SET agent_mode = 'team' WHERE id = ?1";
++        let changed = db.execute(team, [self.fixture.project.as_str()]);
++        assert_eq!(changed.unwrap(), 1);
++        let seat = "UPDATE roles SET seat = 'worker' WHERE id = ?1";
++        let changed = db.execute(seat, [self.first["role"]["id"].as_str()]);
++        assert_eq!(changed.unwrap(), 1);
++    }
++
++    /// A task for the agent, which comes to it as a letter.
++    fn gives(&mut self, title: &str) {
++        let task = json!({"project_id":self.fixture.project, "kind":"research", "title":title});
++        let task = ok(self.fixture.write("task.create", task))["task"]["id"].clone();
++        let given = json!({"task_id":task, "purpose":"work",
++            "to":{"kind":"role", "role_id":self.first["role"]["id"]}});
++        let given = self.fixture.write("task.dispatch", given);
++        println!("ADE1105 the task {title}: {given}");
++        assert_eq!(given["ok"], true, "{given}");
++    }
++
++    /// Nothing of a limit keeps the agent or its letters.
++    fn free(&mut self, when: &str) {
++        let tab = self.tab();
++        let tab = self.fixture.qw_tab(&tab);
++        println!("ADE1105 {when}: {} {}", tab["agent"]["state"], tab["waits"]);
++        assert_ne!(tab["agent"]["state"], "at_limit", "{when}: {tab}");
++        assert_ne!(tab["waits"]["reason"], "limit", "{when}: {tab}");
++    }
++}
++
++/// A good turn ended the stop, and the end of that agent does not bring it back.
++#[test]
++fn a_press_after_a_good_turn_asks_nobody_also_once_that_agent_has_ended() {
++    let (mut setup, asked) = press("unknown", true, true);
++    says_yes(&mut setup, &asked, true);
++    let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
++        "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
++            "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
++    let end = json!({"hook_event_name":"Stop"});
++    turn(&mut setup, &answered.to_string(), end, "waiting_input");
++    let second = setup.generation() + 1;
++    setup.ends(second);
++    let args = resume_of(&setup, second);
++    let answer = setup.fixture.write("agent.relaunch", args);
++    println!("ADE1105 after a good turn and the end of the agent: {answer}");
++    assert_eq!(answer["ok"], true, "an ended stop came back: {answer}");
++}
++
++/// The letter that waited at the limit goes with the start that the person said yes to, and none
++/// waits for that limit after it.
++#[test]
++fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
++    for ended in [false, true] {
++        let mut setup = stopped("unknown", true);
++        setup.in_a_team();
++        setup.gives("Count the rows");
++        let first = setup.generation();
++        if ended {
++            setup.ends(first);
++        }
++        let args = resume_of(&setup, first);
++        let asked = setup.fixture.write("agent.relaunch", args);
++        says_yes(&mut setup, &asked, true);
++        let told = setup.launches.lock().unwrap()[1].args.clone();
++        assert!(
++            told.iter().any(|arg| arg.contains("ade mail inbox")),
++            "the letter did not go with the yes: {told:?}"
++        );
++        setup.free("after the yes");
++        let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
++            "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
++                "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
++        let end = json!({"hook_event_name":"Stop"});
++        turn(&mut setup, &answered.to_string(), end, "waiting_input");
++        setup.gives("Count the columns");
++        setup.free("with the next letter");
 +    }
 +}
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md

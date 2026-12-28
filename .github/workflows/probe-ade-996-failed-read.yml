@@ -1,4 +1,4 @@
-name: ADE-1105 a yes on Qwen Code, with a print of the stop at the question and at the check
+name: ADE-1105 the stop of an agent that has ended, its letters, and a restart where nobody can be asked
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-24.04, windows-2025, macos-15]
         arm: [closed]
     defaults:
       run:
@@ -37,7 +37,7 @@ jobs:
       - name: The tree of the arm
         run: |
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
-          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}" ended
+          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}"
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os != 'Linux'
@@ -64,7 +64,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        list: [reader, reader-mended, without-reader, counted]
+        list: [reader, without-ended, without-reader, counted, restart, locked, open]
+        include:
+          - { os: ubuntu-24.04, list: first-form }
     defaults:
       run:
         shell: bash
@@ -82,8 +84,8 @@ jobs:
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
-            reader) set -- closed yes ;;
-            reader-mended) set -- closed ended yes ;;
+            first-form) set -- closed form ;;
+            open) set -- closed yes open ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"

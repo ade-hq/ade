@@ -41,7 +41,7 @@ if [ "${1:-}" = scene-window ]; then
   exit "$code"
 fi
 # Clients whose limits nobody reads, as Qwen Code and Claude Code on another sign-in.
-if [[ ${1:-} == reader* || ${1:-} == without-reader ]]; then
+if [[ ${1:-} =~ ^(reader|without-reader|without-ended|first-form|open)$ ]]; then
   code=0
   one() { # <must> <round> <name> <cargo test's own words>
     local must=$1 log="logs/${3##*::}-$2.log" name=$3 fell=no
@@ -59,26 +59,59 @@ if [[ ${1:-} == reader* || ${1:-} == without-reader ]]; then
   }
   # A fall counts only with this text.
   text='started without a question'
-  lib=pass qwen=pass own=pass
-  if [ "$1" = without-reader ]; then
-    qwen=fall
-    # On Windows nobody can ask Claude Code at all, and that has a mend of its own.
-    [ "${RUNNER_OS:-}" = Windows ] || lib=fall
-  fi
+  qwen=role_tabs::qwen::move_by_hand::press_after_stop
+  agy=ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::antigravity::ended_stop
+  last=store::claude::tests::a_stop_goes_by_the_last_turn_of_a_client_that_names_only_its_end
   for round in 1 2 3; do
-    one $lib "$round" "$module::stop_after_question::a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop" --lib
-    one $qwen "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_puts_the_question_where_work_may_cost_money --test claude_adapter
-    one pass "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_starts_where_work_is_known_to_cost_nothing --test claude_adapter
-    if [ "$1" != without-reader ]; then
-      [ "$1" = reader ] && own=fall text='started without a question|a fair yes was refused'
-      one pass "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody" --lib
-      for name in a_press_after_a_402_asks_also_once_the_stopped_agent_has_ended \
-        a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody \
-        a_press_after_a_yes_and_a_new_402_asks_again; do
-        one $own "$round" "role_tabs::qwen::move_by_hand::press_after_stop::$name" --test claude_adapter
-      done
-    fi
+    case $1 in
+      open)
+        # For the print: whether one yes, whose agent had no turn, lets a second press through.
+        one fall "$round" "$qwen::a_press_after_a_yes_and_no_turn_asks_again" --test claude_adapter
+        ;;
+      first-form)
+        text='had a good turn since'
+        one fall "$round" "$last" --lib
+        ;;
+      without-reader)
+        # On Windows nobody can ask Claude Code at all, and that has a mend of its own.
+        lib=fall
+        [ "${RUNNER_OS:-}" = Windows ] && lib=pass
+        one $lib "$round" "$module::stop_after_question::a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop" --lib
+        one fall "$round" "$qwen::a_press_after_a_402_puts_the_question_where_work_may_cost_money" --test claude_adapter
+        one pass "$round" "$qwen::a_press_after_a_402_starts_where_work_is_known_to_cost_nothing" --test claude_adapter
+        ;;
+      *)
+        own=pass
+        [ "$1" = without-ended ] && own=fall
+        one pass "$round" "$module::stop_after_question::a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop" --lib
+        one pass "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody" --lib
+        one pass "$round" "$qwen::a_press_after_a_402_puts_the_question_where_work_may_cost_money" --test claude_adapter
+        one pass "$round" "$qwen::a_press_after_a_402_starts_where_work_is_known_to_cost_nothing" --test claude_adapter
+        text='started without a question'
+        one $own "$round" "$qwen::a_press_after_a_402_asks_also_once_the_stopped_agent_has_ended" --test claude_adapter
+        text='a fair yes was refused'
+        for name in a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody \
+          a_press_after_a_yes_and_a_new_402_asks_again \
+          a_press_after_a_good_turn_asks_nobody_also_once_that_agent_has_ended \
+          a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it; do
+          one $own "$round" "$qwen::$name" --test claude_adapter
+        done
+        text='the stop went with its agent'
+        one $own "$round" "$agy::a_press_after_an_antigravity_stop_asks_also_once_the_agent_has_ended" --lib
+        text='failed: QwenCode$'
+        one $own "$round" "$last" --lib
+        ;;
+    esac
   done
+  exit "$code"
+fi
+# The cases whose helpers waited for a lock that they held, and every case beside them.
+if [ "${1:-}" = locked ]; then
+  code=0
+  timeout 1500 cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
+    -- account_plan::kept_reserve:: account_plan::room_wakes:: > logs/locked.log 2>&1 || code=1
+  grep -aE '^test |panicked at|stays locked|has been running' logs/locked.log || true
+  grep -aqE '^running [1-9]' logs/locked.log || code=1
   exit "$code"
 fi
 # Tells who starts; the arm refuses nobody, so the cases that expect a question fall here.
@@ -259,6 +292,12 @@ case ${1:?} in
     module=ipc::control::tests::account_plan::standing::beside
     all 3 questions_of_standing_agents_hold_a_start_back_for_one_interval
     all 3 a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer
+    ;;
+  restart)
+    # Nobody can be asked and charges are not ruled out, after adehq has started again.
+    module=ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::unknown_charges
+    all 3 a_restart_brings_nobody_back_and_a_press_with_the_shown_terms_starts_one \
+      unknown_charges_keep_recovery_from_starting_after_a_reboot
     ;;
   restarts)
     # Money that nobody knows, and money that is on, after adehq has started again.

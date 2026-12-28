@@ -1,20 +1,19 @@
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
-index e15ea745a2b38636e69c08e2239bd59034846c48..f931730780a3dfb9ac69660ceea83b6010c2f5bd 100644
+index 5ce26ba81833bfb91ca9aff6d7b0d5985d164bca..79215dcd463e547c2a35841fb21ec2862310d630 100644
 --- a/crates/ade-core/src/store/claude.rs
 +++ b/crates/ade-core/src/store/claude.rs
-@@ -564,10 +564,12 @@ impl Store {
+@@ -564,10 +564,10 @@ impl Store {
                  }
                  resets_at = resets_at.or(mark.resets_at);
              }
 -            // A Codex launch can record its turn's end in the rollout without a prompt hook.
 -            let codex_turn = codex && ended.is_some();
-+            // A Codex launch can record its turn's end in the rollout without a prompt hook, and
-+            // Qwen Code and Antigravity name the end of the turn that came to a limit, not its start.
-+            let ended_turn =
-+                ended.is_some() && (codex || past.ended_in == Some(AdapterState::AtLimit));
-             // One that saw no turn leaves the session where it stood.
+-            // One that saw no turn leaves the session where it stood.
 -            if !past.began_turn() && !codex_turn {
-+            if !past.began_turn() && !ended_turn {
++            // One that saw no turn leaves the session where it stood. A turn can be known by its
++            // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
++            // Antigravity report no start.
++            if !past.began_turn() && ended.is_none() {
                  continue;
              }
              if !same || past.ended_in != Some(AdapterState::AtLimit) {

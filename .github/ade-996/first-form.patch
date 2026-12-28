@@ -1,0 +1,19 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index 79215dcd463e547c2a35841fb21ec2862310d630..2e7b9b744f7372c7ef21b905b32215be82e541a9 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -564,10 +564,10 @@ impl Store {
+                 }
+                 resets_at = resets_at.or(mark.resets_at);
+             }
+-            // One that saw no turn leaves the session where it stood. A turn can be known by its
+-            // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
+-            // Antigravity report no start.
+-            if !past.began_turn() && ended.is_none() {
++            let ended_turn =
++                ended.is_some() && (codex || past.ended_in == Some(AdapterState::AtLimit));
++            // One that saw no turn leaves the session where it stood.
++            if !past.began_turn() && !ended_turn {
+                 continue;
+             }
+             if !same || past.ended_in != Some(AdapterState::AtLimit) {

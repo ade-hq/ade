@@ -1,0 +1,25 @@
+diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
+index 7405eec6d..ac57e1024 100644
+--- a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
++++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
+@@ -300,3 +300,20 @@ fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
+         setup.free("with the next letter");
+     }
+ }
++
++/// One yes is for one start: the agent that it started had no turn and was stopped.
++#[test]
++fn a_press_after_a_yes_and_no_turn_asks_again() {
++    for ended in [false, true] {
++        let (mut setup, asked) = press("unknown", true, true);
++        says_yes(&mut setup, &asked, true);
++        let second = setup.generation() + 1;
++        if ended {
++            setup.ends(second);
++        }
++        let args = resume_of(&setup, second);
++        let answer = setup.fixture.write("agent.relaunch", args);
++        println!("ADE1105 after the yes without a turn, ended {ended}: {answer}");
++        asks(&setup, &answer, true, 2);
++    }
++}
