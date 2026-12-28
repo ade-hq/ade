@@ -33,7 +33,6 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
-import { defaultName } from "../clients/model-entry";
 import type { Args } from "../ipc/wire";
 import type {
   Common_AccountClient,
@@ -670,11 +669,8 @@ export function HandoverPanel(props: {
       if (fresh() || next.account_id !== props.currentAccount())
         return { name: planModelName(next, models) };
     }
-    // A new handover with an explicit null model uses the account's default.
-    if (fresh()) return undefined;
-    const saved = sameClient() && chosenModel();
-    if (saved) return { name: defaultName(models ?? [], saved) };
-    return {};
+    // A null model clears the saved choice on resume as well as on a fresh start.
+    return undefined;
   });
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {

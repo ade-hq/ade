@@ -1381,6 +1381,68 @@ async function chooseManagedDefault(form: Locator, model: Locator) {
   await expect(menu).toHaveCount(0);
 }
 
+async function resumeOnSecondAccount(page: Page, saved: string | null) {
+  await start(page, 1440, {
+    managedClaude: true,
+    terminals: [
+      {
+        ...idle,
+        accounts: [
+          {
+            client: "claude_code",
+            account_id: secondAccountId,
+            resolved_by: "role",
+          },
+        ],
+        agent: { ...idle.agent!, model: saved },
+      },
+    ],
+  });
+  const form = await openPanel(await singleAgent(page));
+  await expect(
+    form.getByRole("radio", { name: "Продолжить эту сессию" }),
+  ).toBeChecked();
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+    "Вторая подписка",
+  );
+  return form;
+}
+
+test("Replace on the same account clears the saved model on Default", async ({
+  page,
+}, info) => {
+  const form = await resumeOnSecondAccount(page, "claude-opus-5-5");
+  const model = form.getByRole("combobox", { name: "Модель", exact: true });
+  await expect(model).toContainText("5.5");
+  await chooseManagedDefault(form, model);
+  const submit = form.getByRole("button", { name: "Заменить", exact: true });
+  await expect(submit).toBeEnabled();
+  await capture(form, info.outputPath("resume-cleared-model-1440.png"), true);
+  const label = await model.innerText();
+  await submit.click();
+  await expect
+    .poll(async () => (await requests(page)).at(-1))
+    .toMatchObject({
+      op: "agent.relaunch",
+      args: {
+        session: "resume",
+        expect_account_id: secondAccountId,
+        model: null,
+      },
+    });
+  expect(label).toBe("По умолчанию · Claude Opus 5.6");
+});
+
+test("Replace on the same account names its default with no saved model", async ({
+  page,
+}) => {
+  const form = await resumeOnSecondAccount(page, null);
+  await choose(form, "Аккаунт", /^Вторая подписка/);
+  await expect(
+    form.getByRole("combobox", { name: "Модель", exact: true }),
+  ).toHaveText("По умолчанию · Claude Opus 5.6");
+});
+
 test("Replace shows the plan model for a continuation without a saved account choice", async ({
   page,
 }, info) => {

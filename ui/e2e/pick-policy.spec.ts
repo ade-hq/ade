@@ -2802,7 +2802,7 @@ for (const width of [390, 1440]) {
 // ADE-726: an Add rule press still lands while the strength field loses focus.
 // The comparison stays visible for an unknown model.
 test(
-  "a press under the strength lands when the comparison loses focus",
+  "a press under the strength lands as the strength goes",
   { tag: "@chromium" },
   async ({ page }) => {
     const text = labels.en;
