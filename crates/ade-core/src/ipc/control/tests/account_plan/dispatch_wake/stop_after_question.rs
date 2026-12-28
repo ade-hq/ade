@@ -18,6 +18,34 @@ enum Road {
 
 const ROADS: [Road; 3] = [Road::Resume, Road::New, Road::Start];
 
+/// The same in a project with a plan of accounts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Planned {
+    /// A role that starts on the account that the person names.
+    Named,
+    /// The person names no account, so the plan chooses.
+    Unnamed,
+    /// The person says that the plan chooses.
+    ByPlan,
+    /// The session goes on where the person has put it.
+    Resume,
+    ResumeByPlan,
+}
+
+const PLANNED: [Planned; 5] = [
+    Planned::Named,
+    Planned::Unnamed,
+    Planned::ByPlan,
+    Planned::Resume,
+    Planned::ResumeByPlan,
+];
+
+impl Planned {
+    fn by_plan(self) -> bool {
+        matches!(self, Self::ByPlan | Self::ResumeByPlan)
+    }
+}
+
 struct Scene {
     core: Core,
     program: Program,
@@ -87,6 +115,29 @@ impl Scene {
             "new"
         });
         ("agent.relaunch", args)
+    }
+
+    fn planned(&self, road: Planned) -> (&'static str, Value) {
+        let resumes = matches!(road, Planned::Resume | Planned::ResumeByPlan);
+        let (op, mut args) = self.args(if resumes { Road::Resume } else { Road::Start });
+        if !resumes {
+            args["client_chosen"] = json!(true);
+        }
+        if matches!(road, Planned::Unnamed | Planned::ByPlan) {
+            args.as_object_mut().unwrap().remove("account_id");
+        }
+        if road.by_plan() {
+            args["by_plan"] = json!(true);
+        }
+        (op, args)
+    }
+
+    /// A question of the project's plan about this account, in the field `offer`.
+    fn asks_about(&self, answer: &Value, offer: &str) {
+        self.nothing_starts(answer);
+        let details = &answer["error"]["details"];
+        assert_eq!(details["account_id"], self.account.id, "{answer}");
+        assert!(details[offer].is_object(), "{answer}");
     }
 
     async fn press(&mut self, (op, args): &(&str, Value)) -> Value {
@@ -327,6 +378,151 @@ async fn room_from_before_a_stop_with_a_named_reset_lets_no_press_through() {
     let answer = scene.press(&press).await;
     scene.unknown(&answer);
     assert_eq!(scene.program.questions() - asked, 1);
+}
+
+/// Only room ends a stop: an answer from after it that proves none leaves the question to a person,
+/// also when the agent was stopped before that answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent() {
+    let mut scene = Scene::new(Failure::NoNetwork).await;
+    let past = now() - 60_000;
+    let answer = json!({"rateLimits":{"limitId":"codex","rateLimitReachedType":"primary",
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":past/1000}}});
+    fs::write(
+        scene.account.home.join(CODEX_LIMIT_ANSWER),
+        answer.to_string(),
+    )
+    .unwrap();
+    let stopped = scene.press(&("agent.stop", stop(&scene.worker))).await;
+    ok(&stopped);
+    let terminal = scene.worker["terminal"].clone();
+    wait("the agent is stopped", || {
+        terminal_generation(&scene.core, &terminal, 1)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    after(now()).await;
+    answered(&scene.core, &scene.account, 100, Some(past), now());
+    let asked = scene.program.questions();
+    let press = scene.args(Road::Resume);
+    let answer = scene.press(&press).await;
+    scene.unknown(&answer);
+    assert_eq!(scene.program.questions() - asked, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_with_the_stopped_account_alone_asks_it_once_and_starts_with_room() {
+    for road in PLANNED {
+        let mut scene = Scene::new(Failure::NoNetwork).await;
+        let team = &scene.team.project;
+        plan(&scene.core, team, &[(&scene.account, None)], &[], false);
+        let asked = scene.program.questions();
+        let press = scene.planned(road);
+        let answer = scene.press(&press).await;
+        scene.started_once(&answer);
+        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_with_the_stopped_account_alone_starts_nothing_once_it_is_used_up() {
+    for road in PLANNED {
+        let mut scene = Scene::new(Failure::NoNetwork).await;
+        let team = &scene.team.project;
+        plan(&scene.core, team, &[(&scene.account, None)], &[], false);
+        scene.says(100);
+        let asked = scene.program.questions();
+        let press = scene.planned(road);
+        let answer = scene.press(&press).await;
+        println!("ADE1105 {road:?} at a used-up limit: {answer}");
+        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
+        if road.by_plan() {
+            // Who says "by the plan" is refused at a used-up limit and gets no question about it.
+            scene.nothing_starts(&answer);
+            let details = &answer["error"]["details"];
+            assert!(details["confirm_full_limit"].is_null(), "{answer}");
+            assert!(details[OFFER].is_null(), "{answer}");
+        } else {
+            scene.asks_about(&answer, "confirm_full_limit");
+        }
+    }
+}
+
+async fn a_plan_asks_the_person(failure: Failure) {
+    for road in PLANNED {
+        let mut scene = Scene::new(failure).await;
+        let team = &scene.team.project;
+        plan(&scene.core, team, &[(&scene.account, None)], &[], false);
+        scene.program.fail(&scene.account);
+        let asked = scene.program.questions();
+        let press = scene.planned(road);
+        let answer = scene.press(&press).await;
+        println!("ADE1105 {road:?} without an answer: {answer}");
+        scene.asks_about(&answer, OFFER);
+        assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
+
+        let offer = answer["error"]["details"][OFFER]["offer_id"].clone();
+        let mut yes = scene.yes(&press, &offer);
+        yes.1.as_object_mut().unwrap().remove("by_plan");
+        if yes.0 == "agent.start" {
+            yes.1["account_id"] = json!(scene.account.id);
+        }
+        let answer = scene.press(&yes).await;
+        scene.started_once(&answer);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails() {
+    a_plan_asks_the_person(Failure::NoNetwork).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent() {
+    a_plan_asks_the_person(Failure::Silent).await;
+}
+
+/// The plan takes the next account with room, as it does for every account whose limit it does not
+/// know. A press that names the first account stays with it and asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_goes_on_to_its_second_account_when_the_stopped_one_shows_no_room() {
+    for (failure, used_up) in [
+        (Failure::NoNetwork, false),
+        (Failure::Silent, false),
+        (Failure::NoNetwork, true),
+    ] {
+        for road in [Planned::Unnamed, Planned::ByPlan, Planned::Named] {
+            let mut scene = Scene::new(failure).await;
+            let second = Account::create_codex(&mut scene.team.owner, "codex-two").await;
+            second.catalogue(&["gpt-6.2-sol"]);
+            let at = now();
+            answered(&scene.core, &second, 60, Some(at + HOUR), at);
+            let accounts = [(&scene.account, None), (&second, None)];
+            plan(&scene.core, &scene.team.project, &accounts, &[], false);
+            if used_up {
+                scene.says(100);
+            } else {
+                scene.program.fail(&scene.account);
+            }
+            let asked = scene.program.questions();
+            let press = scene.planned(road);
+            let answer = scene.press(&press).await;
+            println!("ADE1105 {road:?} beside a second account, used up {used_up}: {answer}");
+            assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
+            if road == Planned::Named {
+                let offer = if used_up { "confirm_full_limit" } else { OFFER };
+                scene.asks_about(&answer, offer);
+                continue;
+            }
+            let launch = scene.started_once(&answer);
+            assert_eq!(
+                launch.env.get(OsStr::new("CODEX_HOME")),
+                Some(second.home.as_os_str()),
+                "started without a question: {road:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
