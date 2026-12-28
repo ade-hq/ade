@@ -1,0 +1,135 @@
+name: ADE-1106 review fixes
+on:
+  push:
+    branches: [DXVSI/probe-ade-1106-review-fixes]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  compile:
+    name: Clippy with tests (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+
+  compare:
+    name: Viewed-tab tests, conformance and controls (${{ matrix.os }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Run the complete viewed-tab group
+        run: cargo test --locked -p ade-core --lib --features sandbox 'ipc::control::tests::account_plan::viewed_tab::' -- --nocapture
+      - name: Run contract conformance
+        run: cargo test --locked -p ade-core --test conformance --features sandbox
+      - name: Require each control to fail at its warning
+        run: |
+          file=crates/ade-core/src/pty/return_stop.rs
+          prefix=ipc::control::tests::account_plan::viewed_tab
+          failed=0
+          red() {
+            local name="$1" assertion="$2" status=0
+            local log="$RUNNER_TEMP/$name.log"
+            cargo test --locked -p ade-core --lib --features sandbox "$prefix::$name" \
+              -- --exact --nocapture > "$log" 2>&1 || status=$?
+            cat "$log"
+            if [[ "$status" != 101 ]] ||
+              ! grep -Fq '0 passed; 1 failed;' "$log" ||
+              ! grep -Fq "waiting for one notice for the queued task held by $assertion" "$log"; then
+              printf 'Wrong control result for %s\n' "$name" >&2
+              failed=1
+            fi
+          }
+          git restore --source HEAD~2 -- "$file"
+          red a_click_just_before_claude_reports_idle_warns_once 'the stale Claude idle report'
+          red escape_just_before_claude_reports_idle_warns_once 'the stale Claude idle report'
+
+          git restore --source HEAD^ -- "$file"
+          node --input-type=module - "$file" <<'NODE'
+          import fs from "node:fs";
+          const path = process.argv[2];
+          const source = fs.readFileSync(path, "utf8");
+          const predicate = "let draft = ended.is_some()";
+          if (source.split(predicate).length !== 2) throw new Error("Draft control did not match");
+          fs.writeFileSync(path, source.replace(predicate, "let draft = false && ended.is_some()"));
+          NODE
+          red a_claude_draft_holding_the_stop_warns_once 'a draft'
+          red a_qwen_draft_holding_the_stop_warns_once 'a draft'
+
+          git restore --source HEAD^ -- "$file"
+          node --input-type=module - "$file" <<'NODE'
+          import fs from "node:fs";
+          const path = process.argv[2];
+          const source = fs.readFileSync(path, "utf8");
+          const predicate = "let interrupted = evidence";
+          if (source.split(predicate).length !== 2) throw new Error("Interrupt control did not match");
+          fs.writeFileSync(path, source.replace(predicate, "let interrupted = false && evidence"));
+          NODE
+          red an_interrupt_after_claude_hands_in_warns_once 'an interrupted turn'
+          git restore --source HEAD^ -- "$file"
+          exit "$failed"
