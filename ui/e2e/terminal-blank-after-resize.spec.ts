@@ -3,7 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Args, Result } from "../src/ipc/wire";
 import type { Common_Size, Wire } from "../src/ipc/wire.generated";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
   epoch,
@@ -311,7 +311,7 @@ test(
     const readInk = async () => {
       const box = await grid.boundingBox();
       expect(box, "the terminal grid has a visible box").not.toBeNull();
-      return ink(page, await page.screenshot({ scale: "css" }), box!);
+      return ink(page, await shot(page, { scale: "css" }), box!);
     };
 
     await expect(terminal).toHaveAttribute("data-attachment", "attaching");
@@ -374,7 +374,7 @@ test(
         .toBeGreaterThan(5);
     } finally {
       await testInfo.attach("after-resize", {
-        body: await page.screenshot({ scale: "css" }),
+        body: await shot(page, { scale: "css" }),
         contentType: "image/png",
       });
     }
