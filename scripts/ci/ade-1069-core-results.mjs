@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import { LIST, linesOf, parts, programsOf, readList } from "./windows-tests.mjs";
 
-const [file, code, featureList] = process.argv.slice(2);
+const [file, code, featureList, onlyTarget] = process.argv.slice(2);
 const log = readFileSync(file, "utf8");
 const features = featureList.split(",");
 const workspace = JSON.parse(readFileSync("ade-1069-targets.json", "utf8"));
 const core = workspace.packages.find(({ name }) => name === "ade-core");
 const expected = core.targets.filter(
   (target) =>
+    (!onlyTarget || target.name === onlyTarget) &&
     target.test &&
     target.kind.includes("test") &&
     (target["required-features"] ?? []).every((feature) => features.includes(feature)),
@@ -43,6 +44,12 @@ console.log(
   `${results.passed} passed, ${results.failures.length} failed, ${unexpected.length} unexpected.`,
 );
 for (const issue of [...results.problems, ...unexpected]) console.error(issue);
-if (!results.passed || results.problems.length || unexpected.length || missingOrRepeated.length) {
+if (
+  !results.passed ||
+  results.problems.length ||
+  unexpected.length ||
+  missingOrRepeated.length ||
+  (onlyTarget && integrationPrograms.length !== 1)
+) {
   process.exitCode = 1;
 }
