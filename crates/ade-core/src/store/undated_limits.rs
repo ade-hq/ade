@@ -19,6 +19,18 @@ use crate::{
 
 pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
 
+const DAY_MS: Millis = 24 * 60 * 60 * 1000;
+const LONGEST_WINDOW_MS: Millis = 31 * DAY_MS;
+
+/// How long a stop without a named reset counts, from the stop itself: the longest window that the
+/// client's plans name. A client that names none gets a month.
+const fn undated_stop_ms(client: AccountClient) -> Millis {
+    match client {
+        AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => 7 * DAY_MS,
+        AccountClient::QwenCode | AccountClient::OpenCode2 => LONGEST_WINDOW_MS,
+    }
+}
+
 pub(crate) struct UndatedLimitWait {
     pub(crate) account: String,
     pub(crate) terminal: String,
@@ -114,15 +126,15 @@ impl Store {
 
     /// The newest stop at a limit on the account that still stands, by whichever agent and with or
     /// without a named reset. Room asked for at `room_at` ends those of the generations that ended
-    /// before it. Of a stop that no answer has followed for a week nothing is said.
+    /// before it. A named reset ends its stop, and one without it counts for `undated_stop_ms`.
     pub(crate) fn newest_limit_stop(
         &self,
         account: &str,
         room_at: Option<Millis>,
         at: Millis,
     ) -> Result<Option<NewestStop>, StoreError> {
-        const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
-        let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
+        let oldest = at - LONGEST_WINDOW_MS;
+        let from = room_at.map_or(oldest, |room| room.max(oldest));
         let generations = read_many(
             &self.connection,
             "SELECT terminal_id, n FROM generations
@@ -143,12 +155,7 @@ impl Store {
                 continue;
             };
             // A later generation of the same session says whether its stop still stands.
-            if !sessions.insert(session)
-                || matches!(
-                    state.binding.state,
-                    AdapterState::Running | AdapterState::WaitingApproval
-                )
-            {
+            if !sessions.insert(session) {
                 continue;
             }
             let limit = self
@@ -159,12 +166,16 @@ impl Store {
                     Some(account),
                 )?
                 .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at));
-            let Some(stop) = limit
-                .map(|limit| self.limit_stop(&terminal, &limit))
-                .transpose()?
-            else {
+            let Some(limit) = limit else {
                 continue;
             };
+            let stop = self.limit_stop(&terminal, &limit)?;
+            if limit.resets_at.or(stop.resets_at).is_none()
+                && at - self.limit_began_at(&terminal, &stop)?
+                    > undated_stop_ms(state.binding.client)
+            {
+                continue;
+            }
             let since = newest.map_or(stop.since, |newest| newest.since.max(stop.since));
             let key = |stop: &NewestStop| (stop.seen_at, stop.terminal);
             let last = newest
@@ -205,6 +216,29 @@ impl Store {
                 .flatten(),
             resets_at,
         })
+    }
+
+    /// When the agent came to this limit. A person's Stop and the next start give a limit that still
+    /// stands a new waiting time (`prepare_claude_launch`), and that makes the stop itself no younger.
+    fn limit_began_at(&self, terminal: &str, stop: &NewestStop) -> Result<Millis, StoreError> {
+        let mut began = stop.seen_at;
+        let mut turn = stop.turn;
+        let mut generation = stop.generation;
+        while let Some(state) = self.claude_generation(terminal, generation)?
+            && let Some(taken) = state
+                .carried_limit
+                .as_ref()
+                .filter(|one| one.since == began)
+        {
+            generation = taken.generation.min(generation - 1);
+            let Some(before) = self.claude_generation(terminal, generation)? else {
+                break;
+            };
+            began = before.ended_at_limit_since.unwrap_or(began);
+            turn = own_turn_ended_at(&before)
+                .filter(|_| before.binding.client == AccountClient::Codex);
+        }
+        Ok(turn.map_or(began, |turn| turn.min(began)))
     }
 
     pub(crate) fn undated_limit_candidates(

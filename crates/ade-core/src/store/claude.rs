@@ -457,7 +457,8 @@ impl Store {
     }
 
     /// The same for the question before a person's press. A start that a person let go on answers
-    /// for that start alone: until its session has had a turn, the stop before it still stands.
+    /// for that start alone: until a turn of its session has ended well, the stop before it still
+    /// stands, also while that turn runs.
     pub(crate) fn limit_before_press(
         &self,
         terminal: &str,
@@ -590,6 +591,12 @@ impl Store {
                     return Ok((None, false));
                 }
                 resets_at = resets_at.or(mark.resets_at);
+                if !released && past.ended_in != Some(AdapterState::AtLimit) {
+                    if past.ended_well_at().is_some() {
+                        return Ok((None, false));
+                    }
+                    continue;
+                }
             }
             // One that saw no turn leaves the session where it stood. A turn can be known by its
             // end alone: Codex writes it in the rollout without a prompt hook, and Qwen Code and
