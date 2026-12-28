@@ -22,6 +22,8 @@ jobs:
         include:
           - { client: claude, version: "2.1.358", mode: default }
           - { client: claude, version: "2.1.358", mode: 60s }
+          - { client: claude, version: "2.1.345", mode: default }
+          - { client: claude, version: "2.1.345", mode: 60s }
     env:
       CLIENT: ${{ matrix.client }}
       VERSION: ${{ matrix.version }}
@@ -40,7 +42,11 @@ jobs:
           root="$RUNNER_TEMP/ade-924-key-cache"
           mkdir -m 700 "$root"
           if [[ "$CLIENT" == claude ]]; then
-            sha=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+            case "$VERSION" in
+              2.1.345) sha=ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6 ;;
+              2.1.358) sha=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 ;;
+              *) exit 1 ;;
+            esac
             curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
               "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude" \
               --output "$root/claude"
@@ -67,7 +73,7 @@ jobs:
           set -euo pipefail
           bun install --frozen-lockfile
           bun run build
-          python3 .github/probe-924-key-cache/prepare.py "$CLIENT" "$MODE"
+          python3 .github/probe-924-key-cache/prepare.py "$CLIENT" "$MODE" "$VERSION"
           target="${CLIENT}_real"
           build="$RUNNER_TEMP/ade-924-key-cache/build.json"
           cargo test --locked -p ade-core --features test-loopback --test "$target" --no-run \

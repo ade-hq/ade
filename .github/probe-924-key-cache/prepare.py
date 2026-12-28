@@ -12,7 +12,7 @@ def replace_once(path, old, new):
     path.write_text(source.replace(old, new))
 
 
-client, mode = sys.argv[1:]
+client, mode, version = sys.argv[1:]
 assert client in ("claude", "codex")
 assert mode in ("default", "60s", "401")
 assert client == "codex" or mode != "401"
@@ -21,8 +21,10 @@ billing = base / "billing_route.rs"
 catalogue = base / "model_catalog" / ("anthropic.rs" if client == "claude" else "openai.rs")
 if client == "claude":
     replace_once(billing, '"https://api.anthropic.com";', '"http://127.0.0.1:47124";')
-    pin = Path("crates/ade-core/runtime/claude-managed-version.txt")
-    replace_once(pin, "2.1.345", "2.1.358")
+    if version != "2.1.345":
+        assert version == "2.1.358"
+        pin = Path("crates/ade-core/runtime/claude-managed-version.txt")
+        replace_once(pin, "2.1.345", version)
     vendor = "anthropic.com"
 else:
     replace_once(billing, '"https://api.openai.com/v1".into()', '"http://127.0.0.1:47124/v1".into()')
@@ -34,7 +36,7 @@ else:
 
 replace_once(catalogue, f'"https://api.{vendor}/v1/models"', '"http://127.0.0.1:47124/v1/models"')
 expected = {str(billing), str(catalogue)}
-if client == "claude":
+if client == "claude" and version != "2.1.345":
     expected.add(str(pin))
 changed = subprocess.check_output(["git", "diff", "--name-only"], text=True)
 assert set(changed.splitlines()) == expected

@@ -142,11 +142,15 @@ fn bound_rollout(core: &mut Core, terminal: &Value, home: &Path) -> PathBuf {
 
 fn submit(core: &mut Core, terminal: &Value, generation: &Value, client: &str, text: &str) {
     if client == "claude" {
+        // Use the same UUIDv4 namespace as the browser's managed composer.
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).expect("managed fixture turn id");
+        let id = uuid::Builder::from_random_bytes(bytes).into_uuid();
         let reply = core.fixture_reply(
             "dialogue.turn",
             json!({
                 "terminal_id": terminal, "expect_generation": generation,
-                "action": {"kind":"submit", "id":Uuid::now_v7(), "text":text}
+                "action": {"kind":"submit", "id":id, "text":text}
             }),
             None,
         );
