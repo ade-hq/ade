@@ -4,7 +4,7 @@ use super::*;
 use crate::wire::tasks::TaskMailKept;
 
 mod announced_mail;
-mod codex_check;
+pub(super) mod codex_check;
 mod overview;
 
 struct Session {

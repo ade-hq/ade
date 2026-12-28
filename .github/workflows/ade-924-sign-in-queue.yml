@@ -1,0 +1,46 @@
+name: ADE-924 queued dispatch after key repair
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-sign-in-queue]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  named:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and one queued dispatch case
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy for all core targets
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the queued dispatch case on ADE-924
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            ipc::control::tests::account_plan::dispatch_wake::repaired_key::a_queued_dispatch_reaches_the_same_agent_once_after_its_linked_key_is_repaired \
+            --exact --nocapture >"$output" 2>&1 || status=$?
+          cat "$output"
+          grep -Fx 'running 1 test' "$output"
+          exit "$status"
