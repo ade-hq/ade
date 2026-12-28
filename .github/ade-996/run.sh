@@ -11,7 +11,7 @@ cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run 
 }
 if [ "${1:-}" = suites ]; then
   cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
-    -- accounts:: store:: usage:: agents::standing account_plan:: > logs/suites.log 2>&1
+    -- accounts:: store:: usage:: agents:: account_plan:: > logs/suites.log 2>&1
   code=$?
   grep -aE 'panicked at|^test .*FAILED|^test result|^failures:|^    [a-z_:]+$' logs/suites.log || true
   exit "$code"
@@ -36,8 +36,11 @@ for name in \
   $late::a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume \
   $failed::a_question_without_a_network_does_not_open_a_used_up_codex_account_to_a_resume \
   $failed::a_silent_codex_does_not_open_a_used_up_account_to_a_resume \
-  $late::an_answer_with_room_of_the_same_instant_does_not_open_a_used_up_codex_account \
-  $late::an_answer_without_numbers_of_the_same_instant_does_not_open_a_used_up_codex_account \
+  $failed::a_failed_question_does_not_open_an_account_used_up_ten_minutes_ago_to_a_resume \
+  $late::room_after_the_used_up_window_of_the_same_instant_does_not_open_codex \
+  $late::no_numbers_after_the_used_up_window_of_the_same_instant_do_not_open_codex \
+  $late::room_before_the_used_up_window_of_the_same_instant_does_not_open_codex \
+  $late::no_numbers_before_the_used_up_window_of_the_same_instant_do_not_open_codex \
   $failed::a_good_answer_after_a_failed_question_opens_the_account_to_a_resume \
   $failed::a_good_codex_answer_after_a_failed_question_replaces_the_used_up_window \
   $failed::a_failed_codex_question_takes_away_a_reading_that_holds_nothing \
@@ -46,5 +49,5 @@ for name in \
   rounds "$name" 10
 done
 module=accounts::limits::tests
-rounds an_answer_of_the_same_instant_leaves_a_used_up_window_that_still_holds 10
+rounds an_answer_whose_question_overlaps_leaves_a_used_up_window_that_still_holds 10
 exit "$missing"

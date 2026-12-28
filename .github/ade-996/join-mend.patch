@@ -1,5 +1,5 @@
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index ea266e216..5d25c749c 100644
+index ee4fcf897..08ab3edc8 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
 @@ -105,7 +105,7 @@ impl Policy {
@@ -82,7 +82,7 @@ index ea266e216..5d25c749c 100644
                      evidence,
                  )
 diff --git a/crates/ade-core/src/store/accounts.rs b/crates/ade-core/src/store/accounts.rs
-index 43484778e..6f72d6a1f 100644
+index 43484778e..5837a793d 100644
 --- a/crates/ade-core/src/store/accounts.rs
 +++ b/crates/ade-core/src/store/accounts.rs
 @@ -85,6 +85,9 @@ struct StoredLimits {
@@ -115,35 +115,42 @@ index 43484778e..6f72d6a1f 100644
      /// Change the recovery schedule without publishing an account edit or touching its evidence.
      pub(crate) fn save_extra_charge_recovery_wait(
          &self,
-@@ -453,6 +469,7 @@ impl Store {
+@@ -453,6 +469,8 @@ impl Store {
              return Ok(false);
          }
          // A reply cannot replace quota evidence newer than the question that produced it.
-+        // At the same time the stricter one stands: a used-up window that still holds.
++        // A used-up window that still holds gives way only to a question that began after it was
++        // seen: of two that overlap, the stricter stays.
          // Charge evidence has its own ordering and can still be saved independently.
          let evidence_at = asked_at.map(|asked| {
              reading
-@@ -460,10 +477,16 @@ impl Store {
+@@ -460,11 +478,20 @@ impl Store {
                  .and_then(|reading| parse_limit_timestamp(&reading.read_at))
                  .map_or(asked, |sample| sample.min(asked))
          });
 -        if let (Some(incoming), Some(current)) = (evidence_at, row.account.limits.as_ref())
-+        if let (Some(incoming), Some(stored)) = (evidence_at, row.account.limits.as_ref())
-             && self
+-            && self
 -                .limit_evidence_at(&row.account.id, current)?
 -                .is_some_and(|current| current > incoming && current <= at)
-+                .limit_evidence_at(&row.account.id, stored)?
-+                .is_some_and(|current| {
-+                    let stricter = || {
-+                        stored.used_up_at(at)
-+                            && !(reading.as_ref()).is_some_and(|reading| reading.used_up_at(at))
-+                    };
-+                    current <= at && (current > incoming || current == incoming && stricter())
-+                })
-         {
+-        {
++        let late = match (evidence_at, row.account.limits.as_ref()) {
++            (Some(incoming), Some(stored)) => {
++                let used_up = |reading: &AccountLimitReading| reading.used_up_at(at);
++                if used_up(stored) && !reading.as_ref().is_some_and(used_up) {
++                    parse_limit_timestamp(&stored.read_at)
++                        .is_some_and(|seen| seen >= incoming && seen <= at)
++                } else {
++                    self.limit_evidence_at(&row.account.id, stored)?
++                        .is_some_and(|current| current > incoming && current <= at)
++                }
++            }
++            _ => false,
++        };
++        if late {
              return match program.flatten() {
                  Some(observation) => self.save_charge_observation(row, observation, at),
-@@ -488,11 +511,14 @@ impl Store {
+                 None => Ok(false),
+@@ -488,11 +515,14 @@ impl Store {
              return Ok(false);
          }
          // Saving a failure beside the same numbers does not give them a new question.
@@ -163,7 +170,7 @@ index 43484778e..6f72d6a1f 100644
          };
          let stored = reading.clone().or_else(|| {
              failure.map(|_| AccountLimitReading {
-@@ -519,6 +545,7 @@ impl Store {
+@@ -519,6 +549,7 @@ impl Store {
              let stored = StoredLimits {
                  reading,
                  asked_at,
@@ -193,7 +200,7 @@ index 06e3cd65c..78ede492a 100644
          Some(at.saturating_sub(parse_limit_timestamp(&self.read_at)?))
      }
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index ef06ea69a..7c78dc5c6 100644
+index ef06ea69a..90765011e 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -519,6 +519,10 @@ The time of a reading is the time at which the service gave the numbers. The ans
@@ -202,7 +209,7 @@ index ef06ea69a..7c78dc5c6 100644
  
 +A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
 +
-+An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the one that showed that window. In the same millisecond the used-up window stays.
++An answer about the limits of any client replaces a used-up window whose reset has not passed, or has no time, only when its question began after the time of that reading. Of two questions that overlap, or began in the same millisecond, the used-up window stays.
 +
  Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
  

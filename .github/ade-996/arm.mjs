@@ -7,8 +7,8 @@ const own = dirname(fileURLToPath(import.meta.url));
 const arm = process.argv[2];
 const [head, half] = arm.split("-without-");
 const { base, tree } = {
-  card: { base: "f4c44bc1c6f3c29b6e75ce1b3652c6221bdc2d59", tree: "72fc3d3ddd35562ea792dc9122faab5e9539b1ef" },
-  join: { base: "2c71c6d2f53e54a89b499e339b20adbca31c6e76", tree: "d6b5f0a96d4b5e5c60c7f5c81362d21394743867" },
+  card: { base: "f4c44bc1c6f3c29b6e75ce1b3652c6221bdc2d59", tree: "ffd5ea6fa0ceb16445e310fff075a6d0d0ddaf4c" },
+  join: { base: "2c71c6d2f53e54a89b499e339b20adbca31c6e76", tree: "eaef6658428d09f3efcede3a21eacd432b10b96e" },
 }[head];
 if (half !== undefined && half !== "the-mend") throw new Error(`no such arm: ${arm}`);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
