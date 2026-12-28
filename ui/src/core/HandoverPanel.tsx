@@ -225,7 +225,10 @@ export function HandoverPanel(props: {
     setPicked(id);
   };
   const followsOwnAccount = () =>
-    planMode() === "none" && sameClient() && picked() === undefined;
+    !props.sandbox &&
+    planMode() === "none" &&
+    sameClient() &&
+    picked() === undefined;
   const account = () =>
     planned()
       ? picked() ||

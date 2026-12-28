@@ -4170,7 +4170,7 @@ test.describe("account move", () => {
             "The phone sheet and desktop form must both preserve the chosen fields after a refusal in Chromium and WebKit.",
         },
       },
-      async ({ page }) => {
+      async ({ page }, info) => {
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 900,
@@ -4288,6 +4288,12 @@ test.describe("account move", () => {
         ).toContainText(second.label);
         const secondCost = `Когда лимит подписки кончится, «${second.label}» может тратить деньги сверх неё.`;
         await expect(form.getByText(secondCost, { exact: true })).toBeVisible();
+        if (width === 390) {
+          await shot(form, {
+            path: info.outputPath("replace-updated-payer-ru-390.png"),
+            animations: "disabled",
+          });
+        }
         await form
           .getByRole("button", { name: "Заменить", exact: true })
           .click();
