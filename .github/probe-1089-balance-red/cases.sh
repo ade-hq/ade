@@ -4,13 +4,14 @@ set -euo pipefail
 binary=$1
 logs=$2
 mkdir -p "$logs"
-namespace='ipc::control::tests::account_plan::key_sign_in::codex_check::balance'
+namespace='ipc::control::tests::account_plan::key_sign_in'
 bad=0
 run_case() {
   local case_name=$1
   local expected=$2
   local output="$logs/$case_name.log"
-  local name="$namespace::$case_name"
+  local group="${3:-codex_check::balance}"
+  local name="$namespace::$group::$case_name"
   local status=0
   "$binary" "$name" --exact --test-threads=1 --nocapture 2>&1 | tee "$output" || status=$?
   if ! grep -Fxq 'running 1 test' "$output"; then
@@ -44,4 +45,8 @@ run_case a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
 run_case a_person_continuing_a_codex_balance_wait_releases_one_letter_until_a_new_refusal 'the exhausted key holds the letter for the person'
 run_case replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance 'right: "key_balance"'
 run_case a_codex_balance_wait_sends_no_vendor_request_across_looks_and_restart 'the zero requests were observed during a balance hold'
+run_case a_codex_api_key_spend_limit_waits_for_the_linked_key_account 'a linked Codex spend-limit refusal waits for a person'
+run_case a_codex_project_spend_limit_waits_for_the_linked_key_account 'a linked Codex spend-limit refusal waits for a person'
+run_case a_codex_organization_spend_limit_waits_for_the_linked_key_account 'a linked Codex spend-limit refusal waits for a person'
+run_case a_claude_billing_failure_waits_only_for_a_linked_key_account 'the measured Claude billing failure waits on the linked key account' claude_balance
 exit "$bad"
