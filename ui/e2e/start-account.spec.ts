@@ -8151,6 +8151,80 @@ for (const paid of [true, false]) {
   );
 }
 
+for (const answer of ["before", "after"] as const) {
+  test(
+    `89b restart charges: payer answer ${answer} the press`,
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The phone restart focused the spending button in Chromium and Cancel in WebKit with the same account.",
+      },
+    },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        sign_in: { ...legacyIncluded.sign_in, method: null },
+      };
+      await addLateAnswers(page, "account.resolve");
+      const view = await open(page, "ru", 390, {
+        accounts: [account],
+        previews: byPlan,
+        resolves: true,
+        unplanned: true,
+      });
+
+      await view.openMenu();
+      await answerIsLate(page);
+      const restart = view.menu.getByRole("button", {
+        name: view.role.newSession,
+        exact: true,
+      });
+      if (answer === "before") {
+        await releaseAnswers(page);
+        await expect(restart).toHaveAccessibleDescription(
+          new RegExp(view.words.maybePaidStart),
+        );
+      }
+      await restart.click();
+
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const cancel = question.getByRole("button", {
+        name: view.role.cancel,
+        exact: true,
+      });
+      const accept = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
+        exact: true,
+      });
+      await expect(question).toBeVisible();
+      if (answer === "after") {
+        const checking = question.getByRole("button", {
+          name: view.words.checkingCharges,
+          exact: true,
+        });
+        await expect
+          .soft(
+            checking,
+            "Restart cannot be confirmed while its payer answer is held",
+          )
+          .toBeDisabled({ timeout: 1_000 });
+        await expect.soft(cancel).toBeFocused({ timeout: 1_000 });
+        expect(await view.relaunches()).toEqual([]);
+        await releaseAnswers(page);
+      }
+      await expect(
+        question.getByText(view.words.maybePaidStart, { exact: true }),
+      ).toBeVisible();
+      await expect(accept).toBeEnabled();
+      await expect(cancel).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
 test.describe("ADE-1019 account quota", () => {
   test.use({ timezoneId: "UTC" });
 
