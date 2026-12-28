@@ -12,8 +12,14 @@ name: ADE quick
 on:
   # Every branch but main, full/** and real/**, no tags. A real/** branch only
   # starts its own workflow; the quick run of its head is the work branch's.
+  # The ADE-1133 probe ref has its own synthetic workflow.
   push:
-    branches: ["**", "!main", "!full/**", "!real/**"]
+    branches:
+      - "**"
+      - "!main"
+      - "!full/**"
+      - "!real/**"
+      - "!DXVSI/probe-ade-1133-two-paths"
 
 permissions:
   contents: read
