@@ -1,0 +1,51 @@
+name: ADE-924 Codex unread Overview evidence
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-unread-overview]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Waiting Overview (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run Waiting and confirm the Codex Overview case ran
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          bash scripts/browser-e2e.sh waiting.spec.ts \
+            --project "$ENGINE" --workers 2 --reporter list 2>&1 | tee "$output"
+          grep -F "a replaced Codex key leaves the idle worker's unread row in the Overview" "$output"
