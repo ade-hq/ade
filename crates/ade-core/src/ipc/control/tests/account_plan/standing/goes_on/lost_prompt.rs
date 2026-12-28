@@ -54,6 +54,21 @@ async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
     if !matches!(stop, StopReport::Truncated) {
         assert_eq!(role.state(core), "waiting_input");
     }
+    if let Ok(arm) = std::env::var("ADE_1088_IDLE_ARM") {
+        let state = shared
+            .lock()
+            .unwrap()
+            .claude_generation(terminal, 1)
+            .unwrap()
+            .unwrap();
+        println!(
+            "ADE1088_IDLE arm={arm} verified={:?} state={:?} last_input={:?} report_at={}",
+            state.binding.session.verification,
+            state.binding.state,
+            state.last_input(),
+            now(),
+        );
+    }
     idle(core, &mut role.peer, &role.terminal, &role.launch).await;
 }
 
@@ -495,6 +510,10 @@ async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_pat
         ("dated", StopReport::NoId),
         ("key", StopReport::NoId),
     ] {
+        if std::env::var("ADE_1088_IDLE_ARM").is_ok_and(|arm| arm != name) {
+            continue;
+        }
+        println!("ADE1088_NEIGHBOUR arm={name}");
         let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
         let mut role = Role::limited(&core, &mut owner, &pair, name).await;
         let since = limited_since(&core, &role);
