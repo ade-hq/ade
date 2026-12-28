@@ -47,7 +47,12 @@ import { terminalOutput, type TerminalOutputAction } from "./output";
 import { optionAsMeta, screenReaderMode } from "./preferences";
 import { QuestionKeys } from "./QuestionKeys";
 import { suppressTerminalReplies } from "./queries";
-import { lateSize, terminalRepair, type RepairCheck } from "./repair";
+import {
+  lateSize,
+  rememberRepairScroll,
+  terminalRepair,
+  type RepairCheck,
+} from "./repair";
 import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { useWideSigns } from "./sign-width";
@@ -787,6 +792,7 @@ export function TerminalView(props: {
       let attachAt = performance.now();
       let renderBefore = repair.renderCount();
       let attachCols = terminal.cols;
+      let restoreScroll: (() => void) | undefined;
       function resetDisplay() {
         renderBefore = repair.renderCount();
         terminal.reset();
@@ -798,7 +804,10 @@ export function TerminalView(props: {
           const wait = repairing && repair.waitForReset();
           if (wait)
             return wait.then(() => {
-              if (next === attachment) resetDisplay();
+              if (next === attachment) {
+                restoreScroll = rememberRepairScroll(terminal);
+                resetDisplay();
+              }
             });
           resetDisplay();
         },
@@ -869,6 +878,8 @@ export function TerminalView(props: {
             scheduleFit();
           if (state === "attached" && previous !== state) {
             if (repairing) {
+              restoreScroll?.();
+              restoreScroll = undefined;
               repair.completed(repairing, true);
               repairing = undefined;
             } else {
