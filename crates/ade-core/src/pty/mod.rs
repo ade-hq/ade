@@ -1665,7 +1665,7 @@ impl Manager {
         }
         let _pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
-        let (completion, activity) = reserved.submit_from(data, Some(key))?;
+        let (completion, activity) = reserved.submit_with_activity(data)?;
         if process.writer.line_stands() != stood {
             process.adapter_dirty.store(true, Ordering::Release);
         }

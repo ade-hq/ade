@@ -9,7 +9,6 @@ use crate::{
 };
 
 const PASTE_END: &[u8] = b"\x1b[201~";
-const MAX_REPORT_PREFIX: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Line {
@@ -47,11 +46,17 @@ enum Key {
     Digit,
     Enter,
     Escape,
-    PasteStart,
     /// Changes nothing in the line, or only takes from it.
     Silent,
     Report,
-    Incomplete,
+    Click,
+}
+
+pub(super) struct Input<'a> {
+    pub bytes: Cow<'a, [u8]>,
+    pub typed: bool,
+    pub activity: bool,
+    pub escape: bool,
 }
 
 impl Line {
@@ -70,49 +75,30 @@ impl Line {
 
     #[cfg(test)]
     fn typed(&mut self, data: &[u8]) -> bool {
-        self.input(data, false).2
+        self.input(data).typed
     }
 
-    /// Whether the writer may join these bytes to an unfinished sequence from its last request.
-    pub fn continues_report(&self, data: &[u8]) -> bool {
-        matches!(self.key(data, true).0, Key::Report | Key::Incomplete)
-    }
-
-    /// The person's bytes, any unfinished sequence, and whether the typing clock advances.
-    pub fn input<'a>(
-        &mut self,
-        data: &'a [u8],
-        streaming: bool,
-    ) -> (Cow<'a, [u8]>, &'a [u8], bool) {
-        let mut pressed = false;
+    /// Shares the line's key and paste parsing with the writer's input accounting.
+    pub fn input<'a>(&mut self, data: &'a [u8]) -> Input<'a> {
+        let mut typed = false;
+        let mut clicked = false;
+        let mut escape = false;
         let mut offset = 0;
         let mut kept_from = 0;
         let mut owner = None::<Vec<u8>>;
         while offset < data.len() {
-            let (key, length) = self.key(&data[offset..], streaming);
-            match key {
-                Key::Incomplete => break,
-                Key::Report => {
-                    owner
-                        .get_or_insert_default()
-                        .extend_from_slice(&data[kept_from..offset]);
-                    offset += length;
-                    kept_from = offset;
-                    continue;
-                }
-                _ => {}
+            let (key, length) = self.key(&data[offset..]);
+            if matches!(key, Key::Report | Key::Click) {
+                clicked |= matches!(key, Key::Click);
+                owner
+                    .get_or_insert_default()
+                    .extend_from_slice(&data[kept_from..offset]);
+                offset += length;
+                kept_from = offset;
+                continue;
             }
-            if let Some(seen) = self.paste {
-                let seen = if data[offset] == PASTE_END[seen] {
-                    seen + 1
-                } else {
-                    usize::from(data[offset] == PASTE_END[0])
-                };
-                self.paste = (seen < PASTE_END.len()).then_some(seen);
-            } else if matches!(key, Key::PasteStart) {
-                self.paste = Some(0);
-            }
-            pressed |= !(matches!(key, Key::Silent | Key::PasteStart) && data[offset] == 0x1b);
+            escape |= matches!(key, Key::Escape) && length == data.len();
+            typed |= !(matches!(key, Key::Silent) && data[offset] == 0x1b);
             self.backslash = data[offset] == b'\\';
             offset += length;
             let answers = self.requests > 0 && !self.text;
@@ -124,31 +110,41 @@ impl Line {
                 Key::Digit | Key::Enter | Key::Escape if answers => self.requests -= 1,
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
-                Key::Escape | Key::Silent | Key::PasteStart => {}
-                Key::Report | Key::Incomplete => unreachable!(),
+                Key::Escape | Key::Silent => {}
+                Key::Report | Key::Click => unreachable!(),
             }
         }
-        let owner = match owner {
+        let bytes = match owner {
             Some(mut owner) => {
-                owner.extend_from_slice(&data[kept_from..offset]);
+                owner.extend_from_slice(&data[kept_from..]);
                 Cow::Owned(owner)
             }
-            None => Cow::Borrowed(&data[..offset]),
+            None => Cow::Borrowed(data),
         };
-        (owner, &data[offset..], pressed)
+        Input {
+            activity: clicked || !bytes.is_empty(),
+            bytes,
+            typed,
+            escape,
+        }
     }
 
     /// The next key and its length in bytes.
-    fn key(&self, data: &[u8], streaming: bool) -> (Key, usize) {
-        if self.paste.is_some() {
+    fn key(&mut self, data: &[u8]) -> (Key, usize) {
+        if let Some(seen) = self.paste {
+            let seen = if data[0] == PASTE_END[seen] {
+                seen + 1
+            } else {
+                usize::from(data[0] == PASTE_END[0])
+            };
+            self.paste = (seen < PASTE_END.len()).then_some(seen);
             return (Key::Text, 1);
         }
         match data {
             [b'\r', ..] if !self.backslash => (Key::Enter, 1),
             [b'0'..=b'9', ..] => (Key::Digit, 1),
-            [0x1b] if streaming => (Key::Incomplete, 0),
             [0x1b] | [0x1b, 0x1b, ..] => (Key::Escape, 1),
-            [0x1b, b'[', rest @ ..] => Self::sequence(rest, streaming),
+            [0x1b, b'[', rest @ ..] => self.sequence(rest),
             [0x1b, b'O', _, ..] => (Key::Silent, 3),
             // Escape and Enter together make a line break.
             [0x1b, _, ..] => (Key::Text, 2),
@@ -160,33 +156,29 @@ impl Line {
     }
 
     /// `rest` follows `ESC [`: an arrow, a mouse or focus report, a paste, or a coded key.
-    fn sequence(rest: &[u8], streaming: bool) -> (Key, usize) {
+    fn sequence(&mut self, rest: &[u8]) -> (Key, usize) {
         let Some(end) = rest.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
-            if streaming
-                && rest.len() + 2 < MAX_REPORT_PREFIX
-                && rest.iter().all(|byte| (0x20..=0x3f).contains(byte))
-            {
-                return (Key::Incomplete, 0);
-            }
             return (Key::Text, rest.len() + 2);
         };
         let length = end + 3;
         match (&rest[..end], rest[end]) {
-            (b"200", b'~') => (Key::PasteStart, length),
+            (b"200", b'~') => {
+                self.paste = Some(0);
+                (Key::Silent, length)
+            }
             // The old mouse report carries its place in three bytes after the letter.
             (b"", b'M') => match &rest[1..] {
                 [first, x, y, ..] if [first, x, y].into_iter().all(|byte| *byte >= 32) => {
-                    (Key::Report, length + 3)
-                }
-                tail if streaming && tail.len() < 3 && tail.iter().all(|byte| *byte >= 32) => {
-                    (Key::Incomplete, 0)
+                    (mouse(*first - 32), length + 3)
                 }
                 _ => (Key::Silent, length),
             },
-            (params, final_byte) if terminal_report(params, final_byte) => (Key::Report, length),
             (_, b'u') => (Key::Text, length),
             (code, b'~') if code.starts_with(b"27;") => (Key::Text, length),
-            _ => (Key::Silent, length),
+            (params, final_byte) => (
+                terminal_report(params, final_byte).unwrap_or(Key::Silent),
+                length,
+            ),
         }
     }
 
@@ -238,29 +230,42 @@ impl Line {
     }
 }
 
-fn terminal_report(params: &[u8], final_byte: u8) -> bool {
+fn terminal_report(params: &[u8], final_byte: u8) -> Option<Key> {
     match (params, final_byte) {
-        (b"", b'I' | b'O') | (b"0", b'n') => true,
-        ([b'<', fields @ ..], b'M' | b'm') => {
-            fields.split(|byte| *byte == b';').count() == 3 && report_numbers(fields)
+        (b"", b'I' | b'O') | (b"0", b'n') => Some(Key::Report),
+        ([b'<', fields @ ..], b'M' | b'm')
+            if fields.split(|byte| *byte == b';').count() == 3 && report_numbers(fields) =>
+        {
+            let button = fields.split(|byte| *byte == b';').next()?;
+            Some(mouse(std::str::from_utf8(button).ok()?.parse().ok()?))
         }
-        ([b'?' | b'>', fields @ ..], b'c') => report_numbers(fields),
+        ([b'?' | b'>', fields @ ..], b'c') if report_numbers(fields) => Some(Key::Report),
         (_, b'R') => {
             let private = params.strip_prefix(b"?");
             let fields = private.unwrap_or(params);
             if !report_numbers(fields) || fields.split(|byte| *byte == b';').count() != 2 {
-                return false;
+                return None;
             }
             // xterm encodes modified F3 as CSI 1;modifier R. Keep the ambiguous bytes as input.
-            private.is_some()
+            (private.is_some()
                 || fields.strip_prefix(b"1;").is_none_or(|column| {
                     !std::str::from_utf8(column)
                         .ok()
                         .and_then(|column| column.parse::<u8>().ok())
                         .is_some_and(|column| (2..=16).contains(&column))
-                })
+                }))
+            .then_some(Key::Report)
         }
-        _ => false,
+        _ => None,
+    }
+}
+
+fn mouse(button: u8) -> Key {
+    // The mouse protocol's motion and wheel bits. Press and release can answer a prompt.
+    if button & (32 | 64) == 0 {
+        Key::Click
+    } else {
+        Key::Report
     }
 }
 

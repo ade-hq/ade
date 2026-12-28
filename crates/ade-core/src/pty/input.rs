@@ -20,7 +20,7 @@ use crate::{
     wire::{common::ErrorCode, terminals::State},
 };
 
-use super::{Failure, InputCompletion, line::Line, output::Key};
+use super::{Failure, InputCompletion, line::Line};
 
 type Result = std::result::Result<u32, Failure>;
 
@@ -31,7 +31,7 @@ pub(super) struct Writer {
     state: Mutex<Queue>,
     ready: Condvar,
     limit: usize,
-    /// When a key or other non-report input last reached the terminal.
+    /// When a key, mouse button or other input that can affect the program last reached it.
     last_write: AtomicI64,
     wait_changed: Arc<tokio::sync::Notify>,
 }
@@ -50,8 +50,6 @@ struct Queue {
     entered: Option<i64>,
     typed: Option<i64>,
     line: Line,
-    line_prefix: Vec<u8>,
-    input_stream: Option<Key>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,45 +57,33 @@ pub(super) struct OwnerInput {
     /// Every input request, including reports, advances the physical write fence.
     pub position: u64,
     pub person_position: u64,
-    pub unfinished: bool,
     pub submissions: u64,
     pub submitted: Option<([u8; 32], i64)>,
 }
 
 impl Queue {
-    fn owner_input(&mut self, data: &[u8], stream: Option<Key>) -> bool {
+    fn owner_input(&mut self, data: &[u8]) -> bool {
         self.owner.position += 1;
-        let mut prefix = std::mem::take(&mut self.line_prefix);
-        let mut activity = false;
-        let data = if prefix.is_empty() {
-            data
+        let input = self.line.input(data);
+        if input.typed {
+            self.typed = Some(crate::supervisor::now());
+        }
+        // Escape can dismiss a question without adding a draft. It cannot complete an earlier
+        // submission or make a line that still stands safe to discard.
+        if input.escape && !self.line.stands() {
+            self.owner.submitted = None;
         } else {
-            let prefix_len = prefix.len();
-            prefix.extend_from_slice(data);
-            if self.input_stream == stream && self.line.continues_report(&prefix) {
-                &prefix
-            } else {
-                // Keep key boundaries. An Escape may close a question before the next key.
-                let (owner, _, pressed) = self.line.input(&prefix[..prefix_len], false);
-                activity = self.account_input(&owner, pressed);
-                data
-            }
-        };
-        self.input_stream = stream;
-        let (owner, unfinished, pressed) = self.line.input(data, true);
-        self.line_prefix.extend_from_slice(unfinished);
-        self.account_input(&owner, pressed) || activity
+            self.account_input(&input.bytes);
+        }
+        input.activity
     }
 
-    fn account_input(&mut self, data: &[u8], pressed: bool) -> bool {
+    fn account_input(&mut self, data: &[u8]) {
         if data.is_empty() {
-            return false;
+            return;
         }
         self.owner.person_position += 1;
         self.owner.submitted = None;
-        if pressed {
-            self.typed = Some(crate::supervisor::now());
-        }
         // Escape and Enter together make a new line, not a message.
         if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {
             self.entered = Some(crate::supervisor::now());
@@ -116,7 +102,6 @@ impl Queue {
                 _ => self.draft.update([byte]),
             }
         }
-        true
     }
 }
 
@@ -131,14 +116,13 @@ pub(super) struct Reservation<'a> {
 impl Reservation<'_> {
     #[cfg(test)]
     pub fn submit(self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
-        self.submit_from(data, None)
+        self.submit_with_activity(data)
             .map(|(completion, _)| completion)
     }
 
-    pub fn submit_from(
+    pub fn submit_with_activity(
         mut self,
         data: Vec<u8>,
-        stream: Option<Key>,
     ) -> std::result::Result<(InputCompletion, bool), Failure> {
         debug_assert_eq!(data.len(), self.len);
         self.spent = true;
@@ -153,7 +137,7 @@ impl Reservation<'_> {
                 queue.bytes -= self.len;
                 return Err(handover_conflict());
             }
-            let activity = queue.owner_input(&data, stream);
+            let activity = queue.owner_input(&data);
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
@@ -201,7 +185,7 @@ impl Writer {
     }
 
     /// Reserves queue capacity for `len` bytes of input. The bytes are queued with
-    /// `Reservation::submit_from`; a dropped reservation gives the capacity back.
+    /// `Reservation::submit_with_activity`; a dropped reservation gives the capacity back.
     pub fn reserve_input(&self, len: usize) -> std::result::Result<Reservation<'_>, Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         if queue.handover_hold {
@@ -224,7 +208,6 @@ impl Writer {
         if queue.end.is_some()
             || queue.bytes != 0
             || queue.unsettled
-            || !queue.line_prefix.is_empty()
             || self.last_write() != last_write
         {
             return false;
@@ -238,7 +221,6 @@ impl Writer {
         queue.end.is_none()
             && !queue.handover_hold
             && !queue.unsettled
-            && queue.line_prefix.is_empty()
             && queue.bytes == 0
             && self.last_write() == last_write
     }
@@ -273,8 +255,6 @@ impl Writer {
     fn put_first(&self, data: Vec<u8>, answer: bool) -> std::result::Result<(), Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         self.reserve(&mut queue, data.len())?;
-        // Priority bytes can interrupt a sequence between two requests.
-        queue.input_stream = None;
         queue.priority.push_back(Item {
             data,
             response: None,
@@ -314,11 +294,7 @@ impl Writer {
     }
 
     pub fn owner_input(&self) -> OwnerInput {
-        let queue = self.state.lock().expect("PTY input poisoned");
-        OwnerInput {
-            unfinished: !queue.line_prefix.is_empty(),
-            ..queue.owner
-        }
+        self.state.lock().expect("PTY input poisoned").owner
     }
 
     /// When the person last pressed Enter, also after a line edited beyond `submitted`.
@@ -344,8 +320,7 @@ impl Writer {
 
     /// Whether an unsent line may stand in the agent's input (control.md 7.1).
     pub fn line_stands(&self) -> bool {
-        let queue = self.state.lock().expect("PTY input poisoned");
-        !queue.line_prefix.is_empty() || queue.line.stands()
+        self.state.lock().expect("PTY input poisoned").line.stands()
     }
 
     /// Whether the person typed text after their last Enter.
@@ -371,7 +346,6 @@ impl Writer {
         if queue.end.is_some()
             || queue.bytes != 0
             || queue.unsettled
-            || !queue.line_prefix.is_empty()
             || queue.handover_hold
             || queue.owner.position != position
             || last_write.is_some_and(|expected| self.last_write() != expected)
@@ -386,11 +360,7 @@ impl Writer {
     /// Commit an idle stop only if no input arrived since the caller checked the adapter.
     pub fn stop_if_unchanged(&self, last_write: Option<i64>) -> bool {
         let mut queue = self.state.lock().expect("PTY input poisoned");
-        if queue.bytes != 0
-            || queue.unsettled
-            || !queue.line_prefix.is_empty()
-            || self.last_write() != last_write
-        {
+        if queue.bytes != 0 || queue.unsettled || self.last_write() != last_write {
             return false;
         }
         queue.end = Some(ended(0));

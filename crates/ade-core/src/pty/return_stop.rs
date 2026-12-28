@@ -264,9 +264,7 @@ impl Evidence {
 
     fn clear_input(&self, input: OwnerInput, at_return: u64, observation: u64) -> Option<u64> {
         self.complete.filter(|ended| *ended > observation)?;
-        (!input.unfinished
-            && input.person_position >= at_return
-            && input.person_position == self.settled_input)
+        (input.person_position >= at_return && input.person_position == self.settled_input)
             .then_some(input.position)
     }
 }
@@ -690,7 +688,6 @@ mod tests {
             let queued = OwnerInput {
                 position: 1,
                 person_position: 1,
-                unfinished: false,
                 submissions: 1,
                 submitted: Some((Sha256::digest(b"follow up").into(), 2)),
             };
@@ -805,7 +802,6 @@ mod tests {
         let queued = OwnerInput {
             position: 1,
             person_position: 1,
-            unfinished: false,
             submissions: 1,
             submitted: Some((Sha256::digest(b"repeated text").into(), 2)),
         };
