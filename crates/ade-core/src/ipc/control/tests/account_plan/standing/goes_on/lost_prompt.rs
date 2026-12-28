@@ -309,6 +309,91 @@ async fn a_crash_after_a_missing_stop_id_recovers_once_fresh_room_is_read() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_old_prompts_late_stop_leaves_the_new_turn_running() {
+    use crate::wire::agents::{AdapterReportSource, ReportArgs};
+
+    let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
+    core.service().pty.test_queue_turn_gates();
+    let (started, launch) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    let old_prompt = "work-cut-by-the-limit";
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": old_prompt, "prompt": "Build"}),
+    )
+    .await;
+    role.reports(
+        "StopFailure",
+        json!({"prompt_id": old_prompt, "error": "rate_limit"}),
+    )
+    .await;
+    wait("the old turn reaches the limit", || {
+        (role.state(&core) == "at_limit").then_some(())
+    })
+    .await;
+    let since = limited_since(&core, &role);
+
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": PROMPT, "prompt": "Check the build"}),
+    )
+    .await;
+    wait("the new prompt is running", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+    let service = core.service();
+    service.notifications.test_capture(&service);
+    let terminal_id = role.terminal["id"].as_str().unwrap().to_owned();
+    let payload = json!({"session_id": role.launch.session, "prompt_id": old_prompt});
+    let report = ReportArgs {
+        terminal_id: terminal_id.clone(),
+        generation: 1,
+        source: AdapterReportSource::ClaudeHook,
+        event: Some("Stop".into()),
+        payload_bytes: payload.to_string().len() as u64,
+        payload: object(payload),
+        truncated: false,
+        host: None,
+    };
+    service.pty.adapter_report(&service, &report, None);
+    assert_eq!(
+        role.state(&core),
+        "running",
+        "a late Stop naming the old prompt must leave the new turn running"
+    );
+    assert!(adapter(&core, &role.terminal).unwrap()["binding"]["limit"].is_object());
+    let asked = vendor.asked_of(&pair.first);
+    service
+        .pty
+        .test_look_for_wait(&service, &terminal_id, now());
+    service
+        .pty
+        .test_look_at_undated_limits(&service, since + 30 * MINUTE);
+    assert!(waits(&mut owner, &pair.project, &role).await.is_null());
+    assert_eq!(traced(&core, IMMEDIATE_NOTICE), 0);
+    assert_eq!(traced(&core, NOTICE), 0);
+    assert_eq!(vendor.asked_of(&pair.first), asked);
+
+    role.reports("Stop", json!({"prompt_id": PROMPT})).await;
+    wait("only the current prompt clears the held limit", || {
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "waiting_input" && state["binding"]["limit"].is_null())
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_paths() {
     if !has_a_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
