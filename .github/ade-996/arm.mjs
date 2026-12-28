@@ -13,7 +13,7 @@ const { base, tree } = {
   closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "b9b29931c4fea9879fcab5728b763e2ed7c2de5d" },
 }[head];
 // The mends lie one upon another: a half takes the later ones away first.
-const halves = { turn: ["turn"], ended: ["ended"], second: ["second"], reader: ["reader"], question: ["reader", "question"], yes: ["turn", "reader", "question", "yes"], press: ["turn", "reader", "question", "yes", "press"], plan: ["turn", "reader", "question", "yes", "plan"] };
+const halves = { turn: ["turn"], ended: ["ended"], second: ["second"], reader: ["reader"], question: ["reader", "question"], yes: ["turn", "later", "reader", "question", "yes"], press: ["turn", "later", "reader", "question", "yes", "press"], plan: ["turn", "later", "reader", "question", "yes", "plan"] };
 if (half !== undefined && !halves[half]) throw new Error(`no such arm: ${arm}`);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 git("fetch", "-q", "--depth=1", "origin", base);
