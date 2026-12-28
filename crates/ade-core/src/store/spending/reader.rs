@@ -58,7 +58,10 @@ impl PaidReader {
     ) -> Result<Option<Self>, StoreError> {
         let saved = connection
             .query_row(
-                "SELECT json_extract(launch, '$.spending_profile'),
+                // Gateway generations still record transcript usage, but their
+                // requests settle in the gateway under a different record id.
+                "SELECT CASE WHEN json_extract(launch, '$.spending_gateway') IS NOT 1
+                             THEN json_extract(launch, '$.spending_profile') END,
                         json_extract(launch, '$.spending_read_failures')
                  FROM generations WHERE terminal_id = ?1 AND n = ?2",
                 params![terminal, generation],

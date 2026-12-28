@@ -140,8 +140,18 @@ fn terms(tx: &Transaction<'_>, hold: &Hold<'_>, client: &str) -> Result<Terms, S
         "SELECT EXISTS (
            SELECT 1 FROM accounts WHERE id = ?1 AND client = ?2 AND kind = 'api_key'
              AND key_binding IS NOT NULL AND removed_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM generations WHERE terminal_id = ?3 AND n = ?4
+                 AND json_extract(launch, '$.spending_profile') IS NOT NULL
+                 AND json_extract(launch, '$.spending_gateway') IS NOT 1
+             )
          )",
-        params![hold.account_id, client],
+        params![
+            hold.account_id,
+            client,
+            hold.line.terminal_id,
+            hold.line.generation
+        ],
         |row| row.get(0),
     )?;
     if !linked || hold.key_slot.is_none() {
