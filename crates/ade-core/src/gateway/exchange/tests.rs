@@ -722,3 +722,49 @@ async fn a_rejection_forwards_only_a_valid_retry_delay_header() {
         assert!(!delivered.contains("vendor private detail"));
     }
 }
+
+#[tokio::test]
+async fn dropping_the_connection_future_still_settles_the_received_answer() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let (send, server) = {
+        let forwarding = fixture.forward(
+            &upstream,
+            json!({"model":"stand-in-model","input":"one turn"}),
+        );
+        tokio::pin!(forwarding);
+        let (socket, path, _) = tokio::select! {
+            request = receive(&listener) => request,
+            result = &mut forwarding => panic!("request ended before the downstream disconnected: {result:?}"),
+        };
+        assert_eq!(path, "/v1/responses");
+        assert!(accounting(&fixture.store).0 > 0);
+        let (send, release) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            release.await.unwrap();
+            answer(
+                socket,
+                "application/json",
+                "identity",
+                &final_response().to_string(),
+            )
+            .await;
+        });
+        // Return the two controls only. The forwarding future is dropped here.
+        (send, server)
+    };
+    send.send(()).unwrap();
+    server.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, charged, _) = accounting(&fixture.store);
+            if charged != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("dropping the downstream left the reservation unsettled");
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+}
