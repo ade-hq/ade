@@ -28,6 +28,7 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { expectModelLabel } from "./support/model-label";
 import {
   addLateAnswers,
   answerIsLate,
@@ -640,19 +641,22 @@ async function open(
         | "automaticPlan"
         | "usageLimits"
       >
-    >,
+    > & { withoutSavedModel?: true },
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
   running = true,
 ) {
   const source = terminals[0]!;
   const agent = source.agent!;
+  const { withoutSavedModel, ...fixture } = scene;
   await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
   await addCoreBridge<Setup>(page, bridge, {
     language,
     project: teamProject,
     accounts: [own, planned, chosen],
-    roles: roles.filter((role) => role.id === agent.role_id),
+    roles: roles
+      .filter((role) => role.id === agent.role_id)
+      .map((role) => (withoutSavedModel ? { ...role, model: null } : role)),
     terminal: {
       ...source,
       state: running ? "running" : "exited",
@@ -664,7 +668,7 @@ async function open(
       agent: {
         ...agent,
         client: "codex",
-        model: "gpt-5.6",
+        model: withoutSavedModel ? null : "gpt-5.6",
         state: "waiting_input",
         notes: [],
         session: {
@@ -676,7 +680,7 @@ async function open(
         },
       },
     },
-    ...scene,
+    ...fixture,
   });
   await page.goto(
     tab === "common list"
@@ -2267,7 +2271,8 @@ for (const kind of ["new role", "project agent"] as const) {
           refusals: refusedOnce,
         });
         const { view, account, model, effort } = form;
-        const byDefault = catalogs[language].modelPicker.default;
+        const byDefault =
+          catalogs[language].modelPicker.namedDefault("GPT-5.6");
         const line = form.line("Codex", "GPT-5.6");
         await expect(form.client).toHaveText(
           catalogs[language].terminal.single.clientByPlan,
@@ -3522,9 +3527,16 @@ for (const width of [390, 1440]) {
       // The client's own default is another model than the plan's.
       const listed = (of: Common_Account) =>
         modelsOf(of, { id: "gpt-5.5" }, { id: "gpt-5.6" });
+      const withoutCatalogue = codex("Codex 4", 4);
+      await addLateAnswers(page);
       const view = await open(page, "ru", width, {
         previews: byPlan,
-        models: { [own.id]: listed(own), [planned.id]: listed(planned) },
+        accounts: [own, planned, chosen, withoutCatalogue],
+        models: {
+          [own.id]: listed(own),
+          [planned.id]: listed(planned),
+          [chosen.id]: modelsOf(chosen, { id: "gpt-5.6" }),
+        },
       });
       await view.openMenu();
       await view.menu
@@ -3545,22 +3557,48 @@ for (const width of [390, 1440]) {
       await expect(line).toHaveCount(0);
       await model.click();
       await page.getByRole("option").first().click();
-      await expect(line).toBeVisible();
-      await expect(model).toHaveText(words.modelPicker.default);
-      await line.scrollIntoViewIfNeeded();
+      await expect(line).toHaveCount(0);
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
+      await expectModelLabel(model, "GPT-5.6");
+      await model.scrollIntoViewIfNeeded();
       await shot(page, {
         path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
       });
 
-      // On an account picked by name the client's own default starts.
+      // A named account supplies its own default for a new handover.
       await account.click();
       await page.getByRole("option", { name: chosen.label }).click();
       await expect(line).toHaveCount(0);
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
+      await account.click();
+      await page
+        .getByRole("option", { name: planned.label, exact: true })
+        .click();
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.5"));
+      await expectModelLabel(model, "GPT-5.5");
+      await model.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(
+          `ade-1140-other-account-saved-model-${width}.png`,
+        ),
+      });
+
+      const catalogues = await receivedTimes(page, "account.model_options");
+      await account.click();
+      await page
+        .getByRole("option", { name: withoutCatalogue.label, exact: true })
+        .click();
+      await expect
+        .poll(() => receivedTimes(page, "account.model_options"))
+        .toBeGreaterThan(catalogues);
+      await expect(model).toHaveText(words.modelPicker.default);
+
       await account.click();
       await page
         .getByRole("option", { name: view.words.byPlan(planned.label) })
         .click();
-      await expect(line).toBeVisible();
+      await expect(line).toHaveCount(0);
+      await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
       await list(words.modelPicker.effort).click();
       await page.getByRole("option").nth(1).click();
       await view.submitReplacement();
@@ -3574,6 +3612,59 @@ for (const width of [390, 1440]) {
       });
     },
   );
+
+  test(`@webkit Replace names the chosen account's default when the role has no model, ${width}`, async ({
+    page,
+  }, info) => {
+    const words = catalogs.ru;
+    const view = await open(page, "ru", width, {
+      previews: byPlan,
+      withoutSavedModel: true,
+      models: {
+        [planned.id]: modelsOf(planned, { id: "gpt-5.6" }),
+        [chosen.id]: modelsOf(chosen, { id: "gpt-5.5" }),
+      },
+    });
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    await page
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
+    const account = page.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    const model = page.getByRole("combobox", {
+      name: words.modelPicker.model,
+      exact: true,
+    });
+    await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.6"));
+    await account.click();
+    await page.getByRole("option", { name: chosen.label }).click();
+    await expect(account).toContainText(chosen.label);
+    await expect(model).toHaveText(words.modelPicker.namedDefault("GPT-5.5"));
+    await expect(model.locator(".dropdown-value")).toHaveCSS(
+      "text-overflow",
+      "clip",
+    );
+    await expectModelLabel(model, "GPT-5.5");
+    await model.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-1140-account-default-${width}.png`),
+    });
+    await view.submitReplacement();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    expect((await view.relaunches())[0]).toMatchObject({
+      session: "new",
+      account_id: chosen.id,
+      model: null,
+    });
+    await shot(page, {
+      path: info.outputPath(`ade-1140-account-default-after-${width}.png`),
+    });
+  });
 
   // What no width changes runs at one width.
   if (width === 390)
@@ -6388,7 +6479,7 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
   const list = await openSmallList(page, "ru", long());
   await expect.poll(() => sideOf(page, list)).toBe("above");
   // The form scrolls until there is more room under the field than over it.
-  await scrollForm(page, 100);
+  await scrollForm(page, 120);
   await framesPassed(page);
   const at = await underHeading(page);
   expect(600 - at.field.y - at.field.height).toBeGreaterThan(

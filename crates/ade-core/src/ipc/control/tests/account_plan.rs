@@ -1210,6 +1210,107 @@ struct Pair {
 pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let model = "claude-opus-5-6";
+    {
+        let service = core.service();
+        let handle = service.store_handle().unwrap();
+        let row = handle
+            .lock()
+            .unwrap()
+            .account(&pair.second.id)
+            .unwrap()
+            .unwrap();
+        let directory = service.platform.paths.dirs().cache.join("model-lists");
+        fs::create_dir_all(&directory).unwrap();
+        let list = json!({
+            "home": row.file_id,
+            "path": row.canonical.as_path(),
+            "read_at": now(),
+            "default": model,
+            "models": [{
+                "id": "opus",
+                "resolved_id": model,
+                "display_name": "Opus",
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "output_micros_per_mtok": null
+            }]
+        });
+        fs::write(
+            directory.join(format!("{}.json", pair.second.id)),
+            list.to_string(),
+        )
+        .unwrap();
+    }
+    core.restart();
+    owner = core.owner().await;
+    core.service().pty.test_queue_turn_gates();
+    let (mut catalog, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let response = catalog
+        .req(
+            "account.model_options",
+            json!({
+                "client": "claude_code", "account_id": pair.second.id, "project_id": pair.project
+            }),
+        )
+        .await;
+    let options = ok(&response);
+    assert_eq!(options["catalog"]["source"], "vendor_client");
+    assert_eq!(options["models"][0]["resolved_id"], model);
+
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "role": {"key": "pm", "title": "PM"},
+                "client": "claude_code", "account_id": pair.first.id,
+                "cwd": {"kind": "project"}, "control": {"set": "pm"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&started);
+    let role = started["role"]["id"].as_str().unwrap();
+    assert!(started["role"]["model"].is_null());
+    let source = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    let handle = core.service().store_handle().unwrap();
+    handle
+        .lock()
+        .unwrap()
+        .apply(&[Change::ClearRoleAccounts(role)])
+        .unwrap();
+    pair.first.reading(&core, 100, now() + 3_600_000);
+
+    let args = json!({
+        "role_id": role, "expect_generation": 1, "session": "resume",
+        "expect_account_id": pair.second.id, "model": null, "grace_ms": 0
+    });
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.second, &source);
+    let next = json!({"id": terminal["id"], "generation": 2});
+    let _peer = verified_claude(&core, &next, &resumed, true).await;
+    ok(&pressed.await.unwrap());
+    assert_model(&resumed, model);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;

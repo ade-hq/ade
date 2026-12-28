@@ -2,6 +2,7 @@
 // sent with it, and the words of a refusal about it.
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
+import { entryName, modelEntry } from "../clients/model-entry";
 import { clientFacts } from "../accounts/clients";
 import {
   accountLimitLeft,
@@ -94,11 +95,6 @@ export function createLaunchPreview(input: {
   /** A start form or menu is open. Previews used only as descriptions make no extra reads. */
   checkCharges?: () => boolean;
 }) {
-  const [answer, setAnswer] = createSignal<{
-    key: string;
-    preview?: LaunchPreview;
-    receivedAt: number;
-  }>();
   const [refresh, setRefresh] = createSignal(0);
   const key = () => {
     const args = input.args();
@@ -118,6 +114,12 @@ export function createLaunchPreview(input: {
     },
     { equals: sameStamp },
   );
+  const [answer, setAnswer] = createSignal<{
+    stamp: ReturnType<typeof request>;
+    key: string;
+    preview?: LaunchPreview;
+    receivedAt: number;
+  }>();
   let asked:
     { stamp: ReturnType<typeof request>; pending: boolean } | undefined;
   createEffect(request, (stamp) => {
@@ -130,9 +132,9 @@ export function createLaunchPreview(input: {
     const current = { stamp, pending: true };
     asked = current;
     const finish = (preview?: LaunchPreview) => {
-      if (!current.pending) return;
+      if (!current.pending || request() !== stamp) return;
       current.pending = false;
-      setAnswer({ key, preview, receivedAt: performance.now() });
+      setAnswer({ stamp, key, preview, receivedAt: performance.now() });
     };
     actions.previewPlan(JSON.parse(key) as Asked).then(
       (preview) => finish(withCharged(preview, actions)),
@@ -157,6 +159,10 @@ export function createLaunchPreview(input: {
   }
   return {
     preview: () => own()?.preview,
+    currentPreview: () => {
+      const held = own();
+      return held?.stamp === request() ? held?.preview : undefined;
+    },
     loading: () => key() !== undefined && own() === undefined,
     /** Reuse a recent answer or wait for the next answer to this request. */
     checkFresh(maxAge: number) {
@@ -448,16 +454,16 @@ export const unnamedReason = (
     : strings.terminal.single.limitsNoAnswer;
 
 /** `models`: the list of the account the plan names. It names a model better than its id does. */
-const givenModel = (
-  { model }: NonNullable<LaunchPreview["next"]>,
-  models: readonly Common_AccountModelOption[] | undefined,
-) => models?.find(({ id }) => id === model)?.display_name ?? modelName(model);
-
-/** The model of a replacement on the plan's account: the person has picked its client. */
-export const planModel = (
+export const planModelName = (
   next: LaunchPreview["next"] | undefined,
   models: readonly Common_AccountModelOption[] | undefined,
-) => (next ? text.planModel(givenModel(next, models)) : undefined);
+  named?: string,
+) => {
+  if (!next?.model || (named !== undefined && next.account_id !== named))
+    return undefined;
+  const entry = modelEntry(models ?? [], next.model);
+  return entry ? entryName(entry) : modelName(next.model);
+};
 
 /**
  * What a new agent on the plan's item starts with: the plan sets the model and the effort, and the
@@ -471,11 +477,11 @@ export function planPick(
   chosen?: Common_AccountClient,
 ): string | undefined {
   if (!next || next.account_id !== named) return undefined;
-  if (chosen) return planModel(next, models);
-  return text.planPick(
-    strings.accounts.clients[next.client],
-    givenModel(next, models),
-  );
+  const name = planModelName(next, models);
+  if (!name) return undefined;
+  return chosen
+    ? text.planModel(name)
+    : text.planPick(strings.accounts.clients[next.client], name);
 }
 
 /** The option keeps its label and exposes the second line as a description. */
