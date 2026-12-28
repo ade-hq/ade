@@ -740,6 +740,16 @@ pub(crate) fn waived() -> AccountPlanGate {
     }
 }
 
+/// Stands in a pick's view for the vendor gate of an account with an unanswered stop.
+pub(crate) fn unanswered() -> AccountPlanGate {
+    AccountPlanGate {
+        kind: GateKind::VendorLimit,
+        limit_percent: Some(100),
+        gate: gate(LimitGateState::Unknown),
+        vendor_percent: None,
+    }
+}
+
 pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
     item.kind == GateKind::VendorLimit && item.limit_percent.is_none()
 }
@@ -856,12 +866,15 @@ pub(crate) fn unanswered_stop(
         .map(|reading| store.limit_evidence_at(id, reading))
         .transpose()?
         .flatten();
-    let stop = store.newest_limit_stop(id, answered_at, at)?;
-    Ok(stop.filter(|stop| {
-        !reading.is_some_and(|reading| {
-            crate::agents::standing::room_after_stop(reading, answered_at, *stop)
+    let shows_room = |since| {
+        reading.is_some_and(|reading| {
+            crate::agents::standing::room_after_stop(reading, answered_at, since)
         })
-    }))
+    };
+    // Only an answer with room ends the stops before it.
+    let room_at = answered_at.filter(|_| shows_room(i64::MIN));
+    let stop = store.newest_limit_stop(id, room_at, at)?;
+    Ok(stop.filter(|stop| !shows_room(*stop)))
 }
 
 fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {

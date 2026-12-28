@@ -78,22 +78,22 @@ impl Store {
     }
 
     /// The newest stop at a limit on the account that still stands, by whichever agent and with or
-    /// without a named reset. An answer from after a stop is not measured here. Of a stop that no
-    /// answer has followed for a week nothing is said.
+    /// without a named reset. Room asked for at `room_at` ends those of the generations that ended
+    /// before it. Of a stop that no answer has followed for a week nothing is said.
     pub(crate) fn newest_limit_stop(
         &self,
         account: &str,
-        answered_at: Option<Millis>,
+        room_at: Option<Millis>,
         at: Millis,
     ) -> Result<Option<Millis>, StoreError> {
         const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
-        let from = answered_at.map_or(at - WEEK_MS, |answered| answered.max(at - WEEK_MS));
+        let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
         let generations = read_many(
             &self.connection,
             "SELECT terminal_id, n FROM generations
              WHERE json_extract(launch, '$.account_id') = ?1
                AND json_type(launch, '$.adapter') = 'object'
-               AND (ended_at IS NULL OR ended_at > ?2)
+               AND (ended_at IS NULL OR ended_at >= ?2)
              ORDER BY terminal_id, n DESC",
             params![account, from],
             |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),

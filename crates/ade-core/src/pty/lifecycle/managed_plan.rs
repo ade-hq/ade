@@ -515,7 +515,12 @@ impl PressedCharges {
     }
 
     fn read_limits(&mut self, service: &Service, account: String) {
-        let answer = self.wait.ask_with_proof(service, account.clone());
+        self.read_limits_after(service, account, None);
+    }
+
+    /// `stop`: an answer to a question from before it says nothing here.
+    fn read_limits_after(&mut self, service: &Service, account: String, stop: Option<i64>) {
+        let answer = self.wait.ask_with_proof(service, account.clone(), stop);
         self.keep_limits(account, answer);
     }
 
@@ -732,6 +737,9 @@ struct Criteria {
     named_plan: Option<NamedPlan>,
     /// This choice came to that point.
     token_admitted: bool,
+    /// Accounts that a person's press has asked after a stop at their limit and that showed no room
+    /// (`gate::unanswered_stop`).
+    unanswered: BTreeSet<String>,
 }
 
 /// An account that nobody can ask and whose reset is proven by time, for the one choice that
@@ -1149,6 +1157,17 @@ impl Criteria {
             account.reading = row.account.limits;
         }
         self.waive(store, &mut snapshot, false)?;
+        for account in &mut snapshot.accounts {
+            if self.unanswered.contains(&account.id)
+                && !(account.gates.iter()).any(|item| {
+                    item.kind == gate::GateKind::VendorLimit
+                        && item.gate.state == LimitGateState::At
+                })
+            {
+                (account.gates).retain(|item| item.kind != gate::GateKind::VendorLimit);
+                account.gates.push(gate::unanswered());
+            }
+        }
         self.admit_own_token(store, &mut snapshot)?;
         self.admit_named_plan(store, &mut snapshot)?;
         if let Some(at) = admitted_at
@@ -2382,6 +2401,8 @@ fn choose_with(
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
+    let mut asked_after_stop = BTreeSet::new();
+    let mut unanswered = BTreeSet::new();
     loop {
         let (policy, mut criteria) = prepare(
             service,
@@ -2393,6 +2414,7 @@ fn choose_with(
             scan.clone(),
         )?;
         criteria.named_plan = token.as_deref().and_then(TokenQuestion::named);
+        criteria.unanswered.clone_from(&unanswered);
         let mut store = db.lock().expect("store poisoned");
         if let Some(account) = &proven {
             criteria.proven = Proven::of(service, &store, account.clone())?;
@@ -2415,6 +2437,30 @@ fn choose_with(
         {
             drop(store);
             pressed.ask(service, target, cwd)?;
+            continue;
+        }
+        // The plan would start on room asked for before a stop at the limit: ask that account once.
+        // Without room in the answer the plan goes on to its next account.
+        if asker == Asker::Person
+            && let pick::Outcome::Selected(selected) = &decision.outcome
+            && !unanswered.contains(&selected.account_id)
+            && let Some(row) = (store.account(&selected.account_id)).map_err(store_failure)?
+            && let Some(stop) =
+                gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
+                    .map_err(store_failure)?
+        {
+            let id = row.account.id;
+            drop(store);
+            match pressed.as_deref_mut() {
+                Some(pressed)
+                    if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
+                {
+                    pressed.read_limits_after(service, id, Some(stop));
+                }
+                _ => {
+                    unanswered.insert(id);
+                }
+            }
             continue;
         }
         let charge_check =
@@ -3056,6 +3102,7 @@ fn prepare(
         own_token,
         named_plan: None,
         token_admitted: false,
+        unanswered: BTreeSet::new(),
     };
     Ok((policy, criteria))
 }

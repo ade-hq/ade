@@ -63,10 +63,7 @@ impl PressedWait {
         account: String,
         stop: Option<i64>,
     ) -> Option<String> {
-        let id = account.clone();
-        let answer = self
-            .with_time(|until| service.wait_for_pressed_charge_reading(id, stop, until))
-            .unwrap_or_default();
+        let answer = self.ask_with_proof(service, account.clone(), stop);
         let fresh = answer.fresh.clone();
         self.gate_read.set(Some((account, answer)));
         fresh
@@ -78,8 +75,13 @@ impl PressedWait {
         (asked == account).then_some(answer)
     }
 
-    pub(crate) fn ask_with_proof(&self, service: &Service, account: String) -> PressedLimitAnswer {
-        self.with_time(|until| service.wait_for_pressed_charge_reading(account, None, until))
+    pub(crate) fn ask_with_proof(
+        &self,
+        service: &Service,
+        account: String,
+        stop: Option<i64>,
+    ) -> PressedLimitAnswer {
+        self.with_time(|until| service.wait_for_pressed_charge_reading(account, stop, until))
             .unwrap_or_default()
     }
 
