@@ -9192,7 +9192,7 @@ test(
     } satisfies Common_Account;
     await publishEvent(page, "account.updated", 800, { account: renamed });
     await expect(start).toHaveAccessibleDescription(
-      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overagePossible(renamed.label)}`,
+      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.narrowOveragePossible}`,
     );
     await start.click();
     await expect
