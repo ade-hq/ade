@@ -1,0 +1,98 @@
+name: ADE-1089 Outstanding review controls
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-review-controls]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Review controls on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and core build dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Type-check the fixture and compile the Rust test targets
+        id: compile
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+
+      - name: Runner for exactly one named case
+        id: check_case
+        run: |
+          cat > "$RUNNER_TEMP/check-case" <<'CASE'
+          check() {
+            local mode="$1" name="$2" expected="$3" result=0
+            local output="$RUNNER_TEMP/case.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$name" --exact --nocapture 2>&1 | tee "$output" || result=${PIPESTATUS[0]}
+            if [ "$mode" = red ]; then
+              test "$result" = 101 || return 1
+              grep -F 'test result: FAILED. 0 passed; 1 failed;' "$output" || return 1
+              grep -F "$expected" "$output"
+            else
+              test "$result" = 0 || return 1
+              grep -F 'test result: ok. 1 passed; 0 failed;' "$output"
+            fi
+          }
+          CASE
+
+      - name: Notice reset controls on the code before the mend
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.check_case.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/check-case"
+          failed=0
+          check green 'ipc::control::tests::account_plan::key_sign_in::codex_check::balance::continuing_without_a_good_turn_does_not_send_again_for_the_same_key' '' || failed=1
+          check green 'ipc::control::tests::account_plan::key_sign_in::codex_check::balance::a_balance_wait_requires_the_feature_in_lists_and_events' '' || failed=1
+          check green 'ipc::control::tests::account_plan::key_sign_in::claude_balance::a_claude_balance_hook_needs_a_400_record_and_the_current_slot' '' || failed=1
+          check red 'ipc::control::tests::account_plan::key_sign_in::codex_check::balance::a_later_good_turn_on_the_same_key_by_another_agent_rearms_one_balance_notice' 'the next refusal sends exactly one new balance notice' || failed=1
+          check red 'ipc::control::tests::account_plan::key_sign_in::codex_check::balance::a_good_turn_clears_the_balance_wait_without_continue' 'a good turn lifts its own hold' || failed=1
+          check red 'ipc::control::tests::account_plan::key_sign_in::claude_balance::a_later_completed_claude_turn_clears_the_balance_wait' 'a successfully completed turn releases the balance wait' || failed=1
+          exit "$failed"
+
+      - name: The pending launch card retires only with the queued mail fix
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.check_case.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/check-case"
+          check green 'ipc::control::tests::account_plan::dispatch_wake::key_balance::balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_card' ''
+          git fetch --depth=1 origin 08189bbb83c07c273cf93b1ec06e1d5df9cd9888
+          trap 'git restore --source=HEAD -- crates/ade-core/src/pty/lifecycle/queued_dispatch.rs' EXIT
+          git restore --source=08189bbb83c07c273cf93b1ec06e1d5df9cd9888 -- crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
+          check red 'ipc::control::tests::account_plan::dispatch_wake::key_balance::balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_card' 'mail needs no resume'
+
+      - name: Continue and replacement cannot lead to a subscription prompt
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.check_case.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/check-case"
+          trap 'git restore --source=HEAD -- crates/ade-core/src/agents/codex_binding.rs' EXIT
+          git fetch --depth=1 origin a78ad2005b521bde2dfa3b10047407c33e8b53b6
+          git restore --source=a78ad2005b521bde2dfa3b10047407c33e8b53b6 -- crates/ade-core/src/agents/codex_binding.rs
+          failed=0
+          check red 'ipc::control::tests::account_plan::key_sign_in::codex_check::balance::continuing_a_codex_key_wait_does_not_expose_a_subscription_limit_prompt' 'cannot authorize a subscription limit move' || failed=1
+          check red 'ipc::control::tests::account_plan::key_sign_in::codex_check::balance::replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance' 'cannot authorize a subscription limit move' || failed=1
+          exit "$failed"
+
+      - name: CLI control keeps the test and removes only the balance mapping
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.check_case.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/check-case"
+          trap 'git restore --source=HEAD -- crates/ade-core/src/cli/mail.rs' EXIT
+          sed -i 's/"key_sign_in" | "key_balance" =>/"key_sign_in" =>/' crates/ade-core/src/cli/mail.rs
+          test -n "$(git diff --name-only -- crates/ade-core/src/cli/mail.rs)"
+          check red 'cli::mail::tests::a_linked_key_balance_hold_tells_the_sender_to_leave_the_letter_in_the_queue' 'Some("It waits in the queue. Do not send it again.")'
