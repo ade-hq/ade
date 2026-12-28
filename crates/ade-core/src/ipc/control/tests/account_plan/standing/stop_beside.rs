@@ -140,14 +140,58 @@ async fn a_recovery_on_its_own_account_sees_the_stop_of_another_agent() {
     let (mut core, vendor, mut owner, pair, role, other) = before_a_restart(false).await;
     let _other = stops_after_room(&core, &pair.first, other).await;
     let asked = vendor.asked_of(&pair.first);
+    vendor.silent.store(true, Ordering::SeqCst);
     drop(owner);
     core.restart();
     owner = core.owner().await;
     starts_nothing(&core, || {}, || vendor.asked_of(&pair.first) > asked).await;
 
     vendor.says(20, now() + FIVE_HOURS);
+    vendor.silent.store(false, Ordering::SeqCst);
     assert_resume(&last_launch(&core), &pair.first, &role.launch);
     drop(owner);
+}
+
+/// If the first account cannot show room, recovery can resume on the second account's own proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_moves_once_after_an_unreadable_answer_on_its_own_account() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let (mut core, vendor, owner, pair, role, other) = before_a_restart(false).await;
+    let _other = stops_after_room(&core, &pair.first, other).await;
+    let asked = vendor.asked_of(&pair.first);
+    vendor.silent.store(true, Ordering::SeqCst);
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    starts_nothing(&core, || {}, || vendor.asked_of(&pair.first) > asked).await;
+
+    // No numbers were supplied, so the fake's pending usage request replies unreadable.
+    vendor.silent.store(false, Ordering::SeqCst);
+    assert_resume(&last_launch(&core), &pair.second, &role.launch);
+    wait("the recovered generation is running", || {
+        terminal_generation(&core, &role.terminal, 2)
+    })
+    .await;
+    assert!(
+        matches!(
+            core.launches.recv_timeout(LONG_ENOUGH),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "recovery launched another process after the fallback"
+    );
+
+    let handle = core.service().store_handle().unwrap();
+    let store = handle.lock().unwrap();
+    let first = store.account(&pair.first.id).unwrap().unwrap();
+    assert_eq!(
+        first.limit_failure.map(|(why, _)| why),
+        Some(crate::wire::usage::UsageNoneWhy::ClaudeOutputUnrecognised)
+    );
+    assert!(first.charges.evidence.program.is_none());
+    assert!(!crate::control::consent::in_force(&store, &pair.project, &pair.first.id).unwrap());
 }
 
 /// An idle agent on the first account that comes back after a restart, and the one beside it on the
