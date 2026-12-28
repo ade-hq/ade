@@ -213,6 +213,15 @@ for (const width of [390, 1200] as const)
           page.locator(".ov-agent-waiting .ov-row-main"),
           "the line of the tab, for the single agent",
         ).toHaveText(text.tab);
+        if (width === 1200) {
+          const line = page.locator(".ov-agent-waiting .ov-row-main");
+          const whole = await line.evaluate(
+            (shown) => shown.scrollWidth <= shown.clientWidth,
+          );
+          expect
+            .soft(whole, "the single agent's sentence is not cut")
+            .toBe(true);
+        }
         await frame("single-agent");
 
         await page.goto("/?section=overview");
