@@ -1,0 +1,41 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
+index bb4e76602..82e95fe14 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
+@@ -461,6 +461,36 @@ async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_o
+         None
+     };
+     let response = press.await.unwrap();
++    // The probe's own print: who was asked, beside the end of the old agent.
++    {
++        let folder = pair.first.home.file_name().and_then(OsStr::to_str);
++        let old = format!("{}:1", worker.terminal["id"].as_str().unwrap());
++        let mut ended = false;
++        let (mut early, mut late) = (0, 0);
++        for event in core.trace.0.lock().unwrap().iter() {
++            let ms = event.at.as_millis();
++            match event.stage {
++                Stage::Core(super::USAGE_QUESTION) if Some(event.tag.as_str()) == folder => {
++                    if ended {
++                        late += 1;
++                    } else {
++                        early += 1;
++                    }
++                    println!("ADE1105 {ms} ms: the first account is asked, old agent over {ended}");
++                }
++                Stage::SpawnBegin | Stage::Kill | Stage::CloseBegin | Stage::Exit(_)
++                    if event.tag.starts_with(worker.terminal["id"].as_str().unwrap()) =>
++                {
++                    ended |= matches!(event.stage, Stage::Exit(_)) && event.tag == old;
++                    let generation = event.tag.rsplit(':').next().unwrap();
++                    println!("ADE1105 {ms} ms: worker {generation}, {:?}", event.stage);
++                }
++                _ => {}
++            }
++        }
++        let count = vendor.asked_of(&pair.first) - before;
++        println!("ADE1105 COUNT {count}, before the exit {early}, after it {late}");
++    }
+     assert_eq!(vendor.asked_of(&pair.first), before + 1, "{response}");
+     assert_account(ok(&response), &pair.second);
+     assert_resume(&replacement.unwrap(), &pair.second, &worker.launch);

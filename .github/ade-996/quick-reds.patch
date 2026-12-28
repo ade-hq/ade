@@ -1,0 +1,61 @@
+diff --git a/.github/workflows/gate.yml b/.github/workflows/gate.yml
+index 50e1376ba..6ed7f3d58 100644
+--- a/.github/workflows/gate.yml
++++ b/.github/workflows/gate.yml
+@@ -504,7 +504,7 @@ jobs:
+         run: bun run test:rust:loopback:library
+       - name: Run the core library's Rust loopback tests of tasks
+         if: matrix.suite == 'loopback-tasks'
+-        timeout-minutes: 20
++        timeout-minutes: 25
+         run: bun run test:rust:loopback:tasks
+       - name: Run the core library's Rust loopback tests of standing
+         if: matrix.suite == 'loopback-standing'
+diff --git a/.github/workflows/quick.yml b/.github/workflows/quick.yml
+index 1d28dafc9..7e8e2f4f6 100644
+--- a/.github/workflows/quick.yml
++++ b/.github/workflows/quick.yml
+@@ -225,7 +225,7 @@ jobs:
+         run: bun run test:rust:loopback:library
+       - name: Run the core library's Rust loopback tests of tasks
+         if: matrix.suite == 'loopback-tasks'
+-        timeout-minutes: 20
++        timeout-minutes: 25
+         run: bun run test:rust:loopback:tasks
+       - name: Run the core library's Rust loopback tests of standing
+         if: matrix.suite == 'loopback-standing'
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
+index 552857558..bb4e76602 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
+@@ -413,10 +413,15 @@ async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_o
+     if !has_a_probe() {
+         return;
+     }
+-    use super::extra_usage::{extra_usage_for, with_extra_usage};
++    use super::extra_usage::extra_usage_for;
+ 
+-    let (core, vendor, mut owner, pair) = with_extra_usage().await;
++    // The default reading interval: the gate's own look at the account asks nothing beside the start.
++    let (core, vendor, mut owner, pair) = with_pair(looks_often("")).await;
++    vendor.updated.store(true, Ordering::SeqCst);
++    let read = now() - 2 * MINUTE;
++    five_hour(&core, &pair.first, (20, now() + FIVE_HOURS), read);
+     extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
++    five_hour(&core, &pair.second, (20, now() + FIVE_HOURS), read);
+     extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
+     let (lead, launch) = core
+         .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+diff --git a/crates/ade-core/src/ipc/control/tests/stop_reasons/warnings.rs b/crates/ade-core/src/ipc/control/tests/stop_reasons/warnings.rs
+index fa5ad4891..e0d34800d 100644
+--- a/crates/ade-core/src/ipc/control/tests/stop_reasons/warnings.rs
++++ b/crates/ade-core/src/ipc/control/tests/stop_reasons/warnings.rs
+@@ -205,7 +205,7 @@ async fn nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question
+     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+     let mut team = Team::of(&core).await;
+     let mut lead = team.lead(&core).await;
+-    for key in ["permission", "limit", "question", "wait"] {
++    for key in ["permission", "question", "wait", "limit"] {
+         let (worker, work) = at_work(&core, &mut team, &mut lead, key).await;
+         let (mut client, _) = core.capability(&worker.launch).await;
+         let to = |role: &Value| json!({"kind": "role", "role_id": role});
