@@ -1,5 +1,5 @@
 // The introductions each kind of role gets from ADE (projects.md 1.1 and 1.2).
-// The core uses the same texts for saved Russian defaults.
+// The core uses these texts for saved Russian defaults and former English PM and lead defaults.
 import lines from "./en.json" with { type: "json" };
 
 export const introductions = {
