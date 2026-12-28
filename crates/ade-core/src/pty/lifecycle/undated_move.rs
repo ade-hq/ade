@@ -221,6 +221,8 @@ pub(in crate::pty) fn attempt(
     claim: UndatedMove,
     at: i64,
 ) -> Result<()> {
+    #[cfg(test)]
+    let trace = std::env::var_os("ADE_1061_TRACE").is_some();
     service.pty.check_stopping()?;
     if service.window_close_pending() {
         return Ok(());
@@ -278,6 +280,13 @@ pub(in crate::pty) fn attempt(
         (tab, role, source, plan, excluded, allowed, unchanged)
     };
 
+    #[cfg(test)]
+    if trace {
+        eprintln!(
+            "undated look source={} at={at} allowed={allowed:?} excluded={excluded:?} unchanged={unchanged:?}",
+            wait.account
+        );
+    }
     if allowed.is_subset(&excluded) {
         return Ok(());
     }
@@ -312,6 +321,27 @@ pub(in crate::pty) fn attempt(
         let pick = match picked {
             Ok(pick) => pick,
             Err(error) if error.code == ErrorCode::NoAccount => {
+                #[cfg(test)]
+                if trace {
+                    eprintln!(
+                        "undated selection refused code={:?} reason={} excluded={excluded:?}",
+                        error.code, error.details["reason"]
+                    );
+                    if let Some(items) = error.details["candidates"].as_array() {
+                        for item in items {
+                            eprintln!(
+                                "undated candidate account={} reasons={}",
+                                item["account_id"], item["reasons"]
+                            );
+                        }
+                    }
+                    if let Some(window) = &limit_wait {
+                        eprintln!(
+                            "undated reset account={} until={:?} dated={:?}",
+                            window.account, window.until, window.dated_accounts
+                        );
+                    }
+                }
                 managed_plan::move_skips(
                     &error,
                     &excluded,
@@ -344,6 +374,17 @@ pub(in crate::pty) fn attempt(
         match result {
             Ok(_) => return Ok(()),
             Err(error) => {
+                #[cfg(test)]
+                if trace {
+                    eprintln!(
+                        "undated handover account={id} code={:?} reason={} skip_reason={} explanation={} account_detail={}",
+                        error.code,
+                        error.details["reason"],
+                        error.details["skipped"]["reason"],
+                        error.details["skipped"]["explanation"],
+                        error.details["account_id"]
+                    );
+                }
                 let db = store.lock().expect("store poisoned");
                 let Some(tab) = db.terminal(&row.id).map_err(store_failure)? else {
                     return Ok(());
@@ -439,6 +480,13 @@ pub(in crate::pty) fn attempt(
         .filter(|reset| *reset > at);
     next.by_target_reset = reset.is_some();
     next.next_at = reset.unwrap_or(at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
+    #[cfg(test)]
+    if trace {
+        eprintln!(
+            "undated chosen slot={} target_reset={} skipped={skipped:?}",
+            next.next_at, next.by_target_reset
+        );
+    }
     db.settle_undated_move(wait, &claim, next)
         .map_err(store_failure)?;
     if skipped.is_empty() {
@@ -477,6 +525,10 @@ pub(in crate::pty) fn attempt(
     } else {
         db.record_move_block_with_letter(&block, &role.id, at, &letter)
             .map_err(store_failure)?;
+    }
+    #[cfg(test)]
+    if trace && let Ok(Some(saved)) = db.active_move_block(&row.id) {
+        eprintln!("undated stored skips={:?}", saved.skipped);
     }
     service.hub.publish(
         SubscriptionData::AccountMoveBlocked { block },
