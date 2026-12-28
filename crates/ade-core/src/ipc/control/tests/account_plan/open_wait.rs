@@ -745,10 +745,9 @@ async fn the_pm_asks_the_owner_in_a_turn_begun_by_team_mail() {
     // The command parser case exercises the shell spelling. This is its role-capability request.
     let (mut command, _) = core.capability(&pm).await;
     ok(&command
-        .mutation(
+        .req(
             "mail.ack",
             json!({"message_ids":[ok(&letter)["message"]["id"]]}),
-            Uuid::now_v7(),
         )
         .await);
     let question = command
