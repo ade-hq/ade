@@ -52,7 +52,7 @@ pub(crate) struct NewestStop {
     seen_at: Millis,
     /// When the turn ended that ran into it, as Codex recorded it.
     turn: Option<Millis>,
-    resets_at: Option<Millis>,
+    pub(crate) resets_at: Option<Millis>,
 }
 
 impl NewestStop {
