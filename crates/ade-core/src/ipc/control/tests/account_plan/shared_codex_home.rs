@@ -778,13 +778,87 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
     codex_payer_at_a_limit(false).await;
 }
 
+fn fake_codex_with_default_limit_home(core: &Core) -> mpsc::Receiver<Launch> {
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "fixture Codex executable").unwrap();
+    let test_home = core.service().platform.paths.home().to_owned();
+    let (send, receive) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let env = ctx.environment();
+                let home = Path::new(env.get(OsStr::new("HOME")).expect("the core's test HOME"));
+                assert_eq!(home, test_home);
+                let codex_home = env
+                    .get(OsStr::new("CODEX_HOME"))
+                    .map_or_else(|| home.join(".codex"), PathBuf::from);
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let result = match request["method"].as_str().unwrap_or_default() {
+                        "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read" => codex_account(&ctx),
+                        "account/rateLimits/read" => {
+                            match fs::read(codex_home.join(CODEX_LIMIT_ANSWER)) {
+                                Ok(answer) => serde_json::from_slice(&answer).unwrap(),
+                                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
+                                    json!({"rateLimits":{"limitId":"codex","primary":{
+                                        "usedPercent":20,"windowDurationMins":300,
+                                        "resetsAt":now()/1000+3600,
+                                    }}})
+                                }
+                                Err(cause) => {
+                                    panic!("could not read the fixture's limits: {cause}")
+                                }
+                            }
+                        }
+                        "config/read" => {
+                            let Some(settings) = codex_settings(&ctx) else {
+                                return;
+                            };
+                            settings
+                        }
+                        _ => continue,
+                    };
+                    let response = json!({"id":request["id"],"result":result});
+                    if ctx.write_out(format!("{response}\n").as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            } else {
+                let resume = args.windows(2).find(|pair| pair[0] == "resume");
+                let session =
+                    resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    args,
+                    session,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    receive
+}
+
 async fn codex_resume_offer_after_adopting_or_before_first_turn(
     adopted: bool,
     full: bool,
     provider: &str,
 ) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let launches = fake_codex(&core);
+    let launches = if adopted {
+        fake_codex_with_default_limit_home(&core)
+    } else {
+        fake_codex(&core)
+    };
     let mut owner = core.owner().await;
     let project = core.project("team");
     let (account, mut args, session) = if adopted {
