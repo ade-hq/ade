@@ -1453,15 +1453,13 @@ export function RoleTabHeader(props: {
   const boundStoppedLookup = (session: LaunchSession) => {
     const [expired, setExpired] = createSignal(false);
     // Both the plan read and its preview are one wait, even when they answer in order.
-    createEffect(
-      () => stopped() && readingPayer(session),
-      (reading) => {
-        setExpired(false);
-        if (!reading) return;
-        const timer = setTimeout(() => setExpired(true), 5_000);
-        return () => clearTimeout(timer);
-      },
-    );
+    const reading = createMemo(() => stopped() && readingPayer(session));
+    createEffect(reading, (reading) => {
+      setExpired(false);
+      if (!reading) return;
+      const timer = setTimeout(() => setExpired(true), 5_000);
+      return () => clearTimeout(timer);
+    });
     return expired;
   };
   const payerWaitExpired = {

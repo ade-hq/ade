@@ -6995,17 +6995,25 @@ test(
   "ADE-1092 the palette cannot start a stopped agent before the payer answer",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    await page.clock.install();
     const account: Common_Account = { ...legacyIncluded, overage: "possible" };
     const view = await stoppedCardWithAccount(page, 390, account, true);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
     await page.keyboard.press("Control+K");
     const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
     const label = ru.actions.labels.roleStart;
     await palette.getByRole("combobox").fill(label);
-    await palette.getByRole("option", { name: label, exact: true }).click();
+    // Attempt the press while the row is disabled. A regular Playwright click
+    // waits for the deadline, when a new press is allowed.
+    await palette
+      .getByRole("option", { name: label, exact: true })
+      .dispatchEvent("click");
+    await page.clock.runFor(500);
     expect(
       await view.relaunches(),
       "The palette sends no Start before the payer answer",
     ).toEqual([]);
+    await page.clock.resume();
     if (await palette.isVisible()) await page.keyboard.press("Escape");
     await answerWith(
       page,
@@ -7127,6 +7135,18 @@ test(
     await expect(start).toBeDisabled();
     const planRequests = await sentTimes(page, "account.plan.get");
     await holdAnswers(page, "account.plan.preview");
+    await start.evaluate((button) => {
+      new MutationObserver((records) => {
+        if (
+          button.getAttribute("aria-disabled") !== "true" ||
+          records.some(({ oldValue }) => oldValue !== "true")
+        )
+          button.setAttribute("data-enabled-between-reads", "");
+      }).observe(button, {
+        attributeFilter: ["aria-disabled"],
+        attributeOldValue: true,
+      });
+    });
     for (let index = 0; index < planRequests; index++)
       await releaseNextAnswer(page);
     await expect
@@ -7134,6 +7154,7 @@ test(
       .toBeGreaterThan(0);
     expect(await receivedTimes(page, "account.plan.preview")).toBe(0);
     await expect(start).toBeDisabled();
+    await expect(start).not.toHaveAttribute("data-enabled-between-reads");
     await start.dispatchEvent("click");
     expect(await view.relaunches()).toEqual([]);
 
@@ -7249,7 +7270,15 @@ test(
     await expect(accountLine).toContainText(account.label);
     await expect(start).toBeEnabled();
     await expect(cost).toHaveCount(0);
+    await start.scrollIntoViewIfNeeded();
     const box = await stoppedButtonBox(start);
+    expect(
+      await start.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        box,
+      ),
+      "The pointer must land on Start",
+    ).toBe(true);
     await page.mouse.move(box.x, box.y);
     await page.mouse.down();
     try {
@@ -7288,6 +7317,7 @@ test(
   "ADE-1092 a plan cost change during the press requires a new Start press",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    await addLateAnswers(page);
     const account = legacyIncluded;
     const terminal = legacyStopped(false);
     const view = await open(
@@ -7320,7 +7350,10 @@ test(
         account: { ...account, overage: "possible" },
       });
       await settled(page);
-      await expect(cost).toHaveCount(0);
+      await expect(
+        cost,
+        "The cost change waits for a new Start press",
+      ).toHaveCount(0);
     } finally {
       await page.mouse.up();
     }
