@@ -1136,6 +1136,14 @@ export const en = {
       wentOnSet: (model: string, before: string) =>
         `The agent went on with ${model} from OpenCode's settings. Before the restart it ran on ${before}.`,
     },
+    /** What to do about an account at its limit, behind the reason below. */
+    limitAdvice: {
+      reached: (reset?: string) =>
+        reset
+          ? `Choose another account or wait for the reset: ${moment(reset)}.`
+          : "Choose another account or wait for the reset.",
+      unknown: "Choose another account or try again later.",
+    },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       antigravity_version:
@@ -2943,6 +2951,17 @@ export const en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    /** A dispatch that waits for room on its agent's account. */
+    letter: {
+      unknown: (account: string) =>
+        `The letter is waiting: the account “${account}” may be at its limit. adehq keeps checking and delivers it once there is room.`,
+      unaskable: (account: string) =>
+        `The letter is waiting: the account “${account}” may be at its limit and adehq cannot check it. Start the agent yourself.`,
+      until: (account: string, reset: string) =>
+        `The letter is waiting: the account “${account}” is at its limit until ${moment(reset)}.`,
+      undated: (account: string) =>
+        `The letter is waiting: the account “${account}” is at its limit, and the reset time is unknown. adehq keeps checking.`,
+    },
     undatedLimit: {
       lettersWaiting: "Letters are waiting.",
       many: (count: number) => `Agents waiting: ${count}`,

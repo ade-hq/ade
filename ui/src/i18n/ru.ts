@@ -1135,6 +1135,13 @@ export const ru: typeof en = {
       wentOnSet: (model: string, before: string) =>
         `Агент продолжил на модели ${model} из настроек OpenCode. До перезапуска работала ${before}.`,
     },
+    limitAdvice: {
+      reached: (reset) =>
+        reset
+          ? `Выберите другой аккаунт или дождитесь сброса: ${moment(reset)}.`
+          : "Выберите другой аккаунт или дождитесь сброса.",
+      unknown: "Выберите другой аккаунт или попробуйте позже.",
+    },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       antigravity_version:
@@ -2929,6 +2936,16 @@ export const ru: typeof en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    letter: {
+      unknown: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» мог кончиться. adehq проверяет сам и доставит, когда появится место.`,
+      unaskable: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» мог кончиться, а проверить это adehq не может. Запустите агента сами.`,
+      until: (account, reset) =>
+        `Письмо ждёт: лимит аккаунта «${account}» кончился, сброс ${moment(reset)}.`,
+      undated: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» кончился, время сброса неизвестно. adehq проверяет сам.`,
+    },
     undatedLimit: {
       lettersWaiting: "Письма ждут.",
       many: (count: number) => `Агенты ждут: ${count}`,

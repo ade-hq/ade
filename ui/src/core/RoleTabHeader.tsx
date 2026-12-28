@@ -106,6 +106,8 @@ import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
   heldDispatchWait,
+  letterLine,
+  letterWait,
   undatedTabLine,
   refusedAgain,
   restartObstacle,
@@ -1447,6 +1449,13 @@ export function RoleTabHeader(props: {
         describes: false,
       };
     }
+    if (letterWait(wait))
+      return {
+        line: letterLine(props.terminal),
+        restore: false,
+        limit: false,
+        describes: false,
+      };
     // ADE-483: once the limit has reset, the line names what still bars the
     // start, which the button only describes.
     if (restoreLimit())

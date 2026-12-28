@@ -60,9 +60,16 @@ function unusableText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
-  return code === "account_unusable" && typeof details.reason === "string"
-    ? text.unusable[details.reason]
-    : undefined;
+  if (code !== "account_unusable" || typeof details.reason !== "string")
+    return undefined;
+  const said = text.unusable[details.reason];
+  if (details.reason === "vendor_limit_unknown")
+    return `${said} ${text.limitAdvice.unknown}`;
+  if (details.reason === "vendor_limit_reached") {
+    const reset = details.resets_at;
+    return `${said} ${text.limitAdvice.reached(typeof reset === "string" ? reset : undefined)}`;
+  }
+  return said;
 }
 
 /** Why OpenCode does not start: most often its model (adapters.md 6.8). */

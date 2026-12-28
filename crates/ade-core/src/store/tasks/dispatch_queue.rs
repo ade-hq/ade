@@ -127,6 +127,27 @@ impl Store {
         query.query([id])?.next()?.map(queued).transpose()
     }
 
+    /// The first letter for this generation that waits for room where adehq cannot ask for it and
+    /// no reset is known, so only a person ends the wait: its id and its time.
+    pub(crate) fn letter_left_to_a_person(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<(String, Millis)>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT op_id, created_at FROM task_dispatch_queue
+                 WHERE target_role_id = ?1 AND target_generation = ?2 AND state = 'queued'
+                     AND json_extract(error, '$.details.unaskable') = 1
+                     AND json_extract(error, '$.details.resets_at') IS NULL
+                 ORDER BY created_at, op_id LIMIT 1",
+                params![role, integer(generation)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn queued_dispatch_ids(&self) -> Result<Vec<String>, StoreError> {
         let mut query = self.connection.prepare(
             "SELECT op_id FROM task_dispatch_queue WHERE state = 'queued' ORDER BY created_at, op_id",

@@ -7,6 +7,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
+import { accountNamed } from "../core/comes-back";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
 
@@ -23,6 +24,17 @@ export const heldDispatchWait = (wait: Common_Waits | undefined) =>
 
 export const undatedLimitWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_undated:");
+
+/** A letter waits for room that adehq cannot ask about: the person starts the agent. */
+export const letterWait = (wait: Common_Waits | undefined) =>
+  wait?.reason === "limit" && wait.id.startsWith("limit_letter:");
+
+export function letterLine(terminal: Common_Terminal) {
+  const account = terminal.accounts?.find(
+    ({ client }) => client === terminal.agent?.client,
+  );
+  return strings.waiting.letter.unaskable(accountNamed(account?.account_id));
+}
 
 const noLimitReader = (wait: Common_Waits) =>
   wait.id.startsWith("limit_undated:manual:");
@@ -86,6 +98,7 @@ export const refusedAgain = (wait: Common_Waits) =>
 
 export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (wait.reason === "move_blocked") return moveBlockedText(terminal);
+  if (letterWait(wait)) return terminal.title;
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
@@ -119,5 +132,6 @@ export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   if (undatedLimitWait(wait))
     return undatedTabLine(wait, terminal.agent?.client ?? "codex");
   const title = waitTitle(terminal, wait);
+  if (letterWait(wait)) return `${title}. ${letterLine(terminal)}`;
   return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
 }

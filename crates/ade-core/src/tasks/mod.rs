@@ -194,6 +194,12 @@ pub(crate) fn publish(service: &crate::supervisor::Service, store: &Store, after
                 updated.task.status,
                 updated.task.state,
             );
+            // The tab says when only a person can start the agent for its letter.
+            if let Some(letter) =
+                (updated.event.as_ref()).and_then(|event| event.data.queued_dispatch.as_ref())
+            {
+                service.pty.letter_changed(service, store, letter);
+            }
         }
         mail::publish(service, store, data);
     });

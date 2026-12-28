@@ -15,6 +15,7 @@ import type {
 import { strings } from "../strings";
 import { TaskPlacesContext } from "./PartyLink";
 import { MergeItems } from "./TaskParts";
+import { waitingLetter } from "./waiting-letter";
 import {
   dispatchError,
   dispatchUnread,
@@ -423,7 +424,9 @@ export function TaskDispatch(props: Props) {
                     {(reason) => <p>{copy()[reason]}</p>}
                   </Show>
                   <Show when={item.error} keyed>
-                    {(error) => <p>{dispatchError(error)}</p>}
+                    {(error) => (
+                      <p>{waitingLetter(item) ?? dispatchError(error)}</p>
+                    )}
                   </Show>
                   <Show when={item.assignment_id} keyed>
                     {(assignment) => <code translate="no">{assignment}</code>}

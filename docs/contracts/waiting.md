@@ -59,6 +59,8 @@ A block can name an account with the reason `model_overloaded`. Only the overloa
 
 Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
 
+A tab also waits with `limit` for a letter in the dispatch queue: the account of its agent may be at the limit, adehq cannot ask that account and knows no reset, so only the person can start the agent (tasks.md 2.2). The agent may stand idle or have stopped. The `id` is `limit_letter:` and the request's id, and `since` is the letter's time. Any other wait goes first, except `unread`. It raises no notice, the dispatcher is not told, and it goes when the letter is delivered or taken back. Event: on Windows, where Claude Code cannot be asked, a worker has used up the account at night, and the lead has sent another idle worker its next task.
+
 A limit after which work goes on without the person is not a wait:
 
 - In a terminal Claude Code often resumes at the reset. Its limit waits once it has confirmed idle, or 60 s after a reset that passed without it. In a managed dialogue (adapters.md 13.6) it does not resume by itself, so its limit waits at once, or by the rule of moves below.
