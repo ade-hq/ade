@@ -24,7 +24,7 @@ projects="$work/projects"
 export HOME="$work/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$work/cache"
 export XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/run"
-export ADE_E2E_ROOT="$root" ADE_E2E_INSTANCE=ade-1120 ADE_E2E_OUT="$out"
+export ADE_E2E_ROOT="$root" ADE_E2E_INSTANCE="e2e$$" ADE_E2E_OUT="$out"
 export ADE_E2E_SCRIPT="$work/window.js" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh"
 export ADE_1120_CONTROL="$out/lan"
 export GDK_BACKEND=wayland WAYLAND_DISPLAY=ade-1120
@@ -67,7 +67,19 @@ done
 core_pid=$!
 for ((i = 0; i < 300; i++)); do
   [[ ! -s "$root/port.json" ]] || break
-  kill -0 "$core_pid" 2>/dev/null || { echo 'Core exited during startup'; exit 1; }
+  if ! kill -0 "$core_pid" 2>/dev/null; then
+    echo 'Core exited during startup'
+    if grep -qF 'instance_suffix' "$work/core.log"; then
+      echo 'Core refused the test instance suffix'
+    fi
+    if grep -qF 'Usage: ade-core' "$work/core.log"; then
+      echo 'Core refused the test command line'
+    fi
+    if grep -qF 'Address already in use' "$work/core.log"; then
+      echo 'Core could not bind its socket'
+    fi
+    exit 1
+  fi
   sleep 0.1
 done
 [[ -s "$root/port.json" ]]

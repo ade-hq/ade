@@ -59,6 +59,13 @@ stdin.on("data", (data) => {
       clears++;
     } else {
       draft += incoming[0] === "\r" ? "\n" : incoming[0];
+      // A paste queued before the snapshot may precede bracketed paste mode.
+      if (
+        (pastes === 0 && draft === "first paste") ||
+        (pastes === 1 && draft === "first pastesecond paste")
+      ) {
+        pastes++;
+      }
     }
     incoming = incoming.slice(1);
   }

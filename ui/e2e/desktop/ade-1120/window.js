@@ -168,8 +168,16 @@
     await waitFor("both initial pastes", () => counters()?.pastes === 2);
     for (let i = 0; i < 3; i++) key("u", "KeyU", 85, true);
     await waitFor("three Ctrl+U on the PTY", () => counters()?.clears === 3);
+    // Width changes alone. Leave six wrapped rows below the stand-in's
+    // input viewport when the live PTY reaches 64 columns.
+    const wrappedRows = Math.max(1, terminal().read().rows - 4) + 6;
+    const firstRows = Math.ceil(wrappedRows / 2);
+    const first = "Draft long input ".repeat(wrappedRows * 4);
+    const second = "Draft second line ".repeat(wrappedRows * 4);
     const draft =
-      "Draft long input ".repeat(48) + "\n" + "Draft second line ".repeat(44);
+      first.slice(0, firstRows * 64 - 4) +
+      "\n" +
+      second.slice(0, (wrappedRows - firstRows) * 64 - 4);
     paste(draft);
     await waitFor(
       "the long draft standing at 290 columns",
