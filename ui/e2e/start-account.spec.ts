@@ -6788,18 +6788,38 @@ for (const [width, overage] of [
   );
 }
 
-for (const overage of ["none", "possible"] as const) {
+for (const [width, overage] of [
+  [390, "none"],
+  [390, "possible"],
+  [1200, "none"],
+  [1200, "possible"],
+] as const) {
   test(
-    `ADE-1092 stopped buttons keep their boxes without a press when charges are ${overage}`,
-    { annotation: stoppedCardChargeCoverage },
+    `ADE-1092 stopped buttons keep their boxes without a press when charges are ${overage} at ${width}px`,
+    {
+      annotation: [
+        stoppedCardChargeCoverage,
+        {
+          type: "why-widths",
+          description:
+            "At 1200px the dialogue narrows the stopped card independently of the window.",
+        },
+      ],
+    },
     async ({ page }) => {
       const account: Common_Account = {
         ...legacyIncluded,
         label: "Подписка для длительной работы над проектом",
         overage,
       };
-      const view = await stoppedCardWithAccount(page, 390, account, false);
+      const view = await stoppedCardWithAccount(page, width, account, false);
       const { output, start, accountLine, cost } = stoppedCardActions(page);
+      if (width === 1200) {
+        await expect(page.locator(".role-view-dialogue")).toBeVisible();
+        expect((await stoppedButtonBox(start)).y).toBe(
+          (await stoppedButtonBox(output)).y,
+        );
+      }
       await output.scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready);
       const boxes = async () => [
