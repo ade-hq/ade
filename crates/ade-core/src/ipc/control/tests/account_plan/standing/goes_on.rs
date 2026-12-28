@@ -625,9 +625,20 @@ async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_stop() {
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
-    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let (mut core, client, mut owner, pair) = if has_a_probe() {
+        let (mut core, _vendor, owner, pair) = fixture().await;
+        let client = Stays::install(&mut core, (30, reset), Told::Undated);
+        (core, client, owner, pair)
+    } else {
+        let mut core = looks_often("");
+        fs::create_dir_all(core.service().platform.paths.home()).unwrap();
+        // Registration introduces Claude here. Give those readers the release flag too.
+        let client = Stays::install(&mut core, (30, reset), Told::Undated);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        (core, client, owner, pair)
+    };
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reboot", "reset"], 0).await;
