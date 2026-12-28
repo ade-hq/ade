@@ -1,0 +1,104 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 7277d4695..79271144c 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -926,6 +926,13 @@ fn check_stale_unknown_press(
+         .as_ref()
+         .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
+     let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
++    #[cfg(test)]
++    println!(
++        "ADE1105 the yes names the stop {:?}, the store says {stop:?}, agrees {}, listed {listed};{}",
++        press.stop,
++        press.agrees(service, row),
++        store.probe_generations(&row.account.id)
++    );
+     // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
+     if !press.agrees(service, row) || press.stop != stop || !listed && stop.is_none() {
+         return Err(super::unknown_limit::retry());
+@@ -1515,6 +1522,22 @@ impl Service {
+                 let store = handle.lock().expect("store poisoned");
+                 let row = get(&store, id)?;
+                 let (limits, at) = (&self.accounts.limits, now());
++                #[cfg(test)]
++                println!(
++                    "ADE1105 gates {}, first {first}, reading {:?}, failure {:?}, unanswered stop {:?}, full {}",
++                    format!("{gates:?}").split('(').next().unwrap(),
++                    row.account.limits.as_ref().map(|one| (
++                        &one.source,
++                        &one.read_at,
++                        one.windows
++                            .iter()
++                            .map(|window| (&window.used_percent, &window.resets_at))
++                            .collect::<Vec<_>>()
++                    )),
++                    row.limit_failure,
++                    unanswered_stop(self, &store, &row, at, gates),
++                    full_window_for_press(self, &row, at).is_some()
++                );
+                 if (first && gates.offers_full_confirmation())
+                     || gates.offers_unknown_confirmation()
+                 {
+diff --git a/crates/ade-core/src/accounts/unknown_limit.rs b/crates/ade-core/src/accounts/unknown_limit.rs
+index 2dfb2b638..33773b5a6 100644
+--- a/crates/ade-core/src/accounts/unknown_limit.rs
++++ b/crates/ade-core/src/accounts/unknown_limit.rs
+@@ -165,6 +165,11 @@ impl Offers {
+         let Ok(stop) = gate::unanswered_stop(service, &store, &row, now(), gates) else {
+             return cause;
+         };
++        #[cfg(test)]
++        println!(
++            "ADE1105 the question is put with the stop {stop:?};{}",
++            store.probe_generations(account)
++        );
+         let issued = Uuid::now_v7();
+         {
+             let at = Instant::now();
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index cf7b7d42a..00e9dc8ee 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -130,6 +130,42 @@ impl Store {
+         Ok(newest)
+     }
+ 
++    /// Every generation of the account as the store has it, for the probe alone.
++    #[cfg(test)]
++    pub(crate) fn probe_generations(&self, account: &str) -> String {
++        let rows = read_many(
++            &self.connection,
++            "SELECT terminal_id, n, ended_at FROM generations
++             WHERE json_extract(launch, '$.account_id') = ?1 ORDER BY terminal_id, n",
++            [account],
++            |row| {
++                Ok((
++                    row.get::<_, String>(0)?,
++                    unsigned(row.get(1)?)?,
++                    row.get::<_, Option<i64>>(2)?,
++                ))
++            },
++        )
++        .unwrap();
++        let mut said = String::new();
++        for (terminal, n, ended_at) in rows {
++            let state = self.claude_generation(&terminal, n).unwrap().unwrap();
++            let left = self
++                .limit_left_by_session(&terminal, n + 1, &state.binding.session, Some(account))
++                .unwrap();
++            said += &format!(
++                " [tab {} generation {n}: state {:?} since {:?}, ended_in {:?}, turn ended at {:?}, process ended at {ended_at:?}, its stop {:?}]",
++                &terminal[terminal.len() - 4..],
++                state.binding.state,
++                crate::wire::accounts::parse_limit_timestamp(&state.binding.state_since),
++                state.ended_in,
++                state.turn.end.as_ref().map(|end| end.at),
++                left.map(|limit| (limit.generation, limit.since))
++            );
++        }
++        said
++    }
++
+     pub(crate) fn undated_limit_candidates(
+         &self,
+         account: Option<&str>,

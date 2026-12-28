@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Runs each case by name and prints its whole output. A fall is recorded here, not judged; the job
-# fails only when a case did not run.
+# Runs each case by name and prints its whole output. The job fails when a case did not run, when one
+# that must pass fell in any round, and when one that must fall passed in any round.
 set -uo pipefail
 mkdir -p logs
 module=ipc::control::tests::account_plan::dispatch_wake
 missing=0
+wrong=0
+must=pass
 cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > logs/build.log 2>&1 || {
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
@@ -28,7 +30,12 @@ rounds() {
     echo "##### $short, round $round of $times"
     { grep -aE '^ADE996|^ADE1105|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started|^nothing starts|^no question|^asked|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called |^the core asks' "$log" || true; } | cut -c1-2600
   done
-  echo "RESULT $short: fell $fell of $times"
+  echo "RESULT $short: fell $fell of $times, must $must"
+  case $must in
+    pass) [ "$fell" -eq 0 ] ;;
+    fall) [ "$fell" -eq "$times" ] ;;
+    either) true ;;
+  esac || { echo "::error::$short fell $fell of $times and must $must"; wrong=1; }
 }
 plain=codex_keeps_its_unread_task_at_its_own_limit_on_resume
 late=late_press failed=failed_read
@@ -63,6 +70,8 @@ case ${1:?} in
     for order in write-inside write-inside-with-the-lock write-after; do
       export ADE996_ORDER=$order
       echo "##### ORDER $order"
+      must=pass
+      [ "$order" = write-inside ] && must=fall
       all 5 $plain
     done
     ;;
@@ -103,15 +112,39 @@ case ${1:?} in
       an_old_undated_qwen_limit_uses_the_persons_charge_terms \
       an_old_undated_unaskable_claude_limit_uses_the_persons_charge_terms
     ;;
+  stops)
+    # For the print alone: which stop the yes names and which one the store says.
+    must=either
+    all 2 \
+      codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_room \
+      a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+      codex_does_not_hold_mail_after_a_later_successful_turn \
+      an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds \
+      stop_after_question::a_press_after_the_stop_asks_the_person_when_the_question_fails
+    module=ipc::control::tests::account_plan::standing::undated_stop
+    all 2 \
+      resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff \
+      a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking
+    ;;
   stop | plan | without-press | without-plan)
     module+=::stop_after_question
     case $1 in
       stop) all 10 "${stop[@]}" ;;
       plan) all 10 "${plan[@]}" ;;
-      without-press) all 3 "${stop[@]}" "${plan[@]}" ;;
-      without-plan) all 3 "${plan[@]}" ;;
+      without-press)
+        # Two guards hold what must not change, with the mends and without them.
+        for name in "${stop[@]}" "${plan[@]}"; do
+          case $name in
+            room_asked_for_after_the_stop_starts_at_once_without_another_question | \
+              a_start_that_no_person_pressed_keeps_its_gates_after_the_stop) must=pass ;;
+            *) must=fall ;;
+          esac
+          rounds "$name" 3
+        done
+        ;;
+      without-plan) must=fall; all 3 "${plan[@]}" ;;
     esac
     ;;
   *) echo "no such list: $1" >&2; exit 2 ;;
 esac
-exit "$missing"
+exit $((missing || wrong))
