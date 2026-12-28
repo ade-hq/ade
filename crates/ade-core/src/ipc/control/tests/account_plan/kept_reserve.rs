@@ -738,7 +738,7 @@ fn own_reset_comes(core: &Core, account: &Account) {
     }
     let launched = "UPDATE generations SET launch = replace(launch, ?1, ?2)";
     db.execute(launched, [&was, &timestamp(at)]).unwrap();
-    account.reading(core, 20, now() + 5 * HOUR);
+    account.write_reading(core, 20, now() + 5 * HOUR, now());
     let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
     db.execute(due, []).unwrap();
 }

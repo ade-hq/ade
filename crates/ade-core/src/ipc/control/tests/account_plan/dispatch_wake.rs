@@ -1504,7 +1504,7 @@ async fn codex_resume_at_its_limit_with_a_late_account_answer() {
     let shared = service.store_handle().unwrap();
     {
         let store = shared.lock().unwrap();
-        account.reading_at(&core, 100, reset, full_at);
+        account.write_reading(&core, 100, reset, full_at);
         let full = store
             .account(&account.id)
             .unwrap()

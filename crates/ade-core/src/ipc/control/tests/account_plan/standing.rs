@@ -242,14 +242,6 @@ impl Role {
     }
 }
 
-/// Changes the store under the core's own lock. The core reads a generation, an account or a
-/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
-fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
-    let store = store(core);
-    let _held = store.lock().unwrap();
-    write()
-}
-
 /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
 /// was read then.
 fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {

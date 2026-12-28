@@ -86,7 +86,7 @@ pub(super) fn answered(
     {
         let shared = core.service().store_handle().unwrap();
         let _store = shared.lock().unwrap();
-        account.reading_at(core, percent, reset.unwrap_or(at), at);
+        account.write_reading(core, percent, reset.unwrap_or(at), at);
         if reset.is_none() {
             core.db()
                 .execute(

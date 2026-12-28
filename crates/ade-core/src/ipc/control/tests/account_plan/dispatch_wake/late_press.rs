@@ -84,11 +84,7 @@ async fn resume_after_a_late_answer(late: Late) {
 
     codex_reaches_limit(&core, &account, &worker, &first).await;
     let full_at = now();
-    let shared = service.store_handle().unwrap();
-    {
-        let _store = shared.lock().unwrap();
-        account.reading_at(&core, 100, full_at + 60 * 60_000, full_at);
-    }
+    account.reading_at(&core, 100, full_at + 60 * 60_000, full_at);
     wait("the full reading predates the released answer", || {
         (now() > full_at).then_some(())
     })
@@ -123,7 +119,7 @@ async fn resume_after_two_answers_of_the_same_instant(other: Late, full_comes: O
     {
         let shared = service.store_handle().unwrap();
         let mut store = shared.lock().unwrap();
-        account.reading_at(&core, 100, full_at + 60 * 60_000, full_at);
+        account.write_reading(&core, 100, full_at + 60 * 60_000, full_at);
         let row = store.account(&account.id).unwrap().unwrap();
         let full = row.account.limits.unwrap();
         let mut second = full.clone();

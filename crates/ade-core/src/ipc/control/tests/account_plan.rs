@@ -54,6 +54,7 @@ mod who_chose;
 mod window_close;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Instant,
@@ -125,6 +126,11 @@ impl Account {
     }
 
     fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
+        under_lock(core, || self.write_reading(core, percent, reset, at));
+    }
+
+    /// For a caller that holds the store's lock itself.
+    fn write_reading(&self, core: &Core, percent: u8, reset: i64, at: i64) {
         let source = if self.client == AccountClient::Codex {
             "codex_app_server"
         } else {
@@ -164,6 +170,27 @@ impl Account {
         )
         .unwrap();
     }
+}
+
+/// Changes the store under the core's own lock. The core reads a generation, an account or a
+/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
+/// One inside another belongs to the outer hold.
+fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    thread_local!(static HELD: Cell<bool> = const { Cell::new(false) });
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            HELD.set(false);
+        }
+    }
+    if HELD.get() {
+        return write();
+    }
+    let store = core.service().store_handle().unwrap();
+    let _held = store.lock().unwrap();
+    HELD.set(true);
+    let _release = Release;
+    write()
 }
 
 fn plan(

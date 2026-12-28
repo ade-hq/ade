@@ -760,7 +760,7 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
         };
         // Both replies are fresh and name room in windows that still have time left.
         // The insert time is outside the fixture's one millisecond reader interval.
-        pair.first.reading_at(&core, 30, next_reset, now());
+        pair.first.write_reading(&core, 30, next_reset, now());
         assert_eq!(
             db.execute(
                 "UPDATE account_readings
