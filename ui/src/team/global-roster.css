@@ -318,13 +318,13 @@
   }
 
   .global-roster-relaunch:not(
-      [data-checking-charges],
-      :has(
-        .role-launch-cost,
-        > button,
-        button:is(:disabled, [aria-disabled="true"]) + .role-action-reason
-      )
-    ) {
+    [data-checking-charges],
+    :has(
+      .role-launch-cost,
+      > button,
+      button:is(:disabled, [aria-disabled="true"]) + .role-action-reason
+    )
+  ) {
     position: absolute;
     inset-block-start: calc(0.125rem + var(--space-1) + 1px);
     inset-inline-end: var(--roster-action-end);

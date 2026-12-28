@@ -1289,12 +1289,15 @@ test("ADE-1145 role rows keep the same height in every state", async ({
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect
-      .poll(async () => {
-        const heights = await rows.evaluateAll((elements) =>
-          elements.map((element) => element.getBoundingClientRect().height),
-        );
-        return Math.max(...heights) - Math.min(...heights);
-      }, { message: `row height difference at ${width}px` })
+      .poll(
+        async () => {
+          const heights = await rows.evaluateAll((elements) =>
+            elements.map((element) => element.getBoundingClientRect().height),
+          );
+          return Math.max(...heights) - Math.min(...heights);
+        },
+        { message: `row height difference at ${width}px` },
+      )
       .toBeLessThanOrEqual(1);
   }
 });
@@ -1318,9 +1321,10 @@ test("ADE-1145 Continue lines up just before the arrow across projects", async (
     await expect(button).toBeVisible();
     const box = (await button.boundingBox())!;
     const arrow = (await link.locator(".agent-row-open").boundingBox())!;
-    expect(box.x + box.width, "action ends before the arrow").toBeLessThanOrEqual(
-      arrow.x,
-    );
+    expect(
+      box.x + box.width,
+      "action ends before the arrow",
+    ).toBeLessThanOrEqual(arrow.x);
     expect(
       Math.abs(box.y + box.height / 2 - arrow.y - arrow.height / 2),
     ).toBeLessThanOrEqual(1);
@@ -1372,7 +1376,9 @@ test("ADE-1145 long names fit and a running model comes from the program", async
   );
   await expect(long.locator(".agent-row-model")).toHaveText("Claude Opus 5.6");
   const unreported = row(page, "ПМ", payments.name);
-  await expect(unreported.locator(".agent-row-model")).toContainText(/неизвестн/i);
+  await expect(unreported.locator(".agent-row-model")).toContainText(
+    /неизвестн/i,
+  );
   expect(await horizontalOverflow(page)).toEqual([]);
 });
 

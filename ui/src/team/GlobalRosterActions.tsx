@@ -68,24 +68,21 @@ export function RowStart(props: {
     get startRefused() {
       return Boolean(
         props.controls.operationError() &&
-          props.controls.roleRefusal(
-            "agent.relaunch",
-            props.terminal.agent?.role_id ?? "",
-          ),
+        props.controls.roleRefusal(
+          "agent.relaunch",
+          props.terminal.agent?.role_id ?? "",
+        ),
       );
     },
   });
-  createEffect(
-    () => {
-      const account = line.selectedAccount();
-      return account &&
-        account.id !== props.accountId &&
-        !line.hasChargeDisclosure()
-        ? account.line
-        : undefined;
-    },
-    props.onNextAccount,
-  );
+  createEffect(() => {
+    const account = line.selectedAccount();
+    return account &&
+      account.id !== props.accountId &&
+      !line.hasChargeDisclosure()
+      ? account.line
+      : undefined;
+  }, props.onNextAccount);
   onCleanup(() => props.onNextAccount(undefined));
   const label = () =>
     props.terminal.state === "exited" && !line.hasChargeDisclosure()

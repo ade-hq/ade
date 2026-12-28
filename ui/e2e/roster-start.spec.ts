@@ -875,7 +875,11 @@ test("ADE-1145 the roster names the account the guarded Start selects", async ({
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const selected = { ...includedAccount, id: id(11451), label: "Выбранный" };
-  const plannedAccount = { ...includedAccount, id: id(11452), label: "По плану" };
+  const plannedAccount = {
+    ...includedAccount,
+    id: id(11452),
+    label: "По плану",
+  };
   const previous = {
     client: includedAccount.client,
     account_id: includedAccount.id,
@@ -897,7 +901,12 @@ test("ADE-1145 the roster names the account the guarded Start selects", async ({
     page,
     [changed, same],
     {
-      accounts: [includedAccount, selected, plannedAccount, ...accounts.slice(1)],
+      accounts: [
+        includedAccount,
+        selected,
+        plannedAccount,
+        ...accounts.slice(1),
+      ],
       planPreviews: {
         [changed.agent.role_id]: chosenPreview(selected, plan),
         [same.agent.role_id]: chosenPreview(includedAccount, plan),
@@ -911,7 +920,10 @@ test("ADE-1145 the roster names the account the guarded Start selects", async ({
       has: page.getByText(title, { exact: true }),
     });
   const start = (title: string) =>
-    item(title).getByRole("button", { name: ru.terminal.role.start, exact: true });
+    item(title).getByRole("button", {
+      name: ru.terminal.role.start,
+      exact: true,
+    });
   const next = (title: string) =>
     item(title).locator(".agent-row-account .global-roster-next-account");
   await expect(start(changed.title)).toBeEnabled();
@@ -924,14 +936,16 @@ test("ADE-1145 the roster names the account the guarded Start selects", async ({
   await expect(next(same.title)).toHaveCount(0);
   expect(await starts(page)).toEqual([]);
   await start(changed.title).click();
-  await expect.poll(() => starts(page)).toMatchObject([
-    {
-      role_id: changed.agent.role_id,
-      expect_generation: changed.generation,
-      session: "new",
-      expect_account_id: selected.id,
-    },
-  ]);
+  await expect
+    .poll(() => starts(page))
+    .toMatchObject([
+      {
+        role_id: changed.agent.role_id,
+        expect_generation: changed.generation,
+        session: "new",
+        expect_account_id: selected.id,
+      },
+    ]);
 });
 
 test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
@@ -1058,7 +1072,9 @@ test("ADE-1145 a disabled Start keeps its reason visible at 390px", async ({
       await expect.poll(() => heldRelaunches(page)).toBe(1);
       expect(await heldRelaunches(page, true)).toBe(1);
       await expect(
-        item(same).locator(":scope > .global-roster-refusal").getByRole("alert"),
+        item(same)
+          .locator(":scope > .global-roster-refusal")
+          .getByRole("alert"),
       ).toBeVisible();
       await capture("refused");
     } finally {

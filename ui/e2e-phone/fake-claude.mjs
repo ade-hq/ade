@@ -138,7 +138,9 @@ lines.on("line", (line) => {
       typeof forward !== "string" ||
       !forward.endsWith("--ade-hook claude_statusline")
     )
-      throw new Error("The Overview PM needs its model and status-line command");
+      throw new Error(
+        "The Overview PM needs its model and status-line command",
+      );
     execSync(forward, {
       input: JSON.stringify({
         session_id: session,
