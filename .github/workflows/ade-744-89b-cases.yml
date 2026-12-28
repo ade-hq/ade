@@ -1,14 +1,14 @@
-name: ADE-744 cases on group 89b
+name: ADE-744 refusal trace on group 89b
 on:
   push:
-    branches: ["DXVSI/probe-ade-744-89b-final"]
+    branches: ["DXVSI/probe-ade-744-89b-refusals"]
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
 env:
-  PRODUCT_HEAD: a3b33fd15ed3e524808b7657ff7e2b8adc74b260
+  DIAGNOSTIC_HEAD: 5d78d976dfc6d59d209eb869c1877cc5536eff2d
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -23,6 +23,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -33,8 +36,8 @@ jobs:
           package-manager-cache: false
       - name: Verify the source
         run: |
-          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-744-89b-cases.yml"
-          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          git diff --exit-code "$DIAGNOSTIC_HEAD" HEAD -- . ":!.github/workflows/ade-744-89b-cases.yml"
+          git show -s --format='%H %s' "$DIAGNOSTIC_HEAD"
           node scripts/check-public.mjs
       - name: Install pinned Bun
         run: bash scripts/ci/hosted-setup.sh bun
@@ -58,7 +61,7 @@ jobs:
       - name: Limit moves, including cut turn and charge preview
         run: |
           log=artifacts/ade-744-89b/limit-move.log
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan::standing::limit_move 2>&1 | tee "$log"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan::standing::limit_move -- --show-output 2>&1 | tee "$log"
           grep -q 'limit_move::cut_turn::' "$log"
           grep -q 'limit_move::charge_preview::' "$log"
       - name: Notification language
