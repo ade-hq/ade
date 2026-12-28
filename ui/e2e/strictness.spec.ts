@@ -408,8 +408,7 @@ test(
       .click();
     const merge = page.getByRole("region", { name: "Слияние", exact: true });
     const toggle = merge.locator(".task-part-toggle");
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     const line = merge.getByText(
       "поставщик ревьюера неизвестен, нужен известный и другой",
       { exact: true },
