@@ -35,9 +35,15 @@ jobs:
         run: |
           git rev-parse HEAD
           test "$(git rev-parse HEAD)" = "$PRODUCT_HEAD"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh build keyring
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -45,10 +51,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Compile test targets
+      - name: Build the embedded web assets
         run: |
-          mkdir -p ui/dist
-          cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Compile test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
 
   linux:
     name: Tasks, migrations, conformance and Vitest (Linux)
