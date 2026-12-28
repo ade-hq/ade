@@ -76,7 +76,7 @@ async fn undated_pair() -> UndatedPair {
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let (core, vendor, mut owner, pair) = with_pair(core).await;
-    vendor.says(100, in_an_hour());
+    vendor.says(100, now() + 60 * MINUTE);
     vendor.without_window_end.store(true, Ordering::SeqCst);
     let roles = [
         limited_worker(&core, &mut owner, &pair, "first").await,
@@ -189,7 +189,12 @@ async fn an_undated_cut_refusal_keeps_the_account_reading_every_thirty_minutes()
     );
     assert_no_launch(&core);
 
-    five_hour(&core, &pair.first, (20, in_an_hour()), now().max(last + 1));
+    five_hour(
+        &core,
+        &pair.first,
+        (20, now() + 60 * MINUTE),
+        now().max(last + 1),
+    );
     look(&core, since + 3 * HALF_HOUR).await;
     assert!(stops_for_account(&core, &pair.first).is_empty());
     assert_eq!(
