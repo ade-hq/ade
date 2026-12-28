@@ -14,6 +14,7 @@ function screen(
     zoom = 1,
     from = 0,
     over,
+    down = [0, 800],
   }: {
     keyboard?: number;
     head?: number;
@@ -24,6 +25,8 @@ function screen(
     from?: number;
     /** Something else stands there, from here to there across. */
     over?: [number, number];
+    /** The same, from the top of the screen. */
+    down?: [number, number];
   } = {},
 ) {
   const line = {
@@ -56,7 +59,12 @@ function screen(
     elementFromPoint: (x: number, y: number) =>
       x < 0 || x > 390 || y < 0 || y > 800
         ? null
-        : y < head || (over && x >= over[0] && x <= over[1])
+        : y < head ||
+            (over &&
+              x >= over[0] &&
+              x <= over[1] &&
+              y >= down[0] &&
+              y <= down[1])
           ? {}
           : line,
   });
@@ -97,6 +105,11 @@ test("what stands before one end or the middle of a line hides it", () => {
   expect(screen([400, 440], { over: [350, 390] }), "right").toBe(false);
   expect(screen([400, 440], { over: [0, 40] }), "left").toBe(false);
   expect(screen([400, 440], { over: [150, 240] }), "middle").toBe(false);
+  // Both edges of the line are free, and its words are not.
+  expect(
+    screen([400, 440], { over: [0, 390], down: [412, 428] }),
+    "a strip",
+  ).toBe(false);
 });
 
 test("the time of a line begins anew once it was covered or the page hidden", () => {

@@ -109,7 +109,12 @@ async fn the_limits_are_read_anew_before_the_first_letter_after_a_sign_out() {
 /// The account has 60 percent used and can charge extra, both by the client's own word. `person`: what
 /// the person has said of the charges, which the client's word stands over. adehq asks the client only
 /// who is signed in, as it does for each account on Windows.
-async fn known_by_the_client(core: &Core, owner: &mut Client, pair: &Pair, person: &str) {
+pub(super) async fn known_by_the_client(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    person: &str,
+) {
     let word = json!({"account_id": pair.first.id, "overage": person});
     ok(&owner.req("account.update", word).await);
     let reset = now() + 300 * MINUTE;
@@ -213,6 +218,58 @@ async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
         assert_eq!(now_known["charges"], "unknown", "{method}: {now_known}");
         let refused = own_start(&core, &pair);
         assert_eq!(refused, "Metered", "{method}: a start on the new sign-in");
+    }
+}
+
+/// Events: the client is asked who pays, and before it answers adehq stores another sign-in for the
+/// account. The answer is about the one before: nobody is signed in, or it has expired. It takes nothing
+/// from the new sign-in and does not reach the tab. The client is asked again, and the letter comes once.
+/// The folder looks as before, as it does on macOS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_word_about_the_sign_in_before_does_not_reach_the_tab() {
+    for (method, _) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        known_by_the_client(&core, &mut owner, &pair, "unknown").await;
+        let mut open = waits(&core, &role, 60_000).await;
+        let answer = takes_long(&vendor);
+        let asked = asked_who(&vendor);
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        wait("the question", || {
+            (asked_who(&vendor) > asked).then_some(())
+        })
+        .await;
+        let handle = store(&core);
+        {
+            let mut store = handle.lock().unwrap();
+            let mut row = store.account(&pair.first.id).unwrap().unwrap();
+            let mut anew = row.account.sign_in.clone();
+            anew.checked_at = Some(timestamp(now() + 1));
+            let stored = store.save_account_sign_in(&mut row, anew, now()).unwrap();
+            assert!(stored, "the scene: another sign-in");
+        }
+        let heard = || {
+            traced(&core, "changed_payer.unanswered") + traced(&core, "changed_payer.late_answer")
+        };
+        let before = heard();
+        answer.send(Some(method)).unwrap();
+        wait("the late answer", || (heard() > before).then_some(())).await;
+        some_looks().await;
+        let line = held(&core, &role).await;
+        assert_eq!(line, Value::Null, "{method}: an old answer on the tab");
+        let kept = known(&core, &pair);
+        assert_eq!(kept["sign_in"], "signed_in", "{method}: {kept}");
+        assert_eq!(kept["used"], 60, "{method}: the new limits: {kept}");
+        assert!(still_open(&core, &role), "{method}: the wait ended");
+        assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+
+        answers(&vendor, None);
+        later(&core, 2 * MINUTE);
+        let come = in_time(&mut open, "the letter after the next question").await;
+        let messages = ok(&come)["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "{method}: {come}");
+        noted(&core, &role).await;
     }
 }
 

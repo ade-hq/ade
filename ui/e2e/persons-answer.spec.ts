@@ -372,6 +372,39 @@ for (const way of ways) {
   );
 }
 
+for (const way of ways)
+  test(`a line with a strip over its middle is not taken for read, ${way[0]}`, async ({
+    page,
+  }) => {
+    const { line, send, named } = await open(page, "ru", way, silence.id);
+    await expect(line, "the scene").toBeInViewport({ ratio: 1 });
+    await expect(send, "the scene: the button").toBeInViewport({ ratio: 1 });
+    const free = await line.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const strip = document.createElement("div");
+      strip.style.cssText = `position: fixed; left: 0; right: 0; height: 12px;
+        top: ${box.top + box.height / 2 - 6}px; z-index: 9999; background: gray`;
+      document.body.append(strip);
+      const at = (y: number) =>
+        element.contains(
+          document.elementFromPoint(box.left + box.width / 2, y),
+        );
+      return [
+        at(box.top + 2),
+        at(box.top + box.height / 2),
+        at(box.bottom - 2),
+      ];
+    });
+    expect(free, "the scene: only the middle is covered").toEqual([
+      true,
+      false,
+      true,
+    ]);
+    await page.waitForTimeout(800);
+    await send.click();
+    expect(await named(), "a covered line counts").toBeUndefined();
+  });
+
 test("a press that was dropped leaves nothing to a shortcut of the field", async ({
   page,
 }) => {

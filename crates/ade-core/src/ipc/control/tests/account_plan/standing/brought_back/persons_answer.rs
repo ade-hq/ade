@@ -2,11 +2,12 @@
 //! 3.3). Where the client does not say who is signed in, the answer goes alone if the person had read
 //! that beside the button. Everywhere else it is stored, says why it waits, and comes once.
 use super::{
-    changed_payer::{later, some_looks},
+    changed_payer::{asked_who, later, some_looks},
     changed_wait::{at_rest_as, in_time, noted, queued, still_open, waits, waits_on},
     extra_charges::{Asks, PAGES, answers, asks_the_person, is_the_answer, line_of, with_pages},
-    lifted::{press, signs_in_anew, tab},
-    signed_out::{OVER, says_next},
+    lifted::{held, press, signs_in_anew, tab, takes_long},
+    signed_out::{OVER, names_a_payer, says_next},
+    signed_out_limits::known_by_the_client,
     *,
 };
 
@@ -362,6 +363,98 @@ async fn a_sign_out_ends_the_word_of_an_answer_that_waits() {
             open.listens(&core).await;
             waits_there(&core, &open, 0, &format!("{what}: once")).await;
         }
+    }
+}
+
+/// Events: the client says nothing, and a key comes into the settings. The client says that nobody is
+/// signed in or that the sign-in has expired: while it is asked about the key's folder, or before the key
+/// is there. The key goes, nobody signs in, and the client says nothing again. While the key is there the
+/// tab names it alone. After it neither a press from before nor a new answer begins a turn, and the line
+/// leads to the sign-in, which brings all of it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_heard_beside_a_key_counts_once_the_key_is_gone() {
+    for (asked, (method, why), beside) in [
+        (WAYS[0], OVER[0], true),
+        (WAYS[1], OVER[1], true),
+        (WAYS[0], OVER[1], false),
+        (WAYS[1], OVER[0], false),
+    ] {
+        let what = format!("{asked:?}, {method}, beside the key: {beside}");
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let mut open = Open::of(&core, &mut owner, &pair).await;
+        known_by_the_client(&core, &mut owner, &pair, "unknown").await;
+        answers(&vendor, Some("silent"));
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &open.asks.role);
+        let first = line_of(&core, &open.asks.role).await;
+        assert!(first["id"].is_string(), "{what}: the scene: {first}");
+        assert_eq!(
+            first["signed_out"],
+            Value::Null,
+            "{what}: the scene: {first}"
+        );
+
+        let named = traced(&core, "changed_payer.unpaid");
+        let key = if beside {
+            let answer = takes_long(&vendor);
+            let before = asked_who(&vendor);
+            later(&core, 2 * MINUTE);
+            wait("the question", || {
+                (asked_who(&vendor) > before).then_some(())
+            })
+            .await;
+            let key = Names::Key.written(&core, &pair.first);
+            answer.send(Some(method)).unwrap();
+            key
+        } else {
+            says_next(&core, &vendor, Some(method)).await;
+            let line = held(&core, &open.asks.role).await;
+            assert_eq!(line["signed_out"], why, "{what}: the scene: {line}");
+            let key = Names::Key.written(&core, &pair.first);
+            later(&core, 2 * MINUTE);
+            key
+        };
+        wait("the look beside the key", || {
+            (traced(&core, "changed_payer.unpaid") > named).then_some(())
+        })
+        .await;
+        let line = names_a_payer(&core, &open.asks.role).await;
+        assert_eq!(line["paid_elsewhere"]["kind"], "key", "{what}: {line}");
+        assert_eq!(line["signed_out"], Value::Null, "{what}: {line}");
+
+        fs::remove_file(key).unwrap();
+        says_next(&core, &vendor, Some("silent")).await;
+        let line = line_of(&core, &open.asks.role).await;
+        let old = press(&core, &open.asks.role, &first).await;
+        assert_eq!(
+            old["error"]["details"]["reason"], "payer_changed",
+            "{what}: an old press lets it through: {old}"
+        );
+        let given = gives(&core, &pair, asked, &open, &line["id"]).await;
+        assert_ne!(
+            kept(asked, &given),
+            Value::Null,
+            "{what}: a new answer goes without a sign-in: {given}"
+        );
+        assert_eq!(
+            line["signed_out"], why,
+            "{what}: the way to the sign-in: {line}"
+        );
+        let new = press(&core, &open.asks.role, &line).await;
+        assert_eq!(
+            new["error"]["details"]["reason"], "signed_out",
+            "{what}: a press at this line lets it through: {new}"
+        );
+        waits_there(&core, &open, 2, &what).await;
+
+        signs_in_anew(&pair, "{ }");
+        answers(&vendor, None);
+        later(&core, 2 * MINUTE);
+        let come = in_time(&mut open.wait, "both after the sign-in").await;
+        let messages = ok(&come)["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2, "{what}: {come}");
+        open.listens(&core).await;
+        waits_there(&core, &open, 0, &format!("{what}: once")).await;
     }
 }
 
