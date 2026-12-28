@@ -160,3 +160,62 @@ fn a_fix_keeps_only_approvals_for_unchanged_files() {
         }
     });
 }
+
+#[test]
+fn a_plan_refuses_a_changed_file_without_a_part() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.commit("a.txt", "a", "Implement part A");
+        repo.commit("missing.txt", "unreviewed", "Add another change");
+        let (id, _) = repo.task(None);
+
+        let refusal =
+            dispatch(&repo, &id, "a", Some(json!([part("a", "Part A", "a.txt")]))).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::InvalidArgument);
+        assert_eq!(refusal.details["pointer"], "/args/review_plan");
+        assert!(refusal.message.contains("missing.txt"));
+        assert!(repo.detail(&id)["review"].is_null());
+    });
+}
+
+#[test]
+fn an_approval_cannot_cover_a_new_file_outside_the_old_parts() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.no_ci();
+        repo.commit("a.txt", "a", "Implement part A");
+        let head = repo.commit("b.txt", "b", "Implement part B");
+        let (id, _) = repo.task(None);
+        let a = part("a", "Part A", "a.txt");
+        let b = part("b", "Part B", "b.txt");
+        dispatch(&repo, &id, "a", Some(json!([a, b]))).unwrap();
+        submit(&repo, &id, &head, "a.txt", false);
+        dispatch(&repo, &id, "b", None).unwrap();
+        submit(&repo, &id, &head, "b.txt", true);
+
+        repo.commit("b.txt", "b fixed", "Fix part B");
+        let fixed = repo.commit("new.txt", "new", "Add output used by the fix");
+        repo.call(&repo.pm, "task.update", json!({"task_id":id,"head":fixed}))
+            .unwrap();
+        repo.call(
+            &repo.pm,
+            "review.resolve",
+            json!({"task_id":id,"finding":"F2.1","action":"fixed","ref":fixed}),
+        )
+        .unwrap();
+
+        let refusal = dispatch(&repo, &id, "b", Some(json!([b]))).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::InvalidArgument);
+        assert_eq!(refusal.details["pointer"], "/args/review_plan");
+        assert!(refusal.message.contains("new.txt"));
+        assert_eq!(repo.check(&[&id])["ready"], false);
+
+        let new = part("new", "New output", "new.txt");
+        dispatch(&repo, &id, "b", Some(json!([b, new]))).unwrap();
+        submit(&repo, &id, &fixed, "b.txt", false);
+        failure(&repo.check(&[&id]), "review_approved", "parts_pending");
+        dispatch(&repo, &id, "new", None).unwrap();
+        submit(&repo, &id, &fixed, "new.txt", false);
+        assert_eq!(repo.check(&[&id])["ready"], true);
+    });
+}
