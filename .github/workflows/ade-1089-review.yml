@@ -1,0 +1,61 @@
+name: ADE-1089 Managed mail retries and sender controls
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-letter]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Type-check the red carrier
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and core build dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Type-check the fixture and compile the Rust test targets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+
+      - name: Managed mail retries and sender controls
+        run: |
+          check() {
+            local mode="$1" name="$2" location="$3" output="$RUNNER_TEMP/test.log" result=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$name" --exact --nocapture 2>&1 | tee "$output" || result=${PIPESTATUS[0]}
+            if [[ "$mode" == red ]]; then
+              test "$result" = 101
+              grep -F 'test result: FAILED. 0 passed; 1 failed;' "$output"
+              grep -F "$location:" "$output"
+            else
+              test "$result" = 0
+              grep -F 'test result: ok. 1 passed; 0 failed;' "$output"
+            fi
+          }
+          prefix=ipc::control::tests::account_plan::key_sign_in::announced_mail
+          suite() {
+            check "$1" "$prefix::continuing_after_a_billing_failure_reannounces_the_untaken_letter_once" announced_mail.rs:255
+            check "$1" "$prefix::replacing_the_key_after_a_late_billing_record_reannounces_the_returned_letter_once" announced_mail.rs:255
+            check "$1" cli::mail::tests::a_linked_key_balance_hold_tells_the_sender_to_leave_the_letter_in_the_queue cli/mail.rs:230
+          }
+          suite green
+          check green "$prefix::a_non_authentication_failure_does_not_reannounce_the_returned_letter" 0
+          check green "$prefix::replacing_the_key_reannounces_a_letter_the_failed_turn_never_took" 0
+          git fetch --depth=1 origin a78ad2005b521bde2dfa3b10047407c33e8b53b6
+          git restore --source=a78ad2005b521bde2dfa3b10047407c33e8b53b6 -- crates/ade-core/src/{agents/claude.rs,agents/claude/launch.rs,pty/key_sign_in.rs,pty/key_balance.rs,pty/managed.rs,cli/mail.rs}
+          suite red
