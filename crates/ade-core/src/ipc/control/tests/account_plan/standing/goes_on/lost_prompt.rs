@@ -175,9 +175,6 @@ async fn only_room_asked_after_a_stop_with_a_missing_id_releases_its_letter() {
     }
     let (core, _vendor, mut owner, pair) = with_pair(quiet_core()).await;
     core.service().pty.test_queue_turn_gates();
-    let (lead, _) = core
-        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
-        .await;
     let mut role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let since = limited_since(&core, &role);
     let reset = since + 60 * MINUTE;
@@ -190,14 +187,6 @@ async fn only_room_asked_after_a_stop_with_a_missing_id_releases_its_letter() {
         )
         .await;
     let task = &ok(&task)["task"]["id"];
-    ok(&owner
-        .mutation(
-            "task.dispatch",
-            json!({"task_id": task,
-        "to": {"kind": "role", "role_id": lead["role"]["id"]}, "purpose": "lead"}),
-            Uuid::now_v7(),
-        )
-        .await);
     let letter = owner
         .mutation(
             "task.dispatch",
@@ -211,6 +200,17 @@ async fn only_room_asked_after_a_stop_with_a_missing_id_releases_its_letter() {
     let terminal = role.terminal["id"].as_str().unwrap();
     let service = core.service();
     let shared = service.store_handle().unwrap();
+    let unread = || {
+        shared
+            .lock()
+            .unwrap()
+            .has_unread_dispatch(role.id.as_str().unwrap())
+            .unwrap()
+    };
+    assert!(
+        unread(),
+        "the owner's dispatch must queue a letter for the worker"
+    );
     let remaining = || {
         let store = shared.lock().unwrap();
         let state = store.claude_generation(terminal, 1).unwrap().unwrap();
@@ -235,13 +235,7 @@ async fn only_room_asked_after_a_stop_with_a_missing_id_releases_its_letter() {
     assert!(!released);
     untyped(&role);
     assert_no_launch(&core);
-    assert!(
-        shared
-            .lock()
-            .unwrap()
-            .has_unread_dispatch(role.id.as_str().unwrap())
-            .unwrap()
-    );
+    assert!(unread());
 
     wait("a question can be asked after the stop", || {
         (now() > since).then_some(())
@@ -331,15 +325,7 @@ async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_pat
         let reset_seconds = (since + 60 * MINUTE) / 1000;
         let reset = reset_seconds * 1000;
         if name == "dated" {
-            role.peer
-                .send(&json!({"t": "ntf", "op": "adapter.report", "args": {
-                    "terminal_id": role.terminal["id"], "generation": 1,
-                    "source": "claude_statusline", "truncated": false, "payload_bytes": 100,
-                    "payload": {"session_id": role.launch.session, "rate_limits": {
-                        "five_hour": {"used_percentage": 100, "resets_at": reset_seconds}
-                    }}
-                }}))
-                .await;
+            super::super::resumed::used_up(&core, &mut role, reset).await;
             wait("Claude has reported a known reset", || {
                 (adapter(&core, &role.terminal)?["binding"]["limit"]["resets_at"]
                     == timestamp(reset))
