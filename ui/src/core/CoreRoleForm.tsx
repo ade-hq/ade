@@ -115,6 +115,8 @@ import {
   type RoleDraft,
 } from "./start-draft";
 
+const DEFAULT_ACCOUNT_WAIT_MS = 5_000;
+
 // The clients «Писать в диалоге» is offered for, as the core's
 // `check_launch_client` admits them. A client that gets the mode joins both.
 const dialogueClients: readonly Common_AccountClient[] = ["claude_code"];
@@ -423,6 +425,7 @@ export function CoreRoleForm(props: {
   );
   const launchOrder = createLegacyResolution({
     actions: props.controls.accounts,
+    waitMs: DEFAULT_ACCOUNT_WAIT_MS,
     request: () =>
       !local() && !resume() && !selectedAccount() && planMode() === "none"
         ? { client: startClient(), project_id: props.controls.projectId() }

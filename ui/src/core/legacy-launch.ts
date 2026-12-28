@@ -171,6 +171,8 @@ export function createLegacyResolution(input: {
   refusal: () => unknown;
   retry: (error: unknown) => Retry | undefined;
   version?: () => unknown;
+  /** Release the form while continuing to listen for a late answer. */
+  waitMs?: number;
   /** The form already resolved the order to populate its available programs. */
   order?: () => { resolution?: AccountResolution } | undefined;
 }) {
@@ -227,21 +229,27 @@ export function createLegacyResolution(input: {
       const args = input.request();
       if (!actions || !key || !args || retry || hasOrder) return;
       let active = true;
-      void actions.resolve(args).then(
-        (resolution) => {
-          if (active)
-            setAnswer({
-              actions,
-              key,
-              resolution: hasBinding(resolution) ? resolution : undefined,
-            });
-        },
-        () => {
-          if (active) setAnswer({ actions, key, resolution: undefined });
-        },
-      );
+      const wait =
+        input.waitMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              setAnswer(
+                (held) => held ?? { actions, key, resolution: undefined },
+              );
+            }, input.waitMs);
+      const finish = (resolution?: AccountResolution) => {
+        clearTimeout(wait);
+        if (!active) return;
+        setAnswer({
+          actions,
+          key,
+          resolution: hasBinding(resolution) ? resolution : undefined,
+        });
+      };
+      void actions.resolve(args).then(finish, () => finish());
       return () => {
         active = false;
+        clearTimeout(wait);
       };
     },
   );
