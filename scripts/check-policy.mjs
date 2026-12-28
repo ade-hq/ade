@@ -1279,24 +1279,40 @@ const windowsTests = {
     uploadWhen: "always()",
     artifact: "ade-windows-unit-tests-loopback",
     suites: [
-      ["test:rust:loopback", "3-loopback", "--no-fail-fast"],
+      [
+        "test:rust:loopback",
+        "3-loopback",
+        "--no-fail-fast -- --skip ipc::control::tests::account_plan::standing::",
+      ],
       ["test:rust:desktop-e2e", "4-desktop", "--no-fail-fast"],
+    ],
+  },
+  "native-windows-loopback-standing": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-loopback-standing",
+    suites: [
+      [
+        "test:rust:loopback",
+        "5-loopback-standing",
+        "--no-fail-fast --lib -- ipc::control::tests::account_plan::standing::",
+      ],
     ],
   },
 };
 const windowsComparison = "windows-unit-tests";
-const windowsComparisonMode =
-  "${{ env.WINDOWS_UNIT_TESTS_REPORT_ONLY == 'true' }}";
 const windowsComparisonCondition = `${"$"}{{ always() && github.repository == '${ownRepository}' && needs.plan.result == 'success' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.job == 'windows-unit-tests') }}`;
-const windowsComparisonRun = `if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true ]]; then
-  echo "Windows unit test judgement is report-only until the blocking switch is enabled." >> "$GITHUB_STEP_SUMMARY"
-fi
-mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+const windowsComparisonRun = `mkdir -p "$RUNNER_TEMP/windows-unit-tests"
 result=0
-node scripts/ci/windows-tests.mjs "$RUNNER_TEMP/windows-unit-tests" || result=$?
+node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
+if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
+  echo "New Windows unit test failures are report-only." >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
-  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop} || true
+  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing} || true
 else
   echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -1441,8 +1457,8 @@ echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
   }
   assert.deepEqual(
     suites.sort(),
-    suitesIn(wholeTest).sort(),
-    "the two Windows jobs must run every suite of `bun run test` once",
+    [...suitesIn(wholeTest), "test:rust:loopback"].sort(),
+    "the three Windows jobs must cover every suite of `bun run test` and split loopback",
   );
   assert.ok(
     jobs.native.steps.some(
@@ -1460,7 +1476,7 @@ function requireWindowsComparison(jobs) {
   assert.deepEqual(
     comparison?.needs,
     ["plan", ...producers],
-    "the Windows comparison must need both Windows jobs",
+    "the Windows comparison must need all Windows test jobs",
   );
   assert.ok(
     jobs.gate?.needs?.includes(windowsComparison),
@@ -1501,15 +1517,14 @@ function requireWindowsComparison(jobs) {
   );
   assert.deepEqual(
     comparison.steps.filter((step) => step["continue-on-error"] !== undefined),
-    [download, collector],
-    "the Windows comparison job must continue only at download and judgement",
+    [download],
+    "the Windows comparison job must continue only at download",
   );
   assert.ok(
     !comparison["continue-on-error"] &&
       download["continue-on-error"] === true &&
-      collector["continue-on-error"] === windowsComparisonMode &&
       comparison.env?.WINDOWS_UNIT_TESTS_REPORT_ONLY === "true",
-    "the Windows comparison must report its verdict in report-only mode",
+    "the Windows comparison must report only new names without failing",
   );
 }
 
@@ -1574,7 +1589,7 @@ function checkNativeJobs(file, jobs) {
   );
   assert.throws(
     () => requireWindowsUnitTests(jobs, `${wholeTest} && bun run test:new`),
-    /the two Windows jobs must run every suite/,
+    /the three Windows jobs must cover every suite/,
   );
   const altered = (change) => {
     const changed = JSON.parse(JSON.stringify(jobs));
@@ -1681,7 +1696,7 @@ function checkNativeJobs(file, jobs) {
     ],
     [
       (changed) => (changed[windowsComparison].needs = ["plan", "native"]),
-      /the Windows comparison must need both Windows jobs/,
+      /the Windows comparison must need all Windows test jobs/,
     ],
     [
       (changed) =>

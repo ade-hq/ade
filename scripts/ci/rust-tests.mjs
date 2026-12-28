@@ -161,13 +161,17 @@ export function macOSTests({ packages }) {
 // filter that no longer matches would leave all the time to the other part. `parts` gives the
 // tests of each part by the part's name.
 export function requireEachTestOnce(whole, parts) {
+  const expected = new Set(whole);
   const runs = new Map(whole.map((name) => [name, 0]));
   for (const name of Object.values(parts).flat())
     runs.set(name, (runs.get(name) ?? 0) + 1);
   const problems = Object.entries({ "the whole list": whole, ...parts })
     .filter(([, tests]) => !tests.length)
     .map(([list]) => `no test in ${list}`);
+  if (expected.size !== whole.length)
+    problems.push("the whole list repeats a test");
   for (const [name, count] of runs) {
+    if (!expected.has(name)) problems.push(`outside the whole list: ${name}`);
     if (count === 0) problems.push(`in neither part: ${name}`);
     if (count > 1) problems.push(`in both parts: ${name}`);
   }
