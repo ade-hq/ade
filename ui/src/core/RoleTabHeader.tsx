@@ -2212,8 +2212,10 @@ export function RoleTabHeader(props: {
   };
   const launchRefused = (session = startSession()) =>
     props.startRefused && !resolutions[session].retrying();
+  const hidesRefusedStart = (session = startSession()) =>
+    launchRefused(session) && !paletteSession();
   const startHint = () =>
-    startProgress() || launchRefused() ? undefined : startAccount();
+    startProgress() || hidesRefusedStart() ? undefined : startAccount();
   const shownForResume = () =>
     startSession() === "resume" && Boolean(startHint());
   const shownForNew = () => startSession() === "new" && Boolean(startHint());
@@ -2324,7 +2326,11 @@ export function RoleTabHeader(props: {
     surface: "tab" | "menu" | "palette" = "tab",
   ) => {
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
-    if (startProgress() || launchRefused(session) || startReason(session))
+    if (
+      startProgress() ||
+      startReason(session) ||
+      (surface === "tab" && hidesRefusedStart(session))
+    )
       return;
     const known = sessionCost(session, live, form);
     if (known) return known;
