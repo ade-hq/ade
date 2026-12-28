@@ -481,13 +481,14 @@ impl Store {
         let late = match (evidence_at, row.account.limits.as_ref()) {
             (Some(incoming), Some(stored)) => {
                 let used_up = |reading: &AccountLimitReading| reading.used_up_at(at);
-                if used_up(stored) && !reading.as_ref().is_some_and(used_up) {
-                    parse_limit_timestamp(&stored.read_at)
-                        .is_some_and(|seen| seen >= incoming && seen <= at)
-                } else {
-                    self.limit_evidence_at(&row.account.id, stored)?
+                let overlaps = used_up(stored)
+                    && !reading.as_ref().is_some_and(used_up)
+                    && parse_limit_timestamp(&stored.read_at)
+                        .is_some_and(|seen| seen >= incoming && seen <= at);
+                overlaps
+                    || self
+                        .limit_evidence_at(&row.account.id, stored)?
                         .is_some_and(|current| current > incoming && current <= at)
-                }
             }
             _ => false,
         };

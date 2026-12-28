@@ -2024,6 +2024,66 @@ mod tests {
         assert!(limit(&fixture.store).is_none());
     }
 
+    /// The clock was set back while the question that brought the used-up window was under way, so
+    /// its reading lies ahead of the clock. Room asked for before that question still proves nothing.
+    #[test]
+    fn a_used_up_window_ahead_of_the_clock_gives_way_only_to_a_later_question() {
+        use crate::{
+            accounts::limits::Policy,
+            pty::synthetic_account,
+            store::Change,
+            wire::accounts::{AccountLimitWindow, LimitSource},
+        };
+
+        const AT: Millis = 2_000;
+        let mut fixture = fixture();
+        let client = AccountClient::Codex;
+        let home = fixture._platform.paths.home().join(client.plain_home());
+        fs::create_dir_all(&home).unwrap();
+        let mut account =
+            synthetic_account(fixture._platform.paths.as_ref(), "codex", &home, client, 0);
+        let store = &mut fixture.store;
+        store.apply(&[Change::PutAccount(&account)]).unwrap();
+        let reading = |used, sampled| {
+            Policy::default().reading(
+                LimitSource::CodexAppServer,
+                vec![AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(serde_json::Number::from(used)),
+                    resets_at: Some(timestamp(60_000)),
+                    window_minutes: None,
+                    reached: used == 100_u32,
+                }],
+                true,
+                sampled,
+            )
+        };
+        let stored = |store: &Store| store.account("codex").unwrap().unwrap().account.limits;
+
+        let full = reading(100, AT + 12);
+        store
+            .save_limit_answer(&mut account, full.clone(), None, AT + 9, AT + 12)
+            .unwrap();
+        store
+            .save_limit_answer(&mut account, reading(20, AT + 11), None, AT + 8, AT + 11)
+            .unwrap();
+        assert_eq!(
+            stored(store),
+            Some(full),
+            "room from an earlier question took the place of the used-up window"
+        );
+        let room = reading(20, AT + 14);
+        store
+            .save_limit_answer(&mut account, room.clone(), None, AT + 13, AT + 14)
+            .unwrap();
+        assert_eq!(
+            stored(store),
+            Some(room),
+            "a later question did not open it"
+        );
+    }
+
     #[test]
     fn claude_full_window_dates_only_a_stop_inside_the_window() {
         use crate::{
