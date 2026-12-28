@@ -1,0 +1,15 @@
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -183,6 +183,12 @@
+             .claude_generation(terminal, generation)?
+             .ok_or(StoreError::InvalidData("limit of an unknown generation"))?;
+         let stands = state.binding.state == AdapterState::AtLimit;
++        println!(
++            "\nADE1105 reset of generation {generation} of {:?}, the agent stands {stands}: limit_at_end {:?}, recovery_mark {:?}",
++            state.binding.client,
++            self.limit_at_end(terminal, &state)?,
++            self.recovery_mark(terminal, generation)?.resets_at,
++        );
+         let (seen_at, resets_at) = if stands {
+             (
+                 parse_limit_timestamp(&state.binding.state_since),

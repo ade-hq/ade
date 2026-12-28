@@ -1,5 +1,5 @@
 // Makes the tree of one arm in the checkout:
-// node arm.mjs <card|before|closed|closed-without-(second|yes|press|plan)> [print|order|who|stops|times|helper|question]
+// node arm.mjs <card|before|closed|closed-without-(second|yes|press|plan)> [print|order|who|stops|times|helper|question|starts|resets]
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,6 @@ git("checkout", "-q", "--detach", base);
 git("apply", "--index", "--whitespace=nowarn", join(own, `${head}.patch`));
 if (git("write-tree") !== tree) throw new Error(`another tree: ${git("write-tree")}`);
 for (const one of halves[half] ?? []) git("apply", "-R", "--index", "--whitespace=nowarn", join(own, `${head}-${one}.patch`));
-const probe = { print: "print.patch", order: `order-${head}.patch`, who: `who-${head}.patch`, stops: "stops.patch", times: "times.patch", helper: "helper.patch", question: "question.patch" }[process.argv[3]];
+const probe = { print: "print.patch", order: `order-${head}.patch`, who: `who-${head}.patch`, stops: "stops.patch", times: "times.patch", helper: "helper.patch", question: "question.patch", starts: "starts.patch", resets: "resets.patch" }[process.argv[3]];
 if (probe) git("apply", "--whitespace=nowarn", join(own, probe));
 console.log(`ARM ${arm}: base ${base}, tree ${git("write-tree")}`);

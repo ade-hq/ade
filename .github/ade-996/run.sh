@@ -26,6 +26,23 @@ if [ "${1:-}" = suites ]; then
   grep -aE 'panicked at|^test .*FAILED|^test result|^failures:|^    [a-z_:]+$' logs/suites.log || true
   exit "$code"
 fi
+# Tells who starts; the arm refuses nobody, so the cases that expect a question fall here.
+if [[ ${1:-} == starts-* ]]; then
+  export ADE1105_STARTS=$PWD/logs/starts.txt
+  : > "$ADE1105_STARTS"
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    ADE1105_STARTS=$(cygpath -w "$ADE1105_STARTS")
+  fi
+  case $1 in
+    starts-standing) set -- account_plan::standing:: ;;
+    starts-plan) set -- account_plan:: --skip account_plan::standing:: ;;
+    starts-rest) set -- --skip account_plan:: ;;
+  esac
+  cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$@" > logs/starts.log 2>&1
+  grep -aE '^test .*FAILED|^test result' logs/starts.log || true
+  python3 "$own/starts.py" logs/starts.txt || python "$own/starts.py" logs/starts.txt
+  exit
+fi
 rounds() {
   local name=$1 times=$2 short=${1##*::} fell=0 round log
   if [ "${RUNNER_OS:-}" = Windows ] && tr -d '\r' < "$own/windows-returns.txt" | grep -qx "$short"; then
@@ -40,7 +57,7 @@ rounds() {
       echo "NOT RUN: $name"; missing=1; tail -n 40 "$log"
     }
     echo "##### $short, round $round of $times"
-    { grep -aE '^ADE996|^ADE1105|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started|^nothing starts|^no question|^asked|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called |^the core asks' "$log" || true; } | cut -c1-2600
+    { grep -aE '^ADE996|^ADE1105|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started|^nothing starts|^no question|^asked|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called |^the core asks' "$log" || true; } | awk '!seen[$0]++' | cut -c1-2600
   done
   echo "RESULT $short: fell $fell of $times, must $must"
   case $must in
@@ -156,6 +173,13 @@ case ${1:?} in
   helper)
     must=either
     all 2 stop_after_question::a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer
+    ;;
+  resets)
+    # For the print alone: the reset of a stop before and after its agent has ended.
+    must=either
+    all 2 \
+      stop_after_question::a_yes_starts_once_at_a_stop_with_a_named_reset \
+      stop_after_question::a_press_after_the_stop_asks_the_person_when_the_question_fails
     ;;
   proof)
     # Read for its cause: how often Codex is asked after an answer from after the stop.

@@ -1,0 +1,152 @@
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -873,9 +873,68 @@
+     at: i64,
+     gates: Gates,
+ ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
++    let stop = judged_stop(service, store, row, at, gates)?;
++    if stop.is_some() {
++        let kind = format!("{gates:?}");
++        ade1105(
++            service,
++            &format!(
++                "WOULD ASK {:?}, can be asked {}, gates {}",
++                row.account.client,
++                row.reads_undated_limits(),
++                kind.split('(').next().unwrap()
++            ),
++        );
++    }
++    // This arm only tells whom the rule would ask, and lets every start go.
++    Ok(None)
++}
++
++/// A line for the file that the probe reads, with the folder of the core it belongs to.
++pub(crate) fn ade1105(service: &Service, line: &str) {
++    ade1105_of(&service.platform.paths.dirs().state, line);
++}
++
++pub(crate) fn ade1105_of(state: &std::path::Path, line: &str) {
++    use std::io::Write as _;
++    let Some(file) = std::env::var_os("ADE1105_STARTS") else {
++        return;
++    };
++    let mut file = std::fs::OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open(file)
++        .unwrap();
++    let line = format!(
++        "{}\t{}\t{:?}\t{line}\n",
++        state.display(),
++        now(),
++        std::thread::current().id()
++    );
++    file.write_all(line.as_bytes()).unwrap();
++}
++
++/// Whether a stop stands on the account that a person's press would be asked about.
++pub(crate) fn ade1105_stands(service: &Service, store: &Store, id: &str) -> Option<bool> {
++    let row = store.account(id).ok()??;
++    judged_stop(service, store, &row, now(), Gates::PressedWithUnknown)
++        .ok()
++        .map(|stop| stop.is_some())
++}
++
++fn judged_stop(
++    service: &Service,
++    store: &Store,
++    row: &AccountRecord,
++    at: i64,
++    gates: Gates,
++) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+     if !gates.offers_unknown_confirmation()
+         || row.account.kind != AccountKind::Subscription
+-        || !row.reads_undated_limits()
++        || !(row.reads_undated_limits()
++            || row.keeps_undated_limit()
++                && duty::cannot_be_asked(row)
++                && full_limit_may_charge(service, row))
+         || full_limit_key(service, row)
+         || full_window_for_press(service, row, at).is_some()
+     {
+--- a/crates/ade-core/src/ipc/control/tests.rs
++++ b/crates/ade-core/src/ipc/control/tests.rs
+@@ -188,6 +188,10 @@
+             fs::create_dir_all(config).unwrap();
+             fs::write(config.join("config.toml"), contents).unwrap();
+         }
++        crate::accounts::gate::ade1105_of(
++            &platform.paths.dirs().state,
++            &format!("CASE {}", std::thread::current().name().unwrap_or("?")),
++        );
+         let store = platform.paths.dirs().state.join("ade.sqlite3");
+         // The core asks a client for its version in the person's home.
+         fs::create_dir_all(platform.paths.home()).unwrap();
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -1366,6 +1366,16 @@
+         choice: Choice,
+         attempt: &mut StartAttempt,
+     ) -> Result<JsonObject> {
++        gate::ade1105(
++            service,
++            &format!(
++                "START by {:?} set {:?} op {} role {}",
++                receipt.request.principal.kind,
++                receipt.request.principal.set,
++                receipt.request.op,
++                args.role.key
++            ),
++        );
+         let mut first = First::default();
+         loop {
+             attempt.codex_history = None;
+@@ -2628,6 +2638,16 @@
+         args: &RelaunchArgs,
+         approval_id: Option<&str>,
+     ) -> Result<JsonObject> {
++        gate::ade1105(
++            service,
++            &format!(
++                "START by {:?} set {:?} op {} role id {}",
++                receipt.request.principal.kind,
++                receipt.request.principal.set,
++                receipt.request.op,
++                args.role_id
++            ),
++        );
+         let mut first = First::default();
+         let mut attempt = StartAttempt::default();
+         loop {
+@@ -4003,6 +4023,30 @@
+         (launch, turn): (RoleLaunch, crate::git::RepositoryTurn<'_>),
+         admitted: bool,
+     ) -> Result<JsonObject> {
++        let who = receipt.map_or_else(
++            || "adehq itself, no request".to_owned(),
++            |receipt| {
++                format!(
++                    "{:?} set {:?} op {}",
++                    receipt.request.principal.kind,
++                    receipt.request.principal.set,
++                    receipt.request.op
++                )
++            },
++        );
++        let kind = format!("{:?}", launch.gates);
++        let stands = launch.account.as_ref().and_then(|account| {
++            let db = store.lock().expect("store poisoned");
++            gate::ade1105_stands(service, &db, &account.account_id)
++        });
++        gate::ade1105(
++            service,
++            &format!(
++                "LAUNCH by {who}, role {}, gates {}, a stop stands {stands:?}",
++                launch.role.key,
++                kind.split('(').next().unwrap()
++            ),
++        );
+         self.check_stopping()?;
+         let RoleLaunch {
+             mut role,
