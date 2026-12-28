@@ -7481,6 +7481,31 @@ test(
   },
 );
 
+test("ADE-1092 a working menu keeps no charge row for proven subscriptions", async ({
+  page,
+}) => {
+  await addLateAnswers(page);
+  const view = await open(page, "ru", 390, {
+    previews: {
+      new: preview(legacyIncluded, "start"),
+      resume: preview(legacyIncluded, "resume"),
+    },
+    planOf: [legacyIncluded],
+    accounts: [legacyIncluded],
+  });
+  await expect
+    .poll(() => receivedTimes(page, "account.plan.preview"))
+    .toBeGreaterThanOrEqual(2);
+  await view.openMenu();
+  await expect(
+    view.menu.getByRole("button", { name: view.role.newSession }),
+  ).toBeEnabled();
+  await expect(
+    view.menu.getByRole("button", { name: view.role.restartSession }),
+  ).toBeEnabled();
+  await expect(view.menu.locator(".role-launch-cost")).toHaveCount(0);
+});
+
 for (const session of ["new", "resume"] as const) {
   for (const reply of ["answer", "error", "timeout"] as const) {
     test(
@@ -7518,6 +7543,7 @@ for (const session of ["new", "resume"] as const) {
           name: view.role.confirmYes(label),
           exact: true,
         });
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
         await view.openMenu();
         await answerIsLate(page);
         const item = view.menu.getByRole("button", {
@@ -7528,9 +7554,9 @@ for (const session of ["new", "resume"] as const) {
 
         if (reply === "answer") {
           await item.dispatchEvent("click");
-          await settled(page);
+          await page.clock.runFor(500);
           if (await yes.isVisible()) await yes.click();
-          await settled(page);
+          await page.clock.runFor(500);
           expect(
             await view.relaunches(),
             "A running menu sends nothing before the account answer",
@@ -7544,6 +7570,7 @@ for (const session of ["new", "resume"] as const) {
           await page.clock.fastForward(5_000);
           expect(await receivedTimes(page, op)).toBe(0);
         }
+        await page.clock.resume();
 
         const cost =
           reply === "answer"
@@ -7564,6 +7591,10 @@ for (const session of ["new", "resume"] as const) {
               ? { session, expect_account_id: account.id }
               : { session },
           ]);
+        if (reply !== "answer")
+          expect((await view.relaunches())[0]).not.toHaveProperty(
+            "expect_account_id",
+          );
       },
     );
   }
@@ -7765,6 +7796,9 @@ test(
     await expect(
       question.getByText(view.words.overagePossible(account.label)),
     ).toBeVisible();
+    await expect(
+      question.getByRole("button", { name: view.role.cancel, exact: true }),
+    ).toBeFocused();
     const yes = question.getByRole("button", {
       name: view.role.confirmYes(view.role.newSession),
       exact: true,
@@ -7831,6 +7865,7 @@ for (const mode of ["managed", "none"] as const) {
             "terminals",
             running,
           );
+          await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
           await view.openMenu();
           if (running)
             await publishEvent(page, "terminal.updated", 800, {
@@ -7853,6 +7888,7 @@ for (const mode of ["managed", "none"] as const) {
             await page.clock.fastForward(5_000);
             expect(await receivedTimes(page, op)).toBe(0);
           }
+          await page.clock.resume();
           await expect(
             item,
             "The stopped menu names the unknown cost before relaunch",
@@ -7860,6 +7896,9 @@ for (const mode of ["managed", "none"] as const) {
           await expect(item).toBeEnabled();
           await item.click();
           await expect.poll(view.relaunches).toMatchObject([{ session }]);
+          expect((await view.relaunches())[0]).not.toHaveProperty(
+            "expect_account_id",
+          );
         },
       );
     }
