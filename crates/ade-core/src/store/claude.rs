@@ -453,6 +453,32 @@ impl Store {
         binding: &AdapterSession,
         account: Option<&str>,
     ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
+        self.limit_of_session(terminal, generation, binding, account, true)
+    }
+
+    /// The same for the question before a person's press. A start that a person let go on answers
+    /// for that start alone: until its session has had a turn, the stop before it still stands.
+    pub(crate) fn limit_before_press(
+        &self,
+        terminal: &str,
+        generation: u64,
+        binding: &AdapterSession,
+        account: Option<&str>,
+    ) -> Result<Option<CarriedLimit>, StoreError> {
+        Ok(self
+            .limit_of_session(terminal, generation, binding, account, false)?
+            .0)
+    }
+
+    /// `released`: a start that let the letters go on ends the stop before it.
+    fn limit_of_session(
+        &self,
+        terminal: &str,
+        generation: u64,
+        binding: &AdapterSession,
+        account: Option<&str>,
+        released: bool,
+    ) -> Result<(Option<CarriedLimit>, bool), StoreError> {
         let record = account.map(|id| self.account(id)).transpose()?.flatten();
         let keeps_undated = record
             .as_ref()
@@ -556,7 +582,8 @@ impl Store {
                     carried.resets_at = mark.resets_at.or_else(|| read_reset(carried.since));
                     return Ok(still_waits(carried));
                 }
-                if past.released_undated_resume
+                if released
+                    && past.released_undated_resume
                     && row.end_reason != Some(EndReason::SpawnFailed)
                     && past.ended_in != Some(AdapterState::AtLimit)
                 {

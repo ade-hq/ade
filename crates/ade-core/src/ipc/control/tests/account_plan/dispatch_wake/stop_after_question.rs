@@ -847,3 +847,90 @@ async fn a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody
     assert_eq!(answer["ok"], true, "a good turn did not end the stop");
     core.launches.recv_timeout(BOUND).unwrap();
 }
+
+/// One yes is for one start, also where nobody can ask Claude Code. Until the agent has had a turn
+/// the next press asks again; after a good turn on the letter that went with the yes it does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_claude_after_a_yes_asks_again_until_that_agent_has_had_a_turn() {
+    for (ended, works) in [(false, false), (true, false), (false, true)] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut team = Team::start(&core).await;
+        let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+        let terms = json!({"account_id":account.id, "overage":"unknown"});
+        ok(&team.owner.req("account.update", terms).await);
+        if works {
+            let args = team.assignment(&worker, "Count the rows").await;
+            ok(&dispatch(&mut team.owner, args).await);
+        }
+        let owner = &mut team.owner;
+        let mut args = stop(&worker);
+        args["session"] = json!("resume");
+        let asked = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        let first = asked["error"]["details"][OFFER]["offer_id"].clone();
+        assert!(first.is_string(), "started without a question: {asked}");
+        let yes = |mut args: Value, offer: &Value| {
+            args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
+            args["expect_account_id"] = json!(account.id);
+            args
+        };
+        let started = owner
+            .mutation("agent.relaunch", yes(args, &first), Uuid::now_v7())
+            .await;
+        let resumed = ok(&started).clone();
+        let launch = core.launches.recv_timeout(BOUND).unwrap();
+        let terminal = &resumed["terminal"];
+        let mut peer = verified_claude(&core, terminal, &launch, true).await;
+        let mut args = stop(&resumed);
+        if works {
+            let told = launch.args.last().unwrap();
+            assert!(told.contains("ade mail inbox"), "{told}");
+            let prompt = json!({"hook_event_name":"UserPromptSubmit",
+                "session_id":launch.session, "prompt":told});
+            hook(&mut peer, terminal, "UserPromptSubmit", prompt).await;
+            let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
+            hook(&mut peer, terminal, "Stop", end).await;
+            wait("the good turn", || {
+                (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
+            })
+            .await;
+        } else if ended {
+            ok(&owner
+                .mutation("agent.stop", args.clone(), Uuid::now_v7())
+                .await);
+            wait("the end of the agent", || {
+                terminal_generation(&core, terminal, 2)
+                    .is_none()
+                    .then_some(())
+            })
+            .await;
+        }
+        args["session"] = json!("resume");
+        let again = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        println!("ADE1105 Claude Code after the yes, ended {ended}, a turn {works}: {again}");
+        if works {
+            assert_eq!(again["ok"], true, "a good turn did not end the stop");
+            core.launches.recv_timeout(BOUND).unwrap();
+            continue;
+        }
+        assert_eq!(again["ok"], false, "started without a question: {again}");
+        let offer = &again["error"]["details"][OFFER];
+        assert_eq!(offer["may_charge_extra"], true, "{again}");
+        let offer = &offer["offer_id"];
+        assert_ne!(*offer, first, "{again}");
+        let old = owner
+            .mutation("agent.relaunch", yes(args.clone(), &first), Uuid::now_v7())
+            .await;
+        assert_eq!(old["ok"], false, "one yes started two agents: {old}");
+        assert!(core.launches.try_recv().is_err(), "one yes starts once");
+        let started = owner
+            .mutation("agent.relaunch", yes(args, offer), Uuid::now_v7())
+            .await;
+        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
+        core.launches.recv_timeout(BOUND).unwrap();
+        assert!(core.launches.try_recv().is_err(), "one yes starts once");
+    }
+}

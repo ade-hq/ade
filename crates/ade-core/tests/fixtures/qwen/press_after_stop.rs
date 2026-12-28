@@ -297,3 +297,56 @@ fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
         setup.free("with the next letter");
     }
 }
+
+/// One yes is for one start. Until its agent has had a turn, the stop still stands: the next press
+/// asks again, the old yes is worth nothing, and the new one starts one agent.
+#[test]
+fn a_press_after_a_yes_and_no_turn_asks_again() {
+    const FIELD: &str = "confirm_unknown_limit";
+    for ended in [false, true] {
+        let (mut setup, asked) = press("unknown", true, true);
+        says_yes(&mut setup, &asked, true);
+        let second = setup.generation() + 1;
+        if ended {
+            setup.ends(second);
+        }
+        let mut args = resume_of(&setup, second);
+        let again = setup.fixture.write("agent.relaunch", args.clone());
+        println!("ADE1105 after the yes without a turn, ended {ended}: {again}");
+        let offer = asks(&setup, &again, true, 2)["offer_id"].clone();
+        let first = &asked["error"]["details"][FIELD]["offer_id"];
+        assert_ne!(offer, *first, "{again}");
+        args["expect_account_id"] = setup.source.clone();
+        args[FIELD] = json!({"offer_id":first, "confirm_extra_charge":true});
+        let old = setup.fixture.write("agent.relaunch", args.clone());
+        println!("ADE1105 the old yes, ended {ended}: {old}");
+        assert_eq!(old["ok"], false, "one yes started two agents: {old}");
+        assert_eq!(setup.launches.lock().unwrap().len(), 2, "{old}");
+        args[FIELD] = json!({"offer_id":offer, "confirm_extra_charge":true});
+        let started = setup.fixture.write("agent.relaunch", args);
+        assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
+        let tab = setup.tab();
+        setup.fixture.qw_wait_generation(&tab, second + 1);
+        assert_eq!(setup.launches.lock().unwrap().len(), 3, "{started}");
+    }
+}
+
+/// The letter that went with the yes was worked on, so nothing is left to ask.
+#[test]
+fn a_press_after_a_letter_was_worked_on_asks_nobody() {
+    let mut setup = stopped("unknown", true);
+    setup.in_a_team();
+    setup.gives("Count the rows");
+    let args = resume_of(&setup, setup.generation());
+    let asked = setup.fixture.write("agent.relaunch", args);
+    says_yes(&mut setup, &asked, true);
+    let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
+        "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
+            "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
+    let end = json!({"hook_event_name":"Stop"});
+    turn(&mut setup, &answered.to_string(), end, "waiting_input");
+    let args = resume_of(&setup, setup.generation() + 1);
+    let answer = setup.fixture.write("agent.relaunch", args);
+    println!("ADE1105 after the letter's good turn: {answer}");
+    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
+}

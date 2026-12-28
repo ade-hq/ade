@@ -152,7 +152,7 @@ impl Store {
                 continue;
             }
             let limit = self
-                .limit_left_by_session(
+                .limit_before_press(
                     &terminal,
                     generation + 1,
                     &state.binding.session,
