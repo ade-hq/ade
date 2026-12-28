@@ -971,11 +971,40 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
         .unwrap();
     }
     play(&mut role, "menu_open", in_an_hour()).await;
-    let skipped = wait("the silent Claude account's next try", || {
-        Some(blocks(&core, &role).pop()?.0)
-    })
-    .await;
+    let (block_id, stored_at, active, skipped): (String, i64, bool, String) =
+        wait("the silent Claude account's next try", || {
+            let db = core.db();
+            let mut select = db
+                .prepare(
+                    "SELECT block_id, created_at, cleared_at IS NULL, skipped
+                     FROM account_move_blocks WHERE terminal_id = ?1 ORDER BY created_at",
+                )
+                .unwrap();
+            select
+                .query_map([role.terminal["id"].as_str()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .unwrap()
+                .last()
+                .transpose()
+                .unwrap()
+        })
+        .await;
+    let skipped: Value = serde_json::from_str(&skipped).unwrap();
     let skipped = skipped.as_array().unwrap();
+    let (asked_at, reading_at) = {
+        let store = store(&core);
+        let db = store.lock().unwrap();
+        (
+            db.limits_asked_at(&pair.second.id).unwrap(),
+            db.limits_stored_at(&pair.second.id).unwrap(),
+        )
+    };
+    let checked_at = now();
+    eprintln!(
+        "ADE744 retry read block={block_id} created_at={stored_at} active={active} now={checked_at} until={} asked_at={asked_at:?} reading_at={reading_at:?}",
+        skipped[0]["until"]
+    );
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0]["account_id"], pair.second.id);
     assert_eq!(skipped[0]["reason"], "reading_unknown");
@@ -984,7 +1013,7 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
         skipped[0]["until"]
             .as_str()
             .and_then(parse_limit_timestamp)
-            .is_some_and(|until| until > now())
+            .is_some_and(|until| until > checked_at)
     );
     assert_eq!(block_signal(&core, &role), "claude_stop_failure_rate_limit");
     stays_where_it_is(&core, &role);
@@ -994,6 +1023,15 @@ async fn a_claude_retry_keeps_its_ordinary_signal_while_no_successor_was_asked()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() {
+    antigravity_cut_turn_refusal(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_turn_refuses_antigravity_extra_charges() {
+    antigravity_cut_turn_refusal(true).await;
+}
+
+async fn antigravity_cut_turn_refusal(credits: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let (pair, mut role, _, packs) = setup(&core, &mut owner).await;
@@ -1010,13 +1048,21 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
         .await;
     assert_eq!(ok(&catalog)["models"][0]["id"], "gemini-4-neon-high");
     // The catalogue and quota can be read even when Google Cloud can pay for a turn.
-    let config = core.service().platform.paths.home().join(".gemini/config");
-    fs::create_dir_all(&config).unwrap();
-    fs::write(
-        config.join("config.json"),
-        r#"{"userSettings":{"enableAdc":true}}"#,
-    )
-    .unwrap();
+    if credits {
+        fs::write(
+            antigravity.home.join("settings.json"),
+            r#"{"useG1Credits":true}"#,
+        )
+        .unwrap();
+    } else {
+        let config = core.service().platform.paths.home().join(".gemini/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.json"),
+            r#"{"userSettings":{"enableAdc":true}}"#,
+        )
+        .unwrap();
+    }
     let qwen = Account::register(&core, &mut owner, "qwen", AccountClient::QwenCode, false).await;
     qwen.reading(&core, 20, in_an_hour());
     let qwen_starts = Arc::new(AtomicUsize::new(0));
@@ -1057,7 +1103,12 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
     let skipped = blocks(&core, &role).pop().unwrap().0;
     let skipped = skipped.as_array().unwrap();
     assert_eq!(skipped[0]["account_id"], antigravity.id);
-    assert_eq!(skipped[0]["reason"], "billing_route_unknown");
+    let expected = if credits {
+        "metered"
+    } else {
+        "billing_route_unknown"
+    };
+    assert_eq!(skipped[0]["reason"], expected);
     assert!(
         skipped.iter().all(|skip| skip["account_id"] != qwen.id),
         "Qwen was considered for the cut turn"

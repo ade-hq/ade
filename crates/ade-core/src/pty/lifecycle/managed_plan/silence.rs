@@ -278,6 +278,13 @@ pub(super) fn due(
         let hour_over = first.saturating_add(LAST_MS + TRY_MS);
         let cut = cut_off(skip, core);
         let once = asked_once(store, &skip.account_id)?;
+        #[cfg(test)]
+        if block.evidence.signal == crate::wire::accounts::MoveSignal::ClaudeStopFailureRateLimit {
+            eprintln!(
+                "ADE744 standing retry block={} account={} at={at} until={until:?} shown={:?} first={first} last_ms={LAST_MS} left={left} cut={cut:?} once={once}",
+                block.block_id, skip.account_id, shown.until,
+            );
+        }
         if left || shown.until.is_none() {
             skip.until = None;
             stops = true;

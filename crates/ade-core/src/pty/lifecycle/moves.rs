@@ -1804,6 +1804,26 @@ impl Manager {
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
+                            #[cfg(test)]
+                            if !only_claude
+                                && !cut_targets.is_empty()
+                                && let Some(candidates) = error
+                                    .details
+                                    .get("candidates")
+                                    .and_then(serde_json::Value::as_array)
+                            {
+                                for candidate in candidates {
+                                    if candidate["client"] == "antigravity"
+                                        && let Some(account) = candidate["account_id"].as_str()
+                                        && cut_targets.contains(account)
+                                    {
+                                        eprintln!(
+                                            "ADE744 Antigravity choice account={account} model={} reasons={}",
+                                            candidate["model"], candidate["reasons"]
+                                        );
+                                    }
+                                }
+                            }
                             spares =
                                 managed_plan::ranked_spares(&plan.plan, &source.account_id, &error);
                             managed_plan::move_skips(&error, &scan, &waited, &mut skipped_targets);
@@ -1931,6 +1951,15 @@ impl Manager {
                                 Ok(result) => return Ok(result),
                                 Err(error) => error,
                             };
+                            #[cfg(test)]
+                            if stays && client == AccountClient::Antigravity {
+                                eprintln!(
+                                    "ADE744 Antigravity preflight account={account_id} code={:?} reason={:?} skip={:?}",
+                                    error.code,
+                                    error.details.get("reason"),
+                                    error.details.get("skipped"),
+                                );
+                            }
                             fetch.handover_failed(&error);
                             let current =
                                 terminal(&store.lock().expect("store poisoned"), &row.id)?;
@@ -2255,6 +2284,22 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
+                #[cfg(test)]
+                if cut_handover
+                    && !cut_target_refused
+                    && let Some(prompt) = automatic
+                {
+                    for skip in block
+                        .skipped
+                        .iter()
+                        .filter(|skip| skip.unanswered.is_some())
+                    {
+                        eprintln!(
+                            "ADE744 prompt retry block={} account={} attempt={attempt} prompt_at={} looked_at={at} until={:?}",
+                            block.block_id, skip.account_id, prompt.at, skip.until
+                        );
+                    }
+                }
                 let letter = MoveLetter {
                     coverage: Some(move_coverage(spares.as_deref(), &block.skipped)),
                     billing: billing_reasons,
