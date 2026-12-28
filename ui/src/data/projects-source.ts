@@ -710,6 +710,11 @@ export interface AccountActions {
   ): Promise<Common_AccountInstall>;
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
+  /** Only for the passive start list. A press uses resolve even if a preview is pending. */
+  startReads?: {
+    revision(client: Common_AccountClient, projectId?: string): number;
+    resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
+  };
   modelOptions(
     args: Args<"account.model_options">,
   ): Promise<Result<"account.model_options">>;

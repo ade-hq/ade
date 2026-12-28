@@ -54,8 +54,10 @@ async function withStartList(
   use: (fixture: {
     requests: () => readonly Request[];
     update: (value: Common_Account) => void;
+    usage: (value: Common_Account) => void;
     answer: (request: Request, value: Common_Account) => void;
     caption: (client: Common_AccountClient) => string;
+    ready: () => boolean;
     readAgain: (client: Common_AccountClient) => ReturnType<typeof readStarts>;
   }) => Promise<void>,
 ) {
@@ -101,7 +103,8 @@ async function withStartList(
     }
   };
   const source = createCoreSource({
-    connect: () => core.connect({ ...fixtureWelcome, features: ["accounts"] }),
+    connect: () =>
+      core.connect({ ...fixtureWelcome, features: ["accounts", "usage"] }),
     listRepositories: async () => [],
   });
   source.start();
@@ -131,11 +134,26 @@ async function withStartList(
               data: { account: value },
             });
           },
+          usage(value) {
+            core.frame({
+              t: "evt",
+              sub: 1,
+              ev: ++ev,
+              name: "usage.changed",
+              data: {
+                project_id: project,
+                first_hour: at,
+                last_hour: at,
+                account_ids: [value.id],
+              },
+            });
+          },
           answer,
           caption(client) {
             const row = starts.starts()?.find((item) => item.client === client);
             return row ? startLine(row.client, row.start) : "";
           },
+          ready: () => starts.starts() !== null,
           readAgain: (client) => readStarts(actions, project, [client]),
         });
       } finally {
@@ -217,7 +235,8 @@ it("keeps the old payer out of the start list and asks once after a change", asy
       afterOldReply: scene.requests().length,
       captionWhileWaiting,
     });
-    expect(captionWhileWaiting).not.toContain("Earlier payer");
+    // Even relabeling the obsolete account would still show an old decision.
+    expect(captionWhileWaiting).toBe("");
     expect(whileHeld).toBe(1);
     await vi.waitFor(() => expect(scene.requests()).toHaveLength(2));
     scene.answer(scene.requests()[1]!, current);
@@ -227,6 +246,82 @@ it("keeps the old payer out of the start list and asks once after a change", asy
     await vi.waitFor(() =>
       expect(scene.caption("codex")).toContain("Current payer"),
     );
+    expect(scene.requests()).toHaveLength(2);
+  });
+});
+
+it("keeps the displayed decision and skips all three usage updates", async () => {
+  await withStartList(clients, true, async (scene) => {
+    await vi.waitFor(() =>
+      expect(scene.caption("codex")).toContain("Earlier payer"),
+    );
+    for (let event = 0; event < 3; event++) {
+      scene.usage(account("codex"));
+      await pageTurn();
+      expect(scene.requests()).toHaveLength(2);
+      expect(scene.caption("codex")).toContain("Earlier payer");
+    }
+  });
+});
+
+it("keeps the current caption while the focus refresh is held", async () => {
+  await withStartList(["codex"], false, async (scene) => {
+    await vi.waitFor(() => expect(scene.requests()).toHaveLength(1));
+    const earlier = account("codex");
+    scene.answer(scene.requests()[0]!, earlier);
+    await vi.waitFor(() =>
+      expect(scene.caption("codex")).toContain(earlier.label),
+    );
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(scene.requests()).toHaveLength(2));
+    expect(scene.caption("codex")).toContain(earlier.label);
+
+    const current = {
+      ...earlier,
+      id: "01a254bc-f780-7001-8001-000000000004",
+      label: "Current payer",
+    };
+    scene.answer(scene.requests()[1]!, current);
+    await vi.waitFor(() =>
+      expect(scene.caption("codex")).toContain(current.label),
+    );
+  });
+});
+
+it("keeps the list pending until both clients answer", async () => {
+  await withStartList(clients, false, async (scene) => {
+    const requestFor = (client: Common_AccountClient) =>
+      scene
+        .requests()
+        .find(
+          ({ args }) => (args as Args<"account.resolve">).client === client,
+        )!;
+    await vi.waitFor(() => expect(scene.requests()).toHaveLength(2));
+    scene.answer(requestFor("codex"), account("codex"));
+    await pageTurn();
+    expect(scene.ready()).toBe(false);
+    scene.answer(requestFor("claude_code"), account("claude_code"));
+    await vi.waitFor(() => expect(scene.ready()).toBe(true));
+  });
+});
+
+it("asks once more for the palette if its first answer is obsolete", async () => {
+  await withStartList([], false, async (scene) => {
+    const result = scene.readAgain("codex");
+    await vi.waitFor(() => expect(scene.requests()).toHaveLength(1));
+    const earlier = account("codex");
+    const current = {
+      ...earlier,
+      label: "Current payer",
+      overage: "possible",
+    } as const;
+    scene.update(current);
+    scene.answer(scene.requests()[0]!, earlier);
+    await vi.waitFor(() => expect(scene.requests()).toHaveLength(2));
+    scene.answer(scene.requests()[1]!, current);
+    expect(await result).toMatchObject([
+      { start: { kind: "account", label: current.label } },
+    ]);
     expect(scene.requests()).toHaveLength(2);
   });
 });

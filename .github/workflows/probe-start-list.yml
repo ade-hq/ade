@@ -10,8 +10,18 @@ permissions:
 jobs:
   start-list:
     if: github.repository == 'ade-hq/ade'
+    name: Start list (${{ matrix.check }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [unit, chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,7 +37,28 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
       - run: bun install --frozen-lockfile
-      - name: Check the fixture types
+      - name: Check the app and fixture types
         run: bun run types
       - name: Count questions and compare the displayed payer
+        if: matrix.check == 'unit'
         run: bun run test:ui ui/src/accounts/start-accounts-refresh.test.ts
+      - name: Check the full UI suite
+        if: matrix.check == 'unit'
+        run: bun run test:ui
+      - name: Build web assets
+        if: matrix.check != 'unit'
+        run: bun run build
+      - name: Pull the pinned browser image
+        if: matrix.check != 'unit'
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check palette and terminals
+        if: matrix.check != 'unit'
+        env:
+          ENGINE: ${{ matrix.check }}
+        run: |
+          bash scripts/browser-e2e.sh \
+            ui/e2e/palette.spec.ts \
+            ui/e2e/projects-terminal-opening.spec.ts \
+            ui/e2e/terminal.spec.ts \
+            ui/e2e/terminal-focus.spec.ts \
+            --project="$ENGINE" --workers=4
