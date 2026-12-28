@@ -181,9 +181,27 @@ async fn replacing_the_key_wakes_the_same_dialogue_once_for_its_failed_mail_turn
         ok(&worker.req("mail.inbox", json!({})).await)["messages"],
         json!([])
     );
-    assert!(
-        messages.try_recv().is_err(),
-        "the repaired letter was announced twice"
+    let next = owner
+        .mutation(
+            "mail.send",
+            json!({
+                "project_id":pair.project,
+                "to":{"kind":"role","role_id":session.started["role"]["id"]},
+                "text":"Read the next build result"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let next_id = &ok(&next)["message"]["id"];
+    let (next_pid, next_notice) = wait("the dialogue to announce the next letter", || {
+        messages.try_recv().ok()
+    })
+    .await;
+    assert_eq!(next_pid, pid);
+    assert_eq!(
+        next_notice["uuid"], *next_id,
+        "only the new letter was announced"
     );
+    finished.send(false).unwrap();
     assert!(launches.try_recv().is_err(), "the dialogue was relaunched");
 }
