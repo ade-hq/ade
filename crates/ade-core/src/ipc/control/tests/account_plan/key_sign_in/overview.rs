@@ -109,6 +109,14 @@ async fn one_key_notifies_once_across_agents_retries_and_core_restart() {
         (notices(&core) > 0).then_some(())
     })
     .await;
+    let renamed = owner
+        .req(
+            "account.update",
+            json!({"account_id":pair.first.id, "label":"Renamed linked account"}),
+        )
+        .await;
+    assert_eq!(ok(&renamed)["account"]["label"], "Renamed linked account");
+    assert_eq!(ok(&renamed)["account"]["key"]["state"], "stored");
     second.fails(&core, "authentication_failed").await;
     assert_eq!(
         second.tab(&mut owner).await["waits"]["reason"],
@@ -144,6 +152,14 @@ async fn one_key_notifies_once_across_agents_retries_and_core_restart() {
     drop((first, second, owner, old));
     core.restart();
     let mut owner = window(&core).await;
+    let listed = owner.req("account.list", json!({})).await;
+    let accounts = ok(&listed)["accounts"].as_array().unwrap();
+    let account = accounts
+        .iter()
+        .find(|account| account["id"] == pair.first.id)
+        .expect("the renamed key account after restart");
+    assert_eq!(account["label"], "Renamed linked account");
+    assert_eq!(account["key"]["state"], "stored");
     let mut first = retry_same_binding(&core, &mut owner, &pair.first, &previous).await;
     let refused = first.fails(&core, "authentication_failed").await;
     assert_eq!(
@@ -170,6 +186,53 @@ async fn one_key_notifies_once_across_agents_retries_and_core_restart() {
     })
     .await;
     assert_eq!(notices(&core), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_the_refused_linked_key_does_not_send_letters() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = window(&core).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    session.fails(&core, "authentication_failed").await;
+    assert_eq!(
+        session.tab(&mut owner).await["key_sign_in_refusal"]["account_id"],
+        pair.first.id
+    );
+
+    // Removing the linked key in another state leaves a running generation's refusal intact.
+    // The live tab normally prevents either removal from the account settings.
+    let handle = core.service().store_handle().unwrap();
+    for text in ["After key removal", "After account removal"] {
+        {
+            let _store = handle.lock().unwrap();
+            let sql = if text == "After key removal" {
+                "UPDATE accounts SET key_binding = json_remove(
+                    json_set(key_binding, '$.key.state', 'missing'), '$.slot') WHERE id = ?1"
+            } else {
+                "UPDATE accounts SET removed_at = updated_at WHERE id = ?1"
+            };
+            assert_eq!(core.db().execute(sql, [&pair.first.id]).unwrap(), 1);
+        }
+        let sent = owner
+            .mutation(
+                "mail.send",
+                json!({
+                    "project_id":pair.project,
+                    "to":{"kind":"role","role_id":session.started["role"]["id"]},
+                    "text":text
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let delivery = &ok(&sent)["message"]["delivery"];
+        assert_eq!(delivery["state"], "queued");
+        assert_eq!(delivery["kept"], "key_sign_in", "{text}");
+        assert_eq!(
+            session.tab(&mut owner).await["key_sign_in_refusal"]["account_id"],
+            pair.first.id
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

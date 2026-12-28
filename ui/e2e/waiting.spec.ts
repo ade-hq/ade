@@ -7,6 +7,7 @@ import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import { offCentre } from "./support/labels";
 import {
+  accounts,
   addControlCore,
   agentTerminal,
   controlRequests,
@@ -15,6 +16,7 @@ import {
   publishTerminal,
   singleId,
   teamId,
+  updateAccount,
   waitingCore,
   workerRole,
   workerTerminal,
@@ -120,6 +122,16 @@ test("two agents with a refused key share one account row in the Overview", asyn
   page,
 }, info) => {
   const setup = nothingWaits();
+  const subscription = accounts.find(({ id }) => id === mainAccount)!;
+  const linked = {
+    ...subscription,
+    kind: "api_key",
+    key: {
+      state: "stored",
+      added_at: subscription.created_at,
+      checked_at: subscription.created_at,
+    },
+  } as const;
   const worker = setup.waiting.terminals.find(
     ({ id }) => id === workerTerminal,
   )!;
@@ -141,7 +153,13 @@ test("two agents with a refused key share one account row in the Overview", asyn
     agent: { ...first.agent, role_id: leadRole },
   } satisfies Common_Terminal;
   setup.waiting.terminals = [pm, first, second];
-  await open(page, setup, { width: 1440, url: "/" });
+  const linkedSetup = {
+    ...setup,
+    accounts: accounts.map((account) =>
+      account.id === mainAccount ? linked : account,
+    ),
+  };
+  await open(page, linkedSetup, { width: 1440, url: "/" });
   await settled(page);
   const waits = kind(page, "permissions").locator("[data-waiting]");
   const card = page.locator(`.rail [data-project-id="${teamId}"]`);
@@ -190,6 +208,10 @@ test("two agents with a refused key share one account row in the Overview", asyn
   await expect(waits).toHaveCount(0);
 
   await publishTerminal(page, refused(second));
+  await expect(waits).toHaveCount(1);
+  await updateAccount(page, subscription);
+  await expect(waits).toHaveCount(0);
+  await updateAccount(page, linked);
   await expect(waits).toHaveCount(1);
   await waits.first().click();
   await expect(page).toHaveURL(
