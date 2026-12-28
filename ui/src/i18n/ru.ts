@@ -385,10 +385,15 @@ export const ru: typeof en = {
     continued: "Сессия продолжена",
     interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
     resetUnknown: "Аккаунт исчерпан, время сброса неизвестно",
-    waiting: (account: string | null, reset: string | null) =>
+    waiting: (
+      account: string | null,
+      reset: string | null,
+      personStarts = false,
+    ) =>
       [account, reset ? `Лимит сбросится ${reset}` : "Ждёт сброса лимита"]
         .filter(Boolean)
-        .join(" · "),
+        .join(" · ") +
+      (personStarts ? ". После сброса нажмите «Запустить»" : ""),
     limitUnknown: (account: string | null) =>
       `Не удалось узнать лимит${account ? ` (${account})` : ""}. Нажмите «Запустить», чтобы попробовать ещё раз`,
     startedNew: (client: string) =>

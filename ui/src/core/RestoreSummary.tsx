@@ -3,6 +3,8 @@ import type { Session_RestoreEntry } from "../ipc/wire.generated";
 import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
 import { clientNames } from "../terminal/agents";
+import { useControlActions } from "./ApprovalRows";
+import { adehqReturns } from "./comes-back";
 import { useCore } from "./parts";
 
 const text = strings.windowClose;
@@ -40,7 +42,11 @@ export function restoreResetTime(at: string | null | undefined): string | null {
     : null;
 }
 
-function outcome(entry: Session_RestoreEntry): string {
+/** `returns`: adehq starts this agent again by itself. */
+export function restoreOutcome(
+  entry: Session_RestoreEntry,
+  returns = false,
+): string {
   switch (entry.state) {
     case "continued":
       return text.continued;
@@ -50,6 +56,7 @@ function outcome(entry: Session_RestoreEntry): string {
       return text.waiting(
         entry.account_label,
         restoreResetTime(entry.resets_at),
+        !returns,
       );
     case "limit_unknown":
       return text.limitUnknown(entry.account_label);
@@ -72,6 +79,7 @@ function terminalHref(entry: Session_RestoreEntry): string {
 
 export function RestoreSummary(props: {
   entries: readonly Session_RestoreEntry[];
+  returns?: (entry: Session_RestoreEntry) => boolean;
   dismiss?: () => void;
 }) {
   const title = createUniqueId();
@@ -85,7 +93,9 @@ export function RestoreSummary(props: {
             const row = (
               <span class="settings-link-text">
                 <span class="settings-link-title">{entry.title}</span>
-                <span class="settings-link-hint muted">{outcome(entry)}</span>
+                <span class="settings-link-hint muted">
+                  {restoreOutcome(entry, props.returns?.(entry))}
+                </span>
               </span>
             );
             return (
@@ -117,11 +127,18 @@ export function RestoreSummary(props: {
 
 export function CurrentRestoreSummary() {
   const core = useCore();
+  const control = useControlActions();
   return (
     <Show when={core && core.restoreSummary().length > 0 ? core : null}>
       {(actions) => (
         <RestoreSummary
           entries={actions().restoreSummary()}
+          returns={(entry) =>
+            adehqReturns(
+              actions().terminal(entry.terminal_id),
+              control()?.recovery(entry.role_id),
+            )
+          }
           dismiss={() =>
             void actions()
               .dismissRestoreSummary()
@@ -136,7 +153,7 @@ export function CurrentRestoreSummary() {
 export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
   return (
     <p class="restore-tab-note muted" role="status">
-      {outcome(props.entry)}
+      {restoreOutcome(props.entry)}
     </p>
   );
 }

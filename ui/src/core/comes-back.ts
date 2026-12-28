@@ -151,6 +151,15 @@ export function comesBack(
     : undefined;
 }
 
+/** Whether adehq itself has the agent, so that nobody is asked to press Start. */
+export function adehqReturns(
+  terminal: Common_Terminal | undefined,
+  recovery: Common_RoleRecovery | undefined,
+): boolean {
+  const kind = terminal && comesBack(terminal, recovery)?.kind;
+  return kind === "waiting" || kind === "starting";
+}
+
 /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
 function waitsFor(
   reason: string,

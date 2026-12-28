@@ -374,7 +374,11 @@ export const en = {
     interrupted: "Stopped mid-turn. Continue when you’re ready.",
     resetUnknown:
       "The account has reached its limit. The reset time is unknown.",
-    waiting: (account: string | null, reset: string | null) =>
+    waiting: (
+      account: string | null,
+      reset: string | null,
+      personStarts = false,
+    ) =>
       [
         account,
         reset
@@ -382,7 +386,7 @@ export const en = {
           : "Waiting for the limit to reset",
       ]
         .filter(Boolean)
-        .join(" · "),
+        .join(" · ") + (personStarts ? ". After the reset, press Start" : ""),
     limitUnknown: (account: string | null) =>
       `Could not check the limit${account ? ` (${account})` : ""}. Press Start to try again`,
     startedNew: (client: string) =>

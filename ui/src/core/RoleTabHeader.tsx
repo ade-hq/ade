@@ -198,6 +198,7 @@ import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
 import {
+  adehqReturns,
   comesBack,
   comesBackLabel,
   comesBackNote,
@@ -1262,6 +1263,7 @@ export function RoleTabHeader(props: {
     return strings.windowClose.waiting(
       currentAccountLabel(),
       restoreResetTime(reset),
+      !adehqReturns(props.terminal, recovery()),
     );
   };
   // The role's handover (handover.md 4.4); while it is unfinished the core
