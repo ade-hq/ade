@@ -1,0 +1,145 @@
+name: ADE-1106 remaining integration programs
+on:
+  push:
+    branches: [DXVSI/probe-ade-1106-programs]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  compile:
+    name: Clippy with tests (${{ matrix.os }}, ${{ matrix.features }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            features: 'test-loopback,sandbox'
+          - os: windows-2025
+            features: sandbox
+          - os: windows-2025
+            features: 'test-loopback,sandbox'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      ADE_PROGRAM_FEATURES: ${{ matrix.features }}
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features "$ADE_PROGRAM_FEATURES" -- -D warnings
+
+  programs:
+    name: Remaining integrations (${{ matrix.os }}, ${{ matrix.features }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            features: 'test-loopback,sandbox'
+            first: project_create
+            label: linux-loopback
+          - os: windows-2025
+            features: sandbox
+            first: claude_adapter
+            label: windows-sandbox
+          - os: windows-2025
+            features: 'test-loopback,sandbox'
+            first: claude_adapter
+            label: windows-loopback
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      ADE_PROGRAM_FEATURES: ${{ matrix.features }}
+      ADE_FIRST_PROGRAM: ${{ matrix.first }}
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Run remaining integration targets only
+        run: |
+          node --input-type=module <<'NODE' 2>&1 | tee ade-1106-programs.log
+          import { execFileSync, spawnSync } from "node:child_process";
+
+          const { ADE_FIRST_PROGRAM: first, ADE_PROGRAM_FEATURES: featureList } = process.env;
+          const features = new Set(featureList.split(","));
+          const metadata = JSON.parse(execFileSync(
+            "cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"],
+            { encoding: "utf8" },
+          ));
+          const core = metadata.packages.find(({ name }) => name === "ade-core");
+          const programs = core.targets
+            .filter((target) => target.test && target.kind.includes("test") &&
+              target.name >= first &&
+              (target["required-features"] ?? []).every((feature) => features.has(feature)))
+            .map(({ name }) => name)
+            .sort();
+
+          if (!programs.includes(first)) {
+            throw new Error(`Missing first integration target: ${first}`);
+          }
+          if (process.platform === "win32" && !programs.includes("conformance")) {
+            throw new Error("Missing Windows conformance target");
+          }
+
+          console.log(`Running ${programs.length} integration targets: ${programs.join(", ")}`);
+          const result = spawnSync("cargo", [
+            "test", "--locked", "-p", "ade-core", "--features", featureList, "--no-fail-fast",
+            ...programs.map((name) => `--test=${name}`),
+          ], { stdio: "inherit" });
+          if (result.error) throw result.error;
+          process.exitCode = result.status ?? 1;
+          NODE
+      - name: Keep full program log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1106-programs-${{ matrix.label }}
+          path: ade-1106-programs.log
+          if-no-files-found: ignore
