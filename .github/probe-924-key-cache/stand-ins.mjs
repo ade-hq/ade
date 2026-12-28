@@ -95,7 +95,7 @@ const json = (response, status, body) => {
   response.end(JSON.stringify(body));
 };
 
-async function measure(executable, binary, client, mode) {
+async function measure(executable, binary, client, version, mode) {
   const dir = await mkdtemp(join(process.env.TMPDIR, "key-cache-"));
   const helperTrace = join(dir, "helper-times");
   const observation = join(dir, "counts.json");
@@ -225,6 +225,7 @@ async function measure(executable, binary, client, mode) {
       DISABLE_AUTOUPDATER: "1",
       DISABLE_TELEMETRY: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      ...(client === "claude" ? { VERSION: version, ADE_CLAUDE: binary } : {}),
       ...(client === "claude" && mode === "60s"
         ? { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: "60000" }
         : {}),
@@ -247,7 +248,7 @@ async function measure(executable, binary, client, mode) {
     const output = Buffer.concat(chunks).toString();
     for (const line of output.split("\n")) {
       if (
-        /^cache-(?:stage [a-z-]+|rotation same-process=true turns=\d+ old=\d+ new=\d+ B=0|401 bound=true ended=(?:true|false) signed=\d+ typed-completion=(?:true|false) typed-other=(?:true|false))$/u.test(
+        /^(?:cache sample turn=\d+ at-ms=\d+|cache-(?:stage [a-z-]+|rotation same-process=true turns=\d+ old=\d+ new=\d+ B=0|401 bound=true ended=(?:true|false) signed=\d+ typed-completion=(?:true|false) typed-other=(?:true|false)))$/u.test(
           line,
         )
       ) {
@@ -311,17 +312,18 @@ async function measure(executable, binary, client, mode) {
 }
 
 try {
-  const [executable, binary, client, mode] = process.argv.slice(2);
+  const [executable, binary, client, version, mode] = process.argv.slice(2);
   if (
     !executable ||
     !binary ||
+    !/^\d+\.\d+\.\d+$/u.test(version) ||
     !["claude", "codex"].includes(client) ||
     !["default", "60s", "401"].includes(mode) ||
     process.getuid() === 0
   ) {
     throw new Error("FixtureArgs");
   }
-  await measure(executable, binary, client, mode);
+  await measure(executable, binary, client, version, mode);
 } catch (error) {
   console.log(
     `fixture failed: ${error?.name === "Error" ? "Error" : "HarnessError"}`,

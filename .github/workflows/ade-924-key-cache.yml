@@ -103,7 +103,7 @@ jobs:
           gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
             --method org.freedesktop.Secret.Service.SetAlias default \
             /org/freedesktop/secrets/collection/login >/dev/null
-          exec "$node" "$runner" "$cases" "$root/$client" "$client" "$mode"
+          exec "$node" "$runner" "$cases" "$root/$client" "$client" "$version" "$mode"
           SCRIPT
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -eu -c '

@@ -152,6 +152,8 @@ fn submit(core: &mut Core, terminal: &Value, generation: &Value, client: &str, t
         assert!(reply["ok"] == true, "managed fixture turn refused");
     } else {
         core.types(terminal, text);
+        // Give the TUI time to commit the typed burst before sending Enter.
+        thread::sleep(Duration::from_secs(1));
         core.types(terminal, "\r");
     }
 }
@@ -326,14 +328,11 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
     assert!(replaced["ok"] == true, "synthetic replacement refused");
     fs::write(dir.join("replaced-at"), now_ms().to_string()).unwrap();
     let started = Instant::now();
-    let duration = Duration::from_secs(if mode == "default" { 330 } else { 95 });
+    let duration = Duration::from_secs(if mode == "default" { 330 } else { 90 });
     let mut next = Duration::from_secs(5);
     let mut turn = 0;
-    while next <= duration {
+    while next <= duration || count(&dir, "new") > 0 {
         thread::sleep(next.saturating_sub(started.elapsed()));
-        if started.elapsed() > duration || count(&dir, "new") > 0 {
-            break;
-        }
         turn += 1;
         assert_eq!(
             core.tab(terminal)["generation"],
@@ -341,7 +340,13 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
             "fixture generation changed"
         );
         assert_eq!(original_process(client, &home, &mode), pid);
-        let before = count(&dir, "old") + count(&dir, "new");
+        let before = counts(&dir);
+        let old = before["old"].as_u64().unwrap_or_default();
+        let new = before["new"].as_u64().unwrap_or_default();
+        println!(
+            "cache sample turn={turn} at-ms={}",
+            started.elapsed().as_millis()
+        );
         submit(
             &mut core,
             terminal,
@@ -350,11 +355,19 @@ pub(super) fn run(client: &str, configure: impl FnOnce(&Core)) {
             &format!("Reply to fixture turn {turn}"),
         );
         wait("signed cache sampling turn", SHORT, || {
-            (count(&dir, "old") + count(&dir, "new") > before
+            (count(&dir, "old") + count(&dir, "new") > old + new
                 && core.tab(terminal)["agent"]["state"] == "waiting_input")
                 .then_some(())
         });
-        next = Duration::from_secs(started.elapsed().as_secs() / 5 * 5 + 5);
+        if new > 0 {
+            assert!(count(&dir, "new") > new, "confirmation used no new key");
+            assert_eq!(count(&dir, "old"), old, "confirmation reused the old key");
+            break;
+        }
+        next += Duration::from_secs(5);
+        while next < started.elapsed() {
+            next += Duration::from_secs(5);
+        }
     }
     assert!(turn > 0);
     assert_eq!(
