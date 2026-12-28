@@ -97,6 +97,28 @@ jobs:
           grep -F 'balance::a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled ... ok' "$output"
           grep -F 'balance::an_open_event_wait_keeps_the_letter_until_the_person_continues ... ok' "$output"
           grep -F 'claude_balance::a_claude_billing_failure_waits_only_for_a_linked_key_account ... ok' "$output"
+      - name: Prove the queue balance cases before the delivery mend
+        if: ${{ !cancelled() && steps.key-cases.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          prefix=ipc::control::tests::account_plan::dispatch_wake::key_balance::
+          run_case() {
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$prefix$1" --exact --nocapture
+          }
+          expect_red() {
+            local output status=0
+            output=$(mktemp)
+            run_case "$1" >"$output" 2>&1 || status=$?
+            cat "$output"
+            test "$status" = 101
+            grep -Fx 'running 1 test' "$output"
+            grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
+            grep -E "$2" "$output"
+          }
+          run_case a_dispatch_recalled_during_a_balance_wait_never_becomes_mail | tee recall.log
+          grep -F 'test result: ok. 1 passed; 0 failed' recall.log
+          expect_red continuing_a_balance_wait_delivers_the_queued_dispatch_once_without_a_new_launch 'Continue must deliver the queued dispatch'
+          expect_red a_person_stopping_a_balance_wait_is_not_started_by_the_queued_dispatch 'the queued dispatch must settle|right: String\("stopped_by_person"\)'
       - name: Run wire conformance
         if: ${{ !cancelled() && steps.key-cases.outcome != 'skipped' }}
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance
