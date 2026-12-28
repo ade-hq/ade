@@ -14,7 +14,7 @@ import {
   useContext,
 } from "solid-js";
 import { dynamic } from "@solidjs/web";
-import { accountSettingsId } from "../accounts/AccountPlanStatus";
+import { accountSettingsId } from "../accounts/settings-link";
 import { currencyDigits } from "../accounts/spend-amount";
 import { ClientMark } from "../clients/ClientMark";
 import { ChevronRight } from "../shell/icons";

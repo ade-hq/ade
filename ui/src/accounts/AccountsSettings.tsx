@@ -37,7 +37,7 @@ import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { KeyCleanupNotice, keyVendorInfo } from "./AddKey";
 import { AccountPlanEditor } from "./AccountPlanEditor";
-import { accountSettingsId } from "./AccountPlanStatus";
+import { accountSettingsId } from "./settings-link";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
@@ -676,16 +676,22 @@ function AccountItem(props: {
   let keyControls: HTMLElement | undefined;
   let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
-  onSettled(() => {
+  const openLinkedAccount = () => {
     const linkedKey = new URLSearchParams(location.search).get("account_key");
     if (location.hash !== `#${rowId()}` && linkedKey !== account().id) return;
     setOpenedFromLink(true);
     setDetails(true);
     queueMicrotask(() => {
       const target = keyControls ?? accountRow;
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: "center" });
+      if (!target?.isConnected) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
     });
+  };
+  onSettled(() => {
+    openLinkedAccount();
+    window.addEventListener("popstate", openLinkedAccount);
+    return () => window.removeEventListener("popstate", openLinkedAccount);
   });
   const terminal = () => {
     const tab = signInTab();

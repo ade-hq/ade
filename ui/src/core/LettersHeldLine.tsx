@@ -1,6 +1,6 @@
 import { Show, createSignal } from "solid-js";
 import { dropRepeatedEnter } from "../actions/keys";
-import { accountKeySettingsHref } from "../accounts/AccountPlanStatus";
+import { accountKeySettingsHref } from "../accounts/settings-link";
 import { followInApp } from "../shell/section-list";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";

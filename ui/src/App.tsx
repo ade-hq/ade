@@ -14,6 +14,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
+import { accountKeySettingsHref } from "./accounts/settings-link";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { tellDesktopMenu, watchDesktopMenu } from "./core/desktop-menu";
 import {
@@ -52,7 +53,7 @@ import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
 import { keepPlace, returnToPlace } from "./shell/list-place";
 import { projectScroller } from "./shell/project-scroller";
-import { createSections, type Section } from "./shell/section-list";
+import { createSections, openInApp, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
 import { language, strings } from "./strings";
@@ -403,6 +404,17 @@ export function App(props: {
   };
   watchDesktopOpens((address) =>
     clearPage(() => {
+      const params = new URLSearchParams(address);
+      const account = params.get("account_key");
+      if (
+        account &&
+        params.get("section") === "settings" &&
+        params.get("settings") === "accounts"
+      ) {
+        keepPlace();
+        openInApp(accountKeySettingsHref(account));
+        return;
+      }
       const tab = tabOf(address);
       if (tab) {
         keepPlace();

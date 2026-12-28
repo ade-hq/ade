@@ -147,6 +147,7 @@ function pickedUrl(section: SettingsSection | null): URL {
   const url = new URL(location.href);
   if (section) url.searchParams.set(param, section);
   else url.searchParams.delete(param);
+  url.searchParams.delete("account_key");
   url.hash = "";
   return url;
 }

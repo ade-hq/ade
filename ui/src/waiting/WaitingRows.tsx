@@ -18,7 +18,7 @@ import {
   createAnswerView,
   useCore,
 } from "../core/parts";
-import { accountKeySettingsHref } from "../accounts/AccountPlanStatus";
+import { accountKeySettingsHref } from "../accounts/settings-link";
 import type {
   Common_TaskMail,
   Common_TaskSummary,

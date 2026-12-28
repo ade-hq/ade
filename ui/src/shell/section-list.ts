@@ -112,6 +112,7 @@ export function sectionUrl(section: Section): URL {
   else url.searchParams.set(sectionParam, section);
   // Настройки keeps its open section (`?settings=`) only while it is shown.
   if (section !== "settings") url.searchParams.delete("settings");
+  url.searchParams.delete("account_key");
   // A rail link opens «Лимиты» and «Ресурсы» for all projects.
   setUsageLanding(url, section);
   url.hash = "";
