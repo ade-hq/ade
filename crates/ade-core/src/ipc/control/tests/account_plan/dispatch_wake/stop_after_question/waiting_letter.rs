@@ -96,8 +96,7 @@ impl Letter {
 /// Codex says nothing, so the room is unknown. Its later answer lets the letter go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_for_an_idle_agent_waits_until_codex_shows_room() {
-    let (mut scene, idle) =
-        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
+    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
     scene.program.fail(&scene.account);
     let asked = scene.program.questions();
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
@@ -121,8 +120,7 @@ async fn a_letter_for_an_idle_agent_waits_until_codex_shows_room() {
 /// The core asks again by itself: after a minute, after five, and then after each fifteen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
-    let (mut scene, idle) =
-        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
+    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
     scene.program.fail(&scene.account);
     let before = scene.program.questions();
     let _letter = Letter::given(&scene.core, &mut scene.team, idle).await;
@@ -150,8 +148,7 @@ async fn a_waiting_letter_asks_again_after_one_five_and_fifteen_minutes() {
 /// Its own later question brings the room, and no reading by somebody else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_goes_in_once_its_own_question_shows_room() {
-    let (mut scene, idle) =
-        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
+    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
     scene.says(100);
     let letter = Letter::given(&scene.core, &mut scene.team, idle).await;
     let owner = &mut scene.team.owner;
@@ -186,8 +183,7 @@ async fn a_waiting_letter_names_the_reset_of_the_stop() {
 /// An agent has given the letter. It is not lost to the target either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_of_an_agent_waits_as_a_persons_does() {
-    let (mut scene, idle) =
-        Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK, false).await;
+    let (mut scene, idle, _) = Scene::beside_an_idle_agent_with(Failure::NoNetwork, QUICK).await;
     scene.program.fail(&scene.account);
     let args = scene.team.assignment(&idle, "From the lead").await;
     let (mut lead, _) = scene.core.capability(&scene.team.lead_launch).await;
@@ -320,18 +316,35 @@ async fn a_yes_to_extra_charges_starts_the_agent_with_its_waiting_letter() {
 /// agent to its new generation and is given there once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_letter_follows_an_agent_that_began_without_it() {
-    let (mut scene, idle) = Scene::beside_an_idle_agent_with(
-        Failure::NoNetwork,
-        "reading_min_interval_ms = 30000\n",
-        true,
-    )
-    .await;
+    let (mut scene, idle, resumed) =
+        Scene::beside_an_idle_agent_with(Failure::NoNetwork, "reading_min_interval_ms = 30000\n")
+            .await;
     scene.program.fail(&scene.account);
+    let binding = adapter(&scene.core, &idle["terminal"]).unwrap();
+    assert_eq!(
+        binding["binding"]["session"]["verification"], "pending",
+        "{binding}"
+    );
     let letter = Letter::given(&scene.core, &mut scene.team, idle.clone()).await;
     let owner = &mut scene.team.owner;
     letter
         .waits((&scene.core, owner), &scene.account, "vendor_limit_unknown")
         .await;
+    write_codex_rollout(&scene.account, &resumed);
+    prove_codex(&scene.core, &idle["terminal"], &resumed, true).await;
+    can_go_on(&scene.core, &idle).await;
+    let after_proof = letter
+        .entry(owner, |entry| entry["error"].is_object())
+        .await;
+    assert_eq!(
+        after_proof["state"], "queued",
+        "proof admitted the letter: {after_proof}"
+    );
+    assert_eq!(
+        after_proof["error"]["details"]["reason"], "vendor_limit_unknown",
+        "{after_proof}"
+    );
+    began_nothing(&scene.core, letter.begun, &after_proof);
     let mut args = stop(&idle);
     args["session"] = json!("resume");
     args["prompt"] = json!("Look at this first");
@@ -437,4 +450,166 @@ async fn a_consent_to_paid_work_lets_a_letter_after_a_hand_in_go() {
         entry["state"] == "admitted" || entry["reason"] == "approval_pending",
         "the limit still holds it: {entry}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_returned_workers_letter_checks_for_a_full_window_again_before_spawn() {
+    let (mut scene, letter) = beside_a_hand_in(false).await;
+    let owner = &mut scene.team.owner;
+    let held = letter
+        .entry(owner, |entry| entry["error"].is_object())
+        .await;
+    assert_eq!(
+        held["error"]["details"]["reason"], "vendor_limit_unknown",
+        "{held}"
+    );
+    let terminal = letter.idle["terminal"]["id"].as_str().unwrap();
+    let gate = scene.core.service().pty.park_restart_of(terminal);
+    let at = now();
+    after(at).await;
+    answered(&scene.core, &scene.account, 20, Some(at + HOUR), now());
+    let parked = gate.parks_within(BOUND);
+    if parked {
+        let at = now();
+        answered(&scene.core, &scene.account, 100, Some(at + HOUR), at);
+    }
+    gate.open();
+    assert!(
+        parked,
+        "the room reading did not get the letter to final admission"
+    );
+    let still_held = letter
+        .entry(owner, |entry| {
+            entry["error"]["details"]["reason"] == "vendor_limit_reached"
+        })
+        .await;
+    assert_eq!(still_held["state"], "queued", "{still_held}");
+    assert_eq!(
+        still_held["error"]["details"]["reason"], "vendor_limit_reached",
+        "{still_held}"
+    );
+    began_nothing(&scene.core, letter.begun, &still_held);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_held_letter_waits_through_a_manual_rollback_and_goes_in_once() {
+    use super::super::super::standing::with_pair;
+
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 600000\nmove_confirm_ms = 1000\n{QUICK}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
+    pack_git(&core, true);
+    let expiry = now() + HOUR;
+    vendor.says(20, expiry);
+    let (idle_role, first) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "idle", "worker")
+        .await;
+    let mut peer = verified_claude(&core, &idle_role["terminal"], &first, false).await;
+    idle(&core, &mut peer, &idle_role["terminal"], &first).await;
+    let (other, other_launch) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "other", "worker")
+        .await;
+    let mut other_peer = verified_claude(&core, &other["terminal"], &other_launch, false).await;
+    let before_stop = now();
+    pair.first.reading_at(&core, 20, expiry, before_stop);
+    vendor.says_at(20, expiry, Some(before_stop));
+    after(before_stop).await;
+    claude_stops(&core, &mut other_peer, &other["terminal"], &other_launch).await;
+
+    let (lead, _) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let created = owner
+        .mutation(
+            "task.create",
+            json!({"project_id":pair.project,"kind":"routine","title":"Wait through a move"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = ok(&created)["task"]["id"].clone();
+    let delegated = owner
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":task,"purpose":"lead","to":{"kind":"role","role_id":lead["role"]["id"]}}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&delegated);
+    let args = json!({"task_id":task,"purpose":"work","note":BRIEF,
+        "to":{"kind":"role","role_id":idle_role["role"]["id"]}});
+    let letter = Letter::sent(&core, args, idle_role.clone(), &mut owner).await;
+    letter
+        .waits((&core, &mut owner), &pair.first, "vendor_limit_unknown")
+        .await;
+    let terminal_id = idle_role["terminal"]["id"].as_str().unwrap();
+    let check = core.service().pty.park_check_of(terminal_id);
+    let mut args = stop(&idle_role);
+    args["session"] = json!("resume");
+    args["account_id"] = json!(pair.second.id);
+    let mut press_owner = core.owner().await;
+    let press = tokio::spawn(async move {
+        press_owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let target = core.launches.recv_timeout(BOUND);
+    let parked = check.parks_within(BOUND);
+    let during = if parked {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        task_detail(&mut owner, &letter.task).await["queued_dispatches"][0].clone()
+    } else {
+        Value::Null
+    };
+    check.open();
+    assert!(parked, "the target did not reach verification");
+    let target = target.expect("the target generation");
+    assert_resume(&target, &pair.second, &first);
+    assert_eq!(during["state"], "queued", "{during}");
+    assert_eq!(
+        during["error"]["details"]["reason"], "vendor_limit_unknown",
+        "{during}"
+    );
+
+    // The target gives no session proof, so the move returns to the original account.
+    let back = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the rollback generation");
+    assert_resume(&back, &pair.first, &first);
+    let mut returned = idle_role["terminal"].clone();
+    returned["generation"] = json!(3);
+    let mut peer = verified_claude(&core, &returned, &back, true).await;
+    idle(&core, &mut peer, &returned, &back).await;
+    let outcome = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    assert_eq!(outcome["ok"], false, "{outcome}");
+    wait("the held letter follows the rollback generation", || {
+        core.db().query_row(
+            "SELECT target_generation FROM task_dispatch_queue WHERE op_id = ?1 AND state = 'queued'",
+            [during["op_id"].as_str().unwrap()],
+            |row| row.get::<_, i64>(0),
+        ).ok().filter(|n| *n == 3)
+    }).await;
+    let after_rollback = letter
+        .entry(&mut owner, |entry| entry["error"].is_object())
+        .await;
+    assert_eq!(after_rollback["state"], "queued", "{after_rollback}");
+    assert_eq!(after_rollback["error"], during["error"], "{after_rollback}");
+    let before_delivery = starts(&core, 0).len();
+    vendor.says(20, expiry);
+    pair.first.reading(&core, 20, expiry);
+    let launch = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("room releases the letter");
+    let letter = Letter {
+        begun: before_delivery,
+        ..letter
+    };
+    letter.went_in(&core, &mut owner, &launch).await;
 }

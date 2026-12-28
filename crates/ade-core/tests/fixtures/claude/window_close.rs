@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::OptionalExtension;
 
 const RESET: &str = "2099-01-12T08:00:00.000Z";
 
@@ -92,6 +93,24 @@ fn hook_with(fixture: &mut Fixture, role: &Value, event: &str, mut payload: Valu
     fixture.listed();
 }
 
+fn fixture_reading(fixture: &Fixture, account: &Value) -> Option<String> {
+    fixture
+        .db()
+        .query_row(
+            "SELECT json_object('source', json_extract(reading, '$.source'),
+                            'read_at', json_extract(reading, '$.read_at'),
+                            'asked_at', json_extract(reading, '$.asked_at'),
+                            'failed_asked_at', json_extract(reading, '$.failed_asked_at'),
+                            'failure', json_extract(reading, '$.failure'),
+                            'windows', json_extract(reading, '$.windows'))
+         FROM account_readings WHERE account_id = ?1",
+            [account.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
 #[test]
 fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
@@ -100,7 +119,7 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         ok(fixture.read("core.set_close_behavior", json!({"behavior":"stop"})))["behavior"],
         "stop"
     );
-    fixture.account();
+    let account = fixture.account();
     fixture
         .db()
         .execute("UPDATE projects SET agent_mode='team'", [])
@@ -204,9 +223,94 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     .unwrap();
     drop(db);
 
+    let reading_before = fixture_reading(&fixture, &account);
     restart(&mut fixture);
-    let after = status(&mut fixture);
+    let until = Instant::now() + BOUND;
+    let after = loop {
+        let after = status(&mut fixture);
+        if after["restore_summary"]
+            .as_array()
+            .is_some_and(|entries| entries.len() == 5)
+            || Instant::now() >= until
+        {
+            break after;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(after["close_behavior"], "stop");
+    let reading_after = fixture_reading(&fixture, &account);
+    println!(
+        "ADE1108 restore summary: {}; synthetic account: {}; Windows unaskable: {}; before: {reading_before:?}; after: {reading_after:?}",
+        after["restore_summary"],
+        account,
+        ade_platform::host_os() == ade_platform::HostOs::Windows,
+    );
+    let mut page = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["window_close", "restore_limit_unknown"]);
+    fixture.core.write(&mut *page, &greeting);
+    let welcome = fixture.core.read(&mut *page);
+    if welcome["t"] == "welcome" {
+        fixture.core.write(
+            &mut *page,
+            &json!({"t":"req","id":10,"op":"core.status","args":{}}),
+        );
+        let native = fixture.core.read(&mut *page);
+        println!(
+            "ADE1108 native restore summary: {}",
+            native["result"]["restore_summary"]
+        );
+    }
+    let continued_outcome = after["restore_summary"].as_array().and_then(|summary| {
+        summary
+            .iter()
+            .find(|entry| entry["terminal_id"] == terminal_id(&continued))
+    });
+    let continued_reset = continued_outcome.and_then(|entry| entry["resets_at"].as_str());
+    let mut matching_stops = Vec::new();
+    for entry in roles {
+        let terminal = entry["terminal_id"].as_str().unwrap();
+        if continued_reset.is_some() && entry["limit"]["resets_at"].as_str() == continued_reset {
+            matching_stops.push(json!({"title":entry["title"],"terminal_id":terminal}));
+        }
+        let (state, since, active, ended_at_limit, turn): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+        ) = fixture
+            .db()
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.binding.state'),
+                    json_extract(launch, '$.adapter.binding.state_since'),
+                    json_extract(launch, '$.adapter.binding.limit'),
+                    json_extract(launch, '$.adapter.ended_at_limit_since'),
+                    json_extract(launch, '$.adapter.turn.end')
+             FROM generations WHERE terminal_id = ?1 AND n = 1",
+                [terminal],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        let end: Value = turn
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        println!(
+            "ADE1108 restore stop candidate {} terminal={terminal} saved_limit={} state={state:?} since={since:?} last_limit={active:?} ended_at_limit={ended_at_limit:?} last_end_kind={} last_end_at={}",
+            entry["title"], entry["limit"], end["outcome"], end["at"]
+        );
+    }
+    println!(
+        "ADE1108 Continued outcome={continued_outcome:?} same-reset saved stops={matching_stops:?}"
+    );
     let summary = after["restore_summary"].as_array().unwrap();
     assert_eq!(summary.len(), 5, "{summary:?}");
     let tabs = fixture.listed();

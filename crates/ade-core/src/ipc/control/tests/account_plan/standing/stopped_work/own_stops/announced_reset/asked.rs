@@ -236,7 +236,17 @@ async fn the_restore_of_the_window_looks_as_strictly_as_before() {
         let mut owner = core.owner().await;
         let status = owner.req("core.status", json!({})).await;
         let summary = &ok(&status)["restore_summary"];
-        assert_eq!(summary[0]["state"], "unavailable", "{summary}");
+        assert_eq!(summary[0]["state"], "waiting_limit", "{summary}");
+        assert_eq!(summary[0]["resets_at"], Value::Null, "{summary}");
+        let features: Vec<_> = FEATURES
+            .iter()
+            .copied()
+            .chain(["restore_limit_unknown"])
+            .collect();
+        let (mut page, _) = core.hello(core.owner_pid, None, &features).await;
+        let status = page.req("core.status", json!({})).await;
+        let summary = &ok(&status)["restore_summary"];
+        assert_eq!(summary[0]["state"], "limit_unknown", "{summary}");
         assert_no_launch(&core);
     }
 }
@@ -291,14 +301,15 @@ async fn a_queued_task_looks_as_strictly_as_before() {
         // The core stops the idle worker for the queued task, and the end of its generation takes
         // the idle mark with it, so the case waits for what becomes of the task.
         report_idle(&mut peer, &terminal, &launch).await;
+        let id = ok(&queued)["queued_dispatch"]["op_id"].as_str().unwrap();
         let entry = || -> (String, Option<String>) {
-            let row = "SELECT state, error FROM task_dispatch_queue";
+            let row = "SELECT state, error FROM task_dispatch_queue WHERE op_id = ?1";
             core.db()
-                .query_row(row, [], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_row(row, [id], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap()
         };
-        let (_, error) = wait("the end of the queued task", || {
-            Some(entry()).filter(|(state, _)| state == "refused")
+        let (_, error) = wait("the queued task to say why it waits", || {
+            Some(entry()).filter(|(state, error)| state == "queued" && error.is_some())
         })
         .await;
         assert!(

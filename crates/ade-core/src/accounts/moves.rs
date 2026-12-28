@@ -446,12 +446,12 @@ impl Service {
     /// whatever its reading. The returned row is the target as it stood after
     /// its limits were read.
     pub(crate) fn admit_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
-        self.check_move_target(request, Asks::All)
+        self.check_move_target(request, Asks::All, false)
     }
 
     /// The same between the stop and the start on the target, where nobody waits for a client.
     pub(crate) fn recheck_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
-        self.check_move_target(request, Asks::Nothing)
+        self.check_move_target(request, Asks::Nothing, false)
     }
 
     /// The managed evaluator has already checked current room and may have
@@ -461,10 +461,25 @@ impl Service {
         &self,
         request: &TargetRequest<'_>,
     ) -> Result<AccountRecord> {
-        self.check_move_target(request, Asks::SignIn)
+        self.check_move_target(request, Asks::SignIn, false)
     }
 
-    fn check_move_target(&self, request: &TargetRequest<'_>, asks: Asks) -> Result<AccountRecord> {
+    /// A person asked to resume by the plan. Its target must still show room after a stop.
+    pub(crate) fn check_plan_resume_target(
+        &self,
+        request: &TargetRequest<'_>,
+        recheck: bool,
+    ) -> Result<AccountRecord> {
+        let asks = if recheck { Asks::Nothing } else { Asks::SignIn };
+        self.check_move_target(request, asks, true)
+    }
+
+    fn check_move_target(
+        &self,
+        request: &TargetRequest<'_>,
+        asks: Asks,
+        requested_plan_resume: bool,
+    ) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
         let (mut row, source, departure) = {
@@ -718,8 +733,24 @@ impl Service {
         // for an unknown gate, as a start has (accounts.md 4.4).
         if asks == Asks::Nothing {
             self.plan_start_gates(id, request.project)?;
+            if requested_plan_resume {
+                let store = handle.lock().expect("store poisoned");
+                let row = get(&store, id)?;
+                if let Some(refusal) = super::gate::asked_refusal(
+                    self,
+                    &store,
+                    &row,
+                    request.project,
+                    now(),
+                    Gates::StrictHandover,
+                )
+                .map_err(super::store_error)?
+                {
+                    return Err(refusal);
+                }
+            }
         } else {
-            let gates = if request.by_hand {
+            let gates = if request.by_hand || requested_plan_resume {
                 Gates::StrictHandover
             } else {
                 Gates::Strict

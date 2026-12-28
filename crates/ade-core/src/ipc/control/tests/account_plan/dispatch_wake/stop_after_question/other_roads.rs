@@ -298,6 +298,8 @@ struct ClaudeSession {
     owner: Client,
     vendor: Arc<Vendor>,
     target: Account,
+    source_account: Account,
+    project: String,
     guest: Value,
     first: Launch,
     _guest_peer: Client,
@@ -368,6 +370,8 @@ impl ClaudeSession {
             owner,
             vendor,
             target: pair.second,
+            source_account: pair.first,
+            project: pair.project,
             guest,
             first,
             _guest_peer: guest_peer,
@@ -452,4 +456,75 @@ async fn an_explicit_claude_session_goes_on_once_the_stopped_account_shows_room(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_claude_session_refusal_names_the_target_reset() {
     ClaudeSession::refuses(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_team_past_shell_checks_room_after_another_agent_stops() {
+    let mut scene = Scene::new(Failure::NoNetwork).await;
+    scene.program.fail(&scene.account);
+    let (_, args) = scene.past_session();
+    let ask = scene.program.questions();
+    let before = starts(&scene.core, 0).len();
+    let shell = json!({
+        "cwd":{"kind":"project","project_id":scene.team.project},
+        "resume_past": args["resume_past"]
+    });
+    let answer = scene
+        .team
+        .owner
+        .mutation("terminal.create", shell, Uuid::now_v7())
+        .await;
+    assert_eq!(
+        answer["error"]["details"]["reason"], "vendor_limit_unknown",
+        "{answer}"
+    );
+    assert_eq!(scene.program.questions() - ask, 1, "{answer}");
+    began_nothing(&scene.core, before, &answer);
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_requested_claude_plan_resume_skips_the_stopped_target_for_the_third_account() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let mut scene = ClaudeSession::new(None, false).await;
+    let third = Account::register(
+        &scene.core,
+        &mut scene.owner,
+        "third",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let reset = now() + HOUR;
+    scene.source_account.reading(&scene.core, 100, reset);
+    third.reading(&scene.core, 20, reset);
+    plan(
+        &scene.core,
+        &scene.project,
+        &[
+            (&scene.source_account, None),
+            (&scene.target, None),
+            (&third, None),
+        ],
+        &[],
+        false,
+    );
+    let asked = scene.vendor.asked_of(&scene.target);
+    let before = starts(&scene.core, 0).len();
+    let mut args = stop(&scene.guest);
+    args["session"] = json!("resume");
+    args["by_plan"] = json!(true);
+    let mut owner = scene.owner;
+    let press =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = scene.core.launches.recv_timeout(2 * BOUND).unwrap();
+    assert_resume(&launch, &third, &scene.first);
+    let mut terminal = scene.guest["terminal"].clone();
+    terminal["generation"] = json!(2);
+    let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    let answer = tokio::time::timeout(BOUND, press).await.unwrap().unwrap();
+    began_once(&scene.core, before, &answer);
+    assert_eq!(scene.vendor.asked_of(&scene.target) - asked, 1, "{answer}");
 }

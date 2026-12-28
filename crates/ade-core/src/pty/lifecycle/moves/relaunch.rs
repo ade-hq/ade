@@ -44,6 +44,7 @@ pub(super) struct Launch {
     /// What the finished move writes about the role's saved account (accounts.md 3.4).
     pub saved: (managed_plan::route::Choice, bool),
     pick: Option<Arc<managed_plan::Pick>>,
+    pub(super) requested_plan_resume: bool,
 }
 
 impl Launch {
@@ -185,6 +186,9 @@ impl Manager {
                 None => super::super::roles::read_dispatch_mail(&db, &src.role.id)?,
             };
             let mut launch = Launch {
+                requested_plan_resume: args.by_plan
+                    && to.pick.is_some()
+                    && managed_plan::is_person(&receipt.request.principal),
                 receipt,
                 approval: None,
                 prompt: prompt.clone(),
@@ -466,7 +470,9 @@ impl Pending<'_> {
     /// this is called with no lock held.
     fn ask_target(&self, launch: &Launch) -> Result<()> {
         let request = self.target_request(launch)?;
-        let admitted = if launch.pick.is_some() {
+        let admitted = if launch.requested_plan_resume {
+            self.service.check_plan_resume_target(&request, false)
+        } else if launch.pick.is_some() {
             self.service.admit_managed_move_target(&request)
         } else {
             self.service.admit_move_target(&request)
@@ -485,8 +491,12 @@ impl Pending<'_> {
         hold: Option<InputHold>,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
         let src = self.source;
-        self.service
-            .recheck_move_target(&self.target_request(launch)?)?;
+        let request = self.target_request(launch)?;
+        if launch.requested_plan_resume {
+            self.service.check_plan_resume_target(&request, true)?;
+        } else {
+            self.service.recheck_move_target(&request)?;
+        }
         if let Some(pick) = &launch.pick {
             pick.recheck(
                 self.service,

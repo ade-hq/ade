@@ -594,25 +594,6 @@ impl Service {
             && current.account.kind == row.account.kind
             && current.account.sign_in == row.account.sign_in;
         if same_home {
-            if windows.is_none()
-                && beside == Beside::Start
-                && super::gate::refresh_full_before_press(self, &current, at)
-            {
-                if let Some(saved) = current.account.limits.clone()
-                    && store
-                        .save_limit_answer(
-                            &mut current,
-                            saved,
-                            Some(UsageNoneWhy::NoReading),
-                            asked_at,
-                            at,
-                        )
-                        .map_err(store_error)?
-                {
-                    self.publish_account(current.clone(), false);
-                }
-                return Ok(self.limit_result(id, current.account.limits, at));
-            }
             let complete = windows.is_some();
             let mut reading =
                 self.accounts

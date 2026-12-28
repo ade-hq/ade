@@ -72,6 +72,7 @@ enum Change {
 struct Vendor {
     asked_for: Mutex<Option<(Reply, Change, i64)>>,
     questions: Mutex<Vec<i64>>,
+    release_silent: AtomicBool,
     /// The person has answered while the client was asked.
     answered: AtomicBool,
 }
@@ -81,6 +82,7 @@ impl Vendor {
         let vendor = Arc::new(Self {
             asked_for: Mutex::default(),
             questions: Mutex::default(),
+            release_silent: AtomicBool::new(false),
             answered: AtomicBool::new(false),
         });
         let (send, launches) = mpsc::channel();
@@ -136,9 +138,11 @@ impl Vendor {
                             ctx.exit(1);
                         }
                         Reply::Hangs => {
-                            while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
-                                ctx.next_event(true, 2 * BOUND)
-                            {}
+                            while !state.release_silent.load(Ordering::Acquire)
+                                && let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                                    ctx.next_event(true, Duration::from_millis(20))
+                            {
+                            }
                         }
                         Reply::SaysOff => {
                             while !state.answered.load(Ordering::Acquire) {
@@ -203,6 +207,7 @@ fn signs_in(home: &Path) {
 
 /// What became of the agent, and the account as the page has it.
 struct Opened {
+    vendor: Arc<Vendor>,
     core: Core,
     terminal: Value,
     line: Value,
@@ -409,10 +414,17 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         );
     }
     Opened {
+        vendor,
         line: summary[0].clone(),
         account: shown.clone(),
         core,
         terminal,
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.vendor.release_silent.store(true, Ordering::Release);
     }
 }
 

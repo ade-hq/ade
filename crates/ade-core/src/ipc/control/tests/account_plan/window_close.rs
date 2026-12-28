@@ -13,6 +13,7 @@ const NOT_YET: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Hung {
     holds: AtomicBool,
+    release_silent: AtomicBool,
     asked: AtomicBool,
     cut_off: AtomicBool,
 }
@@ -90,7 +91,7 @@ impl Hung {
 
     /// Whether the client may answer now. It may not once somebody has ended it.
     fn lets_go(&self, ctx: &ProcCtx, exits_on_eof: bool) -> bool {
-        while self.holds.load(Ordering::Acquire) {
+        while self.holds.load(Ordering::Acquire) && !self.release_silent.load(Ordering::Acquire) {
             self.asked.store(true, Ordering::Release);
             match ctx.next_event(exits_on_eof, Duration::from_millis(20)) {
                 Ok(Event::Eof) => return false,
@@ -101,7 +102,7 @@ impl Hung {
                 Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
             }
         }
-        true
+        !self.release_silent.load(Ordering::Acquire)
     }
 }
 
@@ -290,7 +291,12 @@ async fn the_preparing_connection_disconnecting_cancels_the_close() {
     drop(window);
     let restored = tokio::time::timeout(BOUND, async {
         loop {
-            let restored = summary(&mut observer).await;
+            let status = observer.req("core.status", json!({})).await;
+            if status["error"]["code"] == "shutting_down" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            let restored = &ok(&status)["restore_summary"];
             if let Some(line) = restored
                 .as_array()
                 .into_iter()

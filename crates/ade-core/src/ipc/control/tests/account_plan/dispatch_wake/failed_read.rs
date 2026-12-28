@@ -382,3 +382,58 @@ async fn a_good_answer_at_the_press_opens_an_account_used_up_without_a_reset() {
     assert_eq!(room["reading"]["windows"][0]["used_percent"], 20, "{room}");
     assert!(room["asked_at"].as_i64().unwrap() > full_at, "{room}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_start_read_keeps_a_stale_full_window_and_is_not_repeated() {
+    let core = core("reading_min_interval_ms = 60000\n");
+    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "full").await;
+    let reset = (now() / 1000 + 3600) * 1000;
+    let file = account.home.join(CODEX_LIMIT_ANSWER);
+    let reply = json!({"rateLimits":{"limitId":"codex",
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset / 1000},
+        "credits":{"hasCredits":false,"balance":"0","unlimited":false}
+    }});
+    fs::write(&file, reply.to_string()).unwrap();
+    let service = core.service();
+    let id = account.id.clone();
+    let since = now();
+    tokio::task::spawn_blocking(move || service.read_limits_after_stop(&id, since).unwrap())
+        .await
+        .unwrap();
+    let at = now() - 10 * 60_000;
+    answered(&core, &account, 100, Some(reset), at);
+    program.fail(&account);
+    let questions = program.questions();
+    for _ in 0..2 {
+        let service = core.service();
+        let id = account.id.clone();
+        tokio::task::spawn_blocking(move || service.read_limits_for_start(&id).unwrap())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        stored(&core, &account)["reading"]["verdict"],
+        "full",
+        "the refused probe must leave the account exhausted"
+    );
+    let (json, unconfirmed): (String, Option<bool>) = core
+        .db()
+        .query_row(
+            "SELECT reading, json_extract(extra_charge_evidence, '$.program.unconfirmed')
+         FROM account_readings JOIN accounts ON accounts.id = account_readings.account_id
+         WHERE account_id = ?1",
+            [&account.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let kept: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(unconfirmed, Some(true), "{kept}");
+    assert_eq!(program.questions() - questions, 1, "{kept}");
+    assert_eq!(kept["windows"][0]["used_percent"], 100, "{kept}");
+    assert_eq!(kept["read_at"], timestamp(at), "{kept}");
+    assert_eq!(kept["failure"], "no_reading", "{kept}");
+    assert!(kept["failed_asked_at"].as_i64().is_some(), "{kept}");
+    assert_no_launch(&core);
+}

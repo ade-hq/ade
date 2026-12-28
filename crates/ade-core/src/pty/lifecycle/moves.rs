@@ -3282,7 +3282,13 @@ impl Run {
             by_hand: self.by_person(),
             by_agent: false,
         };
-        if stopped {
+        if self
+            .relaunch
+            .as_ref()
+            .is_some_and(|launch| launch.requested_plan_resume)
+        {
+            self.service.check_plan_resume_target(&request, stopped)
+        } else if stopped {
             self.service.recheck_move_target(&request)
         } else if self.plan_pick.is_some() {
             self.service.admit_managed_move_target(&request)

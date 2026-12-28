@@ -22,6 +22,7 @@ use crate::{
         record, returns, reviews,
     },
     wire::{
+        accounts::MoveOutcome,
         agents::{AdapterRole, AdapterSession},
         common::{ErrorCode, Principal},
         tasks::{
@@ -55,6 +56,13 @@ pub(in crate::pty) struct Unanswered {
     at_limit: usize,
     tried_at: Instant,
     again_at: Instant,
+}
+
+enum Follow {
+    Same,
+    Deferred,
+    Rebound,
+    Settled,
 }
 
 pub(crate) async fn watch(service: Weak<Service>) {
@@ -147,12 +155,25 @@ impl Manager {
                 let pause = service.recovery.retry_ms.saturating_mul(times);
                 Duration::from_millis(pause.unsigned_abs())
             };
-            let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
-            let Ok(Some(entry)) = entry else { continue };
+            let entry = {
+                let store = shared.lock().expect("store poisoned");
+                let Ok(Some(entry)) = store.queued_dispatch(&id) else {
+                    continue;
+                };
+                match store.running_move(&entry.view.target_role_id) {
+                    Ok(None) => entry,
+                    _ => continue,
+                }
+            };
             if entry.view.error.is_some() {
                 match self.follow(service, &shared, &entry) {
-                    Ok(false) => {}
-                    Ok(true) => {
+                    Ok(Follow::Same) => {}
+                    Ok(Follow::Deferred) => continue,
+                    Ok(Follow::Rebound) => {
+                        seen.remove(&id);
+                        continue;
+                    }
+                    Ok(Follow::Settled) => {
                         unanswered.remove(&id);
                         seen.remove(&id);
                         continue;
@@ -183,6 +204,9 @@ impl Manager {
                 if error.code == ErrorCode::ApprovalRequired {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
+                }
+                if error.code == ErrorCode::Conflict && error.details["state"] == "moving" {
+                    continue;
                 }
                 if roles::changed_while_asked(&error) {
                     // The next pass takes the agent as it is then.
@@ -251,6 +275,13 @@ impl Manager {
         let ended_since = |_| chain::conflict("changed");
         let source = |store: &Store, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
+            if store
+                .running_move(&role.id)
+                .map_err(store_failure)?
+                .is_some()
+            {
+                return Ok(None);
+            }
             let row = roles::role_terminal(store, &role)?;
             if row.generation != entry.target_generation {
                 return Err(chain::conflict("changed"));
@@ -600,16 +631,49 @@ impl Manager {
         service: &Arc<Service>,
         shared: &SharedStore,
         entry: &QueuedDispatch,
-    ) -> Result<bool> {
+    ) -> Result<Follow> {
         let changed = || chain::conflict("changed");
         let (role, row, caller, mut task, checkout) = {
             let mut store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(&store, &role)?;
-            if row.generation == entry.target_generation {
-                return Ok(false);
+            if store
+                .running_move(&role.id)
+                .map_err(store_failure)?
+                .is_some()
+            {
+                return Ok(Follow::Deferred);
             }
-            if !matches!(row.state, State::Starting | State::Running) {
+            if row.generation == entry.target_generation {
+                return Ok(Follow::Same);
+            }
+            let rolled_back = if let Some(held) = entry
+                .view
+                .error
+                .as_ref()
+                .filter(|error| held_by_limit(error))
+            {
+                store
+                    .latest_account_move(&row.id)
+                    .map_err(store_failure)?
+                    .is_some_and(|moved| {
+                        moved.op_id.is_some()
+                            && moved.outcome == Some(MoveOutcome::RolledBack)
+                            && moved.generation == entry.target_generation
+                            && row.generation.saturating_sub(moved.generation) <= 2
+                            && held.details["account_id"].as_str()
+                                == Some(moved.from_account_id.as_str())
+                    })
+                    && store
+                        .claude_account(&row.id, row.generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|binding| {
+                            held.details["account_id"].as_str() == Some(binding.account_id.as_str())
+                        })
+            } else {
+                false
+            };
+            if !rolled_back && !matches!(row.state, State::Starting | State::Running) {
                 return Err(changed());
             }
             let (caller, task) = authority(&store, entry, &role.project_id)?;
@@ -623,13 +687,24 @@ impl Manager {
                     &entry.view.task_id,
                 )?
                 .idle();
-            if let Some(idle) = idle {
+            let ended = rolled_back
+                && store
+                    .generation(&row.id, row.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|generation| {
+                        generation.state == GenerationState::Ended
+                            && generation.survivors == Survivors::None
+                    });
+            if rolled_back && idle.is_none() && !ended {
+                return Ok(Follow::Deferred);
+            }
+            if idle.is_some() || ended {
                 let mut current = store
                     .queued_dispatch(&entry.view.op_id)
                     .map_err(store_failure)?
                     .ok_or_else(changed)?;
                 current.target_generation = row.generation;
-                current.idle_input = Some(idle.position);
+                current.idle_input = idle.map(|idle| idle.position);
                 let mutation = crate::store::tasks::TaskMutation {
                     writes: vec![crate::store::tasks::TaskWrite::ReassignDispatch(Box::new(
                         current,
@@ -639,7 +714,11 @@ impl Manager {
                 store
                     .apply(&[Change::MutateTask(&task, &mutation)])
                     .map_err(store_failure)?;
-                return Ok(true);
+                return Ok(if rolled_back {
+                    Follow::Rebound
+                } else {
+                    Follow::Settled
+                });
             }
             let checkout = returns::Checkout::load(&store, &task, None)?;
             (role, row, caller, task, checkout)
@@ -658,6 +737,14 @@ impl Manager {
             .map_err(store_failure)?
             .filter(|current| current.approval_revision == entry.approval_revision)
             .ok_or_else(changed)?;
+        if store
+            .running_move(&role.id)
+            .map_err(store_failure)?
+            .is_some()
+            || roles::role_terminal(&store, &role)?.generation != row.generation
+        {
+            return Ok(Follow::Deferred);
+        }
         let mut plan = chain::dispatch(
             &store,
             &mut task,
@@ -684,7 +771,7 @@ impl Manager {
             .map_err(store_failure)?;
         tasks::publish(service, &store, since);
         tasks::mail::flush(service, &store);
-        Ok(true)
+        Ok(Follow::Settled)
     }
 
     /// Run under the lifecycle and store locks, so the queue and its input proof still match.

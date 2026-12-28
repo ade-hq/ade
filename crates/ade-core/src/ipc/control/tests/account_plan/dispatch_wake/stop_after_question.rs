@@ -167,14 +167,12 @@ impl Scene {
 
     /// Another agent of the account came back without a letter and has done nothing since.
     async fn beside_an_idle_agent(failure: Failure) -> (Self, Value) {
-        Self::beside_an_idle_agent_with(failure, "reading_min_interval_ms = 30000\n", false).await
+        let (scene, idle, _) =
+            Self::beside_an_idle_agent_with(failure, "reading_min_interval_ms = 30000\n").await;
+        (scene, idle)
     }
 
-    async fn beside_an_idle_agent_with(
-        failure: Failure,
-        settings: &str,
-        verify_resume: bool,
-    ) -> (Self, Value) {
+    async fn beside_an_idle_agent_with(failure: Failure, settings: &str) -> (Self, Value, Launch) {
         let (core, program, launches, mut team) = Self::ready_with(failure, settings).await;
         let (account, worker, first) = team.codex(&core, &launches).await;
         let project = team.project.clone();
@@ -184,13 +182,8 @@ impl Scene {
         prove_codex(&core, &role["terminal"], &launch, false).await;
         can_go_on(&core, &role).await;
         let (idle, resumed) = team.resume(&role, &launches).await;
-        if verify_resume {
-            write_codex_rollout(&account, &resumed);
-            prove_codex(&core, &idle["terminal"], &resumed, true).await;
-            can_go_on(&core, &idle).await;
-        }
         let scene = Self::stopped(core, (program, launches), team, (account, worker, first)).await;
-        (scene, idle)
+        (scene, idle, resumed)
     }
 
     /// Everybody who works on the account is there. It shows room, and then this agent stops.

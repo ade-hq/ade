@@ -910,8 +910,7 @@ fn judge_by_stop(
     if allows_paid_work(service, store, row, project, gates)? {
         return Ok(());
     }
-    let full = ((gates.by_an_agent() || gates == Gates::StrictRestore && codex.is_some())
-        && row.account.kind == AccountKind::Subscription)
+    let full = (gates.goes_by_charges() && row.account.kind == AccountKind::Subscription)
         .then(|| full_window_for_press(service, row, at))
         .flatten();
     let held = match full {

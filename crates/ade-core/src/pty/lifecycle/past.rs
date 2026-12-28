@@ -3,7 +3,7 @@ mod scan;
 
 use super::*;
 use crate::{
-    accounts::moves::TargetRequest,
+    accounts::{gate::Gates, moves::TargetRequest},
     claude::carry,
     store::AccountRecord,
     supervisor::timestamp,
@@ -655,6 +655,13 @@ impl Manager {
         )?;
         // The answer is a command for the person to run, which asks the client for nothing.
         let permission = RolePermission::Default;
+        if let Some(id) = selection
+            .account_id
+            .as_deref()
+            .filter(|_| !selection.moving())
+        {
+            service.check_start_gates(id, Some(&project), Gates::PressedWithoutUnknown)?;
+        }
         selection.prepare(service, &project, "", permission, &selection.origin.cwd)?;
         let option = if source.client == AccountClient::Codex {
             "resume"
@@ -728,12 +735,18 @@ impl Selection {
             {
                 return Err(refusal);
             }
-            if let Some(refusal) = crate::accounts::gate::start_refusal(
+            let gates = if self.moving() {
+                Gates::StrictHandover
+            } else {
+                Gates::PressedWithoutUnknown
+            };
+            if let Some(refusal) = crate::accounts::gate::asked_refusal(
+                service,
                 store,
                 &account,
                 row.project_id.as_deref(),
                 now(),
-                service.accounts.limits.fresh_ms,
+                gates,
             )
             .map_err(store_failure)?
             {

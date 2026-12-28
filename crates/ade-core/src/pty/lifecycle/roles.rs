@@ -383,7 +383,7 @@ impl AccountCheck {
             Some(admission) => admission.start_refusal(service, store, account, project)?,
             None => {
                 let at = now();
-                if self.gates.asked() || self.gates == Gates::StrictRestore {
+                if self.gates.sees_stops() {
                     gate::asked_refusal_with_proof(
                         service,
                         store,

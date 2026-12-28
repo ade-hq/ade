@@ -25,7 +25,9 @@ async fn a_reopened_window_restores_proved_off_claude_at_ninety_nine_percent() {
 }
 
 /// The account can be asked when adehq reopens, but the vendor supplies no new limit answer.
-async fn reopen_after_a_silent_stop(resets_at: Option<i64>) -> (Core, Account, Worker, Value) {
+async fn reopen_after_a_silent_stop(
+    resets_at: Option<i64>,
+) -> (Core, Account, Worker, Value, Arc<Hung>) {
     let mut core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000\nvendor_command_timeout_ms = 2000\n",
@@ -123,7 +125,7 @@ async fn reopen_after_a_silent_stop(resets_at: Option<i64>) -> (Core, Account, W
     })
     .await
     .expect("waiting for the stopped worker's restore summary");
-    (core, account, worker, restored)
+    (core, account, worker, restored, vendor)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -132,11 +134,12 @@ async fn a_silent_claude_stop_keeps_the_future_reset_in_the_restore_summary() {
         return;
     }
     let reset = (now() / 1000 + 3600) * 1000;
-    let (core, _, worker, restored) = reopen_after_a_silent_stop(Some(reset)).await;
+    let (core, _, worker, restored, vendor) = reopen_after_a_silent_stop(Some(reset)).await;
     assert_eq!(restored[0]["state"], "waiting_limit", "{restored}");
     assert_eq!(restored[0]["resets_at"], timestamp(reset), "{restored}");
     assert!(terminal_generation(&core, &worker.terminal, 2).is_none());
     assert_no_launch(&core);
+    vendor.release_silent.store(true, Ordering::Release);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -144,7 +147,8 @@ async fn a_silent_undated_claude_stop_can_restore_with_fresh_vendor_off_proof() 
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         return;
     }
-    let (core, account, worker, restored) = reopen_after_a_silent_stop(None).await;
+    let (core, account, worker, restored, vendor) = reopen_after_a_silent_stop(None).await;
     assert_eq!(restored[0]["state"], "continued", "{restored}");
     assert_back_once(&core, &worker, &account);
+    vendor.release_silent.store(true, Ordering::Release);
 }

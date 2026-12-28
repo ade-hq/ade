@@ -114,6 +114,8 @@ pub(in crate::pty::lifecycle) struct Press {
     stays: bool,
     /// A person made this press.
     by_person: bool,
+    /// A person explicitly asked to resume by the plan.
+    requested_plan_resume: bool,
     /// Absent for a preview, which asks nobody.
     asks: Option<Principal>,
     /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
@@ -473,6 +475,8 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
+        press.requested_plan_resume =
+            press.by_person && args.by_plan && args.session == AdapterSessionMode::Resume;
         press.asks = Some(request.principal.clone());
         press.gates = gates;
         if gates.confirmation_pointer().is_some() {
@@ -557,6 +561,7 @@ impl Press {
             managed: false,
             stays: false,
             by_person: false,
+            requested_plan_resume: false,
             asks: None,
             asked: None,
             gates: Gates::Pressed,
@@ -1244,6 +1249,8 @@ impl Press {
                         asker: self.asker.clone(),
                         limit_offers: if self.source.is_none() && !preview {
                             self.gates
+                        } else if !preview && self.requested_plan_resume {
+                            Gates::StrictHandover
                         } else {
                             Gates::Strict
                         },
@@ -1290,9 +1297,17 @@ impl Press {
                 return Err(forbidden.unwrap_or_else(|| payer_unanswered(&id)));
             }
             if let Some(source) = &self.source {
+                let admit = || {
+                    let target = self.target(source, &id);
+                    if self.requested_plan_resume {
+                        service.check_plan_resume_target(&target, false)
+                    } else {
+                        service.admit_managed_move_target(&target)
+                    }
+                };
                 let admitted = self.carries(service, db, &id)?
                     && (preview
-                        || match service.admit_managed_move_target(&self.target(source, &id)) {
+                        || match admit() {
                             Ok(_) => true,
                             Err(cause) if cause.code == ErrorCode::Internal => return Err(cause),
                             Err(cause) => {

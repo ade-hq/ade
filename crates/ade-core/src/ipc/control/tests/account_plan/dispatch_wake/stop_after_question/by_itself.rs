@@ -464,3 +464,35 @@ async fn a_window_brings_an_agent_back_without_a_question_where_nobody_has_stopp
     assert_eq!(asked, 0);
     window.all_back(&summary);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn window_restore_holds_a_stale_full_reading_without_a_plan_or_proof() {
+    use crate::accounts::gate::asked_refusal;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let codex = Account::create_codex(&mut owner, "full-codex").await;
+    let reset = (now() / 1000 + 3600) * 1000;
+    let at = now();
+    let service = core.service();
+    for account in [&pair.first, &codex] {
+        account.reading_at(&core, 100, reset, at - 10 * 60_000);
+        let handle = service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let row = store.account(&account.id).unwrap().unwrap();
+        let refused = asked_refusal(&service, &store, &row, None, at, Gates::StrictRestore)
+            .unwrap()
+            .expect("a full window holds restore even after the reading goes stale");
+        assert_eq!(
+            refused.details["reason"], "vendor_limit_reached",
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.details["resets_at"],
+            timestamp(reset),
+            "{refused:?}"
+        );
+    }
+    assert_no_launch(&core);
+}

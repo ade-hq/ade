@@ -848,7 +848,7 @@ enum Meanwhile {
 /// about extra charges. Beside it, whether the press has chosen again.
 async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> (Value, bool) {
     let core = core();
-    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(chosen)));
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
@@ -858,6 +858,8 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     let role = started["role"]["id"].clone();
     wait_for_account_gate(&core, &account).await;
     if chosen {
+        *vendor.reply.lock().unwrap() = ClaudeReply::Enabled(json!(true));
+        read(&mut owner, &account).await;
         account.reading_at(&core, 100, now() + HOUR_MS, now() - HOUR_MS / 10);
         super::super::choice::choose(&core, &role, &account);
     } else {
@@ -1051,7 +1053,7 @@ async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
     }
     for op in ["agent.start", "agent.relaunch"] {
         let core = core();
-        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(true)));
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
         let mut owner = core.owner().await;
         let project = core.project("team");
         let client = AccountClient::ClaudeCode;
@@ -1065,8 +1067,10 @@ async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
         let started = worker_at_rest(&mut owner, &vendor, &project).await;
         let role = started["role"]["id"].clone();
         let old = now() - HOUR_MS / 10;
+        *vendor.reply.lock().unwrap() = ClaudeReply::Enabled(json!(true));
         for account in [&first, &second] {
             wait_for_account_gate(&core, account).await;
+            read(&mut owner, account).await;
             account.reading_at(&core, 100, now() + HOUR_MS, old);
         }
         choose(&core, &role, &first);
