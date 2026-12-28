@@ -2,7 +2,7 @@ name: ADE-1073 exact payer question count
 
 on:
   push:
-    branches: [DXVSI/probe-ade-89b-one-question]
+    branches: [DXVSI/probe-ade-89b-one-question-rounds]
 
 permissions:
   contents: read
