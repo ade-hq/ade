@@ -73,6 +73,23 @@ export type VerdictOperation = ReturnType<
   typeof prepareOperation<"proposal.verdict">
 >;
 
+/**
+ * The answers that the core has not replied to yet. The card of a proposal moves to
+ * another list once it is answered, which can come before the reply, and is made
+ * anew there.
+ */
+const [sending, setSending] = createSignal<ReadonlySet<VerdictOperation>>(
+  new Set<VerdictOperation>(),
+);
+function onItsWay(operation: VerdictOperation, goes: boolean) {
+  setSending((previous) => {
+    const next = new Set(previous);
+    if (goes) next.add(operation);
+    else next.delete(operation);
+    return next;
+  });
+}
+
 export function ProposalCard(props: {
   proposal(): Proposal | undefined;
   client(): CoreClient;
@@ -95,16 +112,19 @@ export function ProposalCard(props: {
     const round = props.proposal()?.current_round;
     return round && `${round.number}:${round.verdict?.revision ?? 0}`;
   };
-  const savedDraft = props.draft.get(id);
+  const isStale = (draft: Draft | undefined) =>
+    Boolean(draft && (draft.changed || draft.roundKey !== roundKey()));
+  // The person's own answer, still on its way, has made the round another one.
   const [changed, setChanged] = createSignal(
-    Boolean(
-      savedDraft && (savedDraft.changed || savedDraft.roundKey !== roundKey()),
-    ),
+    !props.pending() && isStale(props.draft.get(id)),
   );
   const [problem, setProblem] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const answer = createAnswerView(problem, busy);
   const pending = props.pending;
+  const busy = () => {
+    const operation = pending();
+    return !!operation && sending().has(operation);
+  };
+  const answer = createAnswerView(problem, busy);
   const notice = useNotice();
   const waiting = useWaiting();
   const askerTab = () => {
@@ -144,6 +164,17 @@ export function ProposalCard(props: {
     previous = revision;
   });
 
+  let waited = false;
+  createEffect(pending, (operation) => {
+    if (waited && !operation) {
+      // Perhaps another card of this proposal has sent it.
+      const draft = props.draft.get(id);
+      setWords(draft?.words ?? "");
+      setChanged(isStale(draft));
+    }
+    waited = !!operation;
+  });
+
   async function save() {
     const shown = held.shown();
     if (busy()) return;
@@ -181,7 +212,7 @@ export function ProposalCard(props: {
         verdict.revision > (round.verdict?.revision ?? 0),
       notice,
     });
-    setBusy(true);
+    onItsWay(operation, true);
     setProblem("");
     try {
       const { kept, letters_held } = await operation.attempt(props.client());
@@ -211,7 +242,7 @@ export function ProposalCard(props: {
         setProblem(text.retryVerdict);
       }
     } finally {
-      if (active) setBusy(false);
+      onItsWay(operation, false);
     }
   }
 

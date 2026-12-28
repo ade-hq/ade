@@ -589,6 +589,8 @@ export type WaitingFixture = {
     letters_held: Common_LettersHeld;
     /** It reaches the agent before the window has the reply. */
     given?: boolean;
+    /** The reply comes only once `waitingCore(page, "release")` says so. */
+    late?: boolean;
   };
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
@@ -1198,7 +1200,7 @@ function controlBridge(setup: BridgeSetup) {
         project_id: proposal.project_id,
         section: "proposals",
       });
-      const { given, ...waits } = waiting?.answerWaits ?? {};
+      const { given, late: _late, ...waits } = waiting?.answerWaits ?? {};
       if (given) deliverAnswer(id);
       return { proposal, ...waits };
     }
@@ -1316,6 +1318,10 @@ function controlBridge(setup: BridgeSetup) {
           args.option_id as string | undefined,
           String(words),
         );
+        if (settled && waiting.answerWaits?.late) {
+          waiting.held = () => reply(id, settled);
+          return () => undefined;
+        }
         return () => (settled ? reply(id, settled) : refuse(id, "not_found"));
       }
       case "mail.list":

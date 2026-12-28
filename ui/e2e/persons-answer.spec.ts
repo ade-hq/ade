@@ -9,6 +9,7 @@ import {
   controlRequests,
   leadRole,
   publishTerminal,
+  teamId,
   terminals,
   waitingCore,
   workerRole,
@@ -436,3 +437,49 @@ for (const way of ways) {
     },
   );
 }
+
+test(
+  "a proposal that is answered opens again once the core has replied",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const setup = everythingWaits();
+    setup.waiting.answerWaits = {
+      kept: "key",
+      letters_held: key,
+      late: true,
+    };
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addControlCore(page, {
+      available: true,
+      sessions: [],
+      consents: [],
+      ...setup,
+      decisions: [],
+    });
+    await page.goto(`/?project=${teamId}&tab=agents&team=proposals`);
+    const card = page
+      .locator(".owner-page-card")
+      .filter({ hasText: "Новый экран оплаты" });
+    const button = (name: string) =>
+      card.getByRole("button", { name, exact: true });
+    await button(words.ru.choose).click();
+    await card.getByRole("textbox").fill("Да, такой.");
+    await button(words.ru.save).click();
+    // It is in the other list by now, and the reply is still to come.
+    const answered = page.locator("section:has(> h2)", {
+      hasText: "Отвеченные предложения",
+    });
+    await expect(answered.locator(".owner-page-card")).toHaveCount(1);
+    await expect(button("Сохранение…"), "it is on its way").toBeDisabled();
+    const stale = card.getByRole("status");
+    await expect(stale, "nothing else has changed the round").toHaveCount(0);
+
+    await waitingCore(page, "release");
+    await button("Открыть раунд").click();
+    await expect(card.getByRole("textbox"), "what was sent").toHaveValue("");
+    await expect(stale, "nothing else has changed the round").toHaveCount(0);
+    await expect(page.locator(".notice")).toHaveText(words.ru.payer);
+  },
+);
