@@ -1347,8 +1347,10 @@ export function RoleTabHeader(props: {
       ? choice.session
       : undefined;
   };
+  const defaultStartSession = (): LaunchSession =>
+    startsResume() ? "resume" : "new";
   const readStartSession = (): LaunchSession =>
-    paletteSession() ?? (startsResume() ? "resume" : "new");
+    paletteSession() ?? defaultStartSession();
   const startSession = press.hold(readStartSession);
   /**
    * ADE-620: the client that the person chose, while the plan of the project would choose one. It
@@ -3189,7 +3191,7 @@ export function RoleTabHeader(props: {
           // While the managed copy is fetched, «Запустить» starts the role
           // in its terminal (ADE-266 B11), as the button does.
           if (managedFallback()) return answer(undefined);
-          return answer(startReason());
+          return answer(startReason(defaultStartSession()));
         case "role.stop":
           return answer(stopReason());
         case "role.resume":
@@ -3233,13 +3235,14 @@ export function RoleTabHeader(props: {
             fallback();
             return false;
           }
-          const session = readStartSession();
+          const session = defaultStartSession();
           if (!asks && showPaletteStartCost(session)) return true;
+          setPaletteStart(undefined);
           relaunches(
             session === "resume" ? text.resume : text.newSession,
             session,
             undefined,
-            () => Boolean(startHint()),
+            () => Boolean(launchAccount(session)),
           )();
           return asks;
         }
@@ -3253,13 +3256,20 @@ export function RoleTabHeader(props: {
           return asks;
         case "role.resume": {
           if (!asks && showPaletteStartCost("resume")) return true;
+          setPaletteStart(undefined);
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
           const label = lead() === "stop" ? text.restartSession : text.resume;
-          relaunches(label, "resume", undefined, shownForResume)();
+          relaunches(
+            label,
+            "resume",
+            undefined,
+            asks ? shownForResume : () => Boolean(launchAccount("resume")),
+          )();
           return asks;
         }
         case "role.restart":
           if (!asks && showPaletteStartCost("new")) return true;
+          setPaletteStart(undefined);
           relaunches(
             text.newSession,
             "new",
