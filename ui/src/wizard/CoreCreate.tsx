@@ -27,6 +27,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "../core/RoleFieldRow";
 import {
   antigravityCloudWarning,
+  launchChargeTerms,
   usesAccountLaunchOrder,
 } from "../core/launch-account";
 import { LocalServerField } from "../core/LocalServerField";
@@ -49,7 +50,7 @@ import type {
   Common_ProjectCreation,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { createPointerPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import {
   FirstTaskField,
@@ -1737,22 +1738,34 @@ export function CorePlanStep(props: {
     if (shown.kind !== "choose") return null;
     return planned()?.plan.roles.find((role) => role.key === shown.key) ?? null;
   };
-  const cloudWarning = props.hold(() => {
+  const startingAccounts = () => {
     const shown = review();
-    const ids =
-      shown.kind === "choose"
-        ? [shown.accountId]
-        : planned()
-            ?.plan.roles.filter((role) => role.start === "now")
-            .map((role) => role.account_id);
+    return shown.kind === "choose"
+      ? [shown.accountId]
+      : (planned()
+          ?.plan.roles.filter((role) => role.start === "now")
+          .map((role) => role.account_id) ?? []);
+  };
+  const cloudWarning = props.hold(() => {
+    const ids = startingAccounts();
     return accounts()
       .map((account) =>
-        ids?.includes(account.id)
-          ? antigravityCloudWarning(account)
-          : undefined,
+        ids.includes(account.id) ? antigravityCloudWarning(account) : undefined,
       )
       .find(Boolean);
   });
+  const approvalTerms = () => [
+    review(),
+    planned()?.plan_hash,
+    review().kind === "new" ? answers() : undefined,
+    cloudWarning(),
+    startingAccounts().map((id) => launchChargeTerms(props.accounts, id)),
+    approvable(),
+  ];
+  const approvalPress = createPointerPress(
+    approvalTerms,
+    () => props.hold.live?.(approvalTerms) ?? approvalTerms(),
+  );
   const approveLabel = () => {
     const shown = review();
     if (shown.kind === "continue") return text.continue;
@@ -2063,7 +2076,11 @@ export function CorePlanStep(props: {
                 .filter(Boolean)
                 .join(" ") || undefined
             }
-            onClick={() => void approve()}
+            onPointerDown={approvalPress.begin}
+            onKeyDown={approvalPress.key}
+            onClick={(event) => {
+              if (approvalPress.accept(event)) void approve();
+            }}
           >
             {sending() ? text.sending : approveLabel()}
           </button>

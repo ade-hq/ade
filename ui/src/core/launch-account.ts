@@ -176,6 +176,28 @@ export function launchCostAccount(
   return listed?.find((entry) => entry.id === accountId);
 }
 
+/** Charge terms for the account named on a launch control. Quota updates alone
+ * do not change the terms of a press. */
+export function launchChargeTerms(
+  actions: AccountActions | null,
+  id: string | null | undefined,
+) {
+  const account = actions?.list().find((entry) => entry.id === id);
+  return (
+    account && [
+      account.id,
+      account.label,
+      account.client,
+      account.kind,
+      account.sign_in.state,
+      account.sign_in.method,
+      account.sign_in.identity,
+      account.overage,
+      accountCostHint(account),
+    ]
+  );
+}
+
 export const antigravityCloudWarning = (account: Common_Account | undefined) =>
   account?.client === "antigravity" && account.antigravity_google_cloud
     ? strings.core.antigravityRoute.warning

@@ -23,6 +23,7 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
+  launchChargeTerms,
   namedArgs,
   needsWholeRow,
   newSessionPair,
@@ -346,6 +347,36 @@ export function createWaitingLaunch(
     /** Why the last press started nothing. */
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
+    terms(picked?: string, model?: string, fromCard?: ShownResolution) {
+      const own = role();
+      const resolution = fromCard ?? shownLegacy();
+      const shown = preview();
+      const id =
+        picked ||
+        resolution?.resolution.binding.account_id ||
+        shownAccount(shown) ||
+        shown?.charge_check?.account_id;
+      return [
+        controls.projectId(),
+        own.id,
+        own.key,
+        own.client,
+        own.local,
+        model ?? own.model,
+        own.effort,
+        mode(),
+        keeps(),
+        asksAlone?.(),
+        naming(),
+        id,
+        launchChargeTerms(controls.accounts(), id),
+        picked ? undefined : shown?.next,
+        picked ? undefined : shown?.choice?.reason,
+        resolution?.resolution.binding.resolved_by,
+        resolution?.resolution.paid_elsewhere ?? shown?.paid_elsewhere,
+        isPaused(shown),
+      ];
+    },
     /** A picked account is explicit. The plan's account is an expectation. */
     start(picked?: string, model?: string, fromCard?: ShownResolution) {
       if (!picked) {

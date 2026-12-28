@@ -79,7 +79,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
-import { createPress } from "../shell/press";
+import { createPointerPress, createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { createMinuteClock } from "../team/stop";
@@ -107,6 +107,7 @@ import {
 import {
   antigravityCloudWarning,
   accountName,
+  launchChargeTerms,
   accountOptions,
   describeAccountLimit,
   limitDetails,
@@ -681,6 +682,14 @@ function HandAgent(props: {
         .find((account) => account.id === pending()?.account_id),
     ),
   );
+  const adoptionTerms = () => [
+    props.controls.projectId(),
+    pending()?.resume,
+    pending()?.client,
+    launchChargeTerms(props.controls.accounts(), pending()?.account_id),
+    confirmStop?.checked,
+  ];
+  const adoptionPress = createPointerPress(adoptionTerms);
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () => {
       const defaults = pending();
@@ -801,6 +810,7 @@ function HandAgent(props: {
                     type="submit"
                     class="primary"
                     disabled={props.controls.busy()}
+                    {...adoptionPress.submit}
                   >
                     {text.adopt}
                   </button>
@@ -1477,6 +1487,34 @@ export function StartForm(props: {
         .find((row) => row.id === id),
     );
   });
+  const startTerms = () => {
+    const resume = local() ? undefined : past.resume();
+    const destinationId = resume ? past.destination() : undefined;
+    const order = resolved();
+    const id = resume
+      ? (destinationId ?? resume.account_id)
+      : account() ||
+        shownPlanned() ||
+        chargesToCheck()?.id ||
+        (order?.kind === "account" ? order.accountId : undefined);
+    return [
+      props.controls.projectId(),
+      resume,
+      destinationId,
+      id,
+      launchChargeTerms(props.controls.accounts(), id),
+      launchWarning(),
+      startClient(),
+      local() ? destination() : undefined,
+      byPlan() ? selection()?.preview?.next?.model : named.model(),
+      byPlan() ? undefined : named.effort(),
+      folder()?.id,
+      mode(),
+    ];
+  };
+  const startPress = createPointerPress(startTerms, () =>
+    press.live(startTerms),
+  );
   const launchOrderHint = () => {
     if (selection()?.managed) {
       const preview = selection()?.preview;
@@ -1882,6 +1920,7 @@ export function StartForm(props: {
           <button
             type="submit"
             class="primary"
+            {...startPress.submit}
             disabled={
               busy() ||
               Boolean(blocked()) ||
