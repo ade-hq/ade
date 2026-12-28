@@ -3,6 +3,7 @@
 mod adoption;
 #[cfg(test)]
 mod introduction_tests;
+mod launch_reads;
 #[cfg(test)]
 mod launchers_in_use_tests;
 #[cfg(test)]
@@ -19,6 +20,8 @@ use crate::agents::opencode::local;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
 pub(super) mod roles_approval;
+use launch_reads::LaunchReads;
+pub(in crate::pty) use launch_reads::is_launch_changed;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
@@ -68,6 +71,7 @@ pub(super) struct RoleLaunch {
     pub(super) row: TerminalRecord,
     pub(super) plan: LaunchPlan,
     trust_project: Option<CanonicalPath>,
+    launch_versions: crate::claude::LaunchVersions,
     pub(super) account: Option<AccountBinding>,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
@@ -1195,6 +1199,9 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        let operations = self.project_role_operations(&args.project_id);
+        let request = self.start_request_order(receipt);
+        let _request = request.lock().expect("start request poisoned");
         let mut attempt = StartAttempt::default();
         loop {
             let rejected = attempt.excluded.len();
@@ -1206,6 +1213,7 @@ impl Manager {
                 args,
                 approval_id,
                 (choice, &mut attempt),
+                &operations,
             );
             if attempt.excluded.len() > rejected {
                 continue;
@@ -1237,6 +1245,7 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
         (choice, attempt): (Choice, &mut StartAttempt),
+        operations: &Mutex<()>,
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
@@ -1568,7 +1577,6 @@ impl Manager {
         } else {
             None
         };
-        let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
         let past = args
@@ -2163,7 +2171,18 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
-        let mut launch = plan_start(
+        let mut reads = LaunchReads {
+            operations,
+            order: Some(_order),
+            turn: Some(turn),
+            service,
+            store,
+            principal: &receipt.request.principal,
+            plan_pick: account_pick.is_some(),
+            generated_title: !registered_role && args.role.title.is_none(),
+        };
+        let outside = past.is_none() && adoption.is_none();
+        let mut launch = plan_launch(
             service,
             role,
             row,
@@ -2197,7 +2216,10 @@ impl Manager {
             },
             past.as_ref(),
             task_start.as_ref().map(|task| &task.args),
+            None,
+            outside.then_some(&mut reads),
         )?;
+        let turn = reads.turn.take().ok_or_else(internal)?;
         route::shown(
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
@@ -2289,6 +2311,12 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
     ) -> Result<JsonObject> {
+        // A replay queues for the same receipt without holding the project's lock.
+        let _operations = role_project(store, &args.role_id)
+            .ok()
+            .map(|project| self.project_role_operations(&project));
+        let request = self.start_request_order(receipt);
+        let _request = request.lock().expect("start request poisoned");
         let mut attempt = StartAttempt::default();
         loop {
             let rejected = attempt.excluded.len();
@@ -2304,12 +2332,18 @@ impl Manager {
             if attempt.excluded.len() > rejected {
                 continue;
             }
-            return match result {
+            match result {
+                Err(cause)
+                    if super::managed_plan::held_since_choice(&cause)
+                        && matches!(
+                            receipt.check(&*store.lock().expect("store poisoned")),
+                            Ok(None)
+                        ) => {}
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
-                    Err(attempt.first_refusal.unwrap_or(cause))
+                    return Err(attempt.first_refusal.unwrap_or(cause));
                 }
-                result => result,
-            };
+                result => return result,
+            }
         }
     }
 
@@ -2733,6 +2767,16 @@ impl Manager {
                 && relaunch_account.is_none_or(|id| *id == preflight.account.account.id)
         });
         let mut mail_prompt = None;
+        let mut reads = LaunchReads {
+            operations: &operations,
+            order: Some(_order),
+            turn: None,
+            service,
+            store,
+            principal: &receipt.request.principal,
+            plan_pick: pick.is_some(),
+            generated_title: false,
+        };
         let mut launch = plan_launch(
             service,
             role,
@@ -2762,6 +2806,7 @@ impl Manager {
             None,
             task_start.as_ref().map(|start| &start.args),
             (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
+            Some(&mut reads),
         )?;
         let prompt = prompt.or(mail_prompt);
         if resume.is_some() {
@@ -3011,6 +3056,9 @@ impl Manager {
                     Ok(())
                 },
             )?;
+            if !launch.launch_versions.current(&service.platform) {
+                return Err(launch_reads::changed());
+            }
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
             if let Some(position) = pristine.filter(|_| !core)
@@ -3409,16 +3457,26 @@ impl Manager {
     }
 
     pub(crate) fn project_role_operations(&self, project: &str) -> Arc<Mutex<()>> {
+        self.role_order(project)
+    }
+
+    fn start_request_order(&self, receipt: &Receipt) -> Arc<Mutex<()>> {
+        // Project keys in this map are UUIDs. The separate operation key stays held even
+        // while the project and repository let other requests through during a vendor read.
+        self.role_order(&format!("operation:{}", receipt.request.op_id))
+    }
+
+    fn role_order(&self, key: &str) -> Arc<Mutex<()>> {
         let mut operations = self
             .role_operations
             .lock()
             .expect("role operations poisoned");
         operations.retain(|_, lock| lock.strong_count() != 0);
-        if let Some(lock) = operations.get(project).and_then(std::sync::Weak::upgrade) {
+        if let Some(lock) = operations.get(key).and_then(std::sync::Weak::upgrade) {
             return lock;
         }
         let lock = Arc::new(Mutex::new(()));
-        operations.insert(project.into(), Arc::downgrade(&lock));
+        operations.insert(key.into(), Arc::downgrade(&lock));
         lock
     }
 
@@ -3466,6 +3524,7 @@ impl Manager {
             row,
             mut plan,
             trust_project,
+            launch_versions,
             account,
             task,
             task_cause,
@@ -3734,6 +3793,9 @@ impl Manager {
                     .claude_generation(&row.id, row.generation - 1)
                     .map_err(store_failure)?;
                 plan.generation.brought_back = before.is_some_and(|before| before.brought_back);
+            }
+            if !launch_versions.current(&service.platform) {
+                return Err(launch_reads::changed());
             }
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
@@ -4278,13 +4340,6 @@ fn new_tab(
     size: Size,
     at: i64,
 ) -> Result<TerminalRecord> {
-    let position = store
-        .terminals(Some(&role.project_id), false)
-        .map_err(store_failure)?
-        .iter()
-        .map(|row| row.position)
-        .max()
-        .map_or(0, |position| position + 1);
     Ok(TerminalRecord {
         id: Uuid::now_v7().to_string(),
         project_id: Some(role.project_id.clone()),
@@ -4300,11 +4355,21 @@ fn new_tab(
         size,
         state: State::Starting,
         generation: 0,
-        position,
+        position: next_tab_position(store, &role.project_id)?,
         created_at: at,
         updated_at: at,
         closed_at: None,
     })
+}
+
+fn next_tab_position(store: &Store, project: &str) -> Result<u64> {
+    Ok(store
+        .terminals(Some(project), false)
+        .map_err(store_failure)?
+        .iter()
+        .map(|row| row.position)
+        .max()
+        .map_or(0, |position| position + 1))
 }
 
 pub(super) fn select_client(
@@ -4360,7 +4425,7 @@ pub(super) fn plan_start(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<RoleLaunch> {
     plan_launch(
-        service, role, row, location, project, options, past, starts, None,
+        service, role, row, location, project, options, past, starts, None, None,
     )
 }
 
@@ -4375,6 +4440,7 @@ fn plan_launch(
     past: Option<&past::Selection>,
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
     mail_prompt: Option<&mut Option<String>>,
+    mut reads: Option<&mut LaunchReads<'_, '_>>,
 ) -> Result<RoleLaunch> {
     let unregistered = past.is_some() && options.account_id.is_none();
     if role.local.is_some() {
@@ -4433,13 +4499,14 @@ fn plan_launch(
             check_plain_resume_home(service, &store, binding.client, &home)?;
         }
     }
+    let source = reads.as_ref().map(|_| row.clone());
     row.generation += 1;
     row.state = State::Starting;
     row.updated_at = now();
     row.title_user = Some(role.title.clone());
     row.cwd = location.cwd.as_str().into();
-    row.cwd_canonical = location.cwd;
-    row.worktree_id = location.worktree;
+    row.cwd_canonical = location.cwd.clone();
+    row.worktree_id.clone_from(&location.worktree);
     let mut env = terminal_environment(service)?;
     #[cfg(feature = "test-loopback")]
     crate::agents::set_test_hook_endpoint(service, &mut env);
@@ -4451,6 +4518,8 @@ fn plan_launch(
         env.set("DISABLE_UPDATES", "1");
     }
     let cwd = row.cwd_canonical.as_path();
+    let mut selected = None;
+    let mut launch_versions = crate::claude::LaunchVersions::default();
     let (account, scenario) = if let Some(local) = &role.local {
         (local::client(&service.platform, cwd, &env, local)?, None)
     } else if project.origin == ProjectOrigin::Sandbox {
@@ -4482,25 +4551,54 @@ fn plan_launch(
             role_id: options.registered_role.then(|| role.id.clone()),
             project_id: Some(role.project_id.clone()),
         };
-        // A start reads a Qwen account's folder again when the stored check is old, as a
-        // shell tab's launch does (accounts.md 1.5). A move's rollback goes back as it was.
-        if options.gated {
-            service.refresh_role_account(&resolve);
-        }
         let gates = if options.gated && !options.gates_judged {
             options.gates
         } else {
             Gates::Skipped
         };
-        let account = LaunchAccount::resolve(
-            service,
-            &resolve,
-            cwd,
-            &env,
-            gates,
-            managed,
-            options.asked_account,
-        )?;
+        let select = || {
+            // Qwen reads its folder again when the stored check is old (accounts.md 1.5).
+            if options.gated {
+                service.refresh_role_account(&resolve);
+            }
+            LaunchAccount::select(service, &resolve, gates, managed, options.asked_account)
+        };
+        let account = if let Some((reads, source)) = reads.as_deref_mut().zip(source.as_ref()) {
+            let (selection, mut answer) = reads.read(&role, &location, source, || {
+                let selection = select()?;
+                let answer = selection.program(
+                    service,
+                    cwd,
+                    &env,
+                    options.asked_account,
+                    Some(&mut launch_versions),
+                );
+                Ok((selection, answer))
+            })?;
+            if !launch_versions.current(&service.platform) {
+                // Only the version belongs to the replaced executable. Keep the account choice
+                // and its gate answer, and give the new executable one question of its own.
+                launch_versions = crate::claude::LaunchVersions::after_replacement();
+                answer = reads.read(&role, &location, source, || {
+                    Ok(selection.program(
+                        service,
+                        cwd,
+                        &env,
+                        options.asked_account,
+                        Some(&mut launch_versions),
+                    ))
+                })?;
+                if !launch_versions.current(&service.platform) {
+                    return Err(launch_reads::changed());
+                }
+            }
+            let account = answer?;
+            let state = reads.account(&resolve, &account, gates)?;
+            selected = Some((resolve, gates, state));
+            account
+        } else {
+            select()?.program(service, cwd, &env, options.asked_account, None)?
+        };
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }
@@ -4509,6 +4607,14 @@ fn plan_launch(
         }
         (account, None)
     };
+    // Generation zero is a tab made by this start. The later Codex rights read
+    // only releases the order for a resume, which a new tab cannot have.
+    if let Some(reads) = reads.as_ref()
+        && source.as_ref().is_some_and(|source| source.generation == 0)
+    {
+        row.position = reads.finish_new_tab(&mut role)?;
+        row.title_user = Some(role.title.clone());
+    }
     let owner_home = service.platform.paths.home();
     if scenario.is_some()
         && let Some(session) = options
@@ -4638,9 +4744,8 @@ fn plan_launch(
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),
-            None => codex_rights::read(
-                service,
-                &codex_rights::Codex {
+            None => {
+                let codex = codex_rights::Codex {
                     program: &account.program,
                     version: account.client_version.as_deref(),
                     env: &plan.spec.env,
@@ -4649,8 +4754,42 @@ fn plan_launch(
                     trusted: location
                         .checkout_root
                         .then(|| project.canonical_path.as_path()),
-                },
-            )?,
+                };
+                let read = || codex_rights::read(service, &codex);
+                if let Some(((reads, source), (resolve, gates, state))) =
+                    reads.zip(source.as_ref()).zip(selected.as_ref())
+                {
+                    let mut ask = || {
+                        let files = launch_reads::CodexFiles::read(
+                            &service.platform,
+                            &account.program,
+                            &home,
+                            cwd,
+                        )?;
+                        // A client error belongs to the files it read. A changed launch state
+                        // still ends the operation without asking the client again.
+                        let answer = reads.read(&role, &location, source, || Ok(read()))?;
+                        if !launch_versions.current(&service.platform)
+                            || *state != reads.account(resolve, &account, *gates)?
+                        {
+                            return Err(launch_reads::changed());
+                        }
+                        Ok((answer, files.current(&service.platform)?))
+                    };
+                    let (first, current) = ask()?;
+                    if current {
+                        first
+                    } else {
+                        let (second, current) = ask()?;
+                        if !current {
+                            return Err(launch_reads::changed());
+                        }
+                        second
+                    }?
+                } else {
+                    read()?
+                }
+            }
         };
         plan.resume_with(&rights);
     }
@@ -4796,6 +4935,7 @@ fn plan_launch(
         plan,
         trust_project: (scenario.is_none() && location.checkout_root)
             .then(|| project.canonical_path.clone()),
+        launch_versions,
         account,
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,

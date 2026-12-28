@@ -339,6 +339,23 @@ fn fake_codex_at_version(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_reads(
+        core,
+        move |ctx| {
+            ctx.write_out(format!("codex-cli {version}\n").as_bytes())
+                .unwrap()
+        },
+        on_request,
+        on_launch,
+    )
+}
+
+fn fake_codex_with_reads(
+    core: &Core,
+    on_version: impl Fn(&ProcCtx) + Send + Sync + 'static,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -346,7 +363,7 @@ fn fake_codex_at_version(
     let (send, receive) = mpsc::channel();
     core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
         if args == ["--version"] {
-            ctx.write_out(format!("codex-cli {version}\n").as_bytes()).unwrap();
+            on_version(&ctx);
         } else if args.last().is_some_and(|last| last == "app-server") {
             let mut buffer = Vec::new();
             while let Some(request) = protocol_line(&ctx, &mut buffer) {

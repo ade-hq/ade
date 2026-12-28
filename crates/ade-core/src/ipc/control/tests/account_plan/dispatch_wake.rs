@@ -848,6 +848,188 @@ async fn a_silent_antigravity_dispatch_by_the_person_ends_after_ten_checks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_queued_antigravity_dispatch_on_a_key_settles_as_paid_key() {
+    use super::{
+        failed_answers::agy,
+        unseen_payer::{has_a_session, the_person_starts},
+    };
+
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 60000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::start(&core).await;
+    let (account, _, launches) = agy(&core, &mut team.owner).await;
+    let first =
+        the_person_starts(&mut team.owner, &team.project, &launches, (&account, true)).await;
+    has_a_session(&core, &account, &first["terminal"]).await;
+    let mut args = stop(&first);
+    args["session"] = json!("resume");
+    let resumed = team
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    let idle = ok(&resumed);
+    launches.recv_timeout(BOUND).unwrap();
+    let updated = team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"kind":"api_key","overage":"unknown"}),
+        )
+        .await;
+    assert_eq!(ok(&updated)["account"]["kind"], "api_key");
+
+    let args = team
+        .assignment(idle, "A task on the key-backed account")
+        .await;
+    let task = args["task_id"].clone();
+    let reply = dispatch(&mut team.owner, args).await;
+    let op = ok(&reply)["queued_dispatch"]["op_id"]
+        .as_str()
+        .expect("the person's dispatch was not queued");
+    let detail = tokio::time::timeout(BOUND, async {
+        loop {
+            let detail = task_detail(&mut team.owner, &task).await;
+            let queue = &detail["queued_dispatches"][0];
+            assert_eq!(queue["op_id"], op);
+            if queue["state"] != "queued" {
+                break detail;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the queued key-backed dispatch did not settle before its first retry");
+    let queue = &detail["queued_dispatches"][0];
+    assert_eq!(queue["state"], "refused", "{queue}");
+    assert_eq!(queue["error"]["details"]["reason"], "paid_key", "{queue}");
+    assert!(
+        launches.try_recv().is_err(),
+        "the key-backed account launched"
+    );
+}
+
+/// The saved account selects the preflight. The plan still considers the same account if the
+/// person clears that saved choice before the route is read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preflighted_antigravity_new_session_reads_limits_only_once() {
+    use super::{all_accounts::works_on_all, failed_answers::agy, unseen_payer::the_person_starts};
+
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "reading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::start(&core).await;
+    let (account, _, launches) = agy(&core, &mut team.owner).await;
+    let first =
+        the_person_starts(&mut team.owner, &team.project, &launches, (&account, true)).await;
+    // Keep the account choice, with no live session for the periodic gate reader.
+    let stopped = team
+        .owner
+        .mutation("agent.stop", stop(&first), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+    let pid = u32::try_from(first["terminal"]["process"]["pid"].as_u64().unwrap()).unwrap();
+    wait("the initial Antigravity process to exit", || {
+        core.machine.identity_of(pid).is_none().then_some(())
+    })
+    .await;
+    works_on_all(&core, &team.project);
+    let updated = team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"unknown","limit_ceiling_percent":80}),
+        )
+        .await;
+    assert_eq!(ok(&updated)["account"]["limit_ceiling_percent"], 80);
+    let role = first["role"]["id"].as_str().unwrap();
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    // The relaunch has a lead's ordinary scope over a worker they started.
+    let started_by = json!({"kind":"role","role_id":team.lead["role"]["id"]});
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE roles SET started_by = ?2 WHERE id = ?1",
+                params![role, started_by.to_string()],
+            )
+            .unwrap(),
+        1
+    );
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (asked, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new({
+            let reads = reads.clone();
+            move |ctx: ProcCtx, args| match args.as_slice() {
+                [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
+                [usage, format] if usage == "usage" && format == "--json" => {
+                    if reads.fetch_add(1, Ordering::AcqRel) == 0 {
+                        asked.send(()).unwrap();
+                        kept.lock()
+                            .unwrap()
+                            .take()
+                            .unwrap()
+                            .recv_timeout(BOUND)
+                            .unwrap();
+                    }
+                    ctx.exit(1);
+                }
+                [format, json, models]
+                    if format == "--output-format" && json == "json" && models == "models" =>
+                {
+                    ctx.exit(1)
+                }
+                _ => {
+                    panic!("a new Antigravity generation started with an unread ceiling: {args:?}")
+                }
+            }
+        }),
+    );
+    let mut args = stop(&first);
+    args["session"] = json!("new");
+    args["client"] = json!("antigravity");
+    let relaunch =
+        tokio::spawn(async move { lead.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    question
+        .recv_timeout(BOUND)
+        .expect("the saved choice did not preflight");
+    assert_eq!(
+        core.db()
+            .execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])
+            .unwrap(),
+        1
+    );
+    core.db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&account.id],
+        )
+        .unwrap();
+    // The accidental second read must be outside the reader's one-millisecond floor.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    release.send(()).unwrap();
+    let reply = relaunch.await.unwrap();
+    assert_eq!(
+        reads.load(Ordering::Acquire),
+        1,
+        "the new-session route asked for limits again after its preflight: {reply}"
+    );
+    assert_eq!(
+        reply["error"]["details"]["reason"], "ceiling_unknown",
+        "{reply}"
+    );
+    assert!(terminal_generation(&core, &first["terminal"], 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent() {
     cross_project_dispatch(true).await;
 }
@@ -1044,6 +1226,32 @@ async fn project_dispatch_order(recall: bool) {
     let first_idle = ok(&resumed);
     agy_launches.recv_timeout(BOUND).unwrap();
 
+    let earlier_idle = if recall {
+        let started = team
+            .owner
+            .mutation(
+                "agent.start",
+                json!({"project_id":team.project,"role":{"key":"earlier","title":"Earlier"},
+                    "client":"antigravity","account_id":account.id,"cwd":{"kind":"project"},
+                    "control":{"set":"worker"},"prompt":"Read the example"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let started = ok(&started);
+        agy_launches.recv_timeout(BOUND).unwrap();
+        has_a_session(&core, &account, &started["terminal"]).await;
+        let mut args = stop(started);
+        args["session"] = json!("resume");
+        let resumed = team
+            .owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await;
+        agy_launches.recv_timeout(BOUND).unwrap();
+        Some(ok(&resumed).clone())
+    } else {
+        None
+    };
+
     let codex_launches = fake_codex(&core);
     let codex = Account::create_codex(&mut team.owner, "codex-one").await;
     codex.catalogue(&["gpt-6.2-sol"]);
@@ -1081,21 +1289,32 @@ async fn project_dispatch_order(recall: bool) {
         None
     };
     let last_args = team.assignment(&last_idle, "The last dispatch").await;
+    let earlier_args = if let Some(role) = &earlier_idle {
+        Some(team.assignment(role, "The preceding dispatch").await)
+    } else {
+        None
+    };
     let first_task = first_args["task_id"].clone();
     let last_task = last_args["task_id"].clone();
 
     let (asked, question) = mpsc::channel();
     let (release, kept) = mpsc::channel();
-    let kept = Mutex::new(Some(kept));
+    let kept = Mutex::new(kept);
+    let questions = AtomicUsize::new(if recall { 2 } else { 1 });
     let (started, agy_starts) = mpsc::channel();
     core.machine.register_program(
         core.root.path().join("bin/agy"),
         Arc::new(move |ctx: ProcCtx, args| match args.as_slice() {
             [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
             [usage, format] if usage == "usage" && format == "--json" => {
-                if let Some(kept) = kept.lock().unwrap().take() {
+                if questions
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+                {
                     asked.send(()).unwrap();
-                    if kept.recv_timeout(2 * BOUND).is_err() {
+                    if kept.lock().unwrap().recv_timeout(2 * BOUND).is_err() {
                         return;
                     }
                 }
@@ -1110,11 +1329,20 @@ async fn project_dispatch_order(recall: bool) {
         }),
     );
     let (mut lead, _) = core.capability(&team.lead_launch).await;
+    if let Some(args) = earlier_args {
+        let response = dispatch(&mut lead, args).await;
+        assert!(ok(&response)["queued_dispatch"].is_object());
+        question
+            .recv_timeout(BOUND)
+            .expect("the preceding dispatch did not park its project worker");
+    }
     let response = dispatch(&mut lead, first_args).await;
     assert!(ok(&response)["queued_dispatch"].is_object());
-    question
-        .recv_timeout(BOUND)
-        .expect("the first dispatch did not ask Antigravity for usage");
+    if !recall {
+        question
+            .recv_timeout(BOUND)
+            .expect("the first dispatch did not ask Antigravity for usage");
+    }
 
     let recalled = if let Some(args) = recalled_args {
         let task = args["task_id"].clone();
@@ -1130,6 +1358,14 @@ async fn project_dispatch_order(recall: bool) {
     let response = dispatch(&mut team.owner, last_args).await;
     assert!(ok(&response)["queued_dispatch"].is_object());
     if let Some((task, op)) = &recalled {
+        // All three entries were queued before the preceding worker could finish.
+        release.send(()).unwrap();
+        agy_starts
+            .recv_timeout(BOUND)
+            .expect("the preceding dispatch did not start");
+        question
+            .recv_timeout(BOUND)
+            .expect("the worker did not park on the first of the collected entries");
         let reply = lead
             .mutation(
                 "task.recall",
@@ -1140,9 +1376,16 @@ async fn project_dispatch_order(recall: bool) {
         ok(&reply);
         let detail = task_detail(&mut team.owner, task).await;
         assert_eq!(detail["queued_dispatches"][0]["state"], "withdrawn");
+    } else {
+        // Leave enough time for another sweep while the first dispatch is held.
+        tokio::time::sleep(Duration::from_millis(700)).await;
     }
     let detail = task_detail(&mut team.owner, &last_task).await;
     assert_eq!(detail["queued_dispatches"][0]["state"], "queued");
+    assert!(
+        codex_launches.try_recv().is_err(),
+        "a later dispatch started while the first was parked"
+    );
     release.send(()).unwrap();
 
     agy_starts

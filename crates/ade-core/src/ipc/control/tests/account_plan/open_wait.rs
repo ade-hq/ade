@@ -76,6 +76,85 @@ async fn simultaneous_starts_reserve_distinct_english_titles() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let _initial = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let codex = Account::create_codex(&mut owner, "codex-one").await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    codex.reading(&core, 20, now() + FIVE_HOURS);
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "claude-one",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    claude.reading(&core, 20, now() + FIVE_HOURS);
+
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "Codex waiting on its version").unwrap();
+    let (asked, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                if let Some(kept) = kept.lock().unwrap().take() {
+                    asked.send(ctx.pid()).unwrap();
+                    kept.recv_timeout(BOUND).unwrap();
+                }
+                let _ = ctx.write_out(b"codex-cli 0.177.0\n");
+                return;
+            }
+            while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    let mut other = core.owner().await;
+    let args = json!({"project_id":project, "role":{"key":"early"}, "client":"codex",
+        "account_id":codex.id, "model":"gpt-6.2-sol", "effort":"high", "cwd":{"kind":"project"}});
+    let first =
+        tokio::spawn(async move { owner.mutation("agent.start", args, Uuid::now_v7()).await });
+    let reader = question
+        .recv_timeout(BOUND)
+        .expect("Codex received the launch version question");
+    let second = tokio::time::timeout(
+        // The first launch's version read has a two-second bound.
+        Duration::from_millis(1500),
+        other.mutation(
+            "agent.start",
+            json!({"project_id":project, "role":{"key":"later"}, "client":"claude_code",
+                "account_id":claude.id, "cwd":{"kind":"project"}}),
+            Uuid::now_v7(),
+        ),
+    )
+    .await;
+    let still_reading = !first.is_finished() && core.machine.identity_of(reader).is_some();
+    let _ = release.send(());
+
+    let first = first.await.unwrap();
+    let second = second.expect("the second tab starts while Codex is still waiting");
+    assert!(
+        still_reading,
+        "the first version question ended before release"
+    );
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let store = store.lock().unwrap();
+    let position = |reply: &Value| {
+        let id = ok(reply)["terminal"]["id"].as_str().unwrap();
+        store.terminal(id).unwrap().unwrap().position
+    };
+    let (first, second) = (position(&first), position(&second));
+    assert_eq!(first, second + 1, "two starts reused the same tab position");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_role_of_a_team_in_claudes_terminal_gets_the_lines_with_its_first_message() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let codex = fake_codex(&core);
