@@ -1,0 +1,66 @@
+name: ADE-996 Windows dated-stop folder reader
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-windows-folder-read"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  compile:
+    name: Clippy without running cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash .github/probes/ade-996-windows-folder/run.sh compile
+
+  rounds:
+    name: Dated restart, ten Windows rounds
+    needs: compile
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash .github/probes/ade-996-windows-folder/run.sh rounds
+      - name: Upload every round
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-windows-folder-readers
+          path: artifacts/ade-996-windows-folder/
+          if-no-files-found: error
+          retention-days: 7

@@ -271,6 +271,16 @@ impl Folders {
         (!state.taken.is_empty()).then_some(AccountClient::ClaudeCode)
     }
 
+    #[cfg(test)]
+    pub(crate) fn trace_leases(&self) -> Vec<(PathBuf, &'static str, bool)> {
+        let state = self.state.lock().expect("folders poisoned");
+        [("taken", &state.taken), ("beside", &state.beside)]
+            .into_iter()
+            .flat_map(|(lease, folders)| folders.keys().map(move |folder| (folder, lease)))
+            .map(|(folder, lease)| (folder.clone(), lease, state.introduced.contains(folder)))
+            .collect()
+    }
+
     /// Waits until every client has ended, up to `bound`.
     pub(crate) fn wait_idle(&self, bound: Duration) -> bool {
         let state = self.state.lock().expect("folders poisoned");

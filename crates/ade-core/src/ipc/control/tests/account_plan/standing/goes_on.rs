@@ -41,6 +41,15 @@ struct Stays {
 
 impl Stays {
     fn install(core: &mut Core, five_hour: (u64, i64), told: Told) -> Arc<Self> {
+        Self::install_traced(core, five_hour, told, None)
+    }
+
+    fn install_traced(
+        core: &mut Core,
+        five_hour: (u64, i64),
+        told: Told,
+        trace: Option<Arc<folder_read_trace::Reads>>,
+    ) -> Arc<Self> {
         let client = Arc::new(Self {
             five_hour,
             told,
@@ -58,6 +67,9 @@ impl Stays {
             core.root.path().canonicalize().unwrap().join("bin/claude"),
             Arc::new(move |ctx: ProcCtx, args| {
                 let words: Vec<_> = args.iter().map(String::as_str).collect();
+                let _reader = trace
+                    .as_ref()
+                    .and_then(|trace| trace.open("Stays", &ctx, &words));
                 match words.as_slice() {
                     ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
@@ -625,9 +637,33 @@ async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_stop() {
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let trace = Arc::new(folder_read_trace::Reads::new());
+    let (mut core, _vendor, mut owner, pair) =
+        with_traced_pair(looks_often(""), Some(trace.clone())).await;
     let reset = now() + 60 * MINUTE;
-    let client = Stays::install(&mut core, (30, reset), Told::Undated);
+    let client = Stays::install_traced(&mut core, (30, reset), Told::Undated, Some(trace.clone()));
+    let leaves = |phase: &str, core: &Core| {
+        client.goes.store(true, Ordering::SeqCst);
+        let service = core.service();
+        let idle = service.accounts.folders.wait_idle(BOUND);
+        if idle {
+            client.goes.store(false, Ordering::SeqCst);
+        }
+        println!("folder wait: phase={phase} idle={idle}");
+        if !idle {
+            for (folder, lease, introduced) in service.accounts.folders.trace_leases() {
+                println!(
+                    "folder lease: account={} lease={lease} introduced={introduced}",
+                    folder_read_trace::account(&folder)
+                );
+            }
+        }
+        trace.print(phase);
+        assert!(
+            idle,
+            "{phase}: core.service().accounts.folders.wait_idle(BOUND)"
+        );
+    };
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reboot", "reset"], 0).await;
@@ -636,7 +672,7 @@ async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_sto
     five_hour(&core, &pair.first, (100, reset), now());
     two_looks(&core).await;
 
-    client.leaves(&core);
+    leaves("before restart", &core);
     let _owner = restarts_after(&mut core, |db| {
         let sample = now();
         let reading = json!({
@@ -662,7 +698,7 @@ async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_sto
     five_hour(&core, &pair.first, (30, reset), now());
     let (_, resumed) = comes_back(&core, &[role]).await;
     assert_eq!(resumed.terminal["generation"], 2);
-    client.leaves(&core);
+    leaves("after resume", &core);
 }
 
 /// An agent in adehq's dialogue gets the line only once its session is proved, and the account is

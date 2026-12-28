@@ -10,6 +10,7 @@ mod brought_back;
 mod charge_recovery;
 mod extra_usage;
 mod failback;
+mod folder_read_trace;
 mod goes_on;
 mod limit_move;
 mod missing_package;
@@ -68,6 +69,13 @@ impl Vendor {
 
 /// The fixture's Claude, which also answers readings. Without figures its answer is unreadable.
 fn with_readings(core: &mut Core) -> Arc<Vendor> {
+    with_traced_readings(core, None)
+}
+
+fn with_traced_readings(
+    core: &mut Core,
+    trace: Option<Arc<folder_read_trace::Reads>>,
+) -> Arc<Vendor> {
     // A reading asks the client for its version in the person's home, which this machine lacks.
     fs::create_dir_all(core.service().platform.paths.home()).unwrap();
     let vendor = Arc::new(Vendor::default());
@@ -79,6 +87,9 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
             let words: Vec<_> = args.iter().map(String::as_str).collect();
+            let _reader = trace
+                .as_ref()
+                .and_then(|trace| trace.open("Vendor", &ctx, &words));
             match words.as_slice() {
                 ["--version"] if double.updated.load(Ordering::SeqCst) => {
                     ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
@@ -325,8 +336,15 @@ async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
     with_pair(looks_often("")).await
 }
 
-async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
-    let vendor = with_readings(&mut core);
+async fn with_pair(core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
+    with_traced_pair(core, None).await
+}
+
+async fn with_traced_pair(
+    mut core: Core,
+    trace: Option<Arc<folder_read_trace::Reads>>,
+) -> (Core, Arc<Vendor>, Client, Pair) {
+    let vendor = with_traced_readings(&mut core, trace);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     // Without automatic moves, so the roles stay where they stand.
