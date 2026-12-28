@@ -146,17 +146,6 @@ pub(super) fn read(
     cached
 }
 
-/// Called by a blocking catalogue request which already holds the active-request guard.
-pub(super) fn verified(
-    service: &Service,
-    client: AccountClient,
-    env: &Environment,
-    budget: Duration,
-) -> Option<String> {
-    let program = detection::program(&service.platform, client, env)?;
-    verified_program(service, client, program, env, budget)
-}
-
 /// The version of one named program, from the same cache.
 pub(super) fn verified_program(
     service: &Service,
