@@ -174,6 +174,19 @@ fn stored_at(row: &AccountRecord) -> Option<i64> {
     given_at(stored).filter(|_| stored.state != SignInState::Unknown)
 }
 
+/// Whether adehq has stored that nobody is signed in there, or that the sign-in has expired.
+fn is_over(row: &AccountRecord) -> bool {
+    matches!(
+        row.account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    )
+}
+
+/// The same, and it was heard no earlier than `at`.
+pub(crate) fn over_since(row: &AccountRecord, at: i64) -> bool {
+    is_over(row) && stored_at(row).is_some_and(|stored| stored >= at)
+}
+
 struct ChargeQuestion {
     folder: FileId,
     sign_in: AccountSignIn,
@@ -478,11 +491,12 @@ impl Service {
     }
 
     /// Whether nobody has to ask who pays there right now: the client named the plan a moment ago, and
-    /// the same sign-in is still in the folder. The settings are looked at elsewhere.
+    /// the same sign-in is still in the folder. If it has said since then that nobody is signed in, that
+    /// counts. The settings are looked at elsewhere.
     pub(crate) fn plan_just_named(&self, row: &AccountRecord) -> bool {
         let proofs = &self.accounts.proofs;
         proofs.named_the_plan_lately(row)
-            && (row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
+            && (!is_over(row) && row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
             && proofs
                 .plan_mark(row)
                 .is_some_and(|then| then.is_still(&self.sign_in_mark(row)))

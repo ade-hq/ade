@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{
     accounts::{
+        claude_question::over_since,
         claude_usage::PROOF_MS,
         moves::{Payers, PaysNow},
     },
@@ -649,8 +650,7 @@ struct Question {
     asked_at: Option<i64>,
     /// The sign-in that was there then.
     about: Option<SignedIn>,
-    /// When the client said that the plan pays, and for which sign-in.
-    paid: Option<(i64, SignedIn)>,
+    paid: Option<Paid>,
     /// Since when it has not said who pays, and for which sign-in.
     silent: Option<(i64, SignedIn)>,
     /// It has said meanwhile that nobody is signed in there.
@@ -659,6 +659,13 @@ struct Question {
     silent_at: Option<i64>,
     /// The person has been told of this silence.
     silence_told: bool,
+}
+
+/// The client has said that the plan pays.
+struct Paid {
+    asked_at: i64,
+    at: i64,
+    signed_in: SignedIn,
 }
 
 /// What the client said, each with the sign-in that it was asked about.
@@ -731,8 +738,11 @@ impl Manager {
         questions
             .get(&row.account.id)
             .and_then(|question| question.paid.as_ref())
-            .is_some_and(|(at, signed_in)| {
-                lately(*at) && signed_in.still_stands(service, Some(row))
+            .is_some_and(|paid| {
+                lately(paid.at)
+                    // It has not said since then that nobody is signed in.
+                    && !over_since(row, paid.asked_at)
+                    && paid.signed_in.still_stands(service, Some(row))
             })
     }
 
@@ -1059,7 +1069,12 @@ impl Manager {
             let mut signed_out = None;
             let silence = match answer {
                 Said::Plan(signed_in) => {
-                    question.paid = Some((now(), signed_in));
+                    let at = now();
+                    question.paid = Some(Paid {
+                        asked_at: question.asked_at.unwrap_or(at),
+                        at,
+                        signed_in,
+                    });
                     None
                 }
                 Said::Another(signed_in) => {
@@ -1297,8 +1312,9 @@ impl Manager {
         let mut questions = self.questions.0.lock().expect("questions poisoned");
         for question in questions.values_mut() {
             question.asked_at = question.asked_at.map(|at| at - ms);
-            if let Some((at, _)) = &mut question.paid {
-                *at -= ms;
+            if let Some(paid) = &mut question.paid {
+                paid.asked_at -= ms;
+                paid.at -= ms;
             }
         }
     }
