@@ -72,6 +72,22 @@ pub(in crate::pty) fn may_check(
     let Some(tab) = db.terminal(&wait.terminal)? else {
         return Ok(false);
     };
+    #[cfg(test)]
+    if std::env::var_os("ADE_1061_TRACE").is_some() {
+        eprintln!(
+            "undated eligibility generation={} since={} state={:?} closed={} plan={:?} person_stop={:?} return_stop={:?} reset_off={:?}",
+            tab.generation,
+            wait.since,
+            tab.state,
+            tab.closed_at.is_some(),
+            db.moves_by_itself(&wait.project),
+            db.recovery_mark(&tab.id, tab.generation)
+                .map(|mark| mark.stop.is_some()),
+            db.return_stop(&tab.id, tab.generation)
+                .map(|stop| stop.is_some()),
+            waits_with_reset_off(db, &tab, wait)
+        );
+    }
     if tab.closed_at.is_some()
         || !db.moves_by_itself(&wait.project)?
         || db.recovery_mark(&tab.id, tab.generation)?.stop.is_some()
@@ -221,6 +237,8 @@ pub(in crate::pty) fn attempt(
     claim: UndatedMove,
     at: i64,
 ) -> Result<()> {
+    #[cfg(test)]
+    let trace = std::env::var_os("ADE_1061_TRACE").is_some();
     service.pty.check_stopping()?;
     if service.window_close_pending() {
         return Ok(());
@@ -251,6 +269,20 @@ pub(in crate::pty) fn attempt(
         };
         // The account's just-completed quota question can have released this stop.
         if !stands(&db, &tab, &adapter, process.as_deref(), source)? {
+            #[cfg(test)]
+            if trace {
+                eprintln!(
+                    "undated source no longer stands generation={} since={} state={:?} binding={:?} original_limit_stop={} input={:?} undated={:?}",
+                    tab.generation,
+                    wait.since,
+                    tab.state,
+                    adapter.binding.state,
+                    adapter.limit_stop.is_some(),
+                    source.input,
+                    db.undated_limit(&tab.id, tab.generation)
+                        .map(|stop| stop.is_some())
+                );
+            }
             return Ok(());
         }
         let role = live_role(&db, &wait.role)?;
@@ -278,6 +310,20 @@ pub(in crate::pty) fn attempt(
         (tab, role, source, plan, excluded, allowed, unchanged)
     };
 
+    #[cfg(test)]
+    if trace {
+        eprintln!(
+            "undated look source={} at={at} allowed={allowed:?} excluded={excluded:?} unchanged={unchanged:?}",
+            wait.account
+        );
+        trace_target_charges(
+            service,
+            store,
+            &allowed,
+            row.cwd_canonical.as_path(),
+            "before pick",
+        );
+    }
     if allowed.is_subset(&excluded) {
         return Ok(());
     }
@@ -309,9 +355,40 @@ pub(in crate::pty) fn attempt(
                 Some(&mut limit_wait),
             ),
         );
+        #[cfg(test)]
+        if trace {
+            trace_target_charges(
+                service,
+                store,
+                &allowed,
+                row.cwd_canonical.as_path(),
+                "after pick",
+            );
+        }
         let pick = match picked {
             Ok(pick) => pick,
             Err(error) if error.code == ErrorCode::NoAccount => {
+                #[cfg(test)]
+                if trace {
+                    eprintln!(
+                        "undated selection refused code={:?} reason={} excluded={excluded:?}",
+                        error.code, error.details["reason"]
+                    );
+                    if let Some(items) = error.details["candidates"].as_array() {
+                        for item in items {
+                            eprintln!(
+                                "undated candidate account={} reasons={}",
+                                item["account_id"], item["reasons"]
+                            );
+                        }
+                    }
+                    if let Some(window) = &limit_wait {
+                        eprintln!(
+                            "undated reset account={} until={:?} dated={:?}",
+                            window.account, window.until, window.dated_accounts
+                        );
+                    }
+                }
                 managed_plan::move_skips(
                     &error,
                     &excluded,
@@ -344,6 +421,17 @@ pub(in crate::pty) fn attempt(
         match result {
             Ok(_) => return Ok(()),
             Err(error) => {
+                #[cfg(test)]
+                if trace {
+                    eprintln!(
+                        "undated handover account={id} code={:?} reason={} skip_reason={} explanation={} account_detail={}",
+                        error.code,
+                        error.details["reason"],
+                        error.details["skipped"]["reason"],
+                        error.details["skipped"]["explanation"],
+                        error.details["account_id"]
+                    );
+                }
                 let db = store.lock().expect("store poisoned");
                 let Some(tab) = db.terminal(&row.id).map_err(store_failure)? else {
                     return Ok(());
@@ -439,6 +527,13 @@ pub(in crate::pty) fn attempt(
         .filter(|reset| *reset > at);
     next.by_target_reset = reset.is_some();
     next.next_at = reset.unwrap_or(at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
+    #[cfg(test)]
+    if trace {
+        eprintln!(
+            "undated chosen slot={} target_reset={} skipped={skipped:?}",
+            next.next_at, next.by_target_reset
+        );
+    }
     db.settle_undated_move(wait, &claim, next)
         .map_err(store_failure)?;
     if skipped.is_empty() {
@@ -478,11 +573,38 @@ pub(in crate::pty) fn attempt(
         db.record_move_block_with_letter(&block, &role.id, at, &letter)
             .map_err(store_failure)?;
     }
+    #[cfg(test)]
+    if trace && let Ok(Some(saved)) = db.active_move_block(&row.id) {
+        eprintln!("undated stored skips={:?}", saved.skipped);
+    }
     service.hub.publish(
         SubscriptionData::AccountMoveBlocked { block },
         tab.project_id.clone(),
     );
     service.pty.publish_updated(service, &db, tab)
+}
+
+#[cfg(test)]
+fn trace_target_charges(
+    service: &Service,
+    store: &SharedStore,
+    allowed: &BTreeSet<String>,
+    cwd: &Path,
+    stage: &str,
+) {
+    let db = store.lock().expect("store poisoned");
+    for id in allowed {
+        if let Ok(Some(row)) = db.account(id) {
+            eprintln!(
+                "undated charges {stage} account={id} overage={:?} saved={:?} needs_read={} local_key={} asked={:?}",
+                row.account.overage,
+                row.charges.evidence.program,
+                service.extra_charges_need_reading(&row),
+                local_payer(service, &row, cwd).is_some(),
+                db.limits_asked_at(id)
+            );
+        }
+    }
 }
 
 /// A refused program can be asked at a later look. A locally blocked billing route can

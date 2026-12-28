@@ -350,6 +350,13 @@ impl Manager {
         if stands {
             service.trace("recovery.stands_after_reset");
         }
+        #[cfg(test)]
+        if std::env::var_os("ADE_1061_TRACE").is_some() {
+            eprintln!(
+                "standing look generation={} dialogue={} restored_cut={restored_cut} proved={proved} stands={stands} undecided={undecided:?} busy={}",
+                role.generation, role.dialogue, role.busy
+            );
+        }
         if !role.dialogue || restored_cut {
             read |= self.restart(service, store, role, reading.as_ref())?;
         } else if let Some(reset) = undecided {
@@ -402,6 +409,17 @@ impl Manager {
             let waits = one.retry_at.is_some_and(|retry_at| at < retry_at);
             (one.stood(), one.obstacle.filter(|_| waits))
         });
+        #[cfg(test)]
+        let trace = std::env::var_os("ADE_1061_TRACE").is_some();
+        #[cfg(test)]
+        if trace {
+            eprintln!(
+                "standing restart generation={} stood={stood:?} paused={refused:?} busy={} by_person={}",
+                role.generation,
+                role.busy,
+                role.by_person()
+            );
+        }
         let Some(reset) = stood.filter(|_| !role.busy) else {
             return Ok(false);
         };
@@ -428,6 +446,10 @@ impl Manager {
                 self.find_obstacle(service, &store, target, reset, &role.account)?
             }
         };
+        #[cfg(test)]
+        if trace {
+            eprintln!("standing restart obstacle before payer={obstacle:?}");
+        }
         let read = self.with_standing(role, |one| {
             if obstacle == Some(Obstacle::NoReading) {
                 return one.may_ask(at);
@@ -452,6 +474,10 @@ impl Manager {
                     obstacle
                 }),
         };
+        #[cfg(test)]
+        if trace {
+            eprintln!("standing restart obstacle after payer={obstacle:?}");
+        }
         let obstacle = match obstacle {
             Some(obstacle) => obstacle,
             None => match self.press(service, store, role) {
@@ -460,6 +486,13 @@ impl Manager {
                     return Ok(false);
                 }
                 Err(refusal) => {
+                    #[cfg(test)]
+                    if trace {
+                        eprintln!(
+                            "standing restart launch refused code={:?} reason={}",
+                            refusal.code, refusal.details["reason"]
+                        );
+                    }
                     service.trace("recovery.standing_restart_refused");
                     limit_handover::reset_failed(
                         service,
@@ -1166,6 +1199,14 @@ fn own_work(service: &Service, process: &Running, adapter: &Generation, terminal
         return OwnWork::Nothing;
     }
     let work = adapter.turn.own_work();
+    #[cfg(test)]
+    if std::env::var_os("ADE_1061_TRACE").is_some() {
+        eprintln!(
+            "standing own work generation={} turn={work:?} asks_processes={}",
+            process.generation,
+            adapter.turn.asks_processes()
+        );
+    }
     if work == OwnWork::Nothing || !adapter.turn.asks_processes() {
         return work;
     }
@@ -1173,6 +1214,15 @@ fn own_work(service: &Service, process: &Running, adapter: &Generation, terminal
     let waits = service
         .control_roles
         .peers(terminal, process.generation, &calls);
+    #[cfg(test)]
+    if std::env::var_os("ADE_1061_TRACE").is_some() {
+        eprintln!(
+            "standing own work generation={} turn={work:?} event_waits={} peers={}",
+            process.generation,
+            calls.len(),
+            waits.len()
+        );
+    }
     if waits.is_empty() {
         return work;
     }

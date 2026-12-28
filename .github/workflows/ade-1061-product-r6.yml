@@ -1,0 +1,206 @@
+name: ADE-1061 product r6
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1061-product-r6"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  compile:
+    name: Types, Clippy and fixture build (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the parent and trace paths
+        run: |
+          git diff --exit-code HEAD^ HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1061-product-r6.yml" ":!crates/ade-core/src/pty/standing.rs" ":!crates/ade-core/src/pty/lifecycle/undated_move.rs" ":!crates/ade-core/src/pty/standing/without_reset.rs" ":!crates/ade-core/src/store/undated_limits.rs"
+          git show -s --format='%H %s' HEAD^
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Check page types including tests
+        run: |
+          bun install --frozen-lockfile
+          bun run types
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Compile fixture cases
+        run: |
+          if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"; then
+            jq -r 'select(.message.rendered?) | .message.rendered' "$RUNNER_TEMP/build.json" >&2
+            exit 1
+          fi
+          binary=$(jq -er 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          executable=ade-core-tests
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary=$(cygpath -u "$binary")
+            executable+=.exe
+          fi
+          mkdir -p artifacts/ade-1061-bin
+          cp -- "$binary" "artifacts/ade-1061-bin/$executable"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1061-bin-${{ matrix.os }}
+          path: artifacts/ade-1061-bin/
+          if-no-files-found: error
+      - name: Page wording and catalogues
+        run: bun run test:ui -- silent-sign-in.test.ts moves.test.ts strings.test.ts
+
+  cases:
+    name: Core case table (${{ matrix.os }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1061-bin-${{ matrix.os }}
+          path: artifacts/ade-1061-bin/
+      - name: Trace the payer, silent quota and unanswered charges
+        run: |
+          logs="$PWD/artifacts/ade-1061"
+          binary="$PWD/artifacts/ade-1061-bin/ade-core-tests"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary+=.exe
+          fi
+          chmod +x "$binary"
+          mkdir -p "$logs"
+          cd crates/ade-core
+          status=0
+          run_case() {
+            local case_name=$1
+            local log="$logs/$case_name.log"
+            local result=0
+            echo "::group::$case_name"
+            ADE_1061_TRACE=1 "$binary" "$case_name" --nocapture > "$log" 2>&1 || result=$?
+            cat "$log"
+            if ! grep -Eq '^running 1 test[[:space:]]*$' "$log"; then
+              echo 'No single case ran.'
+              status=1
+            elif [[ "$result" -eq 0 ]]; then
+              echo "Product green: $case_name"
+            else
+              echo "Product red: $case_name"
+              status=1
+            fi
+            echo '::endgroup::'
+          }
+          run_case removing_the_local_paid_route_reopens_the_undated_cut
+          run_case a_silent_target_keeps_the_half_hour_beside_a_later_named_reset
+          run_case unanswered_undated_charges_are_asked_again_at_the_half_hour
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1061-proof-${{ matrix.os }}
+          path: artifacts/ade-1061/
+          if-no-files-found: ignore
+
+  standing:
+    name: Linux standing trace (${{ matrix.scope }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [own-room, early-reads, group]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install fixture dependencies
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1061-bin-ubuntu-24.04
+          path: artifacts/ade-1061-bin/
+      - name: Record standing evidence
+        env:
+          PROBE_SCOPE: ${{ matrix.scope }}
+          ADE_1061_TRACE: "1"
+        run: |
+          logs="$PWD/artifacts/ade-1061"
+          binary="$PWD/artifacts/ade-1061-bin/ade-core-tests"
+          chmod +x "$binary"
+          mkdir -p "$logs"
+          cd crates/ade-core
+          case "$PROBE_SCOPE" in
+            own-room) case_name=source_room_at_the_retry_keeps_the_interrupted_session ;;
+            early-reads) case_name=undated_claude_asks_on_due_slots_once_across_a_restart ;;
+            group)
+              result=0
+              "$binary" 'ipc::control::tests::account_plan::standing::undated_wait::' --nocapture \
+                > "$logs/group.log" 2>&1 || result=$?
+              grep -E '^running [1-9][0-9]* tests' "$logs/group.log"
+              grep -E 'panicked at|^test result:' "$logs/group.log" || true
+              exit "$result"
+              ;;
+            *) exit 1 ;;
+          esac
+          status=0
+          passed=0
+          for round in {1..10}; do
+            log="$logs/$case_name-$round.log"
+            result=0
+            "$binary" "$case_name" --nocapture > "$log" 2>&1 || result=$?
+            if grep -Eq '^running 1 test[[:space:]]*$' "$log" && [[ "$result" -eq 0 ]]; then
+              passed=$((passed + 1))
+              echo "$case_name round $round passed"
+            else
+              status=1
+              echo "$case_name round $round failed"
+            fi
+            grep -E 'standing (own work|restart)|undated scheduler|panicked at|^test result:' "$log" || true
+          done
+          echo "$case_name: $passed of 10 passed"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1061-standing-${{ matrix.scope }}
+          path: artifacts/ade-1061/
+          if-no-files-found: error

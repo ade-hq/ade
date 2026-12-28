@@ -220,6 +220,15 @@ impl Store {
             .moves
             .get(&stop.terminal)
             .filter(|one| one.stop == stop.stop());
+        #[cfg(test)]
+        if std::env::var_os("ADE_1061_TRACE").is_some() {
+            eprintln!(
+                "undated move claim generation={} since={} at={at} prior_due={:?} reader_cooling={reader_cooling}",
+                stop.generation,
+                stop.since,
+                prior.map(|one| (one.next_at, one.by_target_reset))
+            );
+        }
         if prior.is_some_and(|one| one.next_at > at || (one.by_target_reset && reader_cooling)) {
             return Ok(None);
         }

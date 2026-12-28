@@ -17,6 +17,8 @@ pub(super) fn look(
     store: &SharedStore,
     at: i64,
 ) -> Result<BTreeSet<String>, StoreError> {
+    #[cfg(test)]
+    let trace = std::env::var_os("ADE_1061_TRACE").is_some();
     let (accounts, due, moves) = {
         let store = store.lock().expect("store poisoned");
         let mut waiting = BTreeMap::<_, Vec<_>>::new();
@@ -32,6 +34,14 @@ pub(super) fn look(
                 continue;
             }
             waiting.entry(wait.account.clone()).or_default().push(wait);
+        }
+        #[cfg(test)]
+        if trace {
+            eprintln!(
+                "undated scheduler at={at} waiting_accounts={} held_accounts={}",
+                waiting.len(),
+                held_accounts.len()
+            );
         }
         for account in store.undated_limit_accounts()? {
             if !held_accounts.contains(&account) {
@@ -59,6 +69,16 @@ pub(super) fn look(
             } else {
                 false
             };
+            #[cfg(test)]
+            if trace {
+                eprintln!(
+                    "undated scheduler account={account} at={at} now={} since={} latest={since:?} reader={reader} cooling={cooling} last_asked={:?} next_read={:?}",
+                    now(),
+                    first.since,
+                    store.limits_asked_at(&account),
+                    store.undated_limit_due(&account)
+                );
+            }
             if at.saturating_sub(first.since) < UNDATED_LIMIT_HANDOFF_MS {
                 if let Some(since) = since.filter(|_| reader) {
                     // A due slot survives the reader's cooldown, even if the preceding question
@@ -140,11 +160,23 @@ pub(super) fn look(
         }
         // This asks for quota only. Any continuation still goes through the usual gates.
         if reader {
-            if let Some(since) = since {
-                let _ = service.read_limits_after_stop(&account, since);
+            let reply = if let Some(since) = since {
+                service.read_limits_after_stop(&account, since)
             } else {
-                let _ = service.read_limits_beside_session(&account);
+                service.read_limits_beside_session(&account)
+            };
+            #[cfg(test)]
+            if trace {
+                let verdict = reply
+                    .as_ref()
+                    .map(|answer| answer.reading.as_ref().map(|reading| reading.verdict));
+                eprintln!(
+                    "undated scheduler read account={account} since={since:?} at={at} now={} verdict={:?}",
+                    now(),
+                    verdict.map_err(|error| error.code)
+                );
             }
+            drop(reply);
         }
     }
     for (stop, claim) in moves {
