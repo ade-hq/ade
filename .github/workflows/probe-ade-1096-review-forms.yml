@@ -1,0 +1,173 @@
+name: ADE-1096 review forms and keyboard
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1096-review-forms]
+
+permissions:
+  contents: read
+
+jobs:
+  types:
+    name: TypeScript (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [product, control]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &control
+        name: Restore the previous Enter handlers
+        if: matrix.arm == 'control'
+        run: |
+          git restore --source=72d4a78ae10dfe377fec36d9943ae79550daa603 -- \
+            ui/src/shell/press.ts ui/src/team/RoleForm.tsx \
+            ui/src/core/SingleAgent.tsx ui/src/core/HandoverPanel.tsx
+      - run: bun run types
+
+  review:
+    name: Default account and held Enter (${{ matrix.engine }}, ${{ matrix.arm }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        arm: [product, control]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PLAYWRIGHT_JSON_OUTPUT_FILE: artifacts/review-forms.json
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - *control
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Select the press cases in both engines
+        run: |
+          mkdir -p artifacts
+          cat > ui/playwright.press-terms.config.ts <<'TS'
+          import config from "./playwright.config";
+          export default {
+            ...config,
+            projects: config.projects?.map((project) => ({
+              ...project,
+              grepInvert: undefined,
+            })),
+            use: { ...config.use, screenshot: "only-on-failure" },
+          };
+          TS
+      - name: Run the owned press cases
+        if: matrix.arm == 'product'
+        run: |
+          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --grep-invert='Start refuses a pointer click without its own down' \
+            --retries=0 --workers=3 --trace=retain-on-failure --reporter=line,json
+      - name: Prove the three keyboard regressions
+        if: matrix.arm == 'control'
+        run: |
+          set +e
+          node node_modules/@playwright/test/cli.js test 'start-press-terms\.spec\.ts$' \
+            --config=ui/playwright.press-terms.config.ts --project="$ENGINE" \
+            --grep='holding Enter makes new lines|holding Enter from the model list' \
+            --retries=0 --workers=3 --trace=retain-on-failure --reporter=line,json
+          status=$?
+          set -e
+          [ "$status" -ne 0 ]
+          node --input-type=module <<'JS_CHECK'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "utf8"));
+          const list = (suite) => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(list)];
+          const cases = report.suites.flatMap(list);
+          assert.equal(cases.length, 3);
+          for (const spec of cases) {
+            const marker = spec.title.includes("new lines")
+              ? "the first task keeps all the new lines"
+              : "changed terms were accepted";
+            const [result] = spec.tests[0].results;
+            assert.equal(result.status, "failed", spec.title);
+            assert.ok(result.error.message.includes(marker), spec.title + " fell before " + marker);
+            console.log(spec.title + " fell at " + marker);
+          }
+          JS_CHECK
+      - name: Save browser results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1096-review-forms-${{ matrix.engine }}-${{ matrix.arm }}
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  suites:
+    name: Whole start form suites (${{ matrix.engine }})
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Start Account, Handover, Role Tab and Past Sessions
+        run: |
+          node node_modules/@playwright/test/cli.js test \
+            'start-account\.spec\.ts$' '/handover\.spec\.ts$' '/role-tab\.spec\.ts$' 'past-sessions\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=4 --reporter=line
+      - name: Role form layout and low window
+        if: always() && matrix.engine == 'webkit'
+        run: |
+          node node_modules/@playwright/test/cli.js test 'role-form-layout\.spec\.ts$' 'low-window\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project="$ENGINE" --retries=0 --workers=3 --reporter=line
+
+  frames:
+    name: Russian account field frames
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *install
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - run: |
+          node node_modules/@playwright/test/cli.js test 'ade-1096-account-field-frames\.spec\.ts$' \
+            --config=ui/playwright.config.ts --project=webkit --retries=0 --reporter=line
+      - name: Save account field frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1096-account-field-frames
+          path: artifacts/browser
+          if-no-files-found: error
+          retention-days: 7
