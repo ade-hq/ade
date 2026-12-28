@@ -3298,10 +3298,28 @@ test.describe("limit gates", () => {
       }
     });
 
-    for (const [name, stop, place] of [
-      ["ceiling", at90, `settings=accounts#account-${accountId}`],
-      ["share", share, "tab=settings#project-account-plan"],
-      ["overflow", overflow, "tab=settings#project-account-plan"],
+    for (const [name, stop, reached, query, place] of [
+      [
+        "ceiling",
+        at90,
+        gate.ceilingReached(90, null),
+        "settings=accounts",
+        `account-${accountId}`,
+      ],
+      [
+        "share",
+        share,
+        gate.shareReached(90, null),
+        "tab=settings",
+        "project-account-plan",
+      ],
+      [
+        "overflow",
+        overflow,
+        gate.overflowExceeded(80, null),
+        "tab=settings",
+        "project-account-plan",
+      ],
     ] as const)
       test(`the link beside the ${name} opens the place to change it, ${language}`, async ({
         page,
@@ -3321,14 +3339,18 @@ test.describe("limit gates", () => {
         await page.goto(
           `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
         );
-        await inTerminals(page)
-          .locator(".role-tab-gate")
+        const line = inTerminals(page).locator(".role-tab-gate");
+        await expect(line).toHaveText(
+          `${reached}. ${gate.raiseAndStart[name]} ${gate.changeBound[name]}`,
+        );
+        await line
           .getByRole("link", { name: gate.changeBound[name], exact: true })
           .click();
         await expect
           .poll(() => page.url(), `the place of the ${name}`)
-          .toContain(place);
+          .toContain(`${query}#${place}`);
         await expect(inTerminals(page)).toBeHidden();
+        await expect(page.locator(`[id="${place}"]`)).toBeInViewport();
       });
 
     test(`a signed-out account asks for the sign-in once, ${language}`, async ({
