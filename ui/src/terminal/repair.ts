@@ -9,6 +9,7 @@ export type RepairCheck = {
   elapsedMs: number;
   renderBefore: number;
   late: boolean;
+  missedRedraw?: true;
 };
 
 const LATE_SIZE_MS = 2000;
@@ -146,7 +147,11 @@ export function terminalRepair(
         beforeRedraw === check.renderBefore &&
         hasText(buffer.viewportY, buffer.viewportY + terminal.rows)
       ) {
-        log(check, renders > beforeRedraw ? "repaired" : "not repaired");
+        if (renders > beforeRedraw) log(check, "repaired");
+        else {
+          due = { ...check, missedRedraw: true };
+          useSnapshot();
+        }
       }
     });
   }
@@ -181,8 +186,8 @@ export function terminalRepair(
     }, look.delay);
   }
 
-  const intersection = new IntersectionObserver(([entry]) => {
-    intersects = entry?.isIntersecting ?? false;
+  const intersection = new IntersectionObserver((entries) => {
+    intersects = entries.at(-1)?.isIntersecting ?? false;
     visibilityChanged();
   });
   intersection.observe(host);
@@ -211,11 +216,21 @@ export function terminalRepair(
     },
     releaseReset,
     completed(check: RepairCheck, attached: boolean) {
-      if (check.late) log(check, "late size");
-      else if (visible()) {
-        if (!attached) log(check, "not repaired");
-        else if (hasText(0, terminal.buffer.active.length))
+      if (!attached) {
+        if (visible()) log(check, "not repaired");
+      } else if (check.late) log(check, "late size");
+      else if (visible() && hasText(0, terminal.buffer.active.length)) {
+        if (!check.missedRedraw || renders > check.renderBefore) {
           log(check, "repaired");
+        } else {
+          queueLook(CHECK_MS, () => {
+            if (connected())
+              log(
+                check,
+                renders > check.renderBefore ? "repaired" : "not repaired",
+              );
+          });
+        }
       }
     },
     dispose() {
