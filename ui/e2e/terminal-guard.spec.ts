@@ -29,10 +29,16 @@ type Probe = {
   arm(fault: Fault): void;
   releaseFirst(): void;
   releaseRecovery(): void;
-  releaseResize(): { elapsed: number; oldCols: number; newCols: number };
+  releaseResize(): {
+    elapsed: number;
+    oldCols: number;
+    newCols: number;
+    rows: number;
+  };
   drawDuringRecovery(): void;
   state(): {
     marker: boolean;
+    rows: number;
     scroll: number;
     selection: string;
     output: string;
@@ -186,7 +192,12 @@ function bridge(setup: Setup) {
         setup.screen = "text";
         binary(1, enc.encode(marker));
       }
-      return { elapsed: performance.now() - at, oldCols, newCols: size.cols };
+      return {
+        elapsed: performance.now() - at,
+        oldCols,
+        newCols: size.cols,
+        rows: size.rows,
+      };
     },
     drawDuringRecovery() {
       outputAfterSnapshot = true;
@@ -199,6 +210,7 @@ function bridge(setup: Setup) {
       const output = lines.join("\n");
       return {
         marker: output.includes("GUARD MARKER"),
+        rows: xterm?.rows ?? 0,
         scroll: buffer?.viewportY ?? -1,
         selection: xterm?.getSelection() ?? "",
         output,
@@ -437,10 +449,19 @@ async function resize(page: Page, delay: number, width = 1160, fault?: Fault) {
     .poll(() => page.evaluate(() => window.adeGuardProbe!.resizePending))
     .toBe(true);
   await pause(page, delay);
-  return page.evaluate((mode) => {
+  const applied = await page.evaluate((mode) => {
     if (mode) window.adeGuardProbe!.arm(mode);
     return window.adeGuardProbe!.releaseResize();
   }, fault);
+  await expect(terminal(page)).toHaveAttribute(
+    "data-cols",
+    String(applied.newCols),
+  );
+  await expect(terminal(page)).toHaveAttribute(
+    "data-rows",
+    String(applied.rows),
+  );
+  return applied;
 }
 
 async function ink(page: Page, path: string) {
@@ -599,6 +620,9 @@ test("selection and scroll hold two late sizes until only the newest can repair"
   test.skip(stage === "control", "The control has no repair snapshot");
   await setupPage(page, "text");
   await initial(page);
+  // Settle the initial height. xterm clears selection on a row-count change,
+  // so exercise the recovery guard on width changes at the same height.
+  await resize(page, 40, 1360);
   await expect.poll(async () => (await read(page)).marker).toBe(true);
   await page.evaluate(() => window.adeGuardProbe!.protectView());
   const before = await read(page);
@@ -607,6 +631,7 @@ test("selection and scroll hold two late sizes until only the newest can repair"
   const newest = await resize(page, 2500, 1280);
   expect(newest.newCols).not.toBe(newest.oldCols);
   expect(await read(page)).toMatchObject({
+    rows: before.rows,
     selection: before.selection,
     scroll: before.scroll,
     attaches: 1,
@@ -615,7 +640,17 @@ test("selection and scroll hold two late sizes until only the newest can repair"
   await page.evaluate(() => window.adeGuardProbe!.clearSelection());
   await pause(page, 250);
   expect((await read(page)).attaches).toBe(1);
-  await page.evaluate(() => window.adeGuardProbe!.finishScroll());
+  await page.evaluate(() => {
+    window.adeGuardProbe!.protectView();
+    window.adeGuardProbe!.finishScroll();
+  });
+  await pause(page, 250);
+  expect(await read(page)).toMatchObject({
+    selection: before.selection,
+    attaches: 1,
+    log: [],
+  });
+  await page.evaluate(() => window.adeGuardProbe!.clearSelection());
   await expect
     .poll(async () => (await read(page)).attaches, { timeout: 1800 })
     .toBe(2);
