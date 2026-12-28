@@ -140,6 +140,13 @@ struct StartAttempt {
     antigravity: std::collections::BTreeMap<String, Arc<AntigravityPreflight>>,
     excluded: std::collections::BTreeSet<String>,
     first_refusal: Option<super::Failure>,
+    codex_history: Option<CodexHistory>,
+}
+
+struct CodexHistory {
+    account: String,
+    session: String,
+    cwd: PathBuf,
 }
 
 impl StartAttempt {
@@ -1243,7 +1250,16 @@ impl Manager {
     ) -> Result<JsonObject> {
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let caller = crate::ipc::Caller::Owner;
-        self.start_role_choosing(service, store, receipt, &caller, args, None, choice)
+        self.start_role_choosing(
+            service,
+            store,
+            receipt,
+            &caller,
+            args,
+            None,
+            choice,
+            &mut StartAttempt::default(),
+        )
     }
 
     pub(crate) fn start_role_as(
@@ -1273,13 +1289,25 @@ impl Manager {
             && args.confirm_full_limit.is_none()
             && args.confirm_unknown_limit.is_none();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
-        self.start_role_choosing(service, store, receipt, caller, args, approval_id, choice)
-            .map_err(|cause| {
-                service
-                    .accounts
-                    .unknown_limits
-                    .issue(service, store, receipt, args, cause)
-            })
+        let mut attempt = StartAttempt::default();
+        self.start_role_choosing(
+            service,
+            store,
+            receipt,
+            caller,
+            args,
+            approval_id,
+            choice,
+            &mut attempt,
+        )
+        .map_err(|cause| {
+            let conversation = attempt.codex_history.map(|history| {
+                move |_: &Store, id: &str| {
+                    (history.account == id).then_some((history.session, history.cwd))
+                }
+            });
+            finish_limit_offer(service, store, receipt, args, cause, conversation)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1292,10 +1320,11 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
         choice: Choice,
+        attempt: &mut StartAttempt,
     ) -> Result<JsonObject> {
         let mut first = First::default();
-        let mut attempt = StartAttempt::default();
         loop {
+            attempt.codex_history = None;
             let rejected = attempt.excluded.len();
             let mut seen = None;
             let result = self.start_role_once(
@@ -1308,7 +1337,7 @@ impl Manager {
                 choice,
                 &mut first,
                 &mut seen,
-                &mut attempt,
+                attempt,
             );
             if attempt.excluded.len() > rejected {
                 continue;
@@ -1328,7 +1357,7 @@ impl Manager {
                         && !changed_while_asked(&cause)
                     {
                         return Err(if cause.code == ErrorCode::NoAccount {
-                            attempt.first_refusal.unwrap_or(cause)
+                            attempt.first_refusal.take().unwrap_or(cause)
                         } else {
                             cause
                         });
@@ -2409,18 +2438,18 @@ impl Manager {
             .as_ref()
             .and_then(|source| source.binding.as_ref())
             .or_else(|| past.as_ref().map(|source| &source.binding));
-        let history = resume
+        attempt.codex_history = resume
             .filter(|binding| binding.client == AccountClient::Codex)
             .and_then(|binding| {
                 let account = adoption
                     .as_ref()
                     .map(|source| source.account_id.as_str())
                     .or_else(|| args.resume_past.as_ref()?.account_id.as_deref())?;
-                Some((
-                    binding.id.as_deref()?,
-                    account,
-                    location.cwd.as_path().to_owned(),
-                ))
+                Some(CodexHistory {
+                    account: account.to_owned(),
+                    session: binding.id.clone()?,
+                    cwd: location.cwd.as_path().to_owned(),
+                })
             });
         let mut launch = plan_start(
             service,
@@ -2448,15 +2477,7 @@ impl Manager {
             },
             past.as_ref(),
             task_start.as_ref().map(|task| &task.args),
-        )
-        .map_err(|cause| {
-            let Some((session, source, cwd)) = history else {
-                return cause;
-            };
-            note_codex_offer_payer(service, store, cause, |_, account| {
-                (source == account).then_some((session.to_owned(), cwd))
-            })
-        })?;
+        )?;
         route::shown(
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
@@ -2589,30 +2610,26 @@ impl Manager {
                         } else {
                             cause
                         };
-                        let cause = service
-                            .accounts
-                            .unknown_limits
-                            .issue(service, store, receipt, args, cause);
-                        if args.session != AdapterSessionMode::Resume
-                            || args
+                        let conversation = (args.session == AdapterSessionMode::Resume
+                            && args
                                 .client
-                                .is_some_and(|client| client != AccountClient::Codex)
-                        {
-                            return Err(cause);
-                        }
-                        return Err(note_codex_offer_payer(
+                                .is_none_or(|client| client == AccountClient::Codex))
+                        .then_some(|db: &Store, account: &str| {
+                            let role = live_role(db, &args.role_id).ok()?;
+                            codex_role_conversation(
+                                db,
+                                &role,
+                                account,
+                                Some(args.expect_generation),
+                            )
+                        });
+                        return Err(finish_limit_offer(
                             service,
                             store,
+                            receipt,
+                            args,
                             cause,
-                            |db, account| {
-                                let role = live_role(db, &args.role_id).ok()?;
-                                codex_role_conversation(
-                                    db,
-                                    &role,
-                                    account,
-                                    Some(args.expect_generation),
-                                )
-                            },
+                            conversation,
                         ));
                     }
                     #[cfg(test)]
@@ -5694,13 +5711,22 @@ fn codex_role_conversation(
     Some((binding.id.clone()?, row.cwd_canonical.as_path().to_owned()))
 }
 
-/// An offer can warn about the exact conversation's payer independently of the account's credits.
-fn note_codex_offer_payer(
+/// The finished offer can name the exact conversation's payer independently of the account's credits.
+fn finish_limit_offer(
     service: &Service,
     store: &SharedStore,
-    mut refusal: Failure,
-    conversation: impl FnOnce(&Store, &str) -> Option<(String, PathBuf)>,
+    receipt: &Receipt,
+    args: &impl serde::Serialize,
+    refusal: Failure,
+    conversation: Option<impl FnOnce(&Store, &str) -> Option<(String, PathBuf)>>,
 ) -> Failure {
+    let mut refusal = service
+        .accounts
+        .unknown_limits
+        .issue(service, store, receipt, args, refusal);
+    let Some(conversation) = conversation else {
+        return refusal;
+    };
     if refusal.admitted {
         return refusal;
     }

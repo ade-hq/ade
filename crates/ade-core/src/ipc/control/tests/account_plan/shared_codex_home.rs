@@ -744,8 +744,7 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
     codex_payer_at_a_limit(false).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
+async fn codex_history_at_a_limit(full: bool) {
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -769,7 +768,14 @@ async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
         "local-ollama",
     );
 
-    account.reading(&core, 100, now() + FIVE_HOURS);
+    if full {
+        account.reading(&core, 100, now() + FIVE_HOURS);
+    } else {
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let at = now() - FIVE_HOURS;
+        account.reading_at(&core, 20, at + FIVE_HOURS, at);
+        fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+    }
     let args = json!({
         "project_id":project, "role":{"key":"worker","title":"Worker"},
         "client":"codex", "model":MODEL,"effort":"high",
@@ -779,16 +785,32 @@ async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
     let details = &answer["error"]["details"];
     assert_eq!(answer["error"]["admitted"], false, "{answer}");
     assert_eq!(details["account_id"], account.id, "{answer}");
-    assert!(
-        details["confirm_full_limit"]["read_at"].is_string(),
-        "{answer}"
-    );
-    assert_eq!(
-        details["confirm_full_limit"]["paid_elsewhere"],
-        json!({"kind":"way"}),
-        "the limit offer must show the conversation payer: {answer}"
-    );
+    if full {
+        assert!(
+            details["confirm_full_limit"]["read_at"].is_string(),
+            "{answer}"
+        );
+        assert_eq!(
+            details["confirm_full_limit"]["paid_elsewhere"],
+            json!({"kind":"way"}),
+            "the limit offer must show the conversation payer: {answer}"
+        );
+    } else {
+        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
+        assert!(details.get("confirm_unknown_limit").is_none(), "{answer}");
+        assert!(details.get("paid_elsewhere").is_none(), "{answer}");
+    }
     assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_from_history_names_the_payer_at_a_full_limit() {
+    codex_history_at_a_limit(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_start_from_history_offers_no_consent_at_an_unknown_limit() {
+    codex_history_at_a_limit(false).await;
 }
 
 #[cfg(unix)]
