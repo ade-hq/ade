@@ -21,6 +21,7 @@ import {
   addLateAnswers,
   answerIsLate,
   answerWith,
+  holdAnswers,
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
@@ -382,6 +383,7 @@ function costDisclosure() {
 
       await expect(wording(dialogue, initial.label, "unknown")).toBeVisible();
       await expect(wording(dialogue, paid.label, "possible")).toHaveCount(0);
+      if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
       await expect(
         page.getByText(words.changed(subscription.label, paid.label), {
@@ -406,6 +408,64 @@ function costDisclosure() {
           session: "resume",
         },
         { expect_account_id: paid.id, managed: true, session: "resume" },
+      ]);
+    });
+
+    test(`Enable Dialogue wakes after a refusal without an account ${planned ? "with" : "without"} a plan`, async ({
+      page,
+    }) => {
+      const terminal = resumableWorker();
+      const roleId = terminal.agent!.role_id;
+      const initial = { ...subscription, overage: "unknown" as const };
+      const offer = plan(initial);
+      await setup(page, {
+        accounts: [initial],
+        roles: [{ ...roles[1]!, state: "ended" }],
+        terminals: [terminal],
+        dialogueTurn: null,
+        dialogueItems: [],
+        planPreviews: planned ? { [roleId]: offer } : {},
+        launches: [{ changedTo: null }, "no_account"],
+      });
+      await page.goto(
+        `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
+      );
+      await page.locator(".terminal-head .role-tab-dialog").click();
+      const dialogue = page.locator(".role-view-dialogue:visible");
+      const button = dialogue.getByRole("button", {
+        name: ru.terminal.dialogue.composer.enable,
+        exact: true,
+      });
+      const noAccount = dialogue.getByText(ru.accounts.plan.noCandidate, {
+        exact: true,
+      });
+      await expect(wording(dialogue, initial.label, "unknown")).toBeVisible();
+      if (planned) await holdAnswers(page, "account.plan.preview");
+      await button.click();
+      await expect(noAccount).toBeVisible();
+      await expect(button).toBeDisabled();
+
+      if (planned) {
+        await answerIsLate(page);
+        await releaseAnswers(page);
+      } else {
+        await updateAccount(page, {
+          ...initial,
+          overage: "none",
+          updated_at: ago(0),
+        });
+      }
+      await expect(noAccount).toHaveCount(0);
+      await expect(button).toBeEnabled();
+      expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+      await button.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(2);
+      const requests = (await controlRequests(page)).filter(
+        ({ op }) => op === "agent.relaunch",
+      );
+      expect(requests.map(({ args }) => args)).toMatchObject([
+        { expect_account_id: initial.id },
+        { expect_account_id: initial.id },
       ]);
     });
   }

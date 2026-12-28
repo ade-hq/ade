@@ -14,6 +14,7 @@ import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type {
+  Common_Account,
   Common_AccountClient,
   Common_AccountMove,
   Common_AdapterHandover,
@@ -1265,6 +1266,23 @@ export function ProjectTerminals(props: {
     client() && !props.controls.elsewhere()
       ? text.role.busy
       : text.role.disconnected;
+  const [dialogueRefusal, setDialogueRefusal] = createSignal<{
+    terminalId: string;
+    generation: number;
+    account: string | null;
+    planned: boolean;
+    accounts: readonly Common_Account[] | undefined;
+    error: CoreError;
+  }>();
+  const currentDialogueRefusal = () => {
+    const tab = terminal();
+    const refusal = dialogueRefusal();
+    return refusal &&
+      tab?.id === refusal.terminalId &&
+      tab.generation === refusal.generation
+      ? refusal
+      : undefined;
+  };
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
     // The plan gives accounts, so it says nothing of a role on a person's own server.
@@ -1273,23 +1291,14 @@ export function ProjectTerminals(props: {
       const role = tab?.agent?.role_id;
       return role && props.controls.savedModel(role).local ? undefined : tab;
     },
-    refusal: () => props.controls.operationError(),
+    refusal: () =>
+      currentDialogueRefusal()?.error ?? props.controls.operationError(),
   });
   const dialogueCostId = createUniqueId();
-  const [dialogueRefusal, setDialogueRefusal] = createSignal<{
-    terminalId: string;
-    generation: number;
-    expected: string;
-    account: string | null;
-    planned: boolean;
-  }>();
+  const dialogueUnavailableId = createUniqueId();
   const dialogueRefusedAccount = () => {
-    const tab = terminal();
-    const refusal = dialogueRefusal();
-    return refusal &&
-      tab?.id === refusal.terminalId &&
-      tab.generation === refusal.generation &&
-      accountPlan.enabled() === refusal.planned
+    const refusal = currentDialogueRefusal();
+    return refusal && accountPlan.enabled() === refusal.planned
       ? refusal
       : undefined;
   };
@@ -1297,15 +1306,17 @@ export function ProjectTerminals(props: {
     const refusal = dialogueRefusedAccount();
     if (accountPlan.enabled()) {
       const preview = accountPlan.preview.result();
-      const planned =
-        shownAccount(preview) ?? preview?.charge_check?.account_id;
-      // The refusal is newer than a preview that still offers the rejected account.
-      if (refusal && (!planned || planned === refusal.expected))
+      if (refusal && !accountPlan.preview.answeredWith(refusal.error))
         return refusal.account;
-      return planned;
+      return shownAccount(preview) ?? preview?.charge_check?.account_id;
     }
     if (accountPlan.mode() !== "none") return undefined;
-    if (refusal) return refusal.account;
+    if (
+      refusal &&
+      (refusal.account !== null ||
+        props.controls.accounts()?.list() === refusal.accounts)
+    )
+      return refusal.account;
     return terminal()?.accounts?.find(({ client }) => client === "claude_code")
       ?.account_id;
   };
@@ -2511,9 +2522,14 @@ export function ProjectTerminals(props: {
                       class="quiet managed-enable"
                       disabled={busy() || dialogueBlocked()}
                       aria-describedby={
-                        accountCostHint(dialogueCostAccount(), "narrow-card")
-                          ? dialogueCostId
-                          : undefined
+                        dialogueBlocked()
+                          ? dialogueUnavailableId
+                          : accountCostHint(
+                                dialogueCostAccount(),
+                                "narrow-card",
+                              )
+                            ? dialogueCostId
+                            : undefined
                       }
                       onPointerDown={enableDialoguePress.begin}
                       onKeyDown={enableDialoguePress.key}
@@ -2540,14 +2556,14 @@ export function ProjectTerminals(props: {
                           },
                           undefined,
                           () => {
-                            const failure = details(
-                              props.controls.roleRefusal(
-                                "agent.relaunch",
-                                roleId,
-                              ),
+                            const error = props.controls.roleRefusal(
+                              "agent.relaunch",
+                              roleId,
                             );
+                            const failure = details(error);
                             if (
                               !account ||
+                              !(error instanceof CoreError) ||
                               failure.reason !== "account_changed" ||
                               failure.expected_account_id !== account ||
                               (typeof failure.account_id !== "string" &&
@@ -2557,9 +2573,10 @@ export function ProjectTerminals(props: {
                             setDialogueRefusal({
                               terminalId: tab.id,
                               generation: tab.generation,
-                              expected: account,
                               account: failure.account_id,
                               planned,
+                              accounts: props.controls.accounts()?.list(),
+                              error,
                             });
                           },
                         );
@@ -2567,6 +2584,11 @@ export function ProjectTerminals(props: {
                     >
                       {strings.terminal.dialogue.composer.enable}
                     </button>
+                    <Show when={dialogueBlocked()}>
+                      <p id={dialogueUnavailableId} class="muted" role="status">
+                        {strings.accounts.plan.noCandidate}
+                      </p>
+                    </Show>
                     <LaunchCostLine
                       account={dialogueCostAccount()}
                       id={dialogueCostId}

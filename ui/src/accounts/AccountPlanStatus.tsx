@@ -202,6 +202,7 @@ export function usePlanPreview(input: {
   );
   const [answered, setAnswered] = createSignal<{
     subject: ReturnType<typeof subject>;
+    version?: readonly unknown[];
     result?: Result<"account.plan.preview">;
     error?: CoreError;
   }>();
@@ -244,7 +245,7 @@ export function usePlanPreview(input: {
         return;
       }
       skippedDirtyReply = false;
-      setAnswered({ subject: about, result: reply });
+      setAnswered({ subject: about, version: asked, result: reply });
       setLoading(false);
     } catch (problem) {
       if (!stillWanted() || notConnected(problem)) return;
@@ -281,11 +282,21 @@ export function usePlanPreview(input: {
     pacer.stop();
   });
   const accounts = () => input.actions()?.list() ?? [];
-  return { result, error, loading, accounts };
+  return {
+    result,
+    error,
+    loading,
+    accounts,
+    answeredWith: (version: unknown) =>
+      current()?.version?.includes(version) === true,
+  };
 }
 
 export function AccountPlanStatus(props: {
-  preview: Omit<ReturnType<typeof usePlanPreview>, "loading"> & {
+  preview: Omit<
+    ReturnType<typeof usePlanPreview>,
+    "loading" | "answeredWith"
+  > & {
     loading: () => boolean;
   };
   role: string;

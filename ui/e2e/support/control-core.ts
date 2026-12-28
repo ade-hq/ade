@@ -701,7 +701,7 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
-    | { changedTo: string }
+    | { changedTo: string | null }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
