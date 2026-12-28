@@ -585,3 +585,95 @@ fn unfinished_usage_keeps_the_latest_count_and_a_new_id_marks_the_hold_unresolve
         Totals::default(),
     );
 }
+
+#[test]
+fn a_gateway_attempt_settles_once_and_reports_a_charge_above_its_hold() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .unwrap();
+    install(&connection);
+    let attempt = hold("gateway-terminal", 40 * DAY);
+    let charge = ResponseCharge {
+        client: "claude_code",
+        session_id: "session",
+        record_id: "gateway-response",
+        amount_minor: 178,
+        at: attempt.created_at + 10,
+    };
+    {
+        let tx = connection.transaction_with_behavior(Immediate).unwrap();
+        reserve_one(&tx, &attempt);
+        tx.commit().unwrap();
+    }
+    let counted = |connection: &Connection| {
+        totals(
+            connection,
+            attempt.account_id,
+            Scope::Account,
+            &SpendPeriod::Month,
+            charge.at,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        counted(&connection),
+        Totals {
+            spent: 0,
+            held: 164
+        }
+    );
+
+    // The real usage row is committed with the same transaction as settlement.
+    // A failed FK write must never free the money before the usage row exists.
+    {
+        let tx = connection.transaction_with_behavior(Immediate).unwrap();
+        assert!(settle_gateway_attempt(&tx, attempt.line, &charge).is_err());
+        tx.rollback().unwrap();
+    }
+    assert_eq!(
+        counted(&connection),
+        Totals {
+            spent: 0,
+            held: 164
+        }
+    );
+    {
+        let tx = connection.transaction_with_behavior(Immediate).unwrap();
+        tx.execute(
+            "INSERT INTO usage_records VALUES (?1, ?2, ?3, ?4)",
+            params![
+                charge.client,
+                charge.session_id,
+                charge.record_id,
+                charge.at
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            settle_gateway_attempt(&tx, attempt.line, &charge).unwrap(),
+            Some(164)
+        );
+        tx.commit().unwrap();
+    }
+    assert_eq!(
+        counted(&connection),
+        Totals {
+            spent: 178,
+            held: 0
+        }
+    );
+    let tx = connection.transaction_with_behavior(Immediate).unwrap();
+    assert_eq!(
+        settle_gateway_attempt(&tx, attempt.line, &charge).unwrap(),
+        None
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        counted(&connection),
+        Totals {
+            spent: 178,
+            held: 0
+        }
+    );
+}

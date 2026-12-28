@@ -491,6 +491,15 @@ pub(crate) fn observe_response(
     Ok(ResponseProgress::Pending)
 }
 
+#[cfg(test)]
+fn settle_gateway_attempt(
+    _tx: &Transaction<'_>,
+    _line: Line<'_>,
+    _charge: &ResponseCharge<'_>,
+) -> Result<Option<u64>, StoreError> {
+    Ok(None)
+}
+
 /// The old amount has been accounted for. Keep its attribution even if
 /// renewal fails, so requests already on their way can still be charged.
 pub(crate) fn fund_next_response(
