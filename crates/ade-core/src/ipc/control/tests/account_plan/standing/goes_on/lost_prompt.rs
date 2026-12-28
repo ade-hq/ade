@@ -18,6 +18,27 @@ fn limited_since(core: &Core, role: &Role) -> i64 {
     parse_limit_timestamp(state["binding"]["state_since"].as_str().unwrap()).unwrap()
 }
 
+struct IdleProbe<'a> {
+    core: &'a Core,
+    terminal: &'a Value,
+}
+
+impl Drop for IdleProbe<'_> {
+    fn drop(&mut self) {
+        let state = adapter(self.core, self.terminal).unwrap_or_default();
+        let terminal = self.terminal["id"].as_str().unwrap_or_default();
+        let writer = crate::pty::tests_hook::idle_probe_writer(&self.core.service().pty, terminal);
+        println!(
+            "ADE1088_IDLE_END at={} writer.and_last_write={writer:?} last_input={} idle_confirmed_at={} last_status={} state={}",
+            now(),
+            state["last_input"],
+            state["binding"]["idle_confirmed_at"],
+            state["last_status"],
+            state["binding"]["state"],
+        );
+    }
+}
+
 async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
     role.reports(
         "UserPromptSubmit",
@@ -54,6 +75,10 @@ async fn finishes(core: &Core, role: &mut Role, stop: StopReport) {
     if !matches!(stop, StopReport::Truncated) {
         assert_eq!(role.state(core), "waiting_input");
     }
+    let _probe = IdleProbe {
+        core,
+        terminal: &role.terminal,
+    };
     idle(core, &mut role.peer, &role.terminal, &role.launch).await;
 }
 
@@ -495,6 +520,10 @@ async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_pat
         ("dated", StopReport::NoId),
         ("key", StopReport::NoId),
     ] {
+        if std::env::var("ADE_1088_IDLE_SCENE").as_deref() == Ok("dated") && name != "dated" {
+            continue;
+        }
+        println!("ADE1088_NEIGHBOUR arm={name}");
         let (core, vendor, mut owner, pair) = with_pair(quiet_core()).await;
         let mut role = Role::limited(&core, &mut owner, &pair, name).await;
         let since = limited_since(&core, &role);

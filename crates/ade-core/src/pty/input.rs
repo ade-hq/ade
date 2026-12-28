@@ -100,7 +100,10 @@ pub(super) struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
+    #[cfg_attr(test, track_caller)]
     pub fn submit(mut self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
+        #[cfg(test)]
+        trace_idle_probe_input(self.writer, &data);
         debug_assert_eq!(data.len(), self.len);
         self.spent = true;
         let (response, receiver) = oneshot::channel();
@@ -219,7 +222,10 @@ impl Writer {
     }
 
     /// Input that goes before the queue: an interrupt or Escape.
+    #[cfg_attr(test, track_caller)]
     pub fn priority(&self, data: Vec<u8>) -> std::result::Result<(), Failure> {
+        #[cfg(test)]
+        trace_idle_probe_input(self, &data);
         self.put_first(data, false)
     }
 
@@ -386,6 +392,15 @@ impl Writer {
             };
             let last_write = (!item.answer).then_some(&self.last_write);
             let result = write(input, &item.data, last_write);
+            #[cfg(test)]
+            if last_write.is_some() && std::env::var_os("ADE_1088_IDLE_SCENE").is_some() {
+                println!(
+                    "ADE1088_WRITTEN writer={} writer.last_write={:?} ok={}",
+                    self as *const Writer as usize,
+                    self.last_write(),
+                    result.is_ok()
+                );
+            }
             if let Err(cause) = &result {
                 if cause.details.contains_key("unsettled") {
                     self.finish(
@@ -409,6 +424,27 @@ impl Writer {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[track_caller]
+fn trace_idle_probe_input(writer: &Writer, data: &[u8]) {
+    if std::env::var_os("ADE_1088_IDLE_SCENE").is_none() {
+        return;
+    }
+    let kind = match data {
+        [0x1b] => "Escape",
+        [0x03] => "interrupt",
+        [b'\r' | b'\n'] => "Enter",
+        _ => "other",
+    };
+    println!(
+        "ADE1088_QUEUE writer={} at={} caller={} kind={kind} bytes={}",
+        writer as *const Writer as usize,
+        crate::supervisor::now(),
+        std::panic::Location::caller(),
+        data.len()
+    );
 }
 
 pub(super) fn handover_conflict() -> Failure {

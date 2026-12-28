@@ -1,0 +1,20 @@
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index e83f4601b..1d1f49db6 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -2368,4 +2368,15 @@ pub(crate) mod tests_hook {
+     }
+
++    pub(crate) fn idle_probe_writer(
++        manager: &super::Manager,
++        terminal: &str,
++    ) -> Option<(usize, Option<i64>)> {
++        let process = manager.get(terminal)?.running()?;
++        Some((
++            Arc::as_ptr(&process.writer) as usize,
++            process.writer.last_write(),
++        ))
++    }
++
+     fn running(manager: &super::Manager, terminal: &str) -> Arc<super::Running> {
+         let session = manager.get(terminal).expect("the tab is there");
