@@ -1,0 +1,253 @@
+name: ADE-1069 A2 handover candidate
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-a2-candidate]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: ${{ matrix.platform }} Clippy (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 40
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode:
+          - native
+          - loopback
+          - without-first
+          - without-claude-pin
+          - without-codex-pin
+          - launcher-is-limits
+          - waits-before-fallback
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Prepare this proof arm
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: node scripts/ci/ade-1069-a2-arm.mjs "$PROBE_MODE"
+      - name: Check the cases without running them
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$PROBE_MODE" != native ]]; then flags=(--features test-loopback,sandbox); fi
+          cargo clippy --locked -p ade-core --lib --tests "${flags[@]}" -- -D warnings
+
+  cases:
+    name: ${{ matrix.platform }} core (${{ matrix.mode }})
+    needs: compile
+    timeout-minutes: 76
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode:
+          - native
+          - loopback
+          - without-first
+          - without-claude-pin
+          - without-codex-pin
+          - launcher-is-limits
+          - waits-before-fallback
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Prepare this proof arm
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: node scripts/ci/ade-1069-a2-arm.mjs "$PROBE_MODE"
+      - name: Finish runner setup
+        id: ready
+        run: git rev-parse HEAD
+      - name: Exercise the handover regression cases
+        if: matrix.mode == 'loopback'
+        run: |
+          set -euo pipefail
+          cases=(
+            stop_now_of_another_agent_finishes_while_a_handover_waits_for_codex
+            stopping_the_outgoing_agent_during_the_question_prevents_handover_admission
+            a_handover_question_timeout_keeps_the_outgoing_agent
+            recovery_waits_between_handover_questions_and_notifies_once_for_the_program
+            a_handover_refuses_a_claude_key_set_after_admission
+            a_handover_refuses_a_codex_provider_set_after_admission
+            a_handover_launcher_proof_does_not_skip_a_new_limits_question
+            recovery_tries_claude_when_the_first_handover_program_is_silent
+          )
+          prefix=ipc::control::tests::account_plan::failed_answers::launch_roads
+          failed=0
+          for name in "${cases[@]}"; do
+            log="ade-1069-$name.log"
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              "$prefix::$name" -- --exact --nocapture 2>&1 | tee "$log" ||
+              ! grep -Eq '^test result: ok\. 1 passed; 0 failed;' "$log"; then
+              echo "::error::$name did not pass exactly one case"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Require the regression at its own assertion
+        if: matrix.mode != 'native' && matrix.mode != 'loopback'
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          case "$PROBE_MODE" in
+            without-first)
+              name=stopping_the_outgoing_agent_during_the_question_prevents_handover_admission
+              message='the handover was admitted after Stop was requested during the question'
+              ;;
+            without-claude-pin)
+              name=a_handover_refuses_a_claude_key_set_after_admission
+              message='the launched plan must refuse the billing change'
+              ;;
+            without-codex-pin)
+              name=a_handover_refuses_a_codex_provider_set_after_admission
+              message='the launched plan must refuse the billing change'
+              ;;
+            launcher-is-limits)
+              name=a_handover_launcher_proof_does_not_skip_a_new_limits_question
+              message='the launcher proof hid the new limits question'
+              ;;
+            waits-before-fallback)
+              name=recovery_tries_claude_when_the_first_handover_program_is_silent
+              message='the silent Antigravity choice kept Claude with room from starting'
+              ;;
+            *) exit 2 ;;
+          esac
+          prefix=ipc::control::tests::account_plan::failed_answers::launch_roads
+          log="ade-1069-${PROBE_MODE}.log"
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            "$prefix::$name" -- --exact --nocapture 2>&1 | tee "$log"; then
+            echo "::error::The control unexpectedly passed"
+            exit 1
+          fi
+          grep -F "$message" "$log"
+          grep -Eq '^test result: FAILED\. 0 passed; 1 failed;' "$log"
+      - name: Run every case of this core library build
+        if: ${{ !cancelled() && (matrix.mode == 'native' || matrix.mode == 'loopback') && steps.ready.outcome == 'success' }}
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
+        run: |
+          set -uo pipefail
+          flags=()
+          if [[ "$PROBE_MODE" != native ]]; then flags=(--features test-loopback,sandbox); fi
+          log="ade-1069-core-$PROBE_MODE.log"
+          cargo test --locked -p ade-core --no-fail-fast --lib "${flags[@]}" 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node scripts/ci/ade-1069-core-results.mjs "$log" "$status"
+          else
+            test "$status" -eq 0 && grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          fi
+      - name: Upload proof logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-a2-${{ matrix.platform }}-${{ matrix.mode }}
+          path: ade-1069-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  page:
+    name: Page types and units
+    needs: compile
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Check types and run the UI unit suite
+        run: |
+          set -o pipefail
+          bun install --frozen-lockfile
+          bun run types
+          bun run test:ui 2>&1 | tee ade-1069-ui.log
+          grep -F 'comes-back.test.ts' ade-1069-ui.log
