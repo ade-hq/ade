@@ -7546,6 +7546,67 @@ for (const mode of ["managed", "none"] as const) {
 }
 
 test(
+  "ADE-1092 both stopped menu sessions warn at the limit after a payer error",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const account = legacyIncluded;
+    const saved = legacyStopped(true);
+    const ended = {
+      ...saved,
+      agent: {
+        ...saved.agent,
+        state: "ended",
+        limit: { kind: "usage_limit", resets_at: null, source: "session_file" },
+      },
+    } satisfies Common_Terminal;
+    const running = {
+      ...saved,
+      state: "running",
+      exit: null,
+      agent: { ...saved.agent, state: "waiting_input" },
+    } satisfies Common_Terminal;
+    await addLateAnswers(page, "account.resolve");
+    await refuseFromLoad(page, ["account.resolve"]);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        unplanned: true,
+        accounts: [account],
+        terminal: running,
+        roles: [savedLegacyRole(ended)],
+      },
+      "terminals",
+      true,
+    );
+    await view.openMenu();
+    await publishEvent(page, "terminal.updated", 800, { terminal: ended });
+    await answerIsLate(page);
+    const { start } = stoppedCardActions(page);
+    await expect(start).toBeVisible();
+    const limit = page
+      .locator(".role-tab-limit")
+      .filter({ hasText: account.label });
+    await expect(limit).toBeVisible();
+    const items = [view.role.restartSession, view.role.newSession].map((name) =>
+      view.menu.getByRole("button", { name, exact: true }),
+    );
+    for (const item of items) await expect(item).toBeDisabled();
+
+    await releaseAnswers(page);
+    for (const item of items) {
+      await expect(item).toBeEnabled();
+      await expect
+        .soft(item, "The stopped menu names the unknown cost even at the limit")
+        .toHaveAccessibleDescription(view.words.maybePaidStart);
+    }
+    await expect(start).toHaveAccessibleDescription(await limit.innerText());
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
   "ADE-1092 the palette cannot start a stopped agent before the payer answer",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
