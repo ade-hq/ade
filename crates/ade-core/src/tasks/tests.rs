@@ -2908,6 +2908,11 @@ fn verify_ci_after_rebase(stacked: bool) {
             return;
         }
 
+        #[cfg(windows)]
+        let _forced_read = {
+            let _poll_paused = core.service.active_requests.write().await;
+            super::ci_receipts::forced_rename::start(core.service.clone(), &project, &fix)
+        };
         // Merge recording uses this same close path. Keep the real commit and journal
         // evidence, then read the durable result after removing the checkout.
         let closing_read = {
@@ -2936,6 +2941,14 @@ fn verify_ci_after_rebase(stacked: bool) {
                 .ci_receipts
                 .closing_read(std::iter::once(&json!(task.summary)))
         };
+        #[cfg(windows)]
+        {
+            assert!(
+                closing_read.is_some(),
+                "the close must capture the forced Git"
+            );
+            eprintln!("ADE-1015 FORCE closing_read=some");
+        }
         if let Some(read) = closing_read {
             read.wait();
         }

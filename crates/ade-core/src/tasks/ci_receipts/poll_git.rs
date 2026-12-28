@@ -82,7 +82,12 @@ impl Read<'_> {
         // in flight when the mutex is released, and the next command must be admitted afresh.
         let _command = self.service.ci_receipts.poll_git.start(self.target);
         drop(store);
-        git(&self.service.git, cwd, args)
+        let result = git(&self.service.git, cwd, args);
+        #[cfg(all(test, windows))]
+        if result.is_ok() {
+            super::forced_rename::hold_child(cwd, &self.target.head);
+        }
+        result
     }
 }
 
@@ -133,6 +138,8 @@ impl ClosingRead {
             .ended
             .lock()
             .expect("CI Git completion poisoned");
+        #[cfg(all(test, windows))]
+        super::forced_rename::release_on_wait(&self.command.target.head, *ended);
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         drop(
             self.command

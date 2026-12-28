@@ -1,0 +1,76 @@
+name: ADE-1015 Forced Windows folder rename
+on:
+  push:
+    branches: [DXVSI/probe-ade-1015-windows-forced-close]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+defaults:
+  run:
+    shell: bash
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Windows Clippy with both test arms
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Compile the case with the wait
+        run: bash scripts/ci/ade-1015-forced-rename.sh with-wait compile
+      - name: Compile the same case with only the wait removed
+        run: bash scripts/ci/ade-1015-forced-rename.sh without-wait compile
+  rounds:
+    needs: compile
+    name: Windows forced rename, ten rounds per arm
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the test fixtures on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Ten rounds with the wait
+        run: bash scripts/ci/ade-1015-forced-rename.sh with-wait run
+      - name: Ten rounds with the wait removed
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/ade-1015-forced-rename.sh without-wait run
+      - name: Upload raw case logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1015-forced-rename
+          path: ${{ runner.temp }}/ade-1015-*/
+          retention-days: 3

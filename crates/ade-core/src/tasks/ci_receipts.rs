@@ -34,6 +34,8 @@ use crate::{
 
 use super::TaskFault;
 
+#[cfg(all(test, windows))]
+pub(super) mod forced_rename;
 mod poll_git;
 pub(crate) use poll_git::ClosingRead;
 mod silent;
