@@ -52,9 +52,30 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
                     .unwrap();
                 return;
             }
+            let shown: Vec<_> = args
+                .iter()
+                .map(|arg| match arg.as_str() {
+                    "--session-id"
+                    | "--resume"
+                    | "--name"
+                    | "--model"
+                    | "--effort"
+                    | "--settings"
+                    | "--input-format"
+                    | "--output-format"
+                    | "--verbose"
+                    | "--include-partial-messages"
+                    | "--replay-user-messages"
+                    | "--print"
+                    | "--"
+                    | "stream-json" => arg.as_str(),
+                    _ => "<value>",
+                })
+                .collect();
+            eprintln!("claude start pid={} args={shown:?}", ctx.pid());
             let session = args
                 .windows(2)
-                .find(|args| args[0] == "--session-id")
+                .find(|args| matches!(args[0].as_str(), "--session-id" | "--resume"))
                 .unwrap()[1]
                 .clone();
             launched
@@ -246,6 +267,57 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
                     },
                 )
                 .await;
+                let resumed = wait("the next Claude process enters the stand-in", || {
+                    launches.try_recv().ok()
+                })
+                .await;
+                let (next, payer) = wait("the next Claude process is recorded", || {
+                    core.db()
+                        .query_row(
+                            "SELECT n, json_extract(launch, '$.account_id') FROM generations
+                             WHERE terminal_id = ?1 AND json_extract(process, '$.pid') = ?2",
+                            params![terminal["id"].as_str(), resumed.pid],
+                            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+                        )
+                        .ok()
+                })
+                .await;
+                let (from, to, trigger, person_receipt): (String, String, String, bool) = core
+                    .db()
+                    .query_row(
+                        "SELECT from_account_id, to_account_id, trigger, op_id IS NOT NULL
+                         FROM account_moves WHERE terminal_id = ?1 AND generation = ?2",
+                        params![terminal["id"].as_str(), generation],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .unwrap();
+                let handle = service.store_handle().unwrap();
+                let account = handle
+                    .lock()
+                    .unwrap()
+                    .account(&payer)
+                    .unwrap()
+                    .unwrap()
+                    .account;
+                eprintln!(
+                    "claude launch origin: pid={} generation={next} trigger={trigger} person_receipt={person_receipt} payer={payer} from={from} to={to} has_key={} plan_may_take={}",
+                    resumed.pid,
+                    account.key.is_some(),
+                    account.plan_may_take(),
+                );
+                assert_eq!(next, generation + 1);
+                assert_eq!(trigger, "limit_prompt");
+                assert!(!person_receipt);
+                assert_eq!(from, pair.first.id);
+                assert_eq!(to, pair.second.id);
+                assert_eq!(payer, to);
+                assert!(account.key.is_none() && account.plan_may_take());
+                assert!(resumed.args.iter().any(|arg| arg == "--resume"));
+                assert_eq!(
+                    resumed.env.get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")),
+                    Some(pair.second.home.as_os_str()),
+                    "the resumed process uses the spare account's home",
+                );
                 // The original worker already made its first request. Attempt the second
                 // on that same socket, and read the queued frame even if the write is closed.
                 let bytes = serde_json::to_vec(&json!({
