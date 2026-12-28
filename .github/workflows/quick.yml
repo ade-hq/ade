@@ -140,12 +140,16 @@ jobs:
             name: Unit tests
           - suite: core-control
             name: Unit tests (core library control)
+          - suite: core-control-account-plan
+            name: Unit tests (core library control, account plan)
           - suite: core-standing
             name: Unit tests (core library standing)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
             name: Unit tests (core library tasks, loopback)
+          - suite: loopback-account-plan
+            name: Unit tests (core library account plan, loopback)
           - suite: loopback-standing
             name: Unit tests (core library standing, loopback)
           - suite: features
@@ -201,7 +205,7 @@ jobs:
       - name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
-      # `test:rust` and `test:rust:loopback` run in four parts each, every test in one of them. The
+      # `test:rust` and `test:rust:loopback` run in five parts each, every test in one of them. The
       # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
@@ -211,6 +215,10 @@ jobs:
         if: matrix.suite == 'core-control'
         timeout-minutes: 20
         run: bun run test:rust:library:control
+      - name: Run the core library's Rust tests of the selected account plan modules
+        if: matrix.suite == 'core-control-account-plan'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-control-account-plan
       - name: Run the core library's Rust tests of standing
         if: matrix.suite == 'core-standing'
         timeout-minutes: 20
@@ -225,8 +233,12 @@ jobs:
         run: bun run test:rust:loopback:library
       - name: Run the core library's Rust loopback tests of tasks
         if: matrix.suite == 'loopback-tasks'
-        timeout-minutes: 25
+        timeout-minutes: 20
         run: bun run test:rust:loopback:tasks
+      - name: Run the core library's Rust loopback tests of the selected account plan modules
+        if: matrix.suite == 'loopback-account-plan'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs loopback-account-plan
       - name: Run the core library's Rust loopback tests of standing
         if: matrix.suite == 'loopback-standing'
         timeout-minutes: 20
