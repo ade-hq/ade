@@ -1452,6 +1452,7 @@ export function RoleTabHeader(props: {
         : launchPreviews[session].loading()));
   const boundStoppedLookup = (session: LaunchSession) => {
     const [expired, setExpired] = createSignal(false);
+    // Both the plan read and its preview are one wait, even when they answer in order.
     createEffect(
       () => stopped() && readingPayer(session),
       (reading) => {
@@ -2139,6 +2140,7 @@ export function RoleTabHeader(props: {
     const session = startSession();
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
     if (startProgress() || props.startRefused || naming(session)) return;
+    if (props.startOnly && startReason()) return;
     const known = sessionCost(session);
     if (known) return known;
     const answered =
@@ -2156,6 +2158,7 @@ export function RoleTabHeader(props: {
     startCostLine,
   );
   const startCost = press.hold(cost.visible);
+  const heldStartCostLine = press.hold(startCostLine);
   const shownStartHint = press.hold(startHint);
   const startWaiting = press.hold(() => naming(startSession()));
   const planStartAccount = () =>
@@ -2216,7 +2219,11 @@ export function RoleTabHeader(props: {
   const launchAccountNote = () => (
     <Show when={shownStartHint()}>
       {(line) => (
-        <p id={startAccountId} class="role-tab-notice" data-launch-account="">
+        <p
+          id={startAccountId}
+          class="role-tab-notice"
+          data-launch-account={startWaiting() ? undefined : ""}
+        >
           {line()}
         </p>
       )}
@@ -2261,7 +2268,7 @@ export function RoleTabHeader(props: {
       line: () => string | undefined,
       expected: () => string | undefined,
     ) =>
-      createMemo((last = "") => {
+      createMemo<string>((last = "") => {
         const words = [last, expected() ?? "", line() ?? ""];
         return words.reduce((longest, word) =>
           word.length > longest.length ? word : longest,
@@ -2282,7 +2289,23 @@ export function RoleTabHeader(props: {
     );
     const costRoom = room(
       () => (shownStartHint() ? startCost() : undefined),
-      () => accountCostHint(possibleAccount()),
+      () => {
+        const session = startSession();
+        const payer =
+          session === "resume" &&
+          agent().session.client === "codex" &&
+          readingPayer(session)
+            ? strings.waiting.payer.unknown({
+                kind: "key",
+                variable: "OPENAI_API_KEY",
+              })
+            : undefined;
+        return (
+          [payer, accountCostHint(possibleAccount())]
+            .filter(Boolean)
+            .join(" ") || undefined
+        );
+      },
     );
     const checkRoom = createMemo((kept = false) => {
       const account = possibleAccount();
@@ -2369,7 +2392,7 @@ export function RoleTabHeader(props: {
       run={closeThen(() => {
         if (
           planStartAccount() !== shownPlanStartAccount() ||
-          cost.visible() !== startCost()
+          startCostLine() !== heldStartCostLine()
         )
           return;
         const fallback = managedFallback();

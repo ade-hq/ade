@@ -7068,6 +7068,193 @@ for (const tab of ["agents", "common list", "overview"] as const) {
 }
 
 test(
+  "ADE-1092 a late plan and its silent preview share one five-second wait",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page, "account.plan.get");
+    const account = legacyIncluded;
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        planOf: [account],
+        accounts: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    const { start, cost } = stoppedCardActions(page);
+    await expect(start).toBeDisabled();
+    await answerIsLate(page);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await page.clock.runFor(3_000);
+    await expect(start).toBeDisabled();
+    const planRequests = await sentTimes(page, "account.plan.get");
+    await holdAnswers(page, "account.plan.preview");
+    for (let index = 0; index < planRequests; index++)
+      await releaseNextAnswer(page);
+    await expect
+      .poll(() => sentTimes(page, "account.plan.preview"))
+      .toBeGreaterThan(0);
+    expect(await receivedTimes(page, "account.plan.preview")).toBe(0);
+    await expect(start).toBeDisabled();
+    await start.dispatchEvent("click");
+    expect(await view.relaunches()).toEqual([]);
+
+    await page.clock.runFor(2_000);
+    await expect(
+      cost,
+      "The fallback uses the first wait's deadline",
+    ).toHaveText(view.words.maybePaidStart);
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    expect(await receivedTimes(page, "account.plan.preview")).toBe(0);
+  },
+);
+
+const savedCodexPayer = { kind: "key", variable: "OPENAI_API_KEY" } as const;
+
+for (const width of [390, 1440]) {
+  test(
+    `ADE-1092 a late saved Codex payer keeps the stopped buttons at ${width}px`,
+    {
+      annotation: [
+        stoppedCardChargeCoverage,
+        {
+          type: "why-widths",
+          description:
+            "The payer line wraps on a phone while the wide window centres the stopped card.",
+        },
+      ],
+    },
+    async ({ page }) => {
+      await addLateAnswers(page, "account.resolve");
+      const account = legacyIncluded;
+      const terminal = legacyStopped(true);
+      const view = await open(
+        page,
+        "ru",
+        width,
+        {
+          previews: byPlan,
+          unplanned: true,
+          resolves: true,
+          accounts: [account],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start, output, cost } = stoppedCardActions(page);
+      await answerIsLate(page);
+      await start.dispatchEvent("click");
+      expect(
+        await view.relaunches(),
+        "No Resume before the Codex payer",
+      ).toEqual([]);
+      await expect(start).toBeDisabled();
+      await page.evaluate(() => document.fonts.ready);
+      const outputBox = await stoppedButtonBox(output);
+      const startBox = await stoppedButtonBox(start);
+      await page.mouse.move(outputBox.x, outputBox.y);
+      await page.mouse.down();
+      try {
+        await answerWith(page, "account.resolve", {
+          ...resolvedLaunch(account, "client_default"),
+          paid_elsewhere: savedCodexPayer,
+        } satisfies Result<"account.resolve">);
+        await releaseAnswers(page);
+        await expect(cost).toHaveText(
+          ru.waiting.payer.unknown(savedCodexPayer),
+        );
+        expect(await stoppedButtonBox(start)).toEqual(startBox);
+        expect(await stoppedButtonBox(output)).toEqual(outputBox);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(output).toHaveCount(0);
+      await expect(cost).toBeInViewport({ ratio: 1 });
+      expect(await view.relaunches()).toEqual([]);
+      await start.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+    },
+  );
+}
+
+test(
+  "ADE-1092 a different saved Codex payer arriving during Start requires a new press",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    const account = legacyIncluded;
+    const terminal = legacyStopped(true);
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: {
+          new: preview(account, "start"),
+          resume: preview(account, "resume"),
+        },
+        accounts: [account],
+        planOf: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    const { start, accountLine, cost } = stoppedCardActions(page);
+    await expect(accountLine).toContainText(account.label);
+    await expect(start).toBeEnabled();
+    await expect(cost).toHaveCount(0);
+    const box = await stoppedButtonBox(start);
+    await page.mouse.move(box.x, box.y);
+    await page.mouse.down();
+    try {
+      const reads = await receivedTimes(page, "account.plan.preview");
+      await answerWith(page, "account.plan.preview", {
+        ...preview(account, "resume"),
+        paid_elsewhere: savedCodexPayer,
+      } satisfies Preview);
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...account, label: "Подписка Codex" },
+      });
+      await expect
+        .poll(() => receivedTimes(page, "account.plan.preview"))
+        .toBeGreaterThan(reads);
+      await settled(page);
+      await expect(
+        cost,
+        "The changed Codex payer waits for a new press",
+      ).toHaveCount(0);
+    } finally {
+      await page.mouse.up();
+    }
+    expect(
+      await view.relaunches(),
+      "The old payer cannot authorize Resume",
+    ).toEqual([]);
+    await expect(cost).toHaveText(ru.waiting.payer.unknown(savedCodexPayer));
+    await start.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+  },
+);
+
+test(
   "ADE-1092 a plan cost change during the press requires a new Start press",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
@@ -7480,7 +7667,7 @@ test(
       "Start before five seconds sends nothing",
     ).toEqual([]);
     await page.clock.fastForward(5_000);
-    await expect(page.locator(".role-tab-header .role-launch-cost")).toHaveText(
+    await expect(page.locator(".stopped-role .role-launch-cost")).toHaveText(
       view.words.maybePaidStart,
     );
     await expect(start).toBeEnabled();
