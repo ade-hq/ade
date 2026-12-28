@@ -521,6 +521,17 @@ function runnerArguments(engine, shard) {
   return stdout.split("\n");
 }
 
+test("Chromium's full and manual job has seven shards", () => {
+  const job = workflow.jobs["browser-chromium"];
+  assert.equal(browserShards.chromium, 7);
+  assert.match(job.name, /format\(' shard \{0\}\/7', matrix\.shard\)/);
+  assert.ok(
+    job.strategy.matrix.shard.includes(
+      `'${JSON.stringify(shardNumbers("chromium"))}'`,
+    ),
+  );
+});
+
 test("the chosen shard reaches the browser runner and its receipt", () => {
   const { plan } = workflow.jobs;
   const choose = plan.steps.find(({ id }) => id === "lane");
