@@ -944,6 +944,7 @@ export function RoleTabHeader(props: {
         gates(),
         clock(),
         props.terminal.limit_goes_on,
+        namesReset() ? currentAccountLabel() : null,
       ),
       props.terminal.gate_waits_until,
       clock(),
