@@ -1240,6 +1240,8 @@ async fn a_standing_codex_recovery_tries_soon_after_two_config_writes() {
         second: Account::create_codex(&mut owner, "second").await,
     };
     let role = codex_after_its_reset(&core, &mut owner, &pair, &launches, || {}).await;
+    let service = core.service();
+    service.notifications.test_capture(&service);
     room(&core, &pair, 0);
     let until = Instant::now() + BOUND;
     let resumed = loop {
@@ -1273,6 +1275,10 @@ async fn a_standing_codex_recovery_tries_soon_after_two_config_writes() {
         )
         .unwrap();
     assert_eq!(spent, 0, "a changed config spent a recovery try");
+    assert!(
+        service.notifications.test_desktop_notices().is_empty(),
+        "a changed config produced a recovery notice"
+    );
 }
 
 /// The same for Codex, whose key is a sign-in of its own name.

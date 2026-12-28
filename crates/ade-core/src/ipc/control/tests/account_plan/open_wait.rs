@@ -104,10 +104,10 @@ async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
         Arc::new(move |ctx: ProcCtx, args| {
             if args == ["--version"] {
                 if let Some(kept) = kept.lock().unwrap().take() {
-                    asked.send(()).unwrap();
+                    asked.send(ctx.pid()).unwrap();
                     kept.recv_timeout(BOUND).unwrap();
                 }
-                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+                let _ = ctx.write_out(b"codex-cli 0.177.0\n");
                 return;
             }
             while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
@@ -120,11 +120,12 @@ async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
         "account_id":codex.id, "model":"gpt-6.2-sol", "effort":"high", "cwd":{"kind":"project"}});
     let first =
         tokio::spawn(async move { owner.mutation("agent.start", args, Uuid::now_v7()).await });
-    question
+    let reader = question
         .recv_timeout(BOUND)
         .expect("Codex received the launch version question");
     let second = tokio::time::timeout(
-        Duration::from_secs(6),
+        // The first launch's version read has a two-second bound.
+        Duration::from_millis(1500),
         other.mutation(
             "agent.start",
             json!({"project_id":project, "role":{"key":"later"}, "client":"claude_code",
@@ -133,10 +134,15 @@ async fn a_tab_delayed_by_a_version_question_takes_the_next_free_position() {
         ),
     )
     .await;
-    release.send(()).unwrap();
+    let still_reading = !first.is_finished() && core.machine.identity_of(reader).is_some();
+    let _ = release.send(());
 
     let first = first.await.unwrap();
     let second = second.expect("the second tab starts while Codex is still waiting");
+    assert!(
+        still_reading,
+        "the first version question ended before release"
+    );
     let service = core.service();
     let store = service.store_handle().unwrap();
     let store = store.lock().unwrap();
