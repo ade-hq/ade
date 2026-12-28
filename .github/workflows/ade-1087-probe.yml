@@ -1,0 +1,92 @@
+name: ADE-1087 pressed resume probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1087-read-questions]
+
+permissions:
+  contents: read
+
+env:
+  RUST_BACKTRACE: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  pressed-resume:
+    name: Pressed resume and question trace control
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and Ubuntu build libraries
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run the original scene by name
+        run: |
+          case='ipc::control::tests::account_plan::standing::beside::a_pressed_resume_renews_expired_charge_evidence_on_its_own_account'
+          cargo test --locked -p ade-core --lib --features test-loopback "$case" -- --exact --nocapture
+      - name: Verify that a planted third question names its origin
+        run: |
+          set -euo pipefail
+          case='ipc::control::tests::account_plan::standing::beside::a_pressed_resume_renews_expired_charge_evidence_on_its_own_account'
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          scene = Path("crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs")
+          source = scene.read_text()
+          start = source.index("async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account()")
+          mark = "    let reply = now();\n"
+          at = source.index(mark, start) + len(mark)
+          insertion = """    assert_eq!(before, 1, "control expects the single seed question");
+              assert_eq!(vendor.asked_of(&pair.first), 2, "the actual press must ask once");
+              let service = core.service();
+              service.accounts.limits.age_beside(MINUTE);
+              let control_vendor = vendor.clone();
+              let control_id = pair.first.id.clone();
+              let control_home = pair.first.home.clone();
+              tokio::task::spawn_blocking(move || {
+                  wait_blocking("the planted third usage question", || {
+                      let _ = service.read_limits_for_start(&control_id);
+                      control_vendor.asked.lock().unwrap().iter().filter(|home| **home == control_home).count() >= 3
+                  });
+              })
+              .await
+              .unwrap();
+          """
+          source = source[:at] + insertion + source[at:]
+          scene.write_text(source)
+          line = source[:source.index("service.read_limits_for_start(&control_id)")].count("\n") + 1
+          Path("planted-road.txt").write_text(f"ipc/control/tests/account_plan/standing/beside.rs:{line}\n")
+          PYTHON
+          if cargo test --locked -p ade-core --lib --features test-loopback "$case" -- --exact --nocapture 2>&1 | tee control.log; then
+            echo 'The count unexpectedly passed with three questions'
+            exit 1
+          fi
+          grep -F "test $case ... FAILED" control.log
+          grep -Eq '^[[:space:]]*left: 3$' control.log
+          grep -Eq '^[[:space:]]*right: 2$' control.log
+          road=$(cat planted-road.txt)
+          grep -E "^get_usage sent at=[0-9]+ road=$road$" control.log
+          printf 'The printed road for the planted third question was %s.\n' "$road"
