@@ -1,0 +1,93 @@
+name: ADE-1140 baseline
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1140-baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    name: Replace model rows (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Install Chromium
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Run the two Replace cases
+        shell: bash
+        run: |
+          mkdir -p probe-artifacts
+          node node_modules/@playwright/test/cli.js test ui/e2e/handover.spec.ts \
+            --config=ui/playwright.config.ts --project=chromium --reporter=list \
+            --grep 'Replace shows the plan model for a continuation without a saved account choice|Replace switches the model row to the fresh handover plan and sends the selected effort' \
+            2>&1 | tee probe-artifacts/chromium.log
+      - name: Keep raw browser log and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1140-chromium
+          path: |
+            probe-artifacts/chromium.log
+            artifacts/browser/**/*.png
+          retention-days: 7
+
+  native:
+    name: Continuation model (native core)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun and Linux packages
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Provide the core build's UI entry point
+        run: |
+          mkdir -p ui/dist probe-artifacts
+          printf '%s\n' '<!doctype html><title>ADE-1140 probe</title>' > ui/dist/index.html
+      - name: Check native test types
+        shell: bash
+        run: |
+          cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings \
+            2>&1 | tee probe-artifacts/native-clippy.log
+      - name: Run the native continuation case
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --lib --features sandbox \
+            a_continuation_without_a_saved_model_uses_the_destination_catalogue -- --nocapture \
+            2>&1 | tee probe-artifacts/native.log
+          grep -Fx 'running 1 test' probe-artifacts/native.log
+      - name: Keep raw native logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1140-native
+          path: probe-artifacts/native*.log
+          retention-days: 7

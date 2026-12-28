@@ -1311,9 +1311,7 @@ async function choose(form: Locator, field: string, option: RegExp) {
   await expect(form.getByRole("listbox", { name: field })).toHaveCount(0);
 }
 
-test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({
-  page,
-}) => {
+test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({ page }, info) => {
   await start(page, 1440, { managedClaude: true, terminals: [idle] });
   const form = await openPanel(await singleAgent(page));
   await expect(
@@ -1324,6 +1322,8 @@ test("@chromium Replace shows the plan model for a continuation without a saved 
   const submit = form.getByRole("button", { name: "Заменить", exact: true });
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
+  console.log(`Replace model row: ${JSON.stringify(label)}`);
+  await page.screenshot({ path: info.outputPath("replace-model.png"), animations: "disabled" });
   await submit.click();
   await expect
     .poll(async () => (await requests(page)).at(-1))
@@ -1338,9 +1338,7 @@ test("@chromium Replace shows the plan model for a continuation without a saved 
   expect(label).toContain("Claude Opus 5.5");
 });
 
-test("@chromium Replace switches the model row to the fresh handover plan and sends the selected effort", async ({
-  page,
-}) => {
+test("@chromium Replace switches the model row to the fresh handover plan and sends the selected effort", async ({ page }, info) => {
   await start(page, 1440, { managedClaude: true, terminals: [idle] });
   const form = await openPanel(await singleAgent(page));
   await expect(
@@ -1361,6 +1359,8 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
   const submit = form.getByRole("button", { name: "Заменить", exact: true });
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
+  console.log(`Replace model row: ${JSON.stringify(label)}`);
+  await page.screenshot({ path: info.outputPath("replace-model.png"), animations: "disabled" });
   await submit.click();
   await expect
     .poll(async () => (await requests(page)).at(-1))
