@@ -817,11 +817,27 @@ impl Manager {
         if accepted && verified {
             let new_prompt = state.last_prompt_submit != before.last_prompt_submit;
             key_sign_in::observe(store, process, &mut state, report, at, new_prompt)?;
-            if report.source == AdapterReportSource::ClaudeHook
-                && !report.truncated
-                && report.event.as_deref() == Some("StopFailure")
-            {
-                key_balance::observe_claude(store, &report.terminal_id, &mut state)?;
+            if report.source == AdapterReportSource::ClaudeHook && !report.truncated {
+                match report.event.as_deref() {
+                    Some("StopFailure") => {
+                        key_balance::observe_claude(store, &report.terminal_id, &mut state)?;
+                    }
+                    Some("Stop")
+                        if state.binding.client == AccountClient::ClaudeCode
+                            && report.payload.get("agent_id").is_none() =>
+                    {
+                        if let Some(started) = state.last_prompt_submit {
+                            key_balance::succeeded(
+                                store,
+                                &report.terminal_id,
+                                &mut state,
+                                started,
+                                at,
+                            )?;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         let effects = state.take_effects();
@@ -1333,7 +1349,7 @@ impl Manager {
             }
             terminal.key_sign_in_refusal =
                 key_sign_in::shown(store, &terminal.id, &adapter, terminal.state)?;
-            terminal.key_balance_refusal = key_balance::shown(store, &adapter);
+            terminal.key_balance_refusal = key_balance::shown(store, &adapter, terminal.state);
             if terminal.key_sign_in_refusal.is_none() && terminal.key_balance_refusal.is_none() {
                 terminal.letters_held = self.letters_held(service, store, &terminal, unread > 0)?;
             }

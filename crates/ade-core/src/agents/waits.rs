@@ -183,6 +183,13 @@ pub(crate) fn read_with_mail(
     {
         return Ok(wait.map(Reading::from));
     }
+    let stored;
+    let adapter = if adapter.is_none() && tab.state == State::Running {
+        stored = store.claude_generation(tab.id, tab.generation)?;
+        stored.as_ref()
+    } else {
+        adapter
+    };
     if tab.state == State::Running
         && let Some(wait) = adapter.and_then(|adapter| {
             crate::pty::key_balance::wait(store, adapter)

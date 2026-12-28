@@ -81,6 +81,7 @@ pub(super) fn record(
             .owned_key_handed_at
             .is_some_and(|handed| handed <= at)
     {
+        store.note_key_balance_refusal(&binding.account_id, slot, at)?;
         adapter.key_balance_refusal = Some(KeyBalanceRefusal {
             account_id: binding.account_id,
             slot,
@@ -94,6 +95,43 @@ pub(super) fn record(
                 .map(|(_, turn)| turn),
         });
         adapter.settle_key_balance_limit(at);
+    }
+    Ok(())
+}
+
+/// A completed turn proves this account can pay again. Use the start of the turn
+/// so an answer already in flight when the refusal arrived cannot clear it.
+pub(super) fn succeeded(
+    store: &Store,
+    terminal: &str,
+    adapter: &mut Generation,
+    started: i64,
+    ended: i64,
+) -> Result<(), StoreError> {
+    if !adapter.uses_owned_key
+        || adapter.stopped_by_person
+        || adapter
+            .owned_key_handed_at
+            .is_none_or(|handed| handed > ended)
+    {
+        return Ok(());
+    }
+    let Some(slot) = adapter.owned_key_slot else {
+        return Ok(());
+    };
+    let Some(binding) = store.claude_account(terminal, adapter.generation)? else {
+        return Ok(());
+    };
+    if current_slot(store, &binding.account_id)? != Some(slot) {
+        return Ok(());
+    }
+    store.clear_key_balance_notice(&binding.account_id, slot, started)?;
+    if let Some(refusal) = &mut adapter.key_balance_refusal
+        && refusal.account_id == binding.account_id
+        && refusal.slot == slot
+        && refusal.at < started
+    {
+        refusal.continued = true;
     }
     Ok(())
 }
@@ -136,7 +174,10 @@ pub(super) fn refusal(account: &str) -> super::Failure {
     )
 }
 
-pub(super) fn shown(store: &Store, adapter: &Generation) -> Option<Shown> {
+pub(super) fn shown(store: &Store, adapter: &Generation, state: State) -> Option<Shown> {
+    if state == State::Closed {
+        return None;
+    }
     active(store, adapter).map(|refusal| Shown {
         account_id: refusal.account_id.clone(),
         kind: refusal.kind,
@@ -179,10 +220,17 @@ pub(crate) fn claim_notice(
     else {
         return Ok(None);
     };
+    if store.running_move(&adapter.binding.role_id)?.is_some()
+        || store
+            .unfinished_handover(&adapter.binding.role_id)?
+            .is_some()
+    {
+        return Ok(None);
+    }
     let Some(row) = store.account(&refusal.account_id)? else {
         return Ok(None);
     };
     Ok(store
-        .claim_key_balance_notice(&refusal.account_id, refusal.slot)?
+        .claim_key_balance_notice(&refusal.account_id, refusal.slot, refusal.at)?
         .then_some((row.account, refusal.kind)))
 }

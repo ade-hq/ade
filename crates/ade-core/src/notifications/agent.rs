@@ -251,6 +251,15 @@ impl Agent {
     }
 
     fn tell(&self, service: &Arc<Service>, wait: &Waits) {
+        // The account's durable claim also covers retries after a move was in progress.
+        if wait.reason == WaitReason::KeyBalance {
+            return service.notifications.key_balance(
+                service,
+                &self.terminal,
+                self.generation,
+                &wait.id,
+            );
+        }
         let new = {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.told.insert(wait.id.clone())
@@ -265,14 +274,6 @@ impl Agent {
         }
         if wait.reason == WaitReason::KeySignIn {
             return service.notifications.key_sign_in(
-                service,
-                &self.terminal,
-                self.generation,
-                &wait.id,
-            );
-        }
-        if wait.reason == WaitReason::KeyBalance {
-            return service.notifications.key_balance(
                 service,
                 &self.terminal,
                 self.generation,
@@ -330,7 +331,8 @@ impl Agent {
                 .as_ref()
                 .is_none_or(|reading| reading.wait.reason != WaitReason::KeyBalance)
                 .then(|| crate::pty::key_balance::wait(&store, &adapter))
-                .flatten();
+                .flatten()
+                .filter(|_| matches!(store.running_move(&adapter.binding.role_id), Ok(None)));
             let looked =
                 service
                     .pty

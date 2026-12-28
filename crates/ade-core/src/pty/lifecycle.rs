@@ -1747,6 +1747,16 @@ impl Manager {
                         super::key_balance::observe_claude(&store, &row.id, &mut adapter)
                             .map_err(store_failure)?;
                     }
+                    if let Some(turn) = rollout.key_turn.filter(|turn| turn.answered) {
+                        super::key_balance::succeeded(
+                            &store,
+                            &row.id,
+                            &mut adapter,
+                            turn.started,
+                            turn.ended,
+                        )
+                        .map_err(store_failure)?;
+                    }
                 }
                 limited = crate::store::held_limit(&adapter);
                 adapter.read_turn_end();
@@ -2587,8 +2597,20 @@ fn update_adapter(
         }
     }
     let key_check = match rollout.key_turn.filter(|_| adapter.profile.current()) {
-        Some(turn) => super::key_sign_in::codex::observe(&store, &session.id, &mut adapter, turn)
-            .map_err(store_failure)?,
+        Some(turn) => {
+            if turn.answered {
+                super::key_balance::succeeded(
+                    &store,
+                    &session.id,
+                    &mut adapter,
+                    turn.started,
+                    turn.ended,
+                )
+                .map_err(store_failure)?;
+            }
+            super::key_sign_in::codex::observe(&store, &session.id, &mut adapter, turn)
+                .map_err(store_failure)?
+        }
         None => None,
     };
     if adapter != before {

@@ -189,12 +189,56 @@ impl Store {
         self.claim_key_notice(account, slot, "$.refusal_notified")
     }
 
+    pub(crate) fn note_key_balance_refusal(
+        &self,
+        account: &str,
+        slot: uuid::Uuid,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE accounts SET key_binding = json_set(key_binding, '$.balance_refused_at', ?3)
+             WHERE id = ?1 AND removed_at IS NULL
+               AND json_extract(key_binding, '$.slot') = ?2
+               AND COALESCE(json_extract(key_binding, '$.balance_refused_at'), 0) < ?3",
+            params![account, slot.to_string(), at],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn clear_key_balance_notice(
+        &self,
+        account: &str,
+        slot: uuid::Uuid,
+        started: i64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE accounts SET key_binding = json_set(key_binding,
+                '$.balance_notified', json('false'),
+                '$.balance_notice_cleared_through', json_extract(key_binding, '$.balance_refused_at'))
+             WHERE id = ?1 AND removed_at IS NULL
+               AND json_extract(key_binding, '$.slot') = ?2
+               AND json_extract(key_binding, '$.balance_refused_at') < ?3
+               AND json_extract(key_binding, '$.balance_refused_at') >
+                   COALESCE(json_extract(key_binding, '$.balance_notice_cleared_through'), 0)",
+            params![account, slot.to_string(), started],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn claim_key_balance_notice(
         &self,
         account: &str,
         slot: uuid::Uuid,
+        at: i64,
     ) -> Result<bool, StoreError> {
-        self.claim_key_notice(account, slot, "$.balance_notified")
+        Ok(self.connection.execute(
+            "UPDATE accounts SET key_binding = json_set(key_binding, '$.balance_notified', json('true'))
+             WHERE id = ?1 AND removed_at IS NULL
+               AND json_extract(key_binding, '$.slot') = ?2
+               AND json_extract(key_binding, '$.balance_notified') IS NOT 1
+               AND COALESCE(json_extract(key_binding, '$.balance_notice_cleared_through'), 0) < ?3",
+            params![account, slot.to_string(), at],
+        )? == 1)
     }
 
     fn claim_key_notice(
@@ -1144,7 +1188,9 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             WHEN json_extract(accounts.key_binding, '$.slot') = json_extract(excluded.key_binding, '$.slot')
             THEN json_patch(excluded.key_binding, json_object(
               'refusal_notified', accounts.key_binding -> '$.refusal_notified',
-              'balance_notified', accounts.key_binding -> '$.balance_notified'))
+              'balance_notified', accounts.key_binding -> '$.balance_notified',
+              'balance_refused_at', accounts.key_binding -> '$.balance_refused_at',
+              'balance_notice_cleared_through', accounts.key_binding -> '$.balance_notice_cleared_through'))
             ELSE excluded.key_binding END
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
