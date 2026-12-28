@@ -50,6 +50,11 @@ case "$arm" in
     git restore --source="$base" -- "$core/supervisor/duty.rs"
     red_at "$tab_case" 'the open tab loses the timed answer exactly once'
     ;;
+  sign-in-only)
+    git restore --source="$base" -- "$core/pty/lifecycle/roles/recovery.rs"
+    line=$(grep -n -F 'Some("sign_in_check"),' "$scenes" | cut -d: -f1)
+    red_at "$sign_in" "no_account.rs:$((line - 2)):"
+    ;;
   no-followup)
     git restore --source="$base" -- "$core/pty/lifecycle/roles/recovery.rs"
     red_at "$proof" 'the proof wait keeps its own reason beside a later reset'
