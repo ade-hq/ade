@@ -224,8 +224,12 @@ for (const language of ["ru", "en"] as const) {
       async ({ page }, info) => {
         const { line, button } = await open(page, held[kind], [language, 390]);
         await expect(line.locator("p")).toHaveText(text[kind]);
-        const buttons = [text.signIn, text.goOn, text.stop].map(button);
+        const buttons = [text.signIn, text.stop].map(button);
         for (const each of buttons) await expect(each).toBeVisible();
+        await expect(
+          button(text.goOn),
+          "a turn without a sign-in would fail",
+        ).toHaveCount(0);
         await inSight(line, buttons);
         await shot(page, {
           animations: "disabled",
