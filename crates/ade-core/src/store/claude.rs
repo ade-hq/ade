@@ -1983,12 +1983,13 @@ mod tests {
             .unwrap();
         assert_eq!(limit(&fixture.store).unwrap().resets_at, Some(60_000));
 
-        // A different, newer question was still asked before the stop and shows no full window.
+        // A newer question began before the full answer had come. The two overlap, so the used-up
+        // window stays with its date.
         fixture
             .store
             .save_limit_answer(&mut account, reading(20, 2_200), None, 1_950, 2_200)
             .unwrap();
-        assert_eq!(limit(&fixture.store).unwrap().resets_at, None);
+        assert_eq!(limit(&fixture.store).unwrap().resets_at, Some(60_000));
         fixture
             .store
             .save_limit_answer(&mut account, reading(20, 2_300), None, 2_250, 2_300)

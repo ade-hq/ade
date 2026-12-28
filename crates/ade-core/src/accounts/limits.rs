@@ -1037,6 +1037,65 @@ mod qwen_tests {
         assert!(standing.proved());
     }
 
+    /// A used-up window, asked for at 8 and answered at 10, and another answer.
+    #[test]
+    fn an_answer_whose_question_overlaps_leaves_a_used_up_window_that_still_holds() {
+        for (client, source) in [
+            (AccountClient::Codex, LimitSource::CodexAppServer),
+            (AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl),
+            (AccountClient::Antigravity, LimitSource::AgyUsage),
+            (AccountClient::OpenCode2, LimitSource::OpenCode2Console),
+        ] {
+            let reading = |percent: Option<u32>, reset: Option<i64>, at| {
+                let windows = percent.map(|percent| AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(Number::from(percent)),
+                    resets_at: reset.map(timestamp),
+                    window_minutes: None,
+                    reached: percent == 100,
+                });
+                let complete = windows.is_some();
+                Policy::default().reading(source, windows.into_iter().collect(), complete, at)
+            };
+            let (hour, ended) = (Some(AT + 3_600_000), Some(AT + 15));
+            // The window's reset, the other answer, the start of its question, whether it is taken.
+            for (reset, percent, asked, taken) in [
+                (hour, Some(20), AT + 8, false),
+                (hour, None, AT + 8, false),
+                (hour, Some(20), AT + 9, false),
+                (hour, None, AT + 9, false),
+                (hour, Some(20), AT + 10, false),
+                (hour, None, AT + 10, false),
+                (None, Some(20), AT + 10, false),
+                (None, None, AT + 10, false),
+                (hour, Some(20), AT + 11, true),
+                (None, Some(20), AT + 11, true),
+                (hour, Some(100), AT + 9, true),
+                (ended, Some(20), AT + 9, true),
+                (ended, None, AT + 9, true),
+            ] {
+                let mut fx = account_fixture(client);
+                let full = reading(Some(100), reset, AT + 10);
+                fx.store
+                    .save_limit_answer(&mut fx.row, full.clone(), None, AT + 8, AT + 10)
+                    .unwrap();
+                let other = reading(percent, hour, AT + 20);
+                fx.store
+                    .save_limit_answer(&mut fx.row, other.clone(), None, asked, AT + 20)
+                    .unwrap();
+                let id = fx.row.account.id.clone();
+                let saved = fx.store.account(&id).unwrap().unwrap().account.limits;
+                let expected = if taken { other } else { full };
+                assert_eq!(
+                    saved,
+                    Some(expected),
+                    "{client:?}: reset {reset:?}, then {percent:?} asked at {asked}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn codex_room_asked_before_the_stop_does_not_replace_it() {
         keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);

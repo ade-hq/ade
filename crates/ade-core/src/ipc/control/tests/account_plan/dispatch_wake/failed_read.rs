@@ -1,0 +1,274 @@
+//! A question about the limits of a Codex account that failed: what it may take from the last answer.
+use super::{
+    late_press::{press_at_the_used_up_window, stored},
+    *,
+};
+
+const HOUR: i64 = 60 * 60_000;
+
+#[derive(Clone, Copy)]
+enum Failure {
+    /// Codex runs and says that it could not ask, as without a network.
+    NoNetwork,
+    /// Codex says nothing until the core gives the question up.
+    Silent,
+}
+
+/// The program that is asked for the limits.
+struct Program {
+    fails: Arc<AtomicBool>,
+    questions: Arc<AtomicUsize>,
+}
+
+impl Program {
+    fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
+        let program = Self {
+            fails: Default::default(),
+            questions: Default::default(),
+        };
+        let (fails, questions) = (program.fails.clone(), program.questions.clone());
+        let launches = fake_codex_with_requests(core, move |ctx, method| {
+            if method != "account/rateLimits/read" {
+                return;
+            }
+            questions.fetch_add(1, Ordering::SeqCst);
+            if !fails.load(Ordering::SeqCst) {
+                return;
+            }
+            match failure {
+                Failure::NoNetwork => {
+                    let error =
+                        json!({"code":-32603,"message":"failed to fetch codex rate limits"});
+                    let answer = json!({"id":1,"error":error});
+                    let _ = ctx.write_out(format!("{answer}\n").as_bytes());
+                }
+                Failure::Silent => {
+                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                        ctx.next_event(true, BOUND)
+                    {}
+                }
+            }
+        });
+        (program, launches)
+    }
+
+    fn fail(&self, account: &Account) {
+        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+        self.fails.store(true, Ordering::SeqCst);
+    }
+
+    fn answer(&self, account: &Account) {
+        self.fails.store(false, Ordering::SeqCst);
+        fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
+    }
+
+    fn questions(&self) -> usize {
+        self.questions.load(Ordering::SeqCst)
+    }
+}
+
+fn core(settings: &str) -> Core {
+    Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 4000\n{settings}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
+/// The account's last answer, given at `at`.
+fn answered(core: &Core, account: &Account, percent: u8, reset: Option<i64>, at: i64) -> Value {
+    {
+        let shared = core.service().store_handle().unwrap();
+        let _store = shared.lock().unwrap();
+        account.reading_at(core, percent, reset.unwrap_or(at), at);
+        if reset.is_none() {
+            core.db()
+                .execute(
+                    "UPDATE account_readings
+                     SET reading = json_set(reading, '$.windows[0].resets_at', NULL)
+                     WHERE account_id = ?1",
+                    [&account.id],
+                )
+                .unwrap();
+        }
+    }
+    let last = stored(core, account);
+    assert_eq!(last["asked_at"], at);
+    last
+}
+
+fn read(core: &Core, account: &Account) {
+    let service = core.service();
+    let id = account.id.clone();
+    std::thread::spawn(move || service.read_account_limits(&id).unwrap())
+        .join()
+        .unwrap();
+}
+
+async fn after(at: i64) {
+    wait("the clock moves on", || (now() > at).then_some(())).await;
+}
+
+/// The reading as the page about the limits gets it.
+async fn shown(owner: &mut Client, account: &Account) -> Value {
+    let limits = owner.req("usage.limits", json!({})).await;
+    let accounts = ok(&limits)["accounts"].as_array().unwrap();
+    let row = accounts
+        .iter()
+        .find(|row| row["account_id"] == account.id.as_str())
+        .unwrap();
+    row["reading"].clone()
+}
+
+/// The 100 percent is `old` milliseconds old when the question fails.
+async fn resume_after_a_failed_question(kind: Failure, old: i64) {
+    let core = core("reading_min_interval_ms = 1\n");
+    core.service().pty.test_queue_turn_gates();
+    let (program, launches) = Program::start(&core, kind);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    program.fail(&account);
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let full_at = now() - old;
+    answered(&core, &account, 100, Some(full_at + HOUR), full_at);
+    after(full_at + 1).await;
+    let asked = program.questions();
+    read(&core, &account);
+    assert_eq!(program.questions(), asked + 1);
+
+    press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_without_a_network_does_not_open_a_used_up_codex_account_to_a_resume() {
+    resume_after_a_failed_question(Failure::NoNetwork, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_question_does_not_open_an_account_used_up_ten_minutes_ago_to_a_resume() {
+    resume_after_a_failed_question(Failure::NoNetwork, 10 * 60_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_codex_does_not_open_a_used_up_account_to_a_resume() {
+    resume_after_a_failed_question(Failure::Silent, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_good_answer_after_a_failed_question_opens_the_account_to_a_resume() {
+    let core = core("reading_min_interval_ms = 1\n");
+    core.service().pty.test_queue_turn_gates();
+    let (program, launches) = Program::start(&core, Failure::NoNetwork);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    program.fail(&account);
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let full_at = now();
+    answered(&core, &account, 100, Some(full_at + HOUR), full_at);
+    after(full_at + 1).await;
+    read(&core, &account);
+    program.answer(&account);
+    after(now() + 1).await;
+    read(&core, &account);
+    let args = team
+        .assignment(&worker, "Dispatch to Codex with room again")
+        .await;
+    let given = dispatch(&mut team.owner, args).await;
+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+
+    // There is nothing to ask the person, and the letter goes along.
+    let (_, launch) = team.resume(&worker, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert!(launches.try_recv().is_err(), "one press starts once");
+    assert!(
+        launch.args.last().unwrap().contains("ade mail inbox"),
+        "{:?}",
+        launch.args
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_good_codex_answer_after_a_failed_question_replaces_the_used_up_window() {
+    let core = core("reading_min_interval_ms = 1\n");
+    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "own").await;
+    for dated in [true, false] {
+        let full_at = now();
+        let reset = dated.then_some(full_at + HOUR);
+        let full = answered(&core, &account, 100, reset, full_at);
+        program.fail(&account);
+        after(full_at + 1).await;
+        read(&core, &account);
+        assert_eq!(stored(&core, &account), full, "dated {dated}");
+        let shown = self::shown(&mut owner, &account).await;
+        assert_eq!(shown["read_at"], timestamp(full_at), "{shown}");
+        assert_eq!(shown["no_new_data"], true, "{shown}");
+
+        // A top-up, or a reset before the announced time.
+        program.answer(&account);
+        after(now() + 1).await;
+        read(&core, &account);
+        let room = stored(&core, &account);
+        assert_eq!(room["reading"]["windows"][0]["used_percent"], 20, "{room}");
+        assert!(room["asked_at"].as_i64().unwrap() > full_at, "{room}");
+        let shown = self::shown(&mut owner, &account).await;
+        assert!(shown.get("no_new_data").is_none(), "{shown}");
+        after(now()).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_codex_question_takes_away_a_reading_that_holds_nothing() {
+    let core = core("reading_min_interval_ms = 1\n");
+    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "own").await;
+    program.fail(&account);
+    // A used-up window after its reset, and one with room.
+    for (percent, left) in [(100, -1), (80, HOUR)] {
+        let at = now();
+        answered(&core, &account, percent, Some(at + left), at);
+        after(at + 1).await;
+        read(&core, &account);
+        let taken = stored(&core, &account);
+        assert_eq!(taken["reading"]["verdict"], "unknown", "{taken}");
+        assert_eq!(taken["reading"]["windows"], json!([]), "{taken}");
+        after(now()).await;
+    }
+}
+
+/// What is kept has an old time. The minute goes by the question that failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_codex_question_holds_the_next_one_back_for_a_minute() {
+    let core = core("reading_min_interval_ms = 60000\n");
+    let service = core.service();
+    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "own").await;
+    program.fail(&account);
+    let full_at = now() - 2 * 60_000;
+    let full = answered(&core, &account, 100, Some(full_at + HOUR), full_at);
+    let stop = now();
+    after(stop).await;
+    let asked = program.questions();
+    read(&core, &account);
+    assert_eq!(program.questions(), asked + 1);
+    read(&core, &account);
+    let after_stop = |since| {
+        let (service, id) = (service.clone(), account.id.clone());
+        std::thread::spawn(move || {
+            service.read_limits_for_start(&id).unwrap();
+            service.read_limits_after_stop(&id, since).unwrap();
+        })
+        .join()
+        .unwrap();
+    };
+    after_stop(stop);
+    assert_eq!(program.questions(), asked + 1, "nobody asks again so soon");
+    let next = now();
+    after(next).await;
+    after_stop(next);
+    assert_eq!(program.questions(), asked + 2, "a later stop asks anew");
+    assert_eq!(stored(&core, &account), full);
+}

@@ -1,11 +1,19 @@
-//! A Codex answer about the limits that was asked before the account was used up, comes after that
-//! and is handled just before a person presses resume.
+//! A Codex answer about the limits that was asked before the account was used up, or in the same
+//! instant, comes after that and is handled just before a person presses resume.
 use super::*;
+use crate::wire::accounts::LimitVerdict;
 
 #[derive(PartialEq)]
 enum Late {
     Room,
     NoNumbers,
+}
+
+/// When the used-up window arrives.
+#[derive(PartialEq)]
+enum Order {
+    First,
+    Second,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -16,6 +24,26 @@ async fn a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resu
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume() {
     resume_after_a_late_answer(Late::NoNumbers).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_after_the_used_up_window_of_the_same_instant_does_not_open_codex() {
+    resume_after_two_answers_of_the_same_instant(Late::Room, Order::First).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_numbers_after_the_used_up_window_of_the_same_instant_do_not_open_codex() {
+    resume_after_two_answers_of_the_same_instant(Late::NoNumbers, Order::First).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_before_the_used_up_window_of_the_same_instant_does_not_open_codex() {
+    resume_after_two_answers_of_the_same_instant(Late::Room, Order::Second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_numbers_before_the_used_up_window_of_the_same_instant_do_not_open_codex() {
+    resume_after_two_answers_of_the_same_instant(Late::NoNumbers, Order::Second).await;
 }
 
 async fn resume_after_a_late_answer(late: Late) {
@@ -73,16 +101,82 @@ async fn resume_after_a_late_answer(late: Late) {
     // Nothing that is asked from here on brings numbers.
     fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
 
+    press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
+}
+
+/// Two answers of one millisecond, by the start of their questions and by their own time. The one
+/// that comes second can be either.
+async fn resume_after_two_answers_of_the_same_instant(other: Late, full_comes: Order) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_queue_turn_gates();
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let full_at = now();
+    {
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        account.reading_at(&core, 100, full_at + 60 * 60_000, full_at);
+        let row = store.account(&account.id).unwrap().unwrap();
+        let full = row.account.limits.unwrap();
+        let mut second = full.clone();
+        match other {
+            Late::Room => {
+                second.verdict = LimitVerdict::Room;
+                second.windows[0].used_percent = Some(20.into());
+                second.windows[0].reached = false;
+            }
+            Late::NoNumbers => {
+                second.verdict = LimitVerdict::Unknown;
+                second.windows.clear();
+            }
+        }
+        let mut answers = [full, second];
+        if full_comes == Order::Second {
+            answers.reverse();
+        }
+        core.db()
+            .execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&account.id],
+            )
+            .unwrap();
+        let mut row = store.account(&account.id).unwrap().unwrap();
+        for answer in answers {
+            store
+                .save_limit_answer(&mut row, answer, None, full_at, full_at)
+                .unwrap();
+        }
+    }
+    press_at_the_used_up_window(&core, team, (&account, &worker, &first), &launches, full_at).await;
+}
+
+/// The account was seen used up at `full_at`. A letter comes and the person presses resume.
+pub(super) async fn press_at_the_used_up_window(
+    core: &Core,
+    mut team: Team,
+    (account, worker, first): (&Account, &Value, &Launch),
+    launches: &mpsc::Receiver<Launch>,
+    full_at: i64,
+) {
     let args = team
-        .assignment(&worker, "Dispatch to Codex at its limit")
+        .assignment(worker, "Dispatch to Codex at its limit")
         .await;
     let given = dispatch(&mut team.owner, args).await;
     assert!(ok(&given)["assignment_id"].is_string(), "{given}");
     assert!(launches.try_recv().is_err());
 
-    let before = stored(&core, &account);
-    let (_, launch) = team.resume(&worker, &launches).await;
+    let before = stored(core, account);
+    let (_, launch) = team.resume(worker, launches).await;
     assert_eq!(launch.session, first.session);
+    assert!(launches.try_recv().is_err(), "one press starts once");
     assert_eq!(
         launch.args.last(),
         Some(&first.session),
@@ -95,12 +189,12 @@ async fn resume_after_a_late_answer(late: Late) {
             &before["asked_at"]
         ),
         (&json!(100), &json!(full_at)),
-        "the late answer must not replace the newer 100 percent: {before}"
+        "the 100 percent must stay, with its time: {before}"
     );
 }
 
 /// The account's reading as the store has it.
-fn stored(core: &Core, account: &Account) -> Value {
+pub(super) fn stored(core: &Core, account: &Account) -> Value {
     let shared = core.service().store_handle().unwrap();
     let store = shared.lock().unwrap();
     let row = store.account(&account.id).unwrap().unwrap();

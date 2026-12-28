@@ -3,6 +3,7 @@ use std::io::Write as _;
 
 use super::*;
 
+mod failed_read;
 mod in_settings;
 mod late_press;
 
