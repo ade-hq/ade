@@ -1,0 +1,40 @@
+name: Prepare the ADE-924 review probe
+description: Select the review tree and install its pinned dependencies
+inputs:
+  arm:
+    required: true
+    description: Review head or the review base with the new cases
+  core:
+    required: true
+    description: Install the native core dependencies on Linux
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "24.23.0"
+        package-manager-cache: false
+    - name: Select the product tree
+      shell: bash
+      env:
+        ARM: ${{ inputs.arm }}
+      run: bash .github/probe-924-review-mend/prepare.sh "$ARM"
+    - name: Install pinned Bun
+      shell: bash
+      run: bash scripts/ci/hosted-setup.sh bun
+    - name: Install Linux core dependencies
+      if: inputs.core == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+    - name: Build the web assets
+      shell: bash
+      run: |
+        bun install --frozen-lockfile
+        bun run build
+    - name: Put Windows temporary files on drive D
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        test -d 'D:/'
+        mkdir -p /d/t
+        printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"

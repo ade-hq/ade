@@ -1,0 +1,108 @@
+name: ADE-924 review mend
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-review-mend]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  compile:
+    name: Compile (${{ matrix.arm }}, ${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: head
+            os: ubuntu-24.04
+          - arm: head
+            os: windows-2025
+          - arm: red
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/probe-924-review-mend
+        with:
+          arm: ${{ matrix.arm }}
+          core: 'true'
+      - name: Clippy for the Rust test targets
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+      - name: Type-check the UI and browser cases
+        if: runner.os == 'Linux'
+        run: bun run types
+
+  named:
+    name: Core cases (${{ matrix.arm }}, ${{ matrix.os }})
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: head
+            os: ubuntu-24.04
+          - arm: head
+            os: windows-2025
+          - arm: red
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/probe-924-review-mend
+        with:
+          arm: ${{ matrix.arm }}
+          core: 'true'
+      - name: Run each named case exactly once
+        env:
+          ARM: ${{ matrix.arm }}
+        run: bash .github/probe-924-review-mend/core.sh "$ARM"
+
+  browser:
+    name: Browser cases (${{ matrix.arm }}, ${{ matrix.engine }})
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: head
+            engine: chromium
+          - arm: head
+            engine: webkit
+          - arm: red
+            engine: chromium
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: '1'
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: 'true'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/probe-924-review-mend
+        with:
+          arm: ${{ matrix.arm }}
+          core: 'false'
+      - name: Run the UI units
+        if: matrix.arm == 'head' && matrix.engine == 'chromium'
+        run: bun run test:ui
+      - name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Prove the reviewed behavior
+        env:
+          ARM: ${{ matrix.arm }}
+          ENGINE: ${{ matrix.engine }}
+        run: bash .github/probe-924-review-mend/browser.sh "$ARM" "$ENGINE"
