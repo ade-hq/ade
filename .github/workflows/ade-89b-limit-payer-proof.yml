@@ -55,6 +55,7 @@ jobs:
 
   focused:
     name: Limit offers (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
     needs: compile
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
