@@ -155,7 +155,10 @@ for (const width of [390, 1440])
         "Нужен аккаунт другого поставщика",
       );
       await expect(step("Тщательно")).toHaveAttribute("aria-disabled", "true");
-      await expect(step("Максимум")).toContainText("Скоро");
+      await expect(step("Максимум")).toContainText(
+        "Нужен аккаунт другого поставщика",
+      );
+      await expect(step("Максимум")).toHaveAttribute("aria-disabled", "true");
       expect(await onTop(list.getByText(warning))).toBe(true);
       expect(await onTop(step("Черновик"))).toBe(true);
       await noSideScroll(page, width);
@@ -220,6 +223,7 @@ for (const width of [390, 1440])
       await toggle();
       await steps.click();
       await expect(step("Тщательно")).not.toHaveAttribute("aria-disabled");
+      await expect(step("Максимум")).not.toHaveAttribute("aria-disabled");
       expect(await onTop(list.getByText(warning))).toBe(true);
       expect(await onTop(step("Черновик"))).toBe(true);
       await shot(page, frame("list-two-providers"));
