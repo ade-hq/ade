@@ -2,8 +2,8 @@
 //! 3.3). Where the client does not say who is signed in, the answer goes alone if the person had read
 //! that beside the button. Everywhere else it is stored, says why it waits, and comes once.
 use super::{
-    changed_payer::{later, some_looks, starts},
-    changed_wait::{at_rest_as, in_time, queued, still_open, waits_on},
+    changed_payer::{later, some_looks},
+    changed_wait::{at_rest_as, in_time, queued, still_open, waits, waits_on},
     extra_charges::{Asks, PAGES, answers, asks_the_person, is_the_answer, line_of, with_pages},
     lifted::{press, tab},
     *,
@@ -171,6 +171,7 @@ async fn the_silence_is_known_also_where_nothing_waits() {
     let mut open = Open::of(&core, &mut owner, &pair).await;
     let before = tab(&core, &open.asks.role).await["payer_unanswered"].clone();
     assert_eq!(before, Value::Null, "while the plan pays");
+    let _listens = waits(&core, &worker, 60_000).await;
     answers(&vendor, Some("silent"));
     later(&core, 2 * MINUTE);
     letter(&core, &pair, &worker);
@@ -269,6 +270,26 @@ async fn an_answer_waits_where_more_than_a_silence_is_known() {
     }
 }
 
+/// A PM in the dialogue, which may ask the person.
+async fn pm_in_dialogue(core: &Core, owner: &mut Client, pair: &Pair, dialogue: &Dialogue) -> Role {
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "pm", "title": "pm"}, "cwd": {"kind": "project"},
+        "control": {"set": "pm"}, "account_id": pair.first.id,
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let launch = dialogue.launch();
+    let started = ok(&response);
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
 /// The same for an agent in the dialogue: only the answer that was given beside the line begins a turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dialogue_hears_only_of_the_answer_given_beside_the_line() {
@@ -276,7 +297,7 @@ async fn a_dialogue_hears_only_of_the_answer_given_beside_the_line() {
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
-    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    let role = pm_in_dialogue(&core, &mut owner, &pair, &dialogue).await;
     let first = asks_by_mail(&core, &pair, &role).await;
     let second = asks_by_mail(&core, &pair, &role).await;
     answers(&vendor, Some("silent"));
@@ -305,4 +326,41 @@ async fn a_dialogue_hears_only_of_the_answer_given_beside_the_line() {
     is_told(&dialogue, 3).await;
     some_looks().await;
     assert_eq!(dialogue.told(), 3, "something came twice");
+}
+
+/// Events: a window has only brought its agent back, on an account whose settings name another payer. The
+/// person answers what the agent had asked before. The answer waits, and no line on the tab says so:
+/// what they write to the agent brings it, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_only_brought_back_reads_the_answer_once_the_person_writes() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    Names::Address.written(&core, &pair.first);
+    let mut role = pm_in_dialogue(&core, &mut owner, &pair, &dialogue).await;
+    let question = asks_by_mail(&core, &pair, &role).await;
+    only_brought_back(&core, &role.terminal);
+    let answer = answer_to(&pair, &role, &question);
+    let given = (window(&core).await)
+        .mutation("mail.send", answer, Uuid::now_v7())
+        .await;
+    let given = ok(&given);
+    let why = &given["message"]["delivery"]["kept"];
+    assert!(why == "key" || why == "unknown", "it waits: {given}");
+    assert_eq!(given["letters_held"], Value::Null, "{given}");
+    some_looks().await;
+    assert_eq!(dialogue.told(), 0, "the answer began a turn: {given}");
+
+    let message = json!({"kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e02",
+        "text": "Go on"});
+    let args = json!({"terminal_id": role.terminal["id"],
+        "expect_generation": role.terminal["generation"], "action": message});
+    ok(&owner.req("dialogue.turn", args).await);
+    is_told(&dialogue, 2).await;
+    assert_eq!(said(&dialogue, 0), "Go on");
+    let prompt = json!({"prompt": "Go on"});
+    role.reports("UserPromptSubmit", prompt).await;
+    some_looks().await;
+    assert_eq!(dialogue.told(), 2, "the answer came twice");
 }
