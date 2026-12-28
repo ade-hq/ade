@@ -1012,6 +1012,9 @@ impl Manager {
 /// Why a restart that was refused before its stop leaves the role standing. `None`: the next look
 /// decides again.
 fn refused_for(refusal: &Failure) -> Option<Obstacle> {
+    if super::lifecycle::roles::is_launch_changed(refusal) {
+        return None;
+    }
     let named = refusal.details.get("obstacle").cloned();
     if let Some(obstacle) = named.and_then(|named| serde_json::from_value(named).ok()) {
         return Some(obstacle);

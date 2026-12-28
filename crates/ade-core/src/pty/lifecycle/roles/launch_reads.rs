@@ -66,7 +66,7 @@ impl CodexFiles {
         Ok(Self(files))
     }
 
-    pub(super) fn check(&self, platform: &Platform) -> Result<()> {
+    pub(super) fn current(&self, platform: &Platform) -> Result<bool> {
         for (path, before) in &self.0 {
             let after = file_revision(platform, path)?;
             let same = match (before, after) {
@@ -77,10 +77,10 @@ impl CodexFiles {
                 _ => false,
             };
             if !same {
-                return Err(changed());
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -245,11 +245,19 @@ impl LaunchReads<'_, '_> {
     }
 }
 
+const LAUNCH_CHANGED: &str = "launch_changed";
+
+/// Nothing of this launch was used. An automatic caller should look again.
+pub(in crate::pty) fn is_launch_changed(failure: &Failure) -> bool {
+    failure.code == ErrorCode::Conflict
+        && failure.details.get("reason").and_then(Value::as_str) == Some(LAUNCH_CHANGED)
+}
+
 pub(super) fn changed() -> Failure {
     error(
         ErrorCode::Conflict,
         "The start changed while the agent's program was answering. Try the start again.",
         true,
-        json!({"reason": "launch_changed"}),
+        json!({"reason": LAUNCH_CHANGED}),
     )
 }

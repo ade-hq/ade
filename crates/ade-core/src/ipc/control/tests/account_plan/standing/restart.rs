@@ -1213,6 +1213,68 @@ async fn codex_after_its_reset(
     role
 }
 
+/// Two changes during one resume leave the standing role for the next recovery look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standing_codex_recovery_tries_soon_after_two_config_writes() {
+    let core = looks_often("");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let launches = fake_codex_with_requests(&core, {
+        let asked = asked.clone();
+        move |ctx, method| {
+            if method == "config/read" && asked.fetch_add(1, Ordering::AcqRel) < 2 {
+                let home = ctx.environment().get(OsStr::new("CODEX_HOME")).unwrap();
+                let path = Path::new(home).join("config.toml");
+                let config = fs::read_to_string(&path).unwrap();
+                fs::write(
+                    path,
+                    format!("{config}\n# A neighbouring session wrote here.\n"),
+                )
+                .unwrap();
+            }
+        }
+    });
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let role = codex_after_its_reset(&core, &mut owner, &pair, &launches, || {}).await;
+    room(&core, &pair, 0);
+    let until = Instant::now() + BOUND;
+    let resumed = loop {
+        two_looks(&core).await;
+        if let Ok(resumed) = launches.try_recv() {
+            break resumed;
+        }
+        let view = waits(&mut owner, &pair, &role).await;
+        assert_ne!(
+            view["obstacle"], "refused",
+            "a changed config was shown as a recovery refusal: {view}"
+        );
+        assert!(
+            Instant::now() < until,
+            "Codex did not resume on the next recovery look after the changed config"
+        );
+    };
+    assert_eq!(resumed.session, role.launch.session);
+    assert_eq!(
+        asked.load(Ordering::Acquire),
+        3,
+        "two reads on the first look and one on the next"
+    );
+    assert_eq!(traced(&core, "recovery.standing_restart_refused"), 1);
+    let spent: i64 = core
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM recovery_episodes WHERE role_id = ?1 AND attempts > 0",
+            [role.id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(spent, 0, "a changed config spent a recovery try");
+}
+
 /// The same for Codex, whose key is a sign-in of its own name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {

@@ -21,6 +21,7 @@ use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
 pub(super) mod roles_approval;
 use launch_reads::LaunchReads;
+pub(in crate::pty) use launch_reads::is_launch_changed;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
@@ -4727,21 +4728,31 @@ fn plan_launch(
                 if let Some(((reads, source), (resolve, gates, state))) =
                     reads.zip(source.as_ref()).zip(selected.as_ref())
                 {
-                    let files = launch_reads::CodexFiles::read(
-                        &service.platform,
-                        &account.program,
-                        &home,
-                        cwd,
-                    )?;
-                    let answer = reads.read(&role, &location, source, read)?;
-                    files.check(&service.platform)?;
-                    if !launch_versions.current(&service.platform) {
-                        return Err(launch_reads::changed());
-                    }
-                    if *state != reads.account(resolve, &account, *gates)? {
-                        return Err(launch_reads::changed());
-                    }
-                    answer
+                    let mut ask = || {
+                        let files = launch_reads::CodexFiles::read(
+                            &service.platform,
+                            &account.program,
+                            &home,
+                            cwd,
+                        )?;
+                        let answer = reads.read(&role, &location, source, read)?;
+                        if !launch_versions.current(&service.platform)
+                            || *state != reads.account(resolve, &account, *gates)?
+                        {
+                            return Err(launch_reads::changed());
+                        }
+                        Ok((answer, files.current(&service.platform)?))
+                    };
+                    let (first, current) = ask()?;
+                    if current {
+                        first
+                    } else {
+                        let (second, current) = ask()?;
+                        if !current {
+                            return Err(launch_reads::changed());
+                        }
+                        second
+                    }?
                 } else {
                     read()?
                 }

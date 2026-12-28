@@ -249,6 +249,61 @@ async fn another_agent_in_the_project_can_stop_while_codex_reads_its_rights() {
     assert_eq!(count.load(Ordering::Acquire), 1);
 }
 
+/// While one Codex resumes, another can save a notice or a trust entry in their shared home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_config_write_during_the_resume_read_gets_one_more_question() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, asked) = counted(&core, |_| {});
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let worker = begins(&mut owner, &project, &account, None).await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    proven(&core, &account, &worker, &first, false).await;
+    assert_eq!(asked.load(Ordering::Acquire), 0);
+
+    let path = account.home.join("config.toml");
+    let (at_config, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    let (launches, asked) = counted(&core, move |number| {
+        if number == 1 {
+            at_config.send(()).unwrap();
+            kept.lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .recv_timeout(BOUND)
+                .unwrap();
+        }
+    });
+    let mut args = stop(&worker);
+    args["session"] = json!("resume");
+    let relaunch =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    question
+        .recv_timeout(BOUND)
+        .expect("Codex did not receive config/read");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        format!("{config}\n# A neighbouring Codex saved its settings.\n"),
+    )
+    .unwrap();
+    release.send(()).unwrap();
+
+    let reply = relaunch.await.unwrap();
+    assert_eq!(
+        reply["result"]["terminal"]["generation"], 2,
+        "the resume did not go on after one config write: {reply}"
+    );
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, first.session);
+    assert_eq!(rights(&resumed), NOTHING_SET);
+    assert_eq!(asked.load(Ordering::Acquire), 2);
+}
+
 /// A version answer received during an upgrade describes the executable that answered it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_replaced_during_version_read_is_asked_again_before_launch() {
