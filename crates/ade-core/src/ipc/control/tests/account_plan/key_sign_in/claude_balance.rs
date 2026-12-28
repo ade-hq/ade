@@ -73,3 +73,43 @@ pub(super) fn write_billing_record(session: &Session, prompt: i64, status: u16) 
     )
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_balance_hook_needs_a_400_record_and_the_current_slot() {
+    for (status, changed_slot) in [(None, false), (Some(429), false), (Some(400), true)] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        drop(core.owner().await);
+        let features = [FEATURES, &["key_balance_wait"]].concat();
+        let mut owner = core.hello(core.owner_pid, None, &features).await.0;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut session = Session::start(&core, &mut owner, &pair, true).await;
+        super::codex_check::mark_handoff(&core, &pair.first, session.terminal());
+        if changed_slot {
+            key_without_limit::mark_key_without_limit(&core, &pair.first);
+        }
+        session
+            .reports("UserPromptSubmit", json!({"prompt":"Review the change"}))
+            .await;
+        let prompt = wait("the admitted prompt", || {
+            adapter(&core, session.terminal())?["last_prompt_submit"].as_i64()
+        })
+        .await;
+        if let Some(status) = status {
+            write_billing_record(&session, prompt, status);
+        }
+        session
+            .reports("StopFailure", json!({"error":"billing_error"}))
+            .await;
+        wait("the named failure ended the turn", || {
+            (adapter(&core, session.terminal())?["turn"]["end"]["code"] == "billing_error")
+                .then_some(())
+        })
+        .await;
+        let tab = session.tab(&mut owner).await;
+        assert!(
+            tab["key_balance_refusal"].is_null(),
+            "{status:?}, changed_slot={changed_slot}"
+        );
+        assert_ne!(tab["waits"]["reason"], "key_balance");
+    }
+}

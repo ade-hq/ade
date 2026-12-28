@@ -388,6 +388,298 @@ async fn two_codex_agents_on_one_exhausted_key_send_one_account_notice() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuing_without_a_good_turn_does_not_send_again_for_the_same_key() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+    wait("the first balance notice", || {
+        (balance_notices(&scene.core) == 1).then_some(())
+    })
+    .await;
+    let renamed = scene
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":scene.account.id,"label":"Renamed linked key"}),
+        )
+        .await;
+    assert_eq!(ok(&renamed)["account"]["label"], "Renamed linked key");
+    for _ in 0..2 {
+        let id = scene.tab().await["waits"]["id"].clone();
+        ok(&scene
+            .owner
+            .req(
+                "agent.go_on",
+                json!({"terminal_id":scene.terminal["id"],"id":id}),
+            )
+            .await);
+        quota_failure(&scene).await;
+        let tab = scene.tab().await;
+        assert_eq!(tab["waits"]["reason"], BALANCE_WAIT);
+        let handle = scene.core.service().store_handle().unwrap();
+        assert!(
+            crate::pty::key_balance::claim_notice(
+                &handle.lock().unwrap(),
+                scene.terminal["id"].as_str().unwrap(),
+                scene.terminal["generation"].as_u64().unwrap(),
+                tab["waits"]["id"].as_str().unwrap(),
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(balance_notices(&scene.core), 1);
+    }
+    drop(scene.owner);
+    scene.core.restart();
+    drop(scene.core.owner().await);
+    let notified: bool = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT json_extract(key_binding, '$.balance_notified') FROM accounts WHERE id = ?1",
+            [&scene.account.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(notified, "the same key stays notified after a restart");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_balance_wait_requires_the_feature_in_lists_and_events() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+    let tab = scene.tab().await;
+    assert_eq!(tab["waits"]["reason"], BALANCE_WAIT);
+    assert!(tab["key_balance_refusal"].is_object());
+
+    let mut old = scene
+        .core
+        .hello(scene.core.owner_pid, None, FEATURES)
+        .await
+        .0;
+    let list = old.req("terminal.list", json!({})).await;
+    let listed = ok(&list)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == tab["id"])
+        .unwrap();
+    assert_ne!(listed["waits"]["reason"], BALANCE_WAIT);
+    assert!(listed["key_balance_refusal"].is_null());
+
+    ok(&old
+        .req("events.subscribe", json!({"topics":["terminals"]}))
+        .await);
+    ok(&scene
+        .owner
+        .req(
+            "terminal.rename",
+            json!({
+                "terminal_id":tab["id"],
+                "title":"Balance blocked"
+            }),
+        )
+        .await);
+    let update = tokio::time::timeout(BOUND, async {
+        loop {
+            let event = old.read().await;
+            let updated = &event["data"]["terminal"];
+            if event["name"] == "terminal.updated"
+                && updated["id"] == tab["id"]
+                && updated["title"] == "Balance blocked"
+            {
+                return updated.clone();
+            }
+        }
+    })
+    .await
+    .expect("the older window receives the renamed terminal");
+    assert_ne!(update["waits"]["reason"], BALANCE_WAIT);
+    assert!(update["key_balance_refusal"].is_null());
+}
+
+fn balance_notices(core: &Core) -> usize {
+    core.trace
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| event.stage == Stage::Core("notifications.owner_key_balance"))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_good_turn_on_the_same_key_by_another_agent_rearms_one_balance_notice() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    drop(core.owner().await);
+    let features = [FEATURES, &[BALANCE_FEATURE]].concat();
+    let mut owner = core.hello(core.owner_pid, None, &features).await.0;
+    let project = core.project("balance-notice-reset");
+    let account = Account::create_codex(&mut owner, "Linked Codex").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let mut roles = Vec::new();
+    for role in ["worker", "reviewer"] {
+        let started = start_codex(&mut owner, &project, &account, role).await;
+        let terminal = started["terminal"].clone();
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, &terminal, &launch, false).await;
+        let path = account.home.join(format!(
+            "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+            launch.session
+        ));
+        roles.push((terminal, path));
+    }
+    key_without_limit::mark_key_without_limit(&core, &account);
+    for (terminal, _) in &roles {
+        mark_linked_launch(&core, terminal);
+        mark_handoff(&core, &account, terminal);
+    }
+    let [(worker, worker_path), (reviewer, reviewer_path)] = roles.as_slice() else {
+        panic!("the two agents must be enrolled");
+    };
+    let exhausted = || json!({"codex_error_info":"usage_limit_exceeded"});
+    // This turn was already running when the other agent hit the balance refusal.
+    let early = Uuid::now_v7();
+    let early_at = now();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(reviewer_path)
+        .unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"event_msg","timestamp":timestamp(early_at),
+        "payload":{"type":"task_started","turn_id":early}})
+    )
+    .unwrap();
+    wait("the refusal follows the first start", || {
+        (now() > early_at).then_some(())
+    })
+    .await;
+    close_turn(
+        &core,
+        worker,
+        worker_path,
+        "task_complete",
+        Value::Null,
+        exhausted(),
+    )
+    .await;
+    wait("the first balance notice", || {
+        (balance_notices(&core) == 1).then_some(())
+    })
+    .await;
+    let ended = now();
+    writeln!(file, "{}", json!({"type":"event_msg","timestamp":timestamp(ended),
+        "payload":{"type":"task_complete","turn_id":early,"last_agent_message":"Done","error":null}})).unwrap();
+    wait("the early turn has completed", || {
+        (adapter(&core, reviewer)?["turn"]["end"]["at"] == ended).then_some(())
+    })
+    .await;
+    close_turn(
+        &core,
+        worker,
+        worker_path,
+        "task_complete",
+        Value::Null,
+        exhausted(),
+    )
+    .await;
+    let handle = core.service().store_handle().unwrap();
+    let first_at = adapter(&core, worker).unwrap()["key_balance_refusal"]["at"]
+        .as_i64()
+        .unwrap();
+    let generation = worker["generation"].as_u64().unwrap();
+    assert!(
+        crate::pty::key_balance::claim_notice(
+            &handle.lock().unwrap(),
+            worker["id"].as_str().unwrap(),
+            generation,
+            &format!("key_balance:{generation}:{first_at}"),
+        )
+        .unwrap()
+        .is_none(),
+        "a turn begun before the refusal cannot rearm the notice"
+    );
+    assert_eq!(balance_notices(&core), 1);
+
+    wait("the successful turn starts after the last refusal", || {
+        (now() > first_at).then_some(())
+    })
+    .await;
+    close_turn(
+        &core,
+        reviewer,
+        reviewer_path,
+        "task_complete",
+        json!("Done"),
+        Value::Null,
+    )
+    .await;
+    close_turn(
+        &core,
+        worker,
+        worker_path,
+        "task_complete",
+        Value::Null,
+        exhausted(),
+    )
+    .await;
+    wait(
+        "the next refusal sends exactly one new balance notice",
+        || (balance_notices(&core) >= 2).then_some(()),
+    )
+    .await;
+    close_turn(
+        &core,
+        reviewer,
+        reviewer_path,
+        "task_complete",
+        Value::Null,
+        exhausted(),
+    )
+    .await;
+    let second_at = adapter(&core, reviewer).unwrap()["key_balance_refusal"]["at"]
+        .as_i64()
+        .unwrap();
+    let generation = reviewer["generation"].as_u64().unwrap();
+    assert!(
+        crate::pty::key_balance::claim_notice(
+            &handle.lock().unwrap(),
+            reviewer["id"].as_str().unwrap(),
+            generation,
+            &format!("key_balance:{generation}:{second_at}"),
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(balance_notices(&core), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_good_turn_clears_the_balance_wait_without_continue() {
+    let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
+    quota_failure(&scene).await;
+    let at = adapter(&scene.core, &scene.terminal).unwrap()["key_balance_refusal"]["at"]
+        .as_i64()
+        .unwrap();
+    wait("the good turn starts later than the refusal", || {
+        (now() > at).then_some(())
+    })
+    .await;
+    scene
+        .closes("task_complete", json!("Done"), Value::Null)
+        .await;
+    let tab = scene.tab().await;
+    assert!(
+        tab["key_balance_refusal"].is_null(),
+        "a good turn lifts its own hold"
+    );
+    assert_ne!(tab["waits"]["reason"], BALANCE_WAIT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled() {
     use crate::accounts::moves::{BillingCheck, TargetRequest, no_plan_pays};
     use crate::wire::common::ErrorCode;
