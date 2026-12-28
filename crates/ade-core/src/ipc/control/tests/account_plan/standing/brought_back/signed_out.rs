@@ -9,11 +9,11 @@ use super::{
     *,
 };
 
-const OVER: [(&str, &str); 2] = [(NOBODY, "nobody"), (EXPIRED, "expired")];
+pub(super) const OVER: [(&str, &str); 2] = [(NOBODY, "nobody"), (EXPIRED, "expired")];
 
 /// A letter waits in an open wait of the agent, since no sign-in is there any more. Gives the wait and
 /// what the tab says.
-async fn without_a_sign_in(
+pub(super) async fn without_a_sign_in(
     (core, vendor, pair): (&Core, &Vendor, &Pair),
     role: &Role,
     method: &'static str,
