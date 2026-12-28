@@ -844,6 +844,13 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
     let mut picker = directory_test_picker(&core).await;
     let missing = picker.req("account.resolve", resolve.clone()).await;
     assert!(ok(&missing).get("paid_elsewhere").is_none(), "{missing}");
+    let plan_preview = json!({
+        "project_id":project, "role_id":args["role_id"], "session":"resume", "client":"codex",
+    });
+    let missing = picker
+        .req("account.plan.preview", plan_preview.clone())
+        .await;
+    assert!(ok(&missing).get("paid_elsewhere").is_none(), "{missing}");
     let refused = owner
         .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
         .await;
@@ -861,6 +868,7 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
         account.id,
         "{preview}"
     );
+    let managed_preview = picker.req("account.plan.preview", plan_preview).await;
     let reset = now() + FIVE_HOURS;
     account.reading(&core, 100, reset);
     fs::write(
@@ -889,6 +897,59 @@ async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns()
         ok(&preview)["paid_elsewhere"],
         offer["paid_elsewhere"],
         "the preview must name the same payer for the restored rollout: {preview}; {refused}"
+    );
+    assert_eq!(
+        ok(&managed_preview)["paid_elsewhere"],
+        offer["paid_elsewhere"],
+        "the plan preview must name the payer for the restored rollout: {managed_preview}; {refused}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_managed_codex_preview_names_an_unknown_payer_when_the_account_home_is_gone() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let (_pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let database = account.home.join("state_5.sqlite");
+    put_thread(&database, &session, "openai");
+    let mut picker = directory_test_picker(&core).await;
+    let request = json!({
+        "project_id":project, "role_id":args["role_id"], "session":"resume", "client":"codex",
+    });
+    let subscription = picker.req("account.plan.preview", request.clone()).await;
+    assert!(
+        ok(&subscription).get("paid_elsewhere").is_none(),
+        "the verified subscription does not need a payer warning: {subscription}"
+    );
+
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute(
+            "UPDATE threads SET model_provider = 'local-ollama' WHERE id = ?1",
+            [&session],
+        )
+        .unwrap();
+    let foreign = picker.req("account.plan.preview", request.clone()).await;
+    assert_eq!(ok(&foreign)["paid_elsewhere"], json!({"kind":"way"}));
+    let mut fresh = request.clone();
+    fresh["session"] = json!("new");
+    let fresh = picker.req("account.plan.preview", fresh).await;
+    assert!(
+        ok(&fresh).get("paid_elsewhere").is_none(),
+        "a new session must not take the saved conversation's payer: {fresh}"
+    );
+
+    fs::rename(&account.home, core.root.path().join("codex-home-away")).unwrap();
+    let missing = picker.req("account.plan.preview", request).await;
+    assert_eq!(
+        ok(&missing)["paid_elsewhere"],
+        json!({"kind":"way"}),
+        "the plan preview must report an unknown payer when the account home is gone: {missing}"
     );
     assert!(launches.try_recv().is_err());
 }

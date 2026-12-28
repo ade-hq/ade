@@ -837,6 +837,11 @@ async fn the_codex_preview_omits_the_payer_for_a_pending_session_with_a_draft() 
     let (account, first, original) = team.codex(&core, &launches).await;
     let (resumed, launch) = team.resume(&first, &launches).await;
     assert_eq!(launch.session, original.session);
+    super::shared_codex_home::put_thread(
+        &account.home.join("state_5.sqlite"),
+        &original.session,
+        "local-ollama",
+    );
 
     let terminal = &resumed["terminal"];
     let attached = terminal_call(
