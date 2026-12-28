@@ -4175,21 +4175,25 @@ test.describe("account move", () => {
           width,
           height: width === 390 ? 844 : 900,
         });
+        const running: Common_Terminal = {
+          ...stopped,
+          agent: {
+            ...stopped.agent!,
+            state: "waiting_input",
+            model: "claude-sonnet-5-5",
+            limit: null,
+          },
+        };
         await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
           project,
-          terminal: {
-            ...stopped,
-            agent: {
-              ...stopped.agent!,
-              state: "waiting_input",
-              model: "claude-sonnet-5-5",
-              limit: null,
-            },
-          },
+          terminal: running,
           epoch,
           at,
-          accounts: [{ ...subscription, overage: "possible" }, second],
+          accounts: [
+            { ...subscription, overage: "possible" },
+            { ...second, overage: "possible" },
+          ],
         });
         await page.goto(`/?project=${projectId}`);
         const header = page.getByRole("region", { name: "Агент", exact: true });
@@ -4260,6 +4264,59 @@ test.describe("account move", () => {
           }),
         ]);
         expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+
+        // The core publishes the new binding for the same running generation.
+        const updated: Common_Terminal = {
+          ...running,
+          accounts: [
+            {
+              client: "claude_code",
+              account_id: second.id,
+              resolved_by: "role",
+            },
+          ],
+        };
+        await page.evaluate((next) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(next);
+        }, updated);
+        await expect(
+          form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+        ).toContainText(second.label);
+        const secondCost = `Когда лимит подписки кончится, «${second.label}» может тратить деньги сверх неё.`;
+        await expect(form.getByText(secondCost, { exact: true })).toBeVisible();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(
+          question.getByText(secondCost, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          question.getByRole("button", { name: "Отмена" }),
+        ).toBeFocused();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        await question.getByRole("button", { name: "Да, заменить" }).click();
+        await expect(form).toHaveCount(0);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([
+          expect.objectContaining({ expect_account_id: subscription.id }),
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "resume",
+            model: "claude-opus-5-5",
+            effort: "low",
+            wait_ms: 0,
+            expect_account_id: second.id,
+          }),
+        ]);
+        expect(await sentTimes(page, "agent.relaunch")).toBe(2);
         expect(await sentTimes(page, "agent.stop")).toBe(0);
       },
     );
