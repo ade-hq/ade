@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const handovers = "crates/ade-core/src/pty/lifecycle/handovers.rs";
 const lifecycle = "crates/ade-core/src/pty/lifecycle.rs";
+const launcher = "crates/ade-core/src/agents/claude/launch.rs";
 
 function replace(file, before, after) {
   const source = readFileSync(file, "utf8");
@@ -15,6 +16,13 @@ const mode = process.argv[2];
 switch (mode) {
   case "native":
   case "loopback":
+    break;
+  case "without-version":
+    replace(
+      launcher,
+      "        proof.version.clone_from(&version);",
+      "        proof.version = None;",
+    );
     break;
   case "without-claude-handover-billing-check":
     replace(

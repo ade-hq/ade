@@ -1,4 +1,4 @@
-name: ADE-1069 A2 Codex launch proofs
+name: ADE-1069 A2 version and recovery
 
 on:
   push:
@@ -26,8 +26,7 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
         mode:
           - loopback
-          - without-codex-pin
-          - launcher-is-limits
+          - without-version
         include:
           - os: ubuntu-24.04
             platform: Linux
@@ -83,8 +82,7 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
         mode:
           - loopback
-          - without-codex-pin
-          - launcher-is-limits
+          - without-version
         include:
           - os: ubuntu-24.04
             platform: Linux
@@ -128,9 +126,10 @@ jobs:
         run: |
           set -euo pipefail
           cases=(
-            a_handover_refuses_a_codex_provider_set_after_admission
-            a_handover_pins_the_codex_provider_in_the_spawned_arguments
-            a_handover_launcher_proof_does_not_skip_a_new_limits_question
+            a_handover_keeps_the_proof_through_a_slow_stop_and_pack
+            a_limit_recovery_waits_for_antigravity_and_starts_with_credits_off
+            recovery_waits_between_handover_questions_and_notifies_once_for_the_program
+            a_named_antigravity_handover_carries_the_version_into_successor_settings
           )
           prefix=ipc::control::tests::account_plan::failed_answers::launch_roads
           failed=0
@@ -151,13 +150,9 @@ jobs:
         run: |
           set -euo pipefail
           case "$PROBE_MODE" in
-            without-codex-pin)
-              name=a_handover_pins_the_codex_provider_in_the_spawned_arguments
-              message='the Codex handover did not pin the built-in provider'
-              ;;
-            launcher-is-limits)
-              name=a_handover_launcher_proof_does_not_skip_a_new_limits_question
-              message='the launcher proof hid the new limits question'
+            without-version)
+              name=a_named_antigravity_handover_carries_the_version_into_successor_settings
+              message='the Antigravity successor lost its versioned settings'
               ;;
             *) exit 2 ;;
           esac
