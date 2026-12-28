@@ -1,0 +1,43 @@
+name: ADE-1088 lost Claude prompt IDs
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1088-lost-prompt-id"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  red-cases:
+    name: Clippy and lost prompt ID red cases on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Clippy with warnings denied before any case
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+      - run: bash .github/probes/ade-1088-red/run.sh
+      - name: Upload each case's log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1088-red-cases
+          path: artifacts/ade-1088-red/
+          if-no-files-found: ignore
+          retention-days: 7
