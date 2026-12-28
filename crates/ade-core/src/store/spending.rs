@@ -491,13 +491,37 @@ pub(crate) fn observe_response(
     Ok(ResponseProgress::Pending)
 }
 
+/// Close one upstream attempt once final usage is available. The usage row,
+/// the charge and the release belong to the same caller-owned write.
 #[cfg(test)]
 fn settle_gateway_attempt(
-    _tx: &Transaction<'_>,
-    _line: Line<'_>,
-    _charge: &ResponseCharge<'_>,
+    tx: &Transaction<'_>,
+    line: Line<'_>,
+    charge: &ResponseCharge<'_>,
 ) -> Result<Option<u64>, StoreError> {
-    Ok(None)
+    let identity = params![line.terminal_id, line.generation, line.id];
+    let held: i64 = tx
+        .query_row(
+            "SELECT amount_minor FROM spending_holds
+             WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+            identity,
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::InvalidData(
+            "gateway attempt has no reservation",
+        ))?;
+    if held == 0 {
+        return Ok(None);
+    }
+    book_charge(tx, line, charge)?;
+    tx.execute(
+        "UPDATE spending_holds
+         SET amount_minor = 0, unfinished_id = NULL, unfinished_tokens = NULL
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+        identity,
+    )?;
+    Ok(Some(unsigned(held)?))
 }
 
 /// The old amount has been accounted for. Keep its attribution even if
