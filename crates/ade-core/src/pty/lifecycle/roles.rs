@@ -150,6 +150,20 @@ struct CodexHistory {
 }
 
 impl StartAttempt {
+    fn finish_history_offer(
+        self,
+        service: &Service,
+        store: &SharedStore,
+        cause: Failure,
+    ) -> Failure {
+        let conversation = self.codex_history.map(|history| {
+            move |_: &Store, id: &str| {
+                (history.account == id).then_some((history.session, history.cwd))
+            }
+        });
+        finish_limit_offer(service, store, cause, conversation)
+    }
+
     fn pin(
         &mut self,
         service: &Service,
@@ -1250,6 +1264,7 @@ impl Manager {
     ) -> Result<JsonObject> {
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let caller = crate::ipc::Caller::Owner;
+        let mut attempt = StartAttempt::default();
         self.start_role_choosing(
             service,
             store,
@@ -1258,8 +1273,9 @@ impl Manager {
             args,
             None,
             choice,
-            &mut StartAttempt::default(),
+            &mut attempt,
         )
+        .map_err(|cause| attempt.finish_history_offer(service, store, cause))
     }
 
     pub(crate) fn start_role_as(
@@ -1301,12 +1317,11 @@ impl Manager {
             &mut attempt,
         )
         .map_err(|cause| {
-            let conversation = attempt.codex_history.map(|history| {
-                move |_: &Store, id: &str| {
-                    (history.account == id).then_some((history.session, history.cwd))
-                }
-            });
-            finish_limit_offer(service, store, receipt, args, cause, conversation)
+            let cause = service
+                .accounts
+                .unknown_limits
+                .issue(service, store, receipt, args, cause);
+            attempt.finish_history_offer(service, store, cause)
         })
     }
 
@@ -2610,6 +2625,10 @@ impl Manager {
                         } else {
                             cause
                         };
+                        let cause = service
+                            .accounts
+                            .unknown_limits
+                            .issue(service, store, receipt, args, cause);
                         let conversation = (args.session == AdapterSessionMode::Resume
                             && args
                                 .client
@@ -2623,14 +2642,7 @@ impl Manager {
                                 Some(args.expect_generation),
                             )
                         });
-                        return Err(finish_limit_offer(
-                            service,
-                            store,
-                            receipt,
-                            args,
-                            cause,
-                            conversation,
-                        ));
+                        return Err(finish_limit_offer(service, store, cause, conversation));
                     }
                     #[cfg(test)]
                     self.pass_choice();
@@ -5715,15 +5727,9 @@ fn codex_role_conversation(
 fn finish_limit_offer(
     service: &Service,
     store: &SharedStore,
-    receipt: &Receipt,
-    args: &impl serde::Serialize,
-    refusal: Failure,
+    mut refusal: Failure,
     conversation: Option<impl FnOnce(&Store, &str) -> Option<(String, PathBuf)>>,
 ) -> Failure {
-    let mut refusal = service
-        .accounts
-        .unknown_limits
-        .issue(service, store, receipt, args, refusal);
     let Some(conversation) = conversation else {
         return refusal;
     };
