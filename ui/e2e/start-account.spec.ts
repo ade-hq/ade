@@ -7571,11 +7571,13 @@ for (const session of ["new", "resume"] as const) {
 
 for (const client of ["codex", "claude_code"] as const) {
   for (const session of ["new", "resume"] as const) {
+    const doubleClick = client === "codex" && session === "new";
     test(
       `ADE-1092 running confirmation names the account and cost (${client}, ${session})`,
       { annotation: stoppedCardChargeCoverage },
       async ({ page }) => {
         const op = "account.resolve";
+        if (doubleClick) await page.clock.install();
         await addLateAnswers(page, op);
         const source =
           client === "codex"
@@ -7600,7 +7602,7 @@ for (const client of ["codex", "claude_code"] as const) {
             session: { ...saved.agent.session, client },
           },
         } satisfies Common_Terminal;
-        const view = await open(page, "ru", 390, {
+        const view = await open(page, "ru", doubleClick ? 1440 : 390, {
           previews: byPlan,
           unplanned: true,
           resolves: true,
@@ -7654,17 +7656,40 @@ for (const client of ["codex", "claude_code"] as const) {
         const changed: Common_Account = { ...account, overage: "unknown" };
         await publishEvent(page, "account.updated", 800, { account: changed });
         await settled(page);
-        await yes.click();
-        await settled(page);
+        if (doubleClick) {
+          await yes.scrollIntoViewIfNeeded();
+          const box = (await yes.boundingBox())!;
+          const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          expect(
+            await yes.evaluate(
+              (button, { x, y }) =>
+                button.contains(document.elementFromPoint(x, y)),
+              at,
+            ),
+          ).toBe(true);
+          await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+          await page.mouse.dblclick(at.x, at.y);
+          await page.clock.runFor(100);
+        } else {
+          await yes.click();
+          await settled(page);
+        }
         expect(
           await view.relaunches(),
-          "The old cost cannot confirm changed terms",
+          doubleClick
+            ? "A double click cannot accept the renewed restart terms"
+            : "The old cost cannot confirm changed terms",
         ).toEqual([]);
         const newCost = view.words.overageUnknown(account.label);
         await expect(
           question.getByText(newCost, { exact: true }),
         ).toBeVisible();
         await expect(cancel).toBeFocused();
+        if (doubleClick) {
+          await expect(yes).toBeDisabled();
+          await page.clock.runFor(500);
+          await page.clock.resume();
+        }
         await yes.click();
         await expect.poll(view.relaunches).toMatchObject([
           {
@@ -7676,6 +7701,70 @@ for (const client of ["codex", "claude_code"] as const) {
     );
   }
 }
+
+test(
+  "ADE-1092 a late restart cost must stand before the palette question can confirm",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const op = "account.resolve";
+    await page.clock.install();
+    await addLateAnswers(page, op);
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const saved = legacyStopped(true);
+    const terminal = {
+      ...saved,
+      state: "running",
+      exit: null,
+      agent: { ...saved.agent, state: "running", model: "gpt-5.6" },
+    } satisfies Common_Terminal;
+    const view = await open(page, "ru", 390, {
+      previews: byPlan,
+      unplanned: true,
+      resolves: true,
+      accounts: [account],
+      terminal,
+      roles: [savedLegacyRole(terminal)],
+    });
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleRestart;
+    await palette.getByRole("combobox").fill(label);
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const checking = question.getByRole("button", {
+      name: view.words.checkingCharges,
+      exact: true,
+    });
+    await expect(checking).toBeDisabled();
+    await answerIsLate(page);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await answerWith(page, op, resolvedLaunch(account, "client_default"));
+    await releaseAnswers(page);
+    await page.clock.runFor(100);
+    await expect(
+      question.getByText(view.words.overagePossible(account.label)),
+    ).toBeVisible();
+    const yes = question.getByRole("button", {
+      name: view.role.confirmYes(view.role.newSession),
+      exact: true,
+    });
+    await yes.dispatchEvent("click");
+    await page.clock.runFor(100);
+    expect(
+      await view.relaunches(),
+      "Late restart terms cannot be confirmed immediately",
+    ).toEqual([]);
+    await expect(yes).toBeDisabled();
+    await page.clock.runFor(500);
+    await page.clock.resume();
+    await yes.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
 
 for (const mode of ["managed", "none"] as const) {
   for (const reply of ["timeout", "error"] as const) {
