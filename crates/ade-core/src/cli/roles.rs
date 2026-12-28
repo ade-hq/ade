@@ -43,7 +43,7 @@ pub(super) enum Write {
         client: Option<AccountClient>,
         launch: Launch,
         dialogue: bool,
-        task: Option<(String, tasks::Assignment)>,
+        task: Option<(String, Box<tasks::Assignment>)>,
     },
     Relaunch {
         name: String,
@@ -161,7 +161,7 @@ impl Write {
                     .map(|key| {
                         Ok::<_, Failure>((
                             key.to_owned(),
-                            tasks::Assignment::parse(&options, saved_checkout)?,
+                            Box::new(tasks::Assignment::parse(&options, saved_checkout)?),
                         ))
                     })
                     .transpose()?;
