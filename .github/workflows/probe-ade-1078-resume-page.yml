@@ -1,0 +1,39 @@
+name: ADE-1078 WebKit resume page
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1078-resume-page"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  role-tab:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the three Codex start scenes
+        run: bun run e2e:browser role-tab.spec.ts --project=webkit --grep=ADE-1078
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-resume-page-webkit
+          path: artifacts/
+          if-no-files-found: ignore
