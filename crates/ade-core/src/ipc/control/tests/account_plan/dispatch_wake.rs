@@ -926,6 +926,17 @@ async fn a_preflighted_antigravity_new_session_reads_limits_only_once() {
     let (account, _, launches) = agy(&core, &mut team.owner).await;
     let first =
         the_person_starts(&mut team.owner, &team.project, &launches, (&account, true)).await;
+    // Keep the account choice, with no live session for the periodic gate reader.
+    let stopped = team
+        .owner
+        .mutation("agent.stop", stop(&first), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+    let pid = u32::try_from(first["terminal"]["process"]["pid"].as_u64().unwrap()).unwrap();
+    wait("the initial Antigravity process to exit", || {
+        core.machine.identity_of(pid).is_none().then_some(())
+    })
+    .await;
     works_on_all(&core, &team.project);
     let updated = team
         .owner
