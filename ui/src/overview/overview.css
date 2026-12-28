@@ -709,6 +709,7 @@
 /* Long advice on the single-agent card wraps at every width. */
 .ov-agent-waiting .ov-waiting-row[data-wrap-wait-text] .ov-row-main {
   overflow-wrap: anywhere;
+  text-overflow: clip;
   white-space: normal;
 }
 

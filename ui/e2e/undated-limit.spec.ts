@@ -89,6 +89,7 @@ async function expectAdviceFits(advice: Locator, message: string) {
     return [element.scrollWidth, element.clientWidth];
   });
   expect.soft(scrollWidth, message).toBeLessThanOrEqual(clientWidth);
+  await expect.soft(advice, message).toHaveCSS("text-overflow", "clip");
 }
 
 for (const width of [390, 1200] as const) {
@@ -179,7 +180,7 @@ for (const width of [390, 1024, 1200] as const) {
       if (width !== 390)
         await expectAdviceFits(advice, "The advice with a reader fits");
 
-      if (language === "ru" && width !== 1024)
+      if (language === "ru")
         await shot(page, {
           path: info.outputPath(`ade-1081-agent-ru-${width}.png`),
           animations: "disabled",
