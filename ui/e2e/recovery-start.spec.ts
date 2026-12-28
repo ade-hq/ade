@@ -241,7 +241,7 @@ for (const session of ["new", "resume"] as const) {
   }) => {
     await openStoppedRole(page, true, unreadable, { managed: true });
     const header = page.locator(".project-terminals .role-tab-header");
-    const primary = page.locator(".stopped-role").getByRole("button", {
+    const primary = header.getByRole("button", {
       name: /^(Запустить|Запустить с новой сессией)$/,
     });
     if (session === "resume") {
