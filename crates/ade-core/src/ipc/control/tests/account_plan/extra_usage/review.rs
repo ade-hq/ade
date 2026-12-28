@@ -710,6 +710,21 @@ fn assert_charges_are_old(core: &Core, account: &Account, scene: &str) {
     );
 }
 
+fn assert_numbers_are_old(core: &Core, account: &Account, old: i64, scene: &str) {
+    let row = store(core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let reading = row.account.limits.expect("the recorded numbers");
+    assert_eq!(
+        reading.read_at,
+        timestamp(old),
+        "{scene}: newer numbers before the press"
+    );
+}
+
 /// The agent `worker` after a start by the plan. The person has stopped it.
 async fn worker_at_rest(owner: &mut Client, vendor: &ClaudeProbe, project: &str) -> Value {
     let started = ok(&start(owner, project, "worker").await).clone();
@@ -967,6 +982,7 @@ async fn a_press_that_chooses_again_waits_five_seconds_for_charges_in_all() {
         }
         let started = worker_at_rest(&mut owner, &vendor, &project).await;
         for account in [&first, &second] {
+            wait_for_account_gate(&core, account).await;
             charges_are_old(&core, account);
         }
         let [release_first, release_second] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
@@ -979,6 +995,9 @@ async fn a_press_that_chooses_again_waits_five_seconds_for_charges_in_all() {
         let role = started["role"]["id"].clone();
         let args = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
             "session": "new", "by_plan": true});
+        for account in [&first, &second] {
+            assert_charges_are_old(&core, account, op);
+        }
         let press = tokio::spawn(async move {
             if op == "agent.start" {
                 start(&mut owner, &project, "worker").await
@@ -1039,6 +1058,7 @@ async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
         let role = started["role"]["id"].clone();
         let old = now() - HOUR_MS / 10;
         for account in [&first, &second] {
+            wait_for_account_gate(&core, account).await;
             account.reading_at(&core, 100, now() + HOUR_MS, old);
         }
         choose(&core, &role, &first);
@@ -1051,6 +1071,9 @@ async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
         let gate = core.service().pty.park_choice();
         let args = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
             "session": "new"});
+        for account in [&first, &second] {
+            assert_numbers_are_old(&core, account, old, op);
+        }
         let press = tokio::spawn(async move {
             if op == "agent.start" {
                 start(&mut owner, &project, "worker").await
