@@ -47,6 +47,7 @@ mod team_dialogue;
 mod unknown_cost;
 mod unread_wait;
 mod unseen_payer;
+mod viewed_tab;
 mod who_chose;
 mod window_close;
 

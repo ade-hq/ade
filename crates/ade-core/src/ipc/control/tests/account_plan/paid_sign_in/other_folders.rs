@@ -9,7 +9,7 @@ fn value() -> String {
 }
 
 /// A Qwen Code that takes a session and stays in it.
-fn fake_qwen(core: &Core) -> mpsc::Receiver<Launch> {
+pub(in super::super) fn fake_qwen(core: &Core) -> mpsc::Receiver<Launch> {
     let program = core.root.path().canonicalize().unwrap().join("bin/qwen");
     fs::write(&program, "").unwrap();
     let (send, launches) = mpsc::channel();
