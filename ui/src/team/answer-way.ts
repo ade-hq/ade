@@ -44,40 +44,44 @@ export function followAnswer(way: {
     /** The core has stored it, and it waited as the reply was written. */
     waits(first: AnswerWaits) {
       const text = strings.team.task.answer.waits;
-      if (isGiven(last)) {
-        ends();
-        way.notice.say(text.given, GIVEN_MS);
-        return;
-      }
       // The reply is newer than what came before it.
       const older = last;
       const rests = first.kept !== "asking" && !first.held;
       const program = untrack(way.tab)?.agent?.client;
-      createRoot((dispose) => {
-        let lost = false;
-        const words = () => {
-          const tab = way.tab();
-          const now = mail();
-          // What came meanwhile is not known on another connection.
-          lost ||= way.client() !== client;
-          if (lost) return text.saved;
-          if (isGiven(now)) return text.given;
-          const letter = now === older ? undefined : now;
-          const kept = letter ? letter.delivery.kept : first.kept;
-          if (!kept) return text.saved;
-          const held =
-            tab?.letters_held ?? (kept === first.kept ? first.held : undefined);
-          // The letter can change before the tab does, which alone says what helps.
-          return held || rests || kept === "asking"
-            ? answerWaits({ kept, held }, program)
-            : text.and(strings.team.task.delivery.kept[kept]);
-        };
-        const said = way.notice.say(untrack(words), lateFor, () => {
-          ends();
-          dispose();
-        });
+      let lost = false;
+      const words = () => {
+        const tab = way.tab();
+        // The signal shows a letter only later, and the reply can be here by then.
+        mail();
+        const now = last;
+        // What came meanwhile is not known on another connection.
+        lost ||= way.client() !== client;
+        if (isGiven(now)) return text.given;
+        if (lost) return text.saved;
+        const letter = now === older ? undefined : now;
+        const kept = letter ? letter.delivery.kept : first.kept;
+        if (!kept) return text.saved;
+        const held =
+          tab?.letters_held ?? (kept === first.kept ? first.held : undefined);
+        // The letter can change before the tab does, which alone says what helps.
+        return held || rests || kept === "asking"
+          ? answerWaits({ kept, held }, program)
+          : text.and(strings.team.task.delivery.kept[kept]);
+      };
+      const lasts = (now: string) =>
+        now === text.given ? GIVEN_MS : undefined;
+      let dispose = () => {};
+      const begins = untrack(words);
+      // Not inside the root, where nothing may be written to.
+      const said = way.notice.say(begins, lasts(begins) ?? lateFor, () => {
+        ends();
+        dispose();
+      });
+      createRoot((end) => {
+        dispose = end;
         createEffect(words, (now) => {
-          said.change(now, now === text.given ? GIVEN_MS : undefined);
+          if (now === text.given) ends();
+          said.change(now, lasts(now));
         });
       });
     },
