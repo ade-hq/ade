@@ -1,5 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
+use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -43,7 +44,7 @@ impl Wait {
         }
         let after = after
             .map(|time| {
-                chrono::DateTime::parse_from_rfc3339(&time)
+                DateTime::parse_from_rfc3339(&time)
                     .map(|date| timestamp(date.timestamp_millis()))
                     .map_err(|_| Failure::usage("--after needs an RFC 3339 timestamp"))
             })
@@ -146,11 +147,17 @@ pub(super) async fn wait(
                     event["at"].as_str().unwrap_or_default(),
                 );
                 if condition == "needs_owner"
-                    && let Some(reset) = find(&result["tabs"], "terminal_id", id)
+                    && let Some(tab) = find(&result["tabs"], "terminal_id", id)
                         .filter(|tab| tab["agent_state"] == "at_limit")
-                        .and_then(|tab| tab["limit"]["resets_at"].as_str())
                 {
-                    println!("  Limit resets at {reset}");
+                    println!(
+                        "  {}",
+                        limit_reset_line(
+                            result["as_of"].as_str(),
+                            tab["limit"]["resets_at"].as_str(),
+                            &Local,
+                        )
+                    );
                 }
             }
         }
@@ -158,6 +165,31 @@ pub(super) async fn wait(
         println!("No watched condition was met before the deadline.");
     }
     Ok(ExitCode::from(if met { 0 } else { 4 }))
+}
+
+fn limit_reset_line(
+    as_of: Option<&str>,
+    reset: Option<&str>,
+    zone: &impl TimeZone<Offset = FixedOffset>,
+) -> String {
+    let parse = |stamp: &str| {
+        DateTime::parse_from_rfc3339(stamp)
+            .ok()
+            .map(|stamp| stamp.with_timezone(zone))
+    };
+    let (Some(as_of), Some(reset)) = (as_of.and_then(parse), reset.and_then(parse)) else {
+        return "The limit reset time is unknown".into();
+    };
+    let at = reset.format(if reset.date_naive() == as_of.date_naive() {
+        "%H:%M:%S %:z"
+    } else {
+        "%Y-%m-%d %H:%M:%S %:z"
+    });
+    if reset <= as_of {
+        format!("The limit reset time has passed ({at})")
+    } else {
+        format!("Limit resets at {at}")
+    }
 }
 
 fn has_event(result: &Value) -> bool {
@@ -217,6 +249,50 @@ pub(super) fn reconnectable(error: &Failure) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AS_OF: Option<&str> = Some("2026-12-27T20:00:00Z");
+
+    fn plus_seven() -> FixedOffset {
+        FixedOffset::east_opt(7 * 60 * 60).unwrap()
+    }
+
+    #[test]
+    fn limit_reset_line_past_and_equal() {
+        let zone = plus_seven();
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T19:59:00Z"), &zone),
+            format!("The limit reset time has passed (02:59:00 {zone})")
+        );
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T20:00:00Z"), &zone),
+            format!("The limit reset time has passed (03:00:00 {zone})")
+        );
+    }
+
+    #[test]
+    fn limit_reset_line_future_today_and_other_dates() {
+        let zone = plus_seven();
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T23:00:00Z"), &zone),
+            format!("Limit resets at 06:00:00 {zone}")
+        );
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-28T17:15:00Z"), &zone),
+            format!("Limit resets at 2026-12-29 00:15:00 {zone}")
+        );
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T16:59:00Z"), &zone),
+            format!("The limit reset time has passed (2026-12-27 23:59:00 {zone})")
+        );
+    }
+
+    #[test]
+    fn limit_reset_line_unknown() {
+        assert_eq!(
+            limit_reset_line(AS_OF, None, &plus_seven()),
+            "The limit reset time is unknown"
+        );
+    }
 
     #[test]
     fn wait_parses_conditions_and_normalizes_after() {

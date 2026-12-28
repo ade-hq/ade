@@ -47,7 +47,7 @@ import {
   type ProjectReads,
 } from "./project-reads";
 import { isBranchGone } from "../overview/strictness";
-import { agentWait, undatedLimitWait } from "./agent-wait";
+import { accountOf, agentWait, undatedLimitWait } from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
 import {
   noAnswer,
@@ -123,7 +123,7 @@ function takeNamedRow(): Notice | undefined {
 }
 
 /** Oldest first; ids settle the order of equal times. */
-function oldestFirst<T extends { id: string }>(
+export function oldestFirst<T extends { id: string }>(
   rows: readonly T[],
   at: (row: T) => string,
 ): T[] {
@@ -155,6 +155,26 @@ export const waitsSince = {
   merges: (row: Common_TaskSummary) => row.updated_at,
   ci: (row: Common_TaskSummary) => row.ci_standing?.since ?? row.updated_at,
 };
+
+/** Agents waiting for the same thing on one account share its oldest row. */
+export function groupAccountWaits(rows: readonly Common_Terminal[]) {
+  const grouped = new Map<
+    string,
+    Common_Terminal & { accountWaits?: number }
+  >();
+  for (const tab of rows) {
+    const awaited = undatedLimitWait(tab.waits) ? "account" : undefined;
+    const account = awaited && accountOf(tab);
+    const key = account ? `${awaited}:${account}` : tab.id;
+    const earlier = grouped.get(key);
+    if (earlier?.accountWaits !== undefined) {
+      earlier.accountWaits += 1;
+    } else {
+      grouped.set(key, awaited ? { ...tab, accountWaits: 1 } : tab);
+    }
+  }
+  return [...grouped.values()];
+}
 
 export function createWaiting(source: ProjectsSource) {
   const { core } = source;
@@ -311,29 +331,7 @@ export function createWaiting(source: ProjectsSource) {
         (tab) => Boolean(agentWait(tab)),
         waitsSince.permissions,
       );
-      const grouped = new Map<
-        string,
-        Common_Terminal & { undatedLimitCount?: number }
-      >();
-      for (const tab of list.rows) {
-        const account = undatedLimitWait(tab.waits)
-          ? tab.accounts?.find(({ client }) => client === tab.agent?.client)
-              ?.account_id
-          : undefined;
-        const key = account ? `account:${account}` : tab.id;
-        const earlier = grouped.get(key);
-        if (earlier?.undatedLimitCount !== undefined) {
-          earlier.undatedLimitCount += 1;
-        } else {
-          grouped.set(
-            key,
-            undatedLimitWait(tab.waits)
-              ? { ...tab, undatedLimitCount: 1 }
-              : tab,
-          );
-        }
-      }
-      return { ...list, rows: [...grouped.values()] };
+      return { ...list, rows: groupAccountWaits(list.rows) };
     }),
     approvals: createMemo((): WaitingRows<Common_ControlApproval> => {
       const actions = control();
