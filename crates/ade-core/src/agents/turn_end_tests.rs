@@ -434,6 +434,20 @@ fn qwen_names_subagents_and_jobs_and_empty_lists_prove_nothing() {
 }
 
 #[test]
+fn qwen_and_opencode_only_count_a_proved_completion() {
+    let root = tempfile::tempdir().unwrap();
+    for client in [AccountClient::QwenCode, AccountClient::OpenCode2] {
+        let mut state = generation(client, root.path());
+        state.last_stop = Some(AT);
+        assert_eq!(state.ended_well_at(), None, "{client:?}");
+
+        state.turn.remember_done(AT + 1);
+        state.last_stop = Some(AT + 2);
+        assert_eq!(state.ended_well_at(), Some(AT + 1), "{client:?}");
+    }
+}
+
+#[test]
 fn claude_does_not_count_a_stop_from_a_turn_cut_by_the_limit() {
     let root = tempfile::tempdir().unwrap();
     let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());

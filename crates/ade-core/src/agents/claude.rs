@@ -547,14 +547,8 @@ impl Generation {
     }
 
     /// When the last turn that ended by itself did; a later one that was cut does not hide it.
-    /// Claude Code and Antigravity report the outcome in hooks. Codex proves it in its rollout.
     pub(crate) fn ended_well_at(&self) -> Option<i64> {
-        match self.binding.client {
-            AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity => {
-                self.turn.done_at
-            }
-            _ => self.last_stop,
-        }
+        self.turn.done_at
     }
 
     /// Whether the client reported a message or a turn of this generation. Codex reports its
