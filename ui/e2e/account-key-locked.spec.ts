@@ -136,6 +136,19 @@ for (const scene of [
       approvals: [],
       sessions: [],
       consents: [],
+      clients: [
+        {
+          client: "codex",
+          installed: true,
+          launch_available: true,
+          program: "/synthetic/program",
+          version: null,
+          home_variable: null,
+          default_home: "/synthetic/client-home",
+          multi_account: true,
+          checked_at: fixture.updated_at,
+        },
+      ],
       accounts: [
         {
           ...fixture,
@@ -164,6 +177,9 @@ for (const scene of [
         noticeBox && fieldBox && noticeBox.y + noticeBox.height < fieldBox.y,
       ).toBe(true);
       if (testInfo.project.name === "webkit") {
+        await form.scrollIntoViewIfNeeded();
+        await expect(notice).toBeInViewport();
+        await expect(field).toBeInViewport();
         await shot(page, {
           path: testInfo.outputPath(
             `key-launch-notice-${action}.${scene.language}.${scene.width}.png`,
