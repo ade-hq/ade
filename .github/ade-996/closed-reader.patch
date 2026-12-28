@@ -1,0 +1,47 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index e2419f138..67b6e9b3b 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -892,9 +892,7 @@ pub(crate) fn unanswered_stop(
+     if !gates.offers_unknown_confirmation()
+         || row.account.kind != AccountKind::Subscription
+         || !(row.reads_undated_limits()
+-            || row.keeps_undated_limit()
+-                && duty::cannot_be_asked(row)
+-                && full_limit_may_charge(service, row))
++            || row.keeps_undated_limit() && full_limit_may_charge(service, row))
+         || full_limit_key(service, row)
+         || full_window_for_press(service, row, at).is_some()
+     {
+@@ -1070,7 +1068,8 @@ fn fresh_for_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+         .is_some_and(|age| age <= service.accounts.limits.fresh_ms)
+ }
+ 
+-fn can_ask_limits(row: &AccountRecord) -> bool {
++/// Whether adehq has a way to ask the client of the account for its limits.
++pub(crate) fn can_ask_limits(row: &AccountRecord) -> bool {
+     !duty::cannot_be_asked(row)
+         && row
+             .account
+@@ -1602,7 +1601,7 @@ impl Service {
+                 {
+                     first = false;
+                     asked_after_stop = true;
+-                    if !duty::cannot_be_asked(&row) {
++                    if can_ask_limits(&row) {
+                         drop(store);
+                         fresh_read_at =
+                             self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 0272a09b9..57bde3d61 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -2449,7 +2449,7 @@ fn choose_with(
+                 gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
+                     .map_err(store_failure)?
+         {
+-            let askable = !crate::supervisor::duty::cannot_be_asked(&row);
++            let askable = gate::can_ask_limits(&row);
+             let id = row.account.id;
+             drop(store);
+             match pressed.as_deref_mut() {

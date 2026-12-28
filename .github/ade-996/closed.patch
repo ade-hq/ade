@@ -84,7 +84,7 @@ index b0ac0713fc9c3d7874d8f3ae76a053043391f575..9ac799d45e3805278aa511e588f6abe4
                  None
              };
 diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
-index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf50fef258e 100644
+index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..67b6e9b3b15450307501c8b058ef876f75bcd97a 100644
 --- a/crates/ade-core/src/accounts/gate.rs
 +++ b/crates/ade-core/src/accounts/gate.rs
 @@ -12,7 +12,7 @@ use crate::{
@@ -125,26 +125,58 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
  pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
      item.kind == GateKind::VendorLimit && item.limit_percent.is_none()
  }
-@@ -790,6 +805,15 @@ fn asked_checks(
+@@ -790,13 +805,7 @@ fn asked_checks(
      }
      if !duty::cannot_be_asked(row) {
          let mut found = checks_by(store, row, plan, times, unread)?;
-+        if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, plan.0)?
-+        {
-+            found.retain(|check| check.kind != GateKind::VendorLimit);
-+            found.push(Check {
-+                kind: GateKind::VendorLimit,
-+                limit: 100,
-+                gate: gate(LimitGateState::Unknown),
-+            });
-+        }
-         if let Gates::PressedAtUnknown(press) = gates
-             && press.agrees(service, row)
-             && !full_limit_key(service, row)
-@@ -818,6 +842,74 @@ fn asked_checks(
+-        if let Gates::PressedAtUnknown(press) = gates
+-            && press.agrees(service, row)
+-            && !full_limit_key(service, row)
+-            && only_unknown_limit(&found)
+-        {
+-            found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
+-        }
++        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+         return Ok(found);
+     }
+     let judged = judged(limits, row, at);
+@@ -815,9 +824,109 @@ fn asked_checks(
+         check.gate = held.clone();
+         true
+     });
++    judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
      Ok(found)
  }
  
++/// A stop that no answer has followed leaves the vendor's limit unknown for a person's press, and
++/// the yes of the person takes that away again.
++fn judge_by_stop(
++    service: &Service,
++    store: &Store,
++    row: &AccountRecord,
++    project: Option<&str>,
++    at: i64,
++    gates: Gates,
++    found: &mut Vec<Check>,
++) -> std::result::Result<(), StoreError> {
++    if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, project)? {
++        found.retain(|check| check.kind != GateKind::VendorLimit);
++        found.push(Check {
++            kind: GateKind::VendorLimit,
++            limit: 100,
++            gate: gate(LimitGateState::Unknown),
++        });
++    }
++    if let Gates::PressedAtUnknown(press) = gates
++        && press.agrees(service, row)
++        && !full_limit_key(service, row)
++        && only_unknown_limit(found)
++    {
++        found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
++    }
++    Ok(())
++}
++
 +/// What a person is asked about after a stop: the stop and the last answer that has numbers.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub(crate) struct UnansweredStop {
@@ -169,6 +201,7 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
 +/// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
 +/// asked for before it say nothing of the room now, so a person's press asks once more and then,
 +/// without an answer, the person decides. A window known as used up has its own question.
++/// Where nobody can ask, the person decides at once if work past the plan may cost money.
 +pub(crate) fn unanswered_stop(
 +    service: &Service,
 +    store: &Store,
@@ -178,7 +211,8 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
 +) -> std::result::Result<Option<UnansweredStop>, StoreError> {
 +    if !gates.offers_unknown_confirmation()
 +        || row.account.kind != AccountKind::Subscription
-+        || !row.reads_undated_limits()
++        || !(row.reads_undated_limits()
++            || row.keeps_undated_limit() && full_limit_may_charge(service, row))
 +        || full_limit_key(service, row)
 +        || full_window_for_press(service, row, at).is_some()
 +    {
@@ -216,7 +250,7 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
  fn only_unknown_limit(checks: &[Check]) -> bool {
      let mut refused = checks.iter().filter_map(Check::reason);
      refused.next() == Some(VENDOR_UNKNOWN) && refused.next().is_none()
-@@ -858,16 +950,36 @@ fn check_stale_unknown_press(
+@@ -858,16 +967,36 @@ fn check_stale_unknown_press(
          .map_err(store_error)?
          .flatten();
      let plan = project_plan(store, saved.as_ref(), None).map_err(store_error)?;
@@ -258,7 +292,7 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
  pub(crate) fn confirmed_unknown(
      service: &Service,
      store: &Store,
-@@ -888,7 +1000,7 @@ pub(crate) fn confirmed_unknown(
+@@ -888,7 +1017,7 @@ pub(crate) fn confirmed_unknown(
          (project, None),
          at,
          false,
@@ -267,7 +301,17 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
      )?;
      Ok(only_unknown_limit(&checks))
  }
-@@ -1433,6 +1545,8 @@ impl Service {
+@@ -939,7 +1068,8 @@ fn fresh_for_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+         .is_some_and(|age| age <= service.accounts.limits.fresh_ms)
+ }
+ 
+-fn can_ask_limits(row: &AccountRecord) -> bool {
++/// Whether adehq has a way to ask the client of the account for its limits.
++pub(crate) fn can_ask_limits(row: &AccountRecord) -> bool {
+     !duty::cannot_be_asked(row)
+         && row
+             .account
+@@ -1433,6 +1563,8 @@ impl Service {
          }
          let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
          let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
@@ -276,7 +320,7 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
          let ask = || match gates {
              Gates::StrictHandover
              | Gates::Pressed
-@@ -1463,6 +1577,17 @@ impl Service {
+@@ -1463,6 +1595,19 @@ impl Service {
                      fresh_read_at = ask();
                      continue;
                  }
@@ -284,12 +328,14 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..376b8c692c1af208cb8392d77d1eccf5
 +                    && let Some(stop) =
 +                        unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
 +                {
-+                    drop(store);
 +                    first = false;
 +                    asked_after_stop = true;
-+                    fresh_read_at =
-+                        self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
-+                    continue;
++                    if can_ask_limits(&row) {
++                        drop(store);
++                        fresh_read_at =
++                            self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
++                        continue;
++                    }
 +                }
                  let checks = if gates.asked() || gates == Gates::StrictHandover {
                      // The client is asked once before its silence counts for nothing.
@@ -802,10 +848,10 @@ index 67a278b7988e2658c9bcfeb52362ad4aee85b58c..a95ed1b1dfeb3ec903dfb8c87472c399
      assert_eq!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..42a18ad4bf82da2cb7740e1181530280feca62b8
+index 0000000000000000000000000000000000000000..ee2fcccca128381b9df77cdee7f6905db27c0833
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
-@@ -0,0 +1,652 @@
+@@ -0,0 +1,785 @@
 +//! A person presses on an account whose room was asked for before an agent stopped at its limit.
 +use super::{
 +    failed_read::{Failure, HOUR, Program, after, answered},
@@ -911,16 +957,36 @@ index 0000000000000000000000000000000000000000..42a18ad4bf82da2cb7740e1181530280
 +        (scene, another)
 +    }
 +
-+    /// The client names the reset of the stop.
++    /// The stop has a named reset. Codex's record gives none, so its binding holds no limit yet.
 +    fn names_the_reset(&self, reset: i64) {
++        let terminal = &self.worker["terminal"];
++        let limit = json!({"kind":"usage_limit", "resets_at":timestamp(reset),
++            "source":"session_file"});
 +        under_lock(&self.core, || {
 +            let changed = self.core.db().execute(
 +                "UPDATE generations
-+                 SET launch = json_set(launch, '$.adapter.binding.limit.resets_at', ?2)
++                 SET launch = json_set(launch, '$.adapter.binding.limit', json(?2))
 +                 WHERE terminal_id = ?1",
++                params![terminal["id"].as_str().unwrap(), limit.to_string()],
++            );
++            assert_eq!(changed.unwrap(), 1);
++            let held = adapter(&self.core, terminal).unwrap()["binding"]["limit"].clone();
++            assert_eq!(held, limit, "the stop does not hold its reset");
++        });
++    }
++
++    /// The turn of the agent that has been stopped ended at its limit at this time.
++    fn stopped_at(&self, at: i64) {
++        under_lock(&self.core, || {
++            let changed = self.core.db().execute(
++                "UPDATE generations
++                 SET launch = json_set(launch, '$.adapter.turn.end.at', ?2,
++                                       '$.adapter.binding.session.bound_at', ?3)
++                 WHERE terminal_id = ?1 AND json_type(launch, '$.adapter.turn.end') = 'object'",
 +                params![
 +                    self.worker["terminal"]["id"].as_str().unwrap(),
-+                    timestamp(reset)
++                    at,
++                    timestamp(at - 1000)
 +                ],
 +            );
 +            assert_eq!(changed.unwrap(), 1);
@@ -1148,7 +1214,9 @@ index 0000000000000000000000000000000000000000..42a18ad4bf82da2cb7740e1181530280
 +        (scene.program.questions() > asked).then_some(())
 +    })
 +    .await;
-+    let second = scene.press(&press).await;
++    let second = tokio::time::timeout(Duration::from_secs(2), scene.press(&press))
++        .await
++        .expect("the second press is answered at once");
 +    assert!(
 +        !first.is_finished(),
 +        "the second press waited for the first one: {second}"
@@ -1310,8 +1378,9 @@ index 0000000000000000000000000000000000000000..42a18ad4bf82da2cb7740e1181530280
 +            .then_some(())
 +    })
 +    .await;
-+    after(now()).await;
-+    answered(&scene.core, &scene.account, 100, Some(past), now());
++    // The stop and the answer stand more than a minute back, so Codex may be asked again.
++    scene.stopped_at(past - 60_000);
++    answered(&scene.core, &scene.account, 100, Some(past), past - 10_000);
 +    let asked = scene.program.questions();
 +    let press = scene.args(Road::Resume);
 +    let answer = scene.press(&press).await;
@@ -1457,6 +1526,116 @@ index 0000000000000000000000000000000000000000..42a18ad4bf82da2cb7740e1181530280
 +    .join()
 +    .unwrap();
 +    assert_eq!(scene.program.questions(), asked);
++}
++
++/// Nobody can ask such an account, as every Claude Code account on Windows, and work past its plan
++/// may cost money: a used-up limit and an unknown one both put the question.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_cost_money() {
++    for used_up in [true, false] {
++        for resume in [true, false] {
++            let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++            let mut team = Team::start(&core).await;
++            let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
++            let terms = json!({"account_id":account.id, "overage":"unknown"});
++            ok(&team.owner.req("account.update", terms).await);
++            if used_up {
++                account.reading(&core, 100, now() + HOUR);
++            }
++            {
++                let shared = core.service().store_handle().unwrap();
++                let row = shared.lock().unwrap().account(&account.id).unwrap();
++                assert!(crate::supervisor::duty::cannot_be_asked(&row.unwrap()));
++            }
++            let (op, mut args) = if resume {
++                let mut args = stop(&worker);
++                args["session"] = json!("resume");
++                ("agent.relaunch", args)
++            } else {
++                let args = json!({"project_id":team.project,
++                    "role":{"key":"other","title":"other"}, "client":"claude_code",
++                    "account_id":account.id, "cwd":{"kind":"project"}, "control":{"set":"worker"}});
++                ("agent.start", args)
++            };
++            let owner = &mut team.owner;
++            let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
++            println!("ADE1105 used up {used_up}, resume {resume}: {asked}");
++            assert_eq!(asked["ok"], false, "started without a question: {asked}");
++            assert!(
++                core.launches.try_recv().is_err(),
++                "started without a question"
++            );
++            let details = &asked["error"]["details"];
++            let (field, mut yes) = if used_up {
++                let field = "confirm_full_limit";
++                (field, json!({"read_at":details[field]["read_at"]}))
++            } else {
++                (OFFER, json!({"offer_id":details[OFFER]["offer_id"]}))
++            };
++            assert_eq!(details[field]["may_charge_extra"], true, "{asked}");
++            yes["confirm_extra_charge"] = json!(true);
++            args[field] = yes;
++            args["expect_account_id"] = json!(account.id);
++            let started = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
++            ok(&started);
++            core.launches.recv_timeout(BOUND).unwrap();
++            let again = owner.mutation(op, args, Uuid::now_v7()).await;
++            assert_eq!(again["ok"], false, "one yes starts once: {again}");
++            assert!(core.launches.try_recv().is_err(), "one yes starts once");
++        }
++    }
++}
++
++/// adehq asks Claude Code only on a claude.ai sign-in that it has seen. Without one the old numbers
++/// stay, and after a stop they prove nothing: the press puts the question where it may cost money.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop()
++{
++    for (state, method) in [("signed_in", Some("oauth_token")), ("unknown", None)] {
++        for (overage, resume) in [("unknown", true), ("unknown", false), ("none", true)] {
++            let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++            let mut team = Team::start(&core).await;
++            let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
++            fs::remove_file(account.home.join("remote-settings.json")).unwrap();
++            let terms = json!({"account_id":account.id, "overage":overage});
++            ok(&team.owner.req("account.update", terms).await);
++            account.reading_at(&core, 20, now() + HOUR, now() - 60_000);
++            {
++                let shared = core.service().store_handle().unwrap();
++                let mut store = shared.lock().unwrap();
++                let mut row = store.account(&account.id).unwrap().unwrap();
++                row.account.sign_in.state = serde_json::from_value(json!(state)).unwrap();
++                row.account.sign_in.method = method.map(str::to_owned);
++                let change = crate::store::Change::PutAccount(&row);
++                store.apply(&[change]).unwrap();
++                assert!(!row.reads_undated_limits(), "nobody reads its limits");
++            }
++            let (op, args) = if resume {
++                let mut args = stop(&worker);
++                args["session"] = json!("resume");
++                ("agent.relaunch", args)
++            } else {
++                let args = json!({"project_id":team.project,
++                    "role":{"key":"other","title":"other"}, "client":"claude_code",
++                    "account_id":account.id, "cwd":{"kind":"project"}, "control":{"set":"worker"}});
++                ("agent.start", args)
++            };
++            let answer = team.owner.mutation(op, args, Uuid::now_v7()).await;
++            println!("ADE1105 sign-in {state}, {overage}, resume {resume}: {answer}");
++            if overage == "none" {
++                ok(&answer);
++                core.launches.recv_timeout(BOUND).unwrap();
++                continue;
++            }
++            assert_eq!(answer["ok"], false, "started without a question: {answer}");
++            assert!(
++                core.launches.try_recv().is_err(),
++                "started without a question"
++            );
++            let details = &answer["error"]["details"];
++            assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
++        }
++    }
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
 index 35e3c2f13256c668178c4660d674eff59702784e..a981c1e559361b6a5e70da6d862d34e1d9df4b17 100644
@@ -1678,10 +1857,38 @@ index 4635b34ece7df95c01c3766f3969ffe035bcfbf2..d0c0b207265974da5195100931a5ecbc
      let row = &ok(&response)["automatic_accounts"][0];
      assert!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
-index 9dc2bf18c6633131e1a6012dd5046c12ee2c64f9..8dca1dd92ceb96379f160905f5b6ccb69c6e75d7 100644
+index 9dc2bf18c6633131e1a6012dd5046c12ee2c64f9..9e04217e9a4ee4ef4749feef6e113562b56b27be 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
-@@ -242,14 +242,6 @@ impl Role {
+@@ -211,6 +211,27 @@ impl Role {
+         Self::reaches_its_limit(core, &started, launch).await
+     }
+ 
++    /// Two of them. Both start before the first one comes to its limit: after that the core asks the
++    /// person at a start on the account.
++    async fn two_limited(
++        core: &Core,
++        owner: &mut Client,
++        pair: &Pair,
++        keys: [&str; 2],
++    ) -> (Self, Self) {
++        let (project, account) = (&pair.project, &pair.first.id);
++        let (first, first_launch) = core
++            .launch(owner, project, account, keys[0], "worker")
++            .await;
++        let (second, second_launch) = core
++            .launch(owner, project, account, keys[1], "worker")
++            .await;
++        (
++            Self::reaches_its_limit(core, &first, first_launch).await,
++            Self::reaches_its_limit(core, &second, second_launch).await,
++        )
++    }
++
+     async fn reaches_its_limit(core: &Core, started: &Value, launch: Launch) -> Self {
+         let terminal = started["terminal"].clone();
+         let peer = verified_claude(core, &terminal, &launch, false).await;
+@@ -242,14 +263,6 @@ impl Role {
      }
  }
  
@@ -1696,6 +1903,41 @@ index 9dc2bf18c6633131e1a6012dd5046c12ee2c64f9..8dca1dd92ceb96379f160905f5b6ccb6
  /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
  /// was read then.
  fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
+@@ -435,8 +448,7 @@ async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
+     let (core, vendor, mut owner, pair) = fixture().await;
+-    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
+-    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
++    let (watched, plain) = Role::two_limited(&core, &mut owner, &pair, ["watched", "plain"]).await;
+     ok(&owner
+         .req(
+             "role.recovery.set",
+@@ -516,8 +528,8 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
+         return;
+     }
+     let (core, vendor, mut owner, pair) = fixture().await;
+-    let mut goes_on = Role::limited(&core, &mut owner, &pair, "goes-on").await;
+-    let stays = Role::limited(&core, &mut owner, &pair, "stays").await;
++    let (mut goes_on, stays) =
++        Role::two_limited(&core, &mut owner, &pair, ["goes-on", "stays"]).await;
+     let reset = now() - 30 * MINUTE;
+     two_hours_ago(&core, &pair, &[&goes_on, &stays], reset);
+     wait("both roles to be asked for", || {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
+index c3ccd8a06ff232988e466c1bd89716ce7661c2a2..55285755830d5f454823f657a831395a42940fb1 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/beside.rs
+@@ -284,8 +284,7 @@ async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
+         return;
+     }
+     let (core, vendor, mut owner, pair) = fixture().await;
+-    let first = Role::limited(&core, &mut owner, &pair, "first").await;
+-    let second = Role::limited(&core, &mut owner, &pair, "second").await;
++    let (first, second) = Role::two_limited(&core, &mut owner, &pair, ["first", "second"]).await;
+     two_looks(&core).await;
+     let reset = now() - 30 * MINUTE;
+     two_hours_ago(&core, &pair, &[&first], reset);
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/goes_on.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/goes_on.rs
 index 00a6dc48e332a358057f03fb03a3350c24bea543..9051a3c819cb6ed928f23cec8904c16e17944807 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/goes_on.rs
@@ -1709,6 +1951,57 @@ index 00a6dc48e332a358057f03fb03a3350c24bea543..9051a3c819cb6ed928f23cec8904c16e
          assert_eq!(
              db.execute(
                  "UPDATE account_readings
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs
+index 30ff1a69a97230c96653978f3eda2972cb2200ba..38e6e9995b23b51a864b25ff92549af571954be7 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/restart.rs
+@@ -339,9 +339,9 @@ async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
+     // At one look a second: at twenty the restart at the end did not come now and then.
+     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+     let (core, _vendor, mut owner, pair) = with_pair(core).await;
+-    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+     core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
+         .await;
++    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+     let reset = now() - 30 * MINUTE;
+     has_room(&core, &pair, &role, reset).await;
+     held_back(&core, &mut owner, &pair, &role, "off").await;
+@@ -869,10 +869,10 @@ async fn a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_thr
+         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+     ))
+     .await;
+-    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+     let (_, launch) = core
+         .launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
+         .await;
++    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+     let (mut desk, _) = core.capability(&launch).await;
+     let revision = allow(&mut owner, &role, "duty", &["reset"], 0).await;
+     five_hour(&core, &pair.first, (100, now() + 60 * MINUTE), now());
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs
+index 052b175c2eaf6e24841dc335337e266fca2a5d77..78275d7eb585a97b6f20f40566347065b541df14 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/resumed.rs
+@@ -323,8 +323,7 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
+ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message() {
+     let (mut core, _vendor, mut owner, pair) = fixture().await;
+     core.service().pty.test_queue_turn_gates();
+-    let mut left = Role::limited(&core, &mut owner, &pair, "left").await;
+-    let mut cut = Role::limited(&core, &mut owner, &pair, "cut").await;
++    let (mut left, mut cut) = Role::two_limited(&core, &mut owner, &pair, ["left", "cut"]).await;
+     for role in [&mut left, &mut cut] {
+         used_up(&core, role, now() + 60 * MINUTE).await;
+     }
+@@ -479,8 +478,7 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
+     let (mut core, _vendor, mut owner, pair) = fixture().await;
+     core.service().pty.test_queue_turn_gates();
+     // Both start before either shows the window used up: nobody starts on a full account.
+-    let mut left = Role::limited(&core, &mut owner, &pair, "left").await;
+-    let mut cut = Role::limited(&core, &mut owner, &pair, "cut").await;
++    let (mut left, mut cut) = Role::two_limited(&core, &mut owner, &pair, ["left", "cut"]).await;
+     let reset = now() + 60 * MINUTE;
+     for role in [&mut left, &mut cut] {
+         used_up(&core, role, reset).await;
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
 index 91188fa58da7394ff2e38970ed65217d24bb7c8f..e92216451f3b7d599fefa165a0db0707ab130625 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
@@ -1838,6 +2131,75 @@ index 91188fa58da7394ff2e38970ed65217d24bb7c8f..e92216451f3b7d599fefa165a0db0707
          worker.terminal = ok(&resumed)["terminal"].clone();
          let launch = last_launch(&core);
          let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
+diff --git a/crates/ade-core/src/ipc/control/tests/stop_reasons.rs b/crates/ade-core/src/ipc/control/tests/stop_reasons.rs
+index 72e61609513db902cc4a1818bad16b3e2296f109..b9064fe788f4871104344746c4dea8f13bce8280 100644
+--- a/crates/ade-core/src/ipc/control/tests/stop_reasons.rs
++++ b/crates/ade-core/src/ipc/control/tests/stop_reasons.rs
+@@ -591,6 +591,23 @@ impl Agent {
+     }
+ }
+ 
++/// The vendor has just said that the account has room. Without that a person's press after a stop
++/// at the limit gets a question (docs/contracts/accounts.md 4.4).
++async fn has_room_again(core: &Core, account: &str) {
++    passed(now()).await;
++    let at = now();
++    let reading = json!({"source": "claude_usage_control", "read_at": timestamp(at),
++        "asked_at": at, "verdict": "room", "windows": [{"name": "five_hour", "used_percent": 20,
++        "resets_at": timestamp(at + 60 * MINUTE), "window_minutes": 300, "reached": false}]});
++    let sql = "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
++               ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading,
++                   read_at=excluded.read_at";
++    assert_eq!(
++        edits(core, sql, params![account, reading.to_string(), at]).unwrap(),
++        1
++    );
++}
++
+ /// A case's own edit of a launch record. The core reads a record and saves it under one hold of its
+ /// store, so with the store held it cannot write an earlier copy over the edit.
+ fn edits(core: &Core, sql: &str, values: impl rusqlite::Params) -> rusqlite::Result<usize> {
+@@ -902,11 +919,13 @@ async fn of_two_reasons_that_hold_at_once_only_the_higher_one_is_told() {
+     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+     let mut team = Team::of(&core).await;
+     let mut lead = team.lead(&core).await;
+-    for (key, error) in [
+-        ("no-account", "rate_limit"),
+-        ("signed-out", "authentication_failed"),
++    // Both start before the first stop: after it a start on the account gets a question.
++    let no_account = team.worker(&core, "no-account").await;
++    let signed_out = team.worker(&core, "signed-out").await;
++    for (key, error, worker) in [
++        ("no-account", "rate_limit", no_account),
++        ("signed-out", "authentication_failed", signed_out),
+     ] {
+-        let worker = team.worker(&core, key).await;
+         let work = lead.gives(&worker.started).await;
+         worker.begins(&core, "Count the rows");
+         worker.reports(&core, "StopFailure", json!({"error": error}));
+@@ -1259,6 +1278,7 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
+         } else {
+             agent.reports(&core, "StopFailure", json!({"error": "rate_limit"}));
+             assert_eq!(state(), "delivered");
++            has_room_again(&core, &team.account).await;
+         }
+         let agent = agent.comes_back(&core, &mut team, "resume").await;
+         let mut lead = agent.leads(&core, &team).await;
+diff --git a/crates/ade-core/src/ipc/control/tests/stop_reasons/raised.rs b/crates/ade-core/src/ipc/control/tests/stop_reasons/raised.rs
+index d2c937d24df7ac05f752b19c47b287b67f5718af..1438d95a262c14314fb6598f006c997c262b304e 100644
+--- a/crates/ade-core/src/ipc/control/tests/stop_reasons/raised.rs
++++ b/crates/ade-core/src/ipc/control/tests/stop_reasons/raised.rs
+@@ -150,6 +150,10 @@ async fn a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_no
+         tick(&core, at + 10 * HOLD);
+         assert_eq!(steps(&core, &notice), taken, "{key}");
+         assert_eq!(told_person(&core), notified, "{key}");
++        if key == "limit" {
++            // The next lead and its worker start on this account.
++            has_room_again(&core, &team.account).await;
++        }
+     }
+ }
+ 
 diff --git a/crates/ade-core/src/pty/lifecycle/gates.rs b/crates/ade-core/src/pty/lifecycle/gates.rs
 index 029febe747d0d16167f8fddb29213819eb1b6207..780ac4bf8f9990a550a80f90ba4a3e970c8134b4 100644
 --- a/crates/ade-core/src/pty/lifecycle/gates.rs
@@ -1861,7 +2223,7 @@ index 029febe747d0d16167f8fddb29213819eb1b6207..780ac4bf8f9990a550a80f90ba4a3e97
      pub(crate) fn test_queue_turn_gates(&self) {
          *self.gate_clock.queued_turns.lock().unwrap() = Some(Vec::new());
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 086ddc5d94825dd03fefd790b53684256cb69c91..22bcc6e3237f8fff3ffc6962c3cb44c008a6e8ed 100644
+index 086ddc5d94825dd03fefd790b53684256cb69c91..57bde3d61cd538d4776bdd36b3fa0e3e5ce922dc 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 @@ -515,7 +515,12 @@ impl PressedCharges {
@@ -1923,7 +2285,7 @@ index 086ddc5d94825dd03fefd790b53684256cb69c91..22bcc6e3237f8fff3ffc6962c3cb44c0
          let mut store = db.lock().expect("store poisoned");
          if let Some(account) = &proven {
              criteria.proven = Proven::of(service, &store, account.clone())?;
-@@ -2417,6 +2439,30 @@ fn choose_with(
+@@ -2417,6 +2439,33 @@ fn choose_with(
              pressed.ask(service, target, cwd)?;
              continue;
          }
@@ -1937,11 +2299,14 @@ index 086ddc5d94825dd03fefd790b53684256cb69c91..22bcc6e3237f8fff3ffc6962c3cb44c0
 +                gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
 +                    .map_err(store_failure)?
 +        {
++            let askable = gate::can_ask_limits(&row);
 +            let id = row.account.id;
 +            drop(store);
 +            match pressed.as_deref_mut() {
 +                Some(pressed)
-+                    if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
++                    if askable
++                        && !pressed.wait.is_spent()
++                        && asked_after_stop.insert(id.clone()) =>
 +                {
 +                    pressed.read_limits_after(service, id, Some(stop.since()));
 +                }
@@ -1954,7 +2319,7 @@ index 086ddc5d94825dd03fefd790b53684256cb69c91..22bcc6e3237f8fff3ffc6962c3cb44c0
          let charge_check =
              if (!scan.refresh && asker == Asker::Person) || matches!(asker, Asker::Agent(_)) {
                  find_charge_target(
-@@ -3056,6 +3102,7 @@ fn prepare(
+@@ -3056,6 +3105,7 @@ fn prepare(
          own_token,
          named_plan: None,
          token_admitted: false,
@@ -2348,17 +2713,154 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..19b973b0fdd065aa6ce3ed743779c7c1
      pub(crate) fn undated_limit_candidates(
          &self,
          account: Option<&str>,
+diff --git a/crates/ade-core/tests/fixtures/claude/window_close.rs b/crates/ade-core/tests/fixtures/claude/window_close.rs
+index 234f91ed3a9368ff5878d2e74d3a1c888d8a95c4..9945b787472a0dcfcd23af69743e48f9d0a86732 100644
+--- a/crates/ade-core/tests/fixtures/claude/window_close.rs
++++ b/crates/ade-core/tests/fixtures/claude/window_close.rs
+@@ -553,30 +553,26 @@ fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
+         "UPDATE account_readings SET reading=json_set(reading,'$.read_at',?2), read_at=?3 WHERE account_id=?1",
+         params![account, old.to_rfc3339(), old.timestamp_millis()],
+     ).unwrap();
+-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+-        let offer = failed(
+-            fixture.relaunch(&first, "resume", json!({})),
+-            "account_unusable",
+-            false,
+-        );
+-        assert_eq!(offer["reason"], "vendor_limit_reached");
+-        let terms = &offer["confirm_full_limit"];
+-        assert_eq!(terms["may_charge_extra"], true);
+-        assert_eq!(terms["stale_undated"], true);
+-        let shown = chrono::DateTime::parse_from_rfc3339(terms["read_at"].as_str().unwrap())
+-            .unwrap()
+-            .to_utc();
+-        assert_eq!(shown, old);
+-        let read_at = shown.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+-        ok(fixture.relaunch(
+-            &first,
+-            "resume",
+-            json!({"expect_account_id":account,
+-                   "confirm_full_limit":{"read_at":read_at,"confirm_extra_charge":true}}),
+-        ));
+-        return;
+-    }
+-    ok(fixture.relaunch(&first, "resume", json!({})));
++    let offer = failed(
++        fixture.relaunch(&first, "resume", json!({})),
++        "account_unusable",
++        false,
++    );
++    assert_eq!(offer["reason"], "vendor_limit_reached");
++    let terms = &offer["confirm_full_limit"];
++    assert_eq!(terms["may_charge_extra"], true);
++    assert_eq!(terms["stale_undated"], true);
++    let shown = chrono::DateTime::parse_from_rfc3339(terms["read_at"].as_str().unwrap())
++        .unwrap()
++        .to_utc();
++    assert_eq!(shown, old);
++    let read_at = shown.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
++    ok(fixture.relaunch(
++        &first,
++        "resume",
++        json!({"expect_account_id":account,
++               "confirm_full_limit":{"read_at":read_at,"confirm_extra_charge":true}}),
++    ));
+ }
+ 
+ #[test]
+diff --git a/crates/ade-core/tests/fixtures/qwen/move_by_hand.rs b/crates/ade-core/tests/fixtures/qwen/move_by_hand.rs
+index def1a57106636005043577676dcc17e1d09cb38c..a45f73eb4315d0d2bce992e0607be43c545a903f 100644
+--- a/crates/ade-core/tests/fixtures/qwen/move_by_hand.rs
++++ b/crates/ade-core/tests/fixtures/qwen/move_by_hand.rs
+@@ -11,6 +11,8 @@ use tokio::io::AsyncReadExt;
+ 
+ use super::*;
+ 
++#[path = "press_after_stop.rs"]
++mod press_after_stop;
+ #[path = "usage_view.rs"]
+ mod usage_view;
+ 
+diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7eb7f0f0ef1bec8dfb274e0c9949e765ff00d63f
+--- /dev/null
++++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
+@@ -0,0 +1,60 @@
++//! A person's press on a Qwen Code account after its subscription's 402. adehq has no way to ask Qwen
++//! Code for its limits, so the press puts a question at once where work may cost money.
++
++use super::*;
++
++/// `cleared`: another agent's turn on the account ended well since, which takes away the reading that
++/// the 402 left (accounts.md 4.1). The stopped agent still stands at its limit.
++fn press(overage: &str, resume: bool, cleared: bool) -> (Setup, Value) {
++    let mut setup = at_limit(false, false);
++    let terms = json!({"account_id":setup.source, "overage":overage});
++    ok(setup.fixture.read("account.update", terms));
++    if cleared {
++        let forget = "DELETE FROM account_readings WHERE account_id = ?1";
++        let id = setup.source.as_str().unwrap();
++        assert_eq!(setup.fixture.db().execute(forget, [id]).unwrap(), 1);
++    }
++    let answer = if resume {
++        let args = json!({"role_id":setup.first["role"]["id"], "session":"resume",
++            "expect_generation":setup.generation(), "grace_ms":0});
++        setup.fixture.write("agent.relaunch", args)
++    } else {
++        let mut args = setup.fixture.start_args();
++        args["client"] = json!("qwen_code");
++        args["account_id"] = setup.source.clone();
++        args["role"] = json!({"key":"other", "title":"Other"});
++        setup.fixture.write("agent.start", args)
++    };
++    println!("ADE1105 {overage}, resume {resume}, cleared {cleared}: {answer}");
++    (setup, answer)
++}
++
++#[test]
++fn a_press_after_a_402_puts_the_question_where_work_may_cost_money() {
++    for resume in [true, false] {
++        for cleared in [false, true] {
++            let (setup, answer) = press("unknown", resume, cleared);
++            assert_eq!(answer["ok"], false, "started without a question: {answer}");
++            assert_eq!(setup.launches.lock().unwrap().len(), 1, "{answer}");
++            let field = if cleared {
++                "confirm_unknown_limit"
++            } else {
++                "confirm_full_limit"
++            };
++            let offer = &answer["error"]["details"][field];
++            assert_eq!(offer["may_charge_extra"], true, "{answer}");
++        }
++    }
++}
++
++/// While the reading of the 402 is there, the used-up limit has its own question.
++#[test]
++fn a_press_after_a_402_starts_where_work_is_known_to_cost_nothing() {
++    for resume in [true, false] {
++        let (setup, answer) = press("none", resume, true);
++        assert_eq!(answer["ok"], true, "{answer}");
++        poll("the start", || {
++            (setup.launches.lock().unwrap().len() == 2).then_some(())
++        });
++    }
++}
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..84a8d2769005b182a246bbe356005add2c482f93 100644
+index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..00043ba6129da279919c81e7c80c2725e07d7051 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
-@@ -655,7 +655,8 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
+@@ -653,9 +653,10 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
+ **A start that somebody asked for, on an account that nobody can ask (ADE-835).** adehq cannot ask Claude Code for the limits of some accounts: on Windows, in a folder with an organisation's managed settings, and on a plan without a limits probe ([recovery.md](recovery.md#account-eligibility-and-wakeups)). An account that can be asked and did not answer is not one of them. A start is asked for when a person makes it in the window or on a phone, or a role makes it through its command: a start, a relaunch, a resume, a past session and «Restart and go on» alike. For such a start:
+ 
  - Before a Claude window's reset, only a quota answer asked and sampled after the vendor stop (or at least as late as the full sample if there is no stop), or the status line of the session's own successful turn begun after that point, can lower or omit the full window. A status line without a prompt ID cannot lower or omit it. A status line that repeats a held full window without a finished turn does not advance the held reading. A line from another session does not interrupt a confirmed launch.
- - The vendor's unknown limit holds nothing. A window that a reading reports as used up holds until its reset. For a person’s press, a full reading that names no reset holds at any age where the account can be asked, until a good answer replaces it. Where nobody can ask the account, it holds while fresh, and once stale it still requires confirmation where extra charges are possible or unknown. Where the person or client has established for such an account that there are no extra charges, that stale undated reading is no obstacle to a person’s press. This does not change the rules for starts made without a person. The owner or paired phone may confirm a named subscription in `agent.start` or `agent.relaunch`, with or without a project plan and for every client with a reading. `confirm_full_limit: {read_at, confirm_extra_charge?}` uses the `read_at` of the offered reading. It passes only that vendor gate for that press. For a start without a selected account, the offer names the only account that could start after confirmation. An account on hold, signed out or over the person's share or ceiling does not qualify. If several full accounts qualify, `no_account` includes `choose_full_account: true` so the person can choose one themselves.
+-- The vendor's unknown limit holds nothing. A window that a reading reports as used up holds until its reset. For a person’s press, a full reading that names no reset holds at any age where the account can be asked, until a good answer replaces it. Where nobody can ask the account, it holds while fresh, and once stale it still requires confirmation where extra charges are possible or unknown. Where the person or client has established for such an account that there are no extra charges, that stale undated reading is no obstacle to a person’s press. This does not change the rules for starts made without a person. The owner or paired phone may confirm a named subscription in `agent.start` or `agent.relaunch`, with or without a project plan and for every client with a reading. `confirm_full_limit: {read_at, confirm_extra_charge?}` uses the `read_at` of the offered reading. It passes only that vendor gate for that press. For a start without a selected account, the offer names the only account that could start after confirmation. An account on hold, signed out or over the person's share or ceiling does not qualify. If several full accounts qualify, `no_account` includes `choose_full_account: true` so the person can choose one themselves.
++- The vendor's unknown limit holds nothing, except for a person’s press after a stop at a limit where extra charges are possible or unknown (below). A window that a reading reports as used up holds until its reset. For a person’s press, a full reading that names no reset holds at any age where the account can be asked, until a good answer replaces it. Where nobody can ask the account, it holds while fresh, and once stale it still requires confirmation where extra charges are possible or unknown. Where the person or client has established for such an account that there are no extra charges, that stale undated reading is no obstacle to a person’s press. This does not change the rules for starts made without a person. The owner or paired phone may confirm a named subscription in `agent.start` or `agent.relaunch`, with or without a project plan and for every client with a reading. `confirm_full_limit: {read_at, confirm_extra_charge?}` uses the `read_at` of the offered reading. It passes only that vendor gate for that press. For a start without a selected account, the offer names the only account that could start after confirmation. An account on hold, signed out or over the person's share or ceiling does not qualify. If several full accounts qualify, `no_account` includes `choose_full_account: true` so the person can choose one themselves.
  - Before offering or accepting confirmation of a stale full reading, a person’s press asks the client once where that account can be asked. This read shares the press’s five-second charge-check budget. If the client gives no answer, the saved reading still decides. An offer includes `confirm_full_limit.fresh: true` when the start’s own checks just read that full window. An offer based on a stale undated full reading includes `confirm_full_limit.stale_undated: true` and the question gives the time of that reading. The refusal of a restored tab keeps its `restore_limit` reason alongside any offer. A newer full reading requires a new confirmation. If extra charges or Codex credits are possible or unknown, the offer includes `confirm_full_limit.may_charge_extra: true`. The question shows both warnings and the same press adds `confirm_extra_charge: true`. If the terms change while the question is open, the core offers the new terms. An account that uses a key cannot use the confirmation. Confirmation saves no account preference. A fresh handover to a full account is refused before the outgoing agent is stopped. Other launch checks, agent requests, `by_plan`, moves and recovery keep their rules. The window and phone offer this confirmation only when the core advertises `confirm_full_limit` in its welcome.
 -- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply without a plan or to an unpressed start, a move, or a fresh handover. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
 +- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply to an unpressed start, a move, or a fresh handover. Without a plan it applies only after a stop, by the next rule. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
-+- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
++- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn that began after it and ended well, or an answer that proves room. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
  - The share, the ceiling and the overflow maximum hold as ever, an unknown one included. The stored reading counts at any age, inside a project's plan as without one, since no question would give a newer one: an ended window is empty, a running one keeps its numbers and its end, and nothing is stored. The last known weekly number counts for a share or a ceiling, and no more is held than that. Unknown holds only where no weekly number of the running week was ever seen. Once the started session gives its numbers, the share holds by them. On an account that can be asked an older reading still says nothing until it is asked anew.
  - By the plan, an account with known room comes first in the plan's order, as ever. Only when there is none does the start take the first account in that order that nobody can ask, that has no window known as used up and that passes its other gates. A start that waits for the person's approval still does.
  - `share_unknown` and `ceiling_unknown` on such an account carry `unaskable: true`, and the window says what the person can do: remove the share in the project's plan, or the ceiling in the account's settings, or choose another account.

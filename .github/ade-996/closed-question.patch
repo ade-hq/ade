@@ -1,0 +1,127 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 376b8c692..e2419f138 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -805,22 +805,7 @@ fn asked_checks(
+     }
+     if !duty::cannot_be_asked(row) {
+         let mut found = checks_by(store, row, plan, times, unread)?;
+-        if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, plan.0)?
+-        {
+-            found.retain(|check| check.kind != GateKind::VendorLimit);
+-            found.push(Check {
+-                kind: GateKind::VendorLimit,
+-                limit: 100,
+-                gate: gate(LimitGateState::Unknown),
+-            });
+-        }
+-        if let Gates::PressedAtUnknown(press) = gates
+-            && press.agrees(service, row)
+-            && !full_limit_key(service, row)
+-            && only_unknown_limit(&found)
+-        {
+-            found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
+-        }
++        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+         return Ok(found);
+     }
+     let judged = judged(limits, row, at);
+@@ -839,9 +824,39 @@ fn asked_checks(
+         check.gate = held.clone();
+         true
+     });
++    judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+     Ok(found)
+ }
+ 
++/// A stop that no answer has followed leaves the vendor's limit unknown for a person's press, and
++/// the yes of the person takes that away again.
++fn judge_by_stop(
++    service: &Service,
++    store: &Store,
++    row: &AccountRecord,
++    project: Option<&str>,
++    at: i64,
++    gates: Gates,
++    found: &mut Vec<Check>,
++) -> std::result::Result<(), StoreError> {
++    if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, project)? {
++        found.retain(|check| check.kind != GateKind::VendorLimit);
++        found.push(Check {
++            kind: GateKind::VendorLimit,
++            limit: 100,
++            gate: gate(LimitGateState::Unknown),
++        });
++    }
++    if let Gates::PressedAtUnknown(press) = gates
++        && press.agrees(service, row)
++        && !full_limit_key(service, row)
++        && only_unknown_limit(found)
++    {
++        found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
++    }
++    Ok(())
++}
++
+ /// What a person is asked about after a stop: the stop and the last answer that has numbers.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(crate) struct UnansweredStop {
+@@ -866,6 +881,7 @@ impl UnansweredStop {
+ /// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
+ /// asked for before it say nothing of the room now, so a person's press asks once more and then,
+ /// without an answer, the person decides. A window known as used up has its own question.
++/// Where nobody can ask, the person decides at once if work past the plan may cost money.
+ pub(crate) fn unanswered_stop(
+     service: &Service,
+     store: &Store,
+@@ -875,7 +891,10 @@ pub(crate) fn unanswered_stop(
+ ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+     if !gates.offers_unknown_confirmation()
+         || row.account.kind != AccountKind::Subscription
+-        || !row.reads_undated_limits()
++        || !(row.reads_undated_limits()
++            || row.keeps_undated_limit()
++                && duty::cannot_be_asked(row)
++                && full_limit_may_charge(service, row))
+         || full_limit_key(service, row)
+         || full_window_for_press(service, row, at).is_some()
+     {
+@@ -1581,12 +1600,14 @@ impl Service {
+                     && let Some(stop) =
+                         unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
+                 {
+-                    drop(store);
+                     first = false;
+                     asked_after_stop = true;
+-                    fresh_read_at =
+-                        self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
+-                    continue;
++                    if !duty::cannot_be_asked(&row) {
++                        drop(store);
++                        fresh_read_at =
++                            self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
++                        continue;
++                    }
+                 }
+                 let checks = if gates.asked() || gates == Gates::StrictHandover {
+                     // The client is asked once before its silence counts for nothing.
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 22bcc6e32..0272a09b9 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -2449,11 +2449,14 @@ fn choose_with(
+                 gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
+                     .map_err(store_failure)?
+         {
++            let askable = !crate::supervisor::duty::cannot_be_asked(&row);
+             let id = row.account.id;
+             drop(store);
+             match pressed.as_deref_mut() {
+                 Some(pressed)
+-                    if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
++                    if askable
++                        && !pressed.wait.is_spent()
++                        && asked_after_stop.insert(id.clone()) =>
+                 {
+                     pressed.read_limits_after(service, id, Some(stop.since()));
+                 }

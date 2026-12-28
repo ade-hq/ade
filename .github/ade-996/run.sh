@@ -8,6 +8,8 @@ module=ipc::control::tests::account_plan::dispatch_wake
 missing=0
 wrong=0
 must=pass
+# A fall counts only with this text in the case's log: another cause is no proof.
+by=
 cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > logs/build.log 2>&1 || {
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
@@ -24,6 +26,48 @@ if [ "${1:-}" = suites ]; then
     cat logs/not-run.txt
   fi
   grep -aE 'panicked at|^test .*FAILED|^test result|^failures:|^    [a-z_:]+$' logs/suites.log || true
+  exit "$code"
+fi
+# The one of the eleven scenes that stands in another test program.
+if [ "${1:-}" = scene-window ]; then
+  name=role_tabs::window_close::a_full_reading_without_a_reset_blocks_resume_only_while_fresh
+  code=0
+  for round in 1 2 3 4 5; do
+    log=logs/window-$round.log
+    cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter -- "$name" --exact --show-output > "$log" 2>&1 || code=1
+    grep -aq '^running 1 test' "$log" || { echo "NOT RUN: $name"; tail -n 40 "$log"; code=1; }
+    grep -aE -A3 '^test |panicked at' "$log" || true
+  done
+  exit "$code"
+fi
+# Clients whose limits nobody reads, as Qwen Code and Claude Code on another sign-in.
+if [[ ${1:-} == reader || ${1:-} == without-reader ]]; then
+  code=0
+  one() { # <must> <round> <name> <cargo test's own words>
+    local must=$1 log="logs/${3##*::}-$2.log" name=$3 fell=no
+    shift 3
+    cargo test --locked -p ade-core --features test-loopback,sandbox "$@" -- "$name" --exact --show-output > "$log" 2>&1 || fell=yes
+    grep -aq '^running 1 test' "$log" || { echo "NOT RUN: $name"; tail -n 40 "$log"; code=1; }
+    grep -aE -A2 '^ADE1105|^test |panicked at' "$log" | cut -c1-900 || true
+    if [ "$must" = fall ]; then
+      grep -aA2 'panicked at' "$log" | grep -aq 'started without a question' && fell=named
+      [ "$fell" = named ]
+    else
+      [ "$fell" = no ]
+    fi || { echo "::error::$name must $must"; code=1; }
+    echo "RESULT ${name##*::}: fell $fell, must $must"
+  }
+  lib=pass qwen=pass
+  if [ "$1" = without-reader ]; then
+    qwen=fall
+    # On Windows nobody can ask Claude Code at all, and that has a mend of its own.
+    [ "${RUNNER_OS:-}" = Windows ] || lib=fall
+  fi
+  for round in 1 2 3; do
+    one $lib "$round" "$module::stop_after_question::a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop" --lib
+    one $qwen "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_puts_the_question_where_work_may_cost_money --test claude_adapter
+    one pass "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_starts_where_work_is_known_to_cost_nothing --test claude_adapter
+  done
   exit "$code"
 fi
 # Tells who starts; the arm refuses nobody, so the cases that expect a question fall here.
@@ -44,7 +88,7 @@ if [[ ${1:-} == starts-* ]]; then
   exit
 fi
 rounds() {
-  local name=$1 times=$2 short=${1##*::} fell=0 round log
+  local name=$1 times=$2 short=${1##*::} fell=0 named=0 round log
   if [ "${RUNNER_OS:-}" = Windows ] && tr -d '\r' < "$own/windows-returns.txt" | grep -qx "$short"; then
     echo "NOT RUN ON WINDOWS: $short returns at once here"
     return
@@ -52,20 +96,24 @@ rounds() {
   for round in $(seq "$times"); do
     log="logs/$short-$round.log"
     cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib \
-      -- "$module::$name" --exact --show-output > "$log" 2>&1 || fell=$((fell + 1))
+      -- "$module::$name" --exact --show-output > "$log" 2>&1 || {
+        fell=$((fell + 1))
+        grep -aA2 'panicked at' "$log" | grep -aqE -- "$by" && named=$((named + 1))
+      }
     grep -aqE '^test result: .* [01] passed; [01] failed; .* filtered out' "$log" && grep -aq '^running 1 test' "$log" || {
       echo "NOT RUN: $name"; missing=1; tail -n 40 "$log"
     }
     echo "##### $short, round $round of $times"
     { grep -aE '^ADE996|^ADE1105|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started|^nothing starts|^no question|^asked|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called |^the core asks' "$log" || true; } | awk '!seen[$0]++' | cut -c1-2600
   done
-  echo "RESULT $short: fell $fell of $times, must $must"
+  echo "RESULT $short: fell $fell of $times, $named by /$by/, must $must"
   case $must in
     pass) [ "$fell" -eq 0 ] ;;
-    fall) [ "$fell" -eq "$times" ] ;;
+    fall) [ "$named" -eq "$times" ] ;;
     either) true ;;
   esac || { echo "::error::$short fell $fell of $times and must $must"; wrong=1; }
 }
+unasked=a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_cost_money
 plain=codex_keeps_its_unread_task_at_its_own_limit_on_resume
 late=late_press failed=failed_read
 stop=(
@@ -175,23 +223,34 @@ case ${1:?} in
     all 2 stop_after_question::a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer
     ;;
   resets)
-    # For the print alone: the reset of a stop before and after its agent has ended.
-    must=either
+    # With a print: the reset of a stop before and after its agent has ended.
     all 2 \
       stop_after_question::a_yes_starts_once_at_a_stop_with_a_named_reset \
-      stop_after_question::a_press_after_the_stop_asks_the_person_when_the_question_fails
+      stop_after_question::a_press_after_the_stop_asks_the_person_when_the_question_fails \
+      stop_after_question::a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop
+    ;;
+  scenes)
+    # Cases of main whose agents now start before the first stop, or whose account has room again.
+    module=ipc::control::tests
+    all 5 \
+      account_plan::standing::a_role_that_goes_on_within_the_minute_does_not_stand \
+      account_plan::standing::standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it \
+      account_plan::standing::beside::questions_of_standing_agents_hold_a_start_back_for_one_interval \
+      account_plan::standing::restart::a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through \
+      account_plan::standing::restart::whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone \
+      account_plan::standing::resumed::a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_it \
+      account_plan::standing::resumed::the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message \
+      stop_reasons::a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed \
+      stop_reasons::of_two_reasons_that_hold_at_once_only_the_higher_one_is_told \
+      stop_reasons::raised::a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_notification
     ;;
   proof)
-    # Read for its cause: how often Codex is asked after an answer from after the stop.
-    must=either
-    all 3 stop_after_question::an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
+    all 10 stop_after_question::an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
     ;;
   question)
-    # Open: the half with an unknown limit waits for a decision.
-    must=either
-    all 3 stop_after_question::a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_cost_money
+    all 10 stop_after_question::$unasked
     ;;
-  stop | plan | without-press | without-plan | without-yes | without-second)
+  stop | plan | without-press | without-plan | without-yes | without-second | without-question)
     module+=::stop_after_question
     case $1 in
       stop) all 10 "${stop[@]}" ;;
@@ -202,33 +261,48 @@ case ${1:?} in
           case $name in
             room_asked_for_after_the_stop_starts_at_once_without_another_question | \
               a_start_that_no_person_pressed_keeps_its_gates_after_the_stop) must=pass ;;
-            # They fall before the assertion they are for, so they prove nothing here.
-            a_yes_starts_once_at_a_stop_with_a_named_reset | \
-              a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way) must=either ;;
-            *) must=fall ;;
+            # Nobody is asked there, so these two wait for the question in vain.
+            a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time | \
+              a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way)
+              must=fall by='waiting for Codex is asked'
+              ;;
+            a_press_after_the_stop_asks_once_and_starts_at_once_with_room | \
+              a_plan_with_the_stopped_account_alone_asks_it_once_and_starts_with_room | \
+              a_plan_with_the_stopped_account_alone_starts_nothing_once_it_is_used_up | \
+              a_plan_goes_on_to_its_second_account_when_the_stopped_one_shows_no_room)
+              must=fall by='failed: (Resume|Named|Unnamed)$'
+              ;;
+            *) must=fall by='started without a question' ;;
           esac
           rounds "$name" 3
         done
         ;;
       without-yes)
-        must=fall
+        must=fall by='"admitted":true,.*unknown_limit_offer_changed'
         all 3 \
           a_press_after_the_stop_asks_the_person_when_the_question_fails \
           a_press_after_the_stop_asks_the_person_when_codex_is_silent \
           a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop \
           a_plan_with_the_stopped_account_alone_asks_the_person_when_the_question_fails \
           a_plan_with_the_stopped_account_alone_asks_the_person_when_codex_is_silent
-        # Read by name: the old rule can refuse or allow these by chance of its own time.
-        must=either
-        all 3 a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer a_yes_starts_once_at_a_stop_with_a_named_reset
+        all 3 a_yes_starts_once_at_a_stop_with_a_named_reset
+        must=pass
+        all 3 a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer
         ;;
       without-second)
-        must=fall
+        must=fall by='the second press is answered at once'
         all 3 a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_time
         must=pass
         all 3 a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way
         ;;
-      without-plan) must=fall; all 3 "${plan[@]}" ;;
+      without-question)
+        must=fall by='started without a question'
+        all 3 "$unasked"
+        ;;
+      without-plan)
+        must=fall by='started without a question|failed: Unnamed$'
+        all 3 "${plan[@]}"
+        ;;
     esac
     ;;
   *) echo "no such list: $1" >&2; exit 2 ;;
