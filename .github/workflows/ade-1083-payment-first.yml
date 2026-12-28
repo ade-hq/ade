@@ -1,0 +1,236 @@
+name: ADE-1083 payment terms first delivery
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1083-payment-first]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  PRODUCT: 0fd5092bccf57a638ec43e8dd254f9ade4f12904
+  BEFORE: 4006c03bb313689d648f6cf5ee7a6bab122fdc50
+
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [candidate, before]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      -
+        run: bash scripts/ci/ade-1083-payment-first.sh "${{ matrix.arm }}" prepare
+      - run: bash scripts/ci/ade-1083-payment-first.sh "${{ matrix.arm }}" compile
+
+  focused:
+    name: Payment cases (${{ matrix.os }}, ${{ matrix.arm }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [candidate, before]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      -
+        run: bash scripts/ci/ade-1083-payment-first.sh "${{ matrix.arm }}" prepare
+      -
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      -
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run and record the payment cases
+        run: |
+          set -o pipefail
+          mkdir -p proof-logs
+          bash scripts/ci/ade-1083-payment-first.sh "${{ matrix.arm }}" cases 2>&1 | tee proof-logs/focused.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: payment-cases-${{ matrix.os }}-${{ matrix.arm }}
+          path: proof-logs
+
+  whole-core:
+    name: Whole core (${{ matrix.suite }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, suite: library}
+          - {os: ubuntu-24.04, suite: library-control}
+          - {os: ubuntu-24.04, suite: library-standing}
+          - {os: ubuntu-24.04, suite: loopback-library}
+          - {os: ubuntu-24.04, suite: loopback-tasks}
+          - {os: ubuntu-24.04, suite: loopback-standing}
+          - {os: windows-2025, suite: windows-unit}
+          - {os: windows-2025, suite: windows-loopback}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: git diff --exit-code "$PRODUCT" -- crates contracts ui
+      - name: Install pinned Bun and Linux libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      -
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      -
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            windows-unit) cargo test --locked -p ade-core --lib --no-fail-fast ;;
+            windows-loopback) cargo test --locked -p ade-core --lib --features test-loopback,sandbox --no-fail-fast ;;
+            *) node scripts/ci/rust-tests.mjs "$SUITE" ;;
+          esac
+
+  browser:
+    name: Payment page (${{ matrix.engine }}, ${{ matrix.arm }})
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        arm: [candidate, before]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ADE_BROWSER_NIGHT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - if: matrix.arm == 'before'
+        run: git restore --source="$BEFORE" -- ui/src/core/{payment-terms.ts,waiting-launch.ts,RoleTabHeader.tsx}
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Check the payment snapshot unit case
+        if: matrix.engine == 'chromium'
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -o pipefail
+          status=0
+          bun run test:ui src/core/payment-terms.test.ts 2>&1 | tee payment-unit.log || status=$?
+          if [[ "$ARM" == candidate ]]; then
+            exit "$status"
+          fi
+          [[ "$status" == 1 ]]
+          grep -F 'ADE-1083 only free terms can be sent without a visible cost line' payment-unit.log
+          grep -F 'AssertionError' payment-unit.log
+          grep -E '1 failed' payment-unit.log
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the changed browser file
+        if: matrix.arm == 'candidate'
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: bun run e2e:browser --project="$ENGINE" --workers=4 ui/e2e/start-account.spec.ts
+      - name: Check the two undisclosed-term regressions
+        if: matrix.arm == 'before'
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          set -o pipefail
+          file=ui/e2e/start-account.spec.ts
+          failed=0
+          for name in \
+            'ADE-1083 the waiting-role palette does not send undisclosed payment terms' \
+            'ADE-1083 a plain Resume without an account sends no payment terms'; do
+            status=0
+            bun run e2e:browser --project="$ENGINE" --workers=1 --retries=0 "$file" --grep "$name" 2>&1 | tee payment-browser.log || status=$?
+            [[ "$status" == 1 ]] || failed=1
+            grep -F 'Running 1 test' payment-browser.log || failed=1
+            grep -F "$name" payment-browser.log || failed=1
+            grep -F 'not.toHaveProperty("payment_terms")' payment-browser.log || failed=1
+            grep -E '1 failed' payment-browser.log || failed=1
+          done
+          exit "$failed"
