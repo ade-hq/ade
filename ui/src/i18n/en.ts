@@ -2265,7 +2265,8 @@ export const en = {
         unknown: "State unknown",
       },
       keyRouteWaiting: "Waiting",
-      keySignInRefused: "Claude Code could not sign in with the API key.",
+      keySignInRefused: (program: string) =>
+        `${program} could not sign in with the API key.`,
       keySignInRepair: "Check or replace the key in the account settings.",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Waiting",
@@ -2394,6 +2395,7 @@ export const en = {
         limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
         payer_changed: "Work may not be on the subscription",
+        key_sign_in: "API key rejected",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -2986,6 +2988,9 @@ export const en = {
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
     payerChanged: (role: string) =>
       `${role}: work may not be on the subscription, decide whether to go on`,
+    keySignIn: (account?: string) =>
+      account ? `API key rejected for “${account}”` : "API key rejected",
+    openKeyAccount: "Open account settings",
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /**
@@ -5036,6 +5041,7 @@ export const en = {
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         payer_changed: "work may not be on the subscription",
+        key_sign_in: "API key rejected",
         unread: "has unread messages",
       },
     },

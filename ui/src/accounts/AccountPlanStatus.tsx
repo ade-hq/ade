@@ -63,6 +63,10 @@ export function accountSettingsId(accountId: string) {
   return `account-${accountId}`;
 }
 
+export function accountKeySettingsHref(accountId: string) {
+  return `${settingsHref("accounts")}#${accountSettingsId(accountId)}`;
+}
+
 export function roleTitle(title: string) {
   const worker = /^(?:Worker|Воркер|Исполнитель) (\d+)$/.exec(title);
   return worker?.[1] ? text.worker(worker[1]) : title;

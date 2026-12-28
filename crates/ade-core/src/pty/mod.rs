@@ -424,13 +424,24 @@ impl Manager {
             }
         };
         {
-            let store = store.lock().expect("store poisoned");
+            let mut store = store.lock().expect("store poisoned");
             let current = store.account(&row.account.id).ok().flatten()?;
-            if current.account.key.as_ref()?.slot != row.account.key.as_ref()?.slot
+            let slot = current.account.key.as_ref()?.slot;
+            if slot != row.account.key.as_ref()?.slot
                 || service.require_start_key(&current).is_err()
                 || !same_process()
             {
                 return None;
+            }
+            if let Some(mut adapter) = store
+                .claude_generation(terminal_id, generation)
+                .ok()
+                .flatten()
+                && adapter.uses_owned_key
+                && adapter.owned_key_slot != slot
+            {
+                adapter.owned_key_slot = slot;
+                store.save_claude(terminal_id, &adapter).ok()?;
             }
         }
         session.publish_key_route_refusal(service, &store, generation, None);

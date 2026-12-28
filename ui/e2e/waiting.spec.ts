@@ -3,7 +3,7 @@
 // answered through them, so an answer given in another window takes the row
 // away here too, and a source that does not answer says so in its place.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Common_Terminal, Common_Waits } from "../src/ipc/wire.generated";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import { offCentre } from "./support/labels";
 import {
@@ -153,7 +153,7 @@ test("two agents with a refused key share one account row in the Overview", asyn
     key_sign_in_refusal: { account_id: mainAccount },
     waits: {
       id: `key_sign_in:${terminal.id}`,
-      reason: "key_sign_in" as Common_Waits["reason"],
+      reason: "key_sign_in",
       since: terminal.agent!.state_since,
     },
   });
@@ -172,10 +172,12 @@ test("two agents with a refused key share one account row in the Overview", asyn
   await expect(waits.first()).toContainText("Ключ API аккаунта");
   await expect(summary).toContainText("ключ API отклонён");
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  await shot(page, {
-    path: info.outputPath("key-sign-in-overview.ru.390.png"),
-  });
+  for (const width of [...widths].reverse()) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await shot(page, {
+      path: info.outputPath(`key-sign-in-overview.ru.${width}.png`),
+    });
+  }
   await publishTerminal(page, {
     ...refused(first),
     state: "exited",

@@ -411,6 +411,7 @@ export class CoreClient {
         "try_failed_wait",
         // waiting.md 2: another payer came during the agent's work.
         "payer_changed_wait",
+        "key_sign_in_wait",
         "limit_goes_on",
       ],
       ...(auth ? { auth } : {}),

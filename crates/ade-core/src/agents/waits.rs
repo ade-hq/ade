@@ -183,6 +183,12 @@ pub(crate) fn read_with_mail(
     {
         return Ok(wait.map(Reading::from));
     }
+    if tab.state == State::Running
+        && let Some(wait) =
+            adapter.and_then(|adapter| crate::pty::key_sign_in::wait(store, adapter))
+    {
+        return Ok(Some(wait.into()));
+    }
     match resumed_idle(store, tab)?.or(wait) {
         Some(wait) => Ok(Some(wait.into())),
         // It says why a letter waits too, so nothing is said twice.

@@ -6,10 +6,10 @@ use crate::{
     store::{Store, StoreError},
     supervisor::Service,
     wire::{
-        accounts::AccountClient,
+        accounts::{Account, AccountClient},
         agents::{AdapterReportSource, ReportArgs},
         common::{Error, ErrorCode},
-        terminals::{KeySignInRefusal as Shown, State},
+        terminals::{KeySignInRefusal as Shown, State, WaitReason, Waits},
     },
 };
 use serde_json::json;
@@ -64,6 +64,7 @@ pub(super) fn observe(
                 adapter.key_sign_in_refusal = Some(KeySignInRefusal {
                     account_id: account.account_id,
                     at,
+                    slot: adapter.owned_key_slot,
                     retry_prompt: None,
                 });
                 adapter.owned_key_succeeded = false;
@@ -110,12 +111,18 @@ pub(super) fn observe(
 }
 
 fn still_refused(store: &Store, refusal: &KeySignInRefusal) -> Result<bool, StoreError> {
-    let account = store.account(&refusal.account_id)?;
-    let repaired = account.and_then(|row| row.account.key).is_some_and(|key| {
-        key.replaced_at.is_some_and(|at| at > refusal.at)
-            || key.check_accepted_at.is_some()
-                && key.check_requested_at.is_some_and(|at| at > refusal.at)
-    });
+    let Some(key) = store
+        .account(&refusal.account_id)?
+        .and_then(|row| row.account.key)
+    else {
+        return Ok(false);
+    };
+    let old_cached_key = refusal.slot.is_some_and(|slot| Some(slot) != key.slot)
+        && key.replaced_at.is_some_and(|at| at < refusal.at);
+    let repaired = old_cached_key
+        || key.replaced_at.is_some_and(|at| at > refusal.at)
+        || key.check_accepted_at.is_some()
+            && key.check_requested_at.is_some_and(|at| at > refusal.at);
     Ok(!repaired)
 }
 
@@ -124,6 +131,59 @@ pub(super) fn held(store: &Store, adapter: &Generation) -> bool {
         .key_sign_in_refusal
         .as_ref()
         .is_some_and(|refusal| still_refused(store, refusal).unwrap_or(true))
+}
+
+pub(crate) fn wait(store: &Store, adapter: &Generation) -> Option<Waits> {
+    let refusal = adapter
+        .key_sign_in_refusal
+        .as_ref()
+        .filter(|_| held(store, adapter))?;
+    Some(Waits {
+        id: format!("key_sign_in:{}:{}", adapter.generation, refusal.at),
+        reason: WaitReason::KeySignIn,
+        since: crate::supervisor::timestamp(refusal.at),
+        obstacle: None,
+        paid_elsewhere: None,
+        by_room: false,
+    })
+}
+
+pub(crate) fn claim_notice(
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+    wait_id: &str,
+) -> Result<Option<Account>, StoreError> {
+    let Some(tab) = store.terminal(terminal)? else {
+        return Ok(None);
+    };
+    if tab.state != State::Running || tab.generation != generation {
+        return Ok(None);
+    }
+    let Some(adapter) = store.claude_generation(terminal, generation)? else {
+        return Ok(None);
+    };
+    if !wait(store, &adapter).is_some_and(|current| current.id == wait_id) {
+        return Ok(None);
+    }
+    let Some(refusal) = adapter.key_sign_in_refusal else {
+        return Ok(None);
+    };
+    let Some(row) = store.account(&refusal.account_id)? else {
+        return Ok(None);
+    };
+    let Some(slot) = row.account.key.as_ref().and_then(|key| key.slot) else {
+        return Ok(None);
+    };
+    if refusal
+        .slot
+        .is_some_and(|refused_slot| refused_slot != slot)
+    {
+        return Ok(None);
+    }
+    Ok(store
+        .claim_key_sign_in_notice(&refusal.account_id, slot)?
+        .then_some(row.account))
 }
 
 /// The last unresolved refusal in the same account's continuation. An unproven manual retry

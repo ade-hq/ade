@@ -14,6 +14,7 @@ pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
 pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
 pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
 pub(crate) const PAYER_CHANGED_WAIT_FEATURE: &str = "payer_changed_wait";
+pub(crate) const KEY_SIGN_IN_WAIT_FEATURE: &str = "key_sign_in_wait";
 pub(crate) const LIMIT_GOES_ON_FEATURE: &str = "limit_goes_on";
 
 /// The reasons of `Waits` that came after the first list, and which of them a connection knows. A
@@ -24,12 +25,17 @@ pub(crate) struct LateWaits {
     pub unread_routing: bool,
     pub try_failed: bool,
     pub payer_changed: bool,
+    pub key_sign_in: bool,
     pub limit_goes_on: bool,
 }
 
 impl LateWaits {
     pub fn all(self) -> bool {
-        self.unread && self.try_failed && self.payer_changed && self.limit_goes_on
+        self.unread
+            && self.try_failed
+            && self.payer_changed
+            && self.key_sign_in
+            && self.limit_goes_on
     }
 
     fn knows(self, reason: WaitReason) -> bool {
@@ -37,6 +43,7 @@ impl LateWaits {
             WaitReason::Unread => self.unread,
             WaitReason::TryFailed => self.try_failed,
             WaitReason::PayerChanged => self.payer_changed,
+            WaitReason::KeySignIn => self.key_sign_in,
             _ => true,
         }
     }
@@ -72,7 +79,8 @@ wire_enum!(WaitReason {
     LimitReset,
     Unread,
     TryFailed,
-    PayerChanged
+    PayerChanged,
+    KeySignIn
 });
 
 wire_enum!(RestartObstacle {
@@ -324,7 +332,7 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait`, `try_failed_wait`, `payer_changed_wait` and `limit_goes_on`.
+    /// `unread_wait`, `try_failed_wait`, `payer_changed_wait`, `key_sign_in_wait` and `limit_goes_on`.
     pub(crate) fn filter_features(
         &mut self,
         (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),

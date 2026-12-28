@@ -29,6 +29,7 @@ import type {
   Common_TaskMail,
   Common_TaskSummary,
   Common_Terminal,
+  Common_Waits,
   Owner_pages_proposal,
 } from "../ipc/wire.generated";
 import { pendingApprovals } from "../core/approvals";
@@ -79,6 +80,10 @@ export interface WaitingRows<T> {
   /** Projects whose read failed; null stands for a read over all projects. */
   failed: readonly (string | null)[];
 }
+
+type AgentWaitRow = { id: string; terminal: Common_Terminal } & (
+  { wait: Common_Waits; account?: never } | { account: string; wait?: never }
+);
 
 /** The row a notice names in its address, a query as here (core-ipc.md 4.9). */
 export function rowOf(query: string): string | undefined {
@@ -255,6 +260,34 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
+  const permissions = createMemo((): WaitingRows<AgentWaitRow> => {
+    const offersKeyWait = core
+      ?.terminalClient()
+      ?.welcome.features.includes("key_sign_in_wait");
+    const list = tabs(
+      (tab) =>
+        Boolean(agentWait(tab) || (offersKeyWait && tab.key_sign_in_refusal)),
+      waitsSince.permissions,
+    );
+    const rows: AgentWaitRow[] = [];
+    const accounts = new Map<string, AgentWaitRow>();
+    for (const terminal of list.rows) {
+      const wait = agentWait(terminal);
+      if (wait && wait.reason !== "key_sign_in")
+        rows.push({ id: terminal.id, terminal, wait });
+      const account = terminal.key_sign_in_refusal?.account_id;
+      if (
+        terminal.state === "running" &&
+        account &&
+        (offersKeyWait || wait?.reason === "key_sign_in") &&
+        !accounts.has(account)
+      ) {
+        accounts.set(account, { id: account, terminal, account });
+      }
+    }
+    return { ...list, rows: [...rows, ...accounts.values()] };
+  });
+
   /** Its tab has a row already that says so and what to do (waiting.md 5). */
   const saidByItsTab = ({ projectId, reader }: UnreadCase) =>
     reader.kind === "role" &&
@@ -307,9 +340,7 @@ export function createWaiting(source: ProjectsSource) {
         );
       }, waitsSince.unread),
     ),
-    permissions: createMemo(() =>
-      tabs((tab) => Boolean(agentWait(tab)), waitsSince.permissions),
-    ),
+    permissions,
     approvals: createMemo((): WaitingRows<Common_ControlApproval> => {
       const actions = control();
       const read = actions?.approvalsRead?.();

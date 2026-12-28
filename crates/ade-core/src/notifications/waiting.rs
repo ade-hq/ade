@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::Notifications;
+use super::{Notifications, client_name};
 use crate::{
     remote,
     supervisor::Service,
@@ -33,6 +33,7 @@ pub(crate) enum Asks {
     IdleUnread,
     /// Another payer came during the agent's work (accounts.md 1.7).
     PayerChanged,
+    KeySignIn,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -51,6 +52,7 @@ impl From<WaitReason> for Asks {
             WaitReason::Unread => Self::IdleUnread,
             WaitReason::TryFailed => Self::TryFailed,
             WaitReason::PayerChanged => Self::PayerChanged,
+            WaitReason::KeySignIn => Self::KeySignIn,
         }
     }
 }
@@ -195,6 +197,14 @@ impl Asks {
                 "Работа может идти не по подписке: решите, продолжать ли агенту",
                 "Открыть терминал",
             ),
+            (Self::KeySignIn, Language::English) => (
+                "Check or replace the key in the account settings.",
+                "Open account settings",
+            ),
+            (Self::KeySignIn, Language::Russian) => (
+                "Проверьте или замените ключ в настройках аккаунта.",
+                "Открыть настройки аккаунта",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -222,6 +232,7 @@ impl Asks {
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
             Self::PayerChanged => "notifications.owner_payer_changed",
+            Self::KeySignIn => "notifications.owner_key_sign_in",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }
@@ -253,6 +264,52 @@ impl Notifications {
         let link = service.remote.wait_link(terminal, &wait.id);
         let address = remote::wait_address(terminal, &wait.id);
         self.tell(service, Asks::of(wait), who, link, address);
+    }
+
+    pub(super) fn key_sign_in(
+        &self,
+        service: &Arc<Service>,
+        terminal: &str,
+        generation: u64,
+        wait: &str,
+    ) {
+        let Some(shared) = service.store_handle() else {
+            return;
+        };
+        let account = {
+            let store = shared.lock().expect("store poisoned");
+            crate::pty::key_sign_in::claim_notice(&store, terminal, generation, wait)
+        };
+        let account = match account {
+            Ok(Some(account)) => account,
+            Ok(None) => return,
+            Err(_) => {
+                service.trace("notifications.owner_key_sign_in_claim_failed");
+                return;
+            }
+        };
+        let name = account.label;
+        let program = client_name(account.client);
+        let language = Language::chosen(service);
+        let (repair, label) = Asks::KeySignIn.words(language);
+        let (title, text) = match language {
+            Language::English => (
+                format!("API key rejected for “{name}”"),
+                format!("{program} could not sign in with the API key. {repair}"),
+            ),
+            Language::Russian => (
+                format!("Ключ API аккаунта «{name}» отклонён"),
+                format!("{program} не смог войти по ключу API. {repair}"),
+            ),
+        };
+        service.trace(Asks::KeySignIn.stage());
+        self.deliver_labelled(
+            service,
+            (title, text),
+            service.remote.account_key_link(&account.id),
+            label,
+            Some(remote::account_key_address(&account.id)),
+        );
     }
 
     /// The answer to the person's own message is there; nothing waits, so it opens the tab.

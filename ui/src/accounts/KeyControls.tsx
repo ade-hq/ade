@@ -22,6 +22,7 @@ export function KeyControls(props: {
   client: KeyClient;
   account: Common_Account;
   onChanged: () => void;
+  ref?: (element: HTMLElement) => void;
 }) {
   const vendor = keyVendorInfo[props.client];
   const action = createAction(props.core);
@@ -126,6 +127,8 @@ export function KeyControls(props: {
         <section
           class="account-key-controls"
           aria-label={text.key}
+          tabindex={-1}
+          ref={(element) => props.ref?.(element)}
           onKeyDown={dropRepeatedEnter}
         >
           <p role="status">{keyStatus(key())}</p>

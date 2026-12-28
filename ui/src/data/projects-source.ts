@@ -154,10 +154,20 @@ export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
 
 /** The tab that has waited for the owner the longest, whatever its role. */
 export function longestWaiting(terminals: readonly Common_Terminal[]) {
-  const waiting = terminals.filter((terminal) => terminal.waits);
-  return waiting.sort((a, b) =>
-    a.waits!.since.localeCompare(b.waits!.since),
-  )[0];
+  const waiting = terminals
+    .filter((terminal) => terminal.waits)
+    .sort((a, b) => a.waits!.since.localeCompare(b.waits!.since));
+  if (waiting[0]?.waits?.reason === "key_sign_in") {
+    return (
+      waiting.find(
+        ({ waits }) =>
+          waits?.reason === "question" ||
+          waits?.reason === "permission" ||
+          waits?.reason === "hooks_question",
+      ) ?? waiting[0]
+    );
+  }
+  return waiting[0];
 }
 
 /** A session started by hand in a terminal, outside every role. */

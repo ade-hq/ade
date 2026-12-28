@@ -2263,7 +2263,8 @@ export const ru: typeof en = {
         unknown: "Состояние неизвестно",
       },
       keyRouteWaiting: "Ждёт",
-      keySignInRefused: "Claude Code не смог войти по ключу API.",
+      keySignInRefused: (program: string) =>
+        `${program} не смог войти по ключу API.`,
       keySignInRepair: "Проверьте или замените ключ в настройках аккаунта.",
       /** At rest, until the person decides who may pay. */
       waitsForDecision: "Ждёт",
@@ -2395,6 +2396,7 @@ export const ru: typeof en = {
         limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
         payer_changed: "Работа может идти не по подписке",
+        key_sign_in: "Ключ API отклонён",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -2972,6 +2974,9 @@ export const ru: typeof en = {
       `${role}: попытка не удалась, запустите агента`,
     payerChanged: (role: string) =>
       `${role}: работа может идти не по подписке, решите, продолжать ли`,
+    keySignIn: (account?: string) =>
+      account ? `Ключ API аккаунта «${account}» отклонён` : "Ключ API отклонён",
+    openKeyAccount: "Открыть настройки аккаунта",
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
     /**
@@ -5072,6 +5077,7 @@ export const ru: typeof en = {
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         payer_changed: "работа может идти не по подписке",
+        key_sign_in: "ключ API отклонён",
         unread: "есть непрочитанные письма",
       },
     },

@@ -14,10 +14,10 @@ import {
 import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptNotes } from "../core/ApprovalRows";
 import { strings } from "../strings";
-import { agentWait } from "./agent-wait";
 import {
   AgentRow,
   CiRow,
+  KeySignInRow,
   MergeRow,
   MoveRow,
   NotDoneRow,
@@ -143,18 +143,28 @@ export function WaitingOverview(props: {
                   label={text.kinds.permissions}
                 >
                   {(row) => (
-                    <Show when={agentWait(row())}>
-                      {(wait) => (
-                        <AgentRow
-                          terminal={row()}
-                          wait={wait()}
-                          waiting={waiting()}
-                          projectId={row().project_id ?? ""}
-                          project={nameOf(row().project_id)}
-                          open={props.open}
-                        />
-                      )}
-                    </Show>
+                    <Switch>
+                      <Match when={row().account}>
+                        {(account) => (
+                          <KeySignInRow
+                            account={account()}
+                            terminal={row().terminal}
+                          />
+                        )}
+                      </Match>
+                      <Match when={row().wait}>
+                        {(wait) => (
+                          <AgentRow
+                            terminal={row().terminal}
+                            wait={wait()}
+                            waiting={waiting()}
+                            projectId={row().terminal.project_id ?? ""}
+                            project={nameOf(row().terminal.project_id)}
+                            open={props.open}
+                          />
+                        )}
+                      </Match>
+                    </Switch>
                   )}
                 </Rows>
               </Match>

@@ -142,6 +142,10 @@ export function followInApp(event: MouseEvent, href: string) {
     return;
   event.preventDefault();
   if (event.currentTarget instanceof Element) keepRow(event.currentTarget);
+  openInApp(href);
+}
+
+export function openInApp(href: string) {
   history.pushState(null, "", href);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }

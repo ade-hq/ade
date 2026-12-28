@@ -180,6 +180,21 @@ impl Store {
         )
     }
 
+    /// Claim the owner notice once for this committed key-store entry.
+    pub(crate) fn claim_key_sign_in_notice(
+        &self,
+        account: &str,
+        slot: uuid::Uuid,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.execute(
+            "UPDATE accounts SET key_binding = json_set(key_binding, '$.refusal_notified', json('true'))
+             WHERE id = ?1 AND removed_at IS NULL
+               AND json_extract(key_binding, '$.slot') = ?2
+               AND json_extract(key_binding, '$.refusal_notified') IS NOT 1",
+            params![account, slot.to_string()],
+        )? == 1)
+    }
+
     pub(crate) fn claude_usage_probe_blocked(
         &self,
         id: &str,
@@ -1107,7 +1122,12 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
           profile_retired = excluded.profile_retired, codex_top_up = excluded.codex_top_up,
           extra_charge_contradicted = excluded.extra_charge_contradicted,
-          extra_charge_evidence = excluded.extra_charge_evidence, key_binding = excluded.key_binding
+          extra_charge_evidence = excluded.extra_charge_evidence,
+          key_binding = CASE
+            WHEN json_extract(accounts.key_binding, '$.refusal_notified') = 1
+             AND json_extract(accounts.key_binding, '$.slot') = json_extract(excluded.key_binding, '$.slot')
+            THEN json_set(excluded.key_binding, '$.refusal_notified', json('true'))
+            ELSE excluded.key_binding END
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,

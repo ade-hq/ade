@@ -536,6 +536,7 @@ impl LaunchPlan {
                 },
                 generation,
                 uses_owned_key: false,
+                owned_key_slot: None,
                 key_sign_in_refusal: None,
                 owned_key_succeeded: false,
                 key_sign_in_mail_turn: None,

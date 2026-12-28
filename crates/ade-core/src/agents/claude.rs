@@ -231,6 +231,9 @@ pub struct Generation {
     /// This launch installed adehq's linked-key helper.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) uses_owned_key: bool,
+    /// The committed key-store entry last handed to this client, never the key itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owned_key_slot: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key_sign_in_refusal: Option<KeySignInRefusal>,
     /// A proven turn of a manual retry ends the earlier refusal on the same account.
@@ -407,6 +410,8 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 pub(crate) struct KeySignInRefusal {
     pub(crate) account_id: String,
     pub(crate) at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<Uuid>,
     /// The client ID of a new prompt admitted after this failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retry_prompt: Option<String>,
@@ -423,6 +428,7 @@ impl Generation {
             binding,
             generation,
             uses_owned_key: false,
+            owned_key_slot: None,
             key_sign_in_refusal: None,
             owned_key_succeeded: false,
             key_sign_in_mail_turn: None,

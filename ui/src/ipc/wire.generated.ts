@@ -4624,7 +4624,8 @@ export type Common_Waits = {
     | "limit_reset"
     | "unread"
     | "try_failed"
-    | "payer_changed";
+    | "payer_changed"
+    | "key_sign_in";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
   paid_elsewhere?: Common_PaidElsewhere;

@@ -673,14 +673,19 @@ function AccountItem(props: {
   let readySignInScreen: HTMLElement | undefined;
   let revealWhenReady: ((screen: HTMLElement) => void) | undefined;
   let accountRow: HTMLLIElement | undefined;
+  let keyControls: HTMLElement | undefined;
   let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
   onSettled(() => {
-    if (location.hash !== `#${rowId()}`) return;
+    const linkedKey = new URLSearchParams(location.search).get("account_key");
+    if (location.hash !== `#${rowId()}` && linkedKey !== account().id) return;
     setOpenedFromLink(true);
     setDetails(true);
-    accountRow?.focus();
-    accountRow?.scrollIntoView({ block: "center" });
+    queueMicrotask(() => {
+      const target = keyControls ?? accountRow;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center" });
+    });
   });
   const terminal = () => {
     const tab = signInTab();
@@ -1473,6 +1478,7 @@ function AccountItem(props: {
           {(client) => (
             <Show when={details()}>
               <KeyControls
+                ref={(element) => (keyControls = element)}
                 core={props.core}
                 client={client()}
                 account={account()}
