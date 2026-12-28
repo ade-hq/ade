@@ -1,0 +1,85 @@
+name: ADE-1111 gateway HTTP
+on:
+  push:
+    branches: [DXVSI/probe-ade-1111-gateway-http]
+permissions:
+  contents: read
+jobs:
+  gateway:
+    if: github.repository == 'ade-hq/ade'
+    name: Gateway (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun and Linux build tools
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Install Bun on native runners
+        if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy for the gateway and its cases
+        run: python .github/probe-1111-gateway/clippy.py
+      - name: Gateway HTTP cases
+        if: '!cancelled()'
+        run: cargo test --locked -p ade-core --test linked_key_gateway
+      - name: Listener recovery cases
+        if: '!cancelled()'
+        run: cargo test --locked -p ade-core --lib gateway::listener::tests::
+      - name: Five negative controls
+        if: "!cancelled() && runner.os == 'Linux'"
+        run: python3 .github/probe-1111-gateway/controls.py
+
+  clients:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun and Linux build tools
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Build the local fixture
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo build --locked -p ade-core --example gateway_http_probe
+      - name: Download and verify the four pinned clients
+        run: bash .github/probe-1111-gateway/download.sh "$RUNNER_TEMP/ade-clients"
+      - name: Try HTTP and the proxy exception with only loopback available
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- bash .github/probe-1111-gateway/clients.sh \
+            "$(id -un)" "$(command -v node)" "$PWD/.github/probe-1111-gateway/client.mjs" \
+            "$PWD/target/debug/examples/gateway_http_probe" "$RUNNER_TEMP/ade-clients"
