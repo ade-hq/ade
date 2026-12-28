@@ -518,7 +518,7 @@ async fn a_handover_refuses_changed_credits_after_the_stop_and_keeps_the_convers
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_now_of_another_agent_finishes_while_a_handover_waits_for_antigravity() {
+async fn stop_now_of_another_agent_finishes_while_a_handover_waits_for_codex() {
     stop_during_handover_question(false).await;
 }
 
@@ -529,50 +529,74 @@ async fn stopping_the_outgoing_agent_during_the_question_prevents_handover_admis
 
 async fn stop_during_handover_question(stop_source: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
     let mut owner = core.owner().await;
-    let team = CrossClient::start(&core, &mut owner).await;
-    let (other, other_launch) = core
-        .launch(
-            &mut owner,
-            &team.project,
-            &team.claude.id,
-            "other",
-            "worker",
-        )
+    let project = core.project("team");
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    claude.reading(&core, 20, now() + FIVE_HOURS);
+    let (source, source_launch) = core
+        .launch(&mut owner, &project, &claude.id, "worker", "worker")
         .await;
+    let mut peer = verified_claude(&core, &source["terminal"], &source_launch, false).await;
+    idle(&core, &mut peer, &source["terminal"], &source_launch).await;
+    let (other, other_launch) = core
+        .launch(&mut owner, &project, &claude.id, "other", "worker")
+        .await;
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.reading(&core, 20, now() + FIVE_HOURS);
+    fs::write(codex.home.join("config.toml"), "").unwrap();
+    core.db()
+        .execute(
+            "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in', \
+             '$.method', 'chatgpt') WHERE id = ?1",
+            [&codex.id],
+        )
+        .unwrap();
+    fs::write(
+        codex.home.join("models_cache.json"),
+        json!({
+            "client_version":"0.177.0","identity":"handover-fixture","fetched_at":timestamp(now()),
+            "models":[{"slug":"gpt-6.2-sol","visibility":"list",
+                "supported_reasoning_levels":[{"effort":"high"}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
     plan(
         &core,
-        &team.project,
-        &[(&team.claude, None), (&team.antigravity, None)],
+        &project,
+        &[(&claude, None), (&codex, None)],
         &[],
         false,
     );
-    assert_eq!(team.vendor.models.load(Ordering::Acquire), 0);
 
     let (asked, question) = tokio::sync::oneshot::channel();
     let (release, held) = mpsc::channel();
-    let first_model_read = Mutex::new(Some((asked, held)));
+    let first_version_read = Mutex::new(Some((asked, held)));
     let (launched, launches) = mpsc::channel();
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "fixture Codex executable").unwrap();
     core.machine.register_program(
-        core.root.path().join("bin/agy"),
+        program,
         Arc::new(move |ctx: ProcCtx, args| {
             if args == ["--version"] {
-                ctx.write_out(b"1.5.32\n").unwrap();
-            } else if args == ["usage", "--json"] {
-                ctx.write_out(&agy_usage()).unwrap();
-            } else if args == ["--output-format", "json", "models"] {
-                let first = first_model_read.lock().unwrap().take();
+                let first = first_version_read.lock().unwrap().take();
                 if let Some((asked, held)) = first {
                     let _ = asked.send(ctx.pid());
                     if held.recv_timeout(BOUND).is_err() {
                         return;
                     }
                 }
-                let answer = json!({"status":"SUCCESS", "num_turns":0,
-                "usage":{"total_tokens":0}, "command":{"name":"models","data":{"models":[
-                    {"id":MODEL,"label":"Gemini 4 Neon High"}
-                ]}}});
-                let _ = ctx.write_out(answer.to_string().as_bytes());
+                let _ = ctx.write_out(b"codex-cli 0.177.0\n");
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                ctx.exit(1);
             } else {
                 let _ = launched.send(ctx.pid());
                 while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
@@ -583,7 +607,7 @@ async fn stop_during_handover_question(stop_source: bool) {
     );
     let mut stopper = core.owner().await;
     let (target, pid) = if stop_source {
-        (&team.started, team.launch.pid)
+        (&source, source_launch.pid)
     } else {
         (&other, other_launch.pid)
     };
@@ -591,19 +615,25 @@ async fn stop_during_handover_question(stop_source: bool) {
     if !stop_source {
         args["stop_now"] = json!(true);
     }
+    let replacement = json!({
+        "role_id":source["role"]["id"],"expect_generation":1,"grace_ms":0,
+        "by_plan":true,"client":"codex","model":"gpt-6.2-sol","session":"new",
+        "expect_account_id":codex.id,"handover":{"note":"skip","confirm":false}
+    });
     let handover_started = Instant::now();
     let (handover, (stopped, stopped_before_answer, vendor_was_waiting)) = tokio::join!(
-        team.replacement(&mut owner),
+        owner.mutation("agent.relaunch", replacement, Uuid::now_v7()),
         async {
             let question_pid = tokio::time::timeout(BOUND, question)
                 .await
-                .expect("the handover did not ask Antigravity for its cold catalogue")
+                .expect("the handover did not ask Codex for its version")
                 .unwrap();
             assert!(core.machine.identity_of(question_pid).is_some());
             assert!(core.machine.identity_of(pid).is_some());
             let before_stop = Instant::now();
             let mut stopping = std::pin::pin!(stopper.mutation("agent.stop", args, Uuid::now_v7()));
-            let early = tokio::time::timeout(Duration::from_secs(2), &mut stopping).await;
+            // This observation ends before the ten-second Codex version budget or the fake's hold.
+            let early = tokio::time::timeout(Duration::from_secs(8), &mut stopping).await;
             let stopped_before_answer = early.as_ref().is_ok_and(|reply| reply["ok"] == true)
                 && core.machine.identity_of(pid).is_none();
             let vendor_was_waiting = core.machine.identity_of(question_pid).is_some();
@@ -613,7 +643,7 @@ async fn stop_during_handover_question(stop_source: bool) {
                 Err(_) => stopping.await,
             };
             println!(
-                "Hand-over catalogue reached in {} ms. Stop replied in {} ms. Before vendor answer: {stopped_before_answer}.",
+                "Handover version read reached in {} ms. Stop replied in {} ms. Before vendor answer: {stopped_before_answer}.",
                 before_stop.duration_since(handover_started).as_millis(),
                 before_stop.elapsed().as_millis(),
             );
@@ -621,8 +651,8 @@ async fn stop_during_handover_question(stop_source: bool) {
         }
     );
 
-    assert!(vendor_was_waiting, "Antigravity left before its release");
-    let role = team.started["role"]["id"].as_str().unwrap();
+    assert!(vendor_was_waiting, "Codex left before its release");
+    let role = source["role"]["id"].as_str().unwrap();
     if stop_source {
         let service = core.service();
         let store = service.store_handle().unwrap();
@@ -640,13 +670,13 @@ async fn stop_during_handover_question(stop_source: bool) {
             launches.try_recv().is_err(),
             "the handover launched a successor"
         );
-        assert!(terminal_generation(&core, &team.started["terminal"], 2).is_none());
+        assert!(terminal_generation(&core, &source["terminal"], 2).is_none());
     } else {
         assert!(
             stopped_before_answer,
-            "Stop now of another agent did not finish while Antigravity was silent: {stopped}"
+            "Stop now of another agent did not finish while Codex was silent: {stopped}"
         );
-        assert_account(ok(&handover), &team.antigravity);
+        assert_account(ok(&handover), &codex);
         launches
             .recv_timeout(BOUND)
             .expect("the handover did not launch");
