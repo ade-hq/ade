@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{CacheLifetime, Provider, Usage, UsageIssue};
+use super::{CacheLifetime, Provider, RegionalPrice, Usage, UsageIssue};
 
 const ANTHROPIC_MODEL: &str = "claude-test";
 const OPENAI_MODEL: &str = "gpt-test";
@@ -12,6 +12,7 @@ fn anthropic() -> Usage {
         ANTHROPIC_MODEL,
         None,
         CacheLifetime::Short,
+        RegionalPrice::Available,
     )
 }
 
@@ -21,6 +22,7 @@ fn openai(cache_lifetime: CacheLifetime) -> Usage {
         OPENAI_MODEL,
         Some(OPENAI_DATED),
         cache_lifetime,
+        RegionalPrice::None,
     )
 }
 
@@ -395,4 +397,40 @@ fn cache_writes_are_priced_separately_and_rounded_once() {
     };
     // 3000 × $4/M + 30000 × $20/M + 4000 × $5/M + 1000 × $8/M rounds up to 64¢.
     assert_eq!(usage.charge_cents(&rates, 5_000_000).unwrap().unwrap(), 64);
+}
+
+#[test]
+fn region_sentinel_settles_only_without_a_regional_price() {
+    for (regional_price, geo, expected) in [
+        (RegionalPrice::None, "not_available", None),
+        (
+            RegionalPrice::Available,
+            "not_available",
+            Some(UsageIssue::Region),
+        ),
+        (RegionalPrice::Available, "global", None),
+        (RegionalPrice::Available, "us", Some(UsageIssue::Region)),
+        (RegionalPrice::None, "us", Some(UsageIssue::Region)),
+    ] {
+        let mut usage = Usage::new(
+            Provider::Anthropic,
+            ANTHROPIC_MODEL,
+            None,
+            CacheLifetime::Short,
+            regional_price,
+        );
+        event(
+            &mut usage,
+            json!({"type": "message_start", "message": {
+                "model": ANTHROPIC_MODEL, "usage": {"input_tokens": 100, "inference_geo": geo}
+            }}),
+        );
+        event(
+            &mut usage,
+            json!({"type": "message_delta", "usage": {"output_tokens": 5}}),
+        );
+        event(&mut usage, json!({"type": "message_stop"}));
+        assert_eq!(usage.issue(), expected, "{geo}");
+        assert_eq!(usage.final_tokens().is_some(), expected.is_none(), "{geo}");
+    }
 }

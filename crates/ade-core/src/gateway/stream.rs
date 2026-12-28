@@ -23,6 +23,11 @@ pub(super) enum CacheLifetime {
     Long,
 }
 
+pub(super) enum RegionalPrice {
+    None,
+    Available,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum UsageIssue {
     MissingUsage,
@@ -72,6 +77,7 @@ impl Usage {
         model: &str,
         dated_model: Option<&str>,
         cache_lifetime: CacheLifetime,
+        _regional_price: RegionalPrice,
     ) -> Self {
         Self {
             provider,
