@@ -249,6 +249,51 @@ async fn another_agent_in_the_project_can_stop_while_codex_reads_its_rights() {
     assert_eq!(count.load(Ordering::Acquire), 1);
 }
 
+/// A version answer received during an upgrade describes the executable that answered it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_replaced_during_version_read_is_asked_again_before_launch() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let _initial = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    account.reading(&core, 20, now() + 3_600_000);
+
+    let program = core.root.path().join("bin/codex");
+    fs::write(&program, "old Codex executable").unwrap();
+    let (asked, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            assert_eq!(args, ["--version"]);
+            let kept = kept.lock().unwrap().take().unwrap();
+            asked.send(()).unwrap();
+            kept.recv_timeout(BOUND).unwrap();
+            ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+        }),
+    );
+    let start = tokio::spawn(async move { begins(&mut owner, &project, &account, None).await });
+    question
+        .recv_timeout(BOUND)
+        .expect("the old Codex did not receive its version question");
+    core.machine
+        .move_program(&program, program.with_file_name("codex-old"));
+    let launches = fake_codex_at_version(&core, "0.180.0", |_, _| {}, |_, _| {});
+    release.send(()).unwrap();
+
+    let started = start.await.unwrap();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    assert!(core.machine.identity_of(launch.pid).is_some());
+    assert_eq!(
+        adapter(&core, &started["terminal"]).unwrap()["codex_scoped_hooks"],
+        true,
+        "the launch did not use the replacement Codex version"
+    );
+}
+
 /// Event: the computer starts again, nobody is there, and Codex does not answer the first time. The
 /// agent waits as for anything else that passes, on its own account and on the next one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
