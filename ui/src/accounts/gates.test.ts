@@ -184,6 +184,7 @@ describe("a bound after which only the person starts the agent", () => {
     lifted: undefined,
     gates: [],
     plan: [],
+    known: true,
     full: false,
     signedOut: false,
     ...change,
@@ -289,6 +290,77 @@ describe("a bound after which only the person starts the agent", () => {
     }
     expect(line({ now: after, gates: [reachedShare] })).toBe(
       text.boundTimePassed.share(50),
+    );
+  });
+
+  test.each(kinds)(
+    "%s: no word of a start while nobody knows what holds the account now",
+    (gate, words) => {
+      const stop = { ...shareStop, gate, limit_percent: 80 };
+      const only = { line: text.boundStopped[words](80), signIn: false };
+      const unread = {
+        kind: gate,
+        limit_percent: 85,
+        gate: {
+          state: "unknown",
+          percent: null,
+          window: null,
+          resets_at: null,
+        },
+        vendor_percent: null,
+      } as const;
+      for (const over of [{ lifted: true }, { room: true }, { now: after }]) {
+        for (const signedOut of [false, true])
+          expect(
+            ownStartLine(facts({ stop, ...over, known: false, signedOut })),
+          ).toEqual(only);
+        expect(ownStartLine(facts({ stop, ...over, plan: [unread] }))).toEqual(
+          only,
+        );
+      }
+      // The stop itself still holds, and that is known.
+      expect(line({ stop, known: false })).toBe(line({ stop }));
+    },
+  );
+
+  test("a bound that is lower now is named before the reset of the old one", () => {
+    const later = "2026-12-10T19:00:00.000Z";
+    const stop = {
+      ...shareStop,
+      gate: "ceiling",
+      limit_percent: 90,
+      resets_at: later,
+    } as const;
+    const ceiling = (limit: number, resets_at: string | null): RoleGate => ({
+      kind: "ceiling",
+      limit,
+      gate: { state: "at", percent: 95, window: null, resets_at },
+    });
+    expect(line({ stop, gates: [ceiling(50, later)] })).toBe(
+      `${text.ceilingReached(50, later)}. ${text.startAfterReset}`,
+    );
+    expect(ownStartLine(facts({ stop, gates: [ceiling(0, null)] }))).toEqual({
+      line: text.nothingStarts.ceiling,
+      signIn: false,
+      change: "ceiling",
+    });
+    // Another bound of nothing holds after the reset too, and so does a later one.
+    const share = (limit: number, resets_at: string | null) => ({
+      kind: "five_hour_share" as const,
+      limit_percent: limit,
+      gate: { state: "at" as const, percent: 95, window: null, resets_at },
+      vendor_percent: null,
+    });
+    expect(line({ stop, plan: [share(0, null)] })).toBe(
+      text.nothingStarts.share,
+    );
+    const last = "2026-12-10T21:00:00.000Z";
+    for (const gates of [[], [ceiling(90, later)]])
+      expect(line({ stop, gates, plan: [share(40, last)] })).toBe(
+        `${text.shareReached(40, last)}. ${text.startAfterReset}`,
+      );
+    expect(line({ stop, plan: [share(40, reset)] })).toBe(
+      `${text.ceilingReached(90, later)}. ${text.startAfterReset}`,
     );
   });
 

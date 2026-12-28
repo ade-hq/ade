@@ -7,9 +7,11 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  receivedTimes,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
+  releaseNextAnswer,
   sentTimes,
 } from "./support/late-answer";
 import * as control from "./support/control-core";
@@ -3469,6 +3471,222 @@ test.describe("limit gates", () => {
           exact: true,
         }),
       ).toHaveCount(1);
+    });
+  }
+
+  // ADE-1075: a start is refused while a bound of now holds, so the tab first learns of those.
+  for (const language of ["ru", "en"] as const) {
+    const { gate } = { ru, en }[language].accounts;
+    const later = "2026-12-10T19:00:00.000Z";
+    const planPreview = "account.plan.preview";
+    const refused = { ru, en }[language].core.errors.internal!;
+    // The page's own today, which the test's process does not share.
+    const resets = { ru: "сброс в 19:00", en: "resets at 19:00" }[language];
+    const role = control.roles[1]!;
+    const tab = control.terminals[0]!;
+    const account = control.accounts[0]!;
+    const maximum = (limit_percent: number, state: "at" | "under") => ({
+      next: null,
+      active: null,
+      outcome: null,
+      limits: [
+        {
+          account_id: account.id,
+          gates: [
+            {
+              kind: "overflow_maximum" as const,
+              limit_percent,
+              gate: {
+                state,
+                percent: 85,
+                window: "five_hour",
+                resets_at: later,
+              },
+              vendor_percent: null,
+            },
+          ],
+        },
+      ],
+      skipped: [],
+      reason: null,
+      retry_at: null,
+      auto_move: false,
+      choice: null,
+    });
+    const openStopped = async (
+      page: Page,
+      stop: Common_AccountGateStop,
+      more: Partial<Common_Terminal>,
+      core: { preview?: ReturnType<typeof maximum>; account?: Common_Account },
+    ) => {
+      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await control.addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        roles: [role],
+        terminals: [
+          {
+            ...tab,
+            state: "exited",
+            limit_goes_on: false,
+            ...more,
+            agent: { ...tab.agent!, notes: [], gate_stop: stop },
+          },
+        ],
+        accounts: [core.account ?? account],
+        launches: [],
+        ...(core.preview ? { planPreviews: { [role.id]: core.preview } } : {}),
+      });
+      await page.goto(
+        `/?project=${role.project_id}&tab=terminals&terminal=${tab.id}`,
+      );
+      return page.locator(".project-terminals .role-tab-header .role-tab-gate");
+    };
+    const overflow: Common_AccountGateStop = {
+      gate: "overflow_maximum",
+      limit_percent: 80,
+      percent: 85,
+      window: "five_hour",
+      resets_at: later,
+    };
+
+    for (const [name, preview, answered] of [
+      [
+        "still holds",
+        maximum(84, "at"),
+        `${gate.overflowExceeded(84, null)}, ${resets}. ${gate.startAfterReset}`,
+      ],
+      ["holds no more", maximum(90, "under"), gate.boundLifted.overflow(80)],
+    ] as const)
+      test(`a raised maximum that ${name} is told of once the plan has answered, ${language}`, async ({
+        page,
+      }) => {
+        await addLateAnswers(page, planPreview);
+        const line = await openStopped(
+          page,
+          overflow,
+          { bound_lifted: true },
+          { preview },
+        );
+        await answerIsLate(page);
+        await expect(line).toHaveText(gate.boundStopped.overflow(80));
+        await releaseAnswers(page);
+        await expect(line).toHaveText(answered);
+        // An answer from before a new reading is not of now.
+        await holdAnswers(page, planPreview);
+        await control.updateAccount(page, { ...account, updated_at: later });
+        await answerIsLate(page);
+        await expect(line).toHaveText(gate.boundStopped.overflow(80));
+        await releaseAnswers(page);
+        await expect(line).toHaveText(answered);
+      });
+
+    // Each read that says what holds the account now: the plan's preview, whether there is a
+    // plan, and the share of a project without one.
+    for (const [read, managed] of [
+      [planPreview, true],
+      ["account.plan.get", true],
+      ["account.project.get", false],
+    ] as const)
+      for (const passing of [true, false])
+        test(`${read} ${passing ? "fails once" : "is refused for good"}: nobody is sent to start before it answers, ${language}`, async ({
+          page,
+        }) => {
+          await addLateAnswers(page);
+          await refuseFromLoad(page, [read], passing);
+          const line = await openStopped(
+            page,
+            overflow,
+            { bound_lifted: true },
+            managed ? { preview: maximum(90, "under") } : {},
+          );
+          await expect.poll(() => receivedTimes(page, read)).toBeGreaterThan(0);
+          await expect(line).toHaveText(gate.boundStopped.overflow(80));
+          const refusal = page.locator(
+            ".project-terminals .role-tab-header .core-error",
+          );
+          if (passing) {
+            // The page asks again by itself.
+            await refuseNoMore(page, read);
+            await expect(line).toHaveText(gate.boundLifted.overflow(80));
+            await expect(refusal).toHaveCount(0);
+          } else await expect(refusal.locator("p").first()).toHaveText(refused);
+        });
+
+    // How the page asks again has no words of its own, so one language shows it.
+    if (language === "en")
+      for (const [read, other, managed] of [
+        ["account.plan.get", "account.project.get", true],
+        ["account.project.get", "account.plan.get", false],
+      ] as const)
+        test(`${read} that failed once is asked again once and may answer slowly`, async ({
+          page,
+        }) => {
+          await addLateAnswers(page);
+          await refuseFromLoad(page, [read], true);
+          const line = await openStopped(
+            page,
+            overflow,
+            { bound_lifted: true },
+            managed ? { preview: maximum(90, "under") } : {},
+          );
+          await expect.poll(() => receivedTimes(page, read)).toBeGreaterThan(0);
+          await expect(line).toHaveText(gate.boundStopped.overflow(80));
+          await holdAnswers(page, read);
+          await answerIsLate(page);
+          await refuseNoMore(page, read);
+          const asked = await sentTimes(page, read);
+          const askedOther = await sentTimes(page, other);
+          // Longer than two of the page's waits before another read (PLAN_RETRY_MS, 1.5 s).
+          await page.waitForTimeout(3_500);
+          await expect(line).toHaveText(gate.boundStopped.overflow(80));
+          expect(
+            await sentTimes(page, other),
+            "the read that did not fail is not asked again",
+          ).toBe(askedOther);
+          // The answer to the first of them is the one that counts.
+          await releaseNextAnswer(page);
+          await expect(line).toHaveText(gate.boundLifted.overflow(80));
+          expect(
+            await sentTimes(page, read),
+            "a read on its way is not asked again",
+          ).toBe(asked);
+        });
+
+    test(`a ceiling lowered before the reset is the one named, ${language}`, async ({
+      page,
+    }) => {
+      const ceiling = (
+        limit: number,
+        resets_at: string | null,
+      ): Common_Account => ({
+        ...account,
+        limit_ceiling_percent: limit,
+        ceiling: { state: "at", percent: 95, window: "five_hour", resets_at },
+      });
+      const line = await openStopped(
+        page,
+        { ...overflow, gate: "ceiling", limit_percent: 90, percent: 95 },
+        {},
+        { account: ceiling(90, later) },
+      );
+      await expect(line).toHaveText(
+        `${gate.ceilingReached(90, null)}, ${resets}. ${gate.startAfterReset}`,
+      );
+      await control.updateAccount(page, ceiling(50, later));
+      await expect(line).toHaveText(
+        `${gate.ceilingReached(50, null)}, ${resets}. ${gate.startAfterReset}`,
+      );
+      await control.updateAccount(page, ceiling(0, null));
+      await expect(line).toHaveText(
+        `${gate.nothingStarts.ceiling} ${gate.changeBound.ceiling}`,
+      );
     });
   }
 

@@ -183,6 +183,8 @@ export function usePlanPreview(input: {
   automaticAccounts?: boolean;
   plan?: () => Plan | undefined;
   version: () => readonly unknown[];
+  /** The part of `version` without which an answer is not of now. */
+  about?: () => readonly unknown[];
 }) {
   const [loading, setLoading] = createSignal(false);
   /** What an answer is about. A draft is judged by the accounts of its moment, so they belong to it. */
@@ -200,8 +202,10 @@ export function usePlanPreview(input: {
     },
     { equals: sameStamp },
   );
+  const facts = createMemo(() => input.about?.() ?? [], { equals: sameStamp });
   const [answered, setAnswered] = createSignal<{
     subject: ReturnType<typeof subject>;
+    facts?: readonly unknown[];
     result?: Result<"account.plan.preview">;
     error?: CoreError;
   }>();
@@ -212,6 +216,11 @@ export function usePlanPreview(input: {
   };
   const result = () => current()?.result;
   const error = () => current()?.error;
+  /** The last answer is about the facts of now: a refused or late one leaves an older answer. */
+  const ofNow = () => {
+    const held = current();
+    return !!held?.result && held.facts === facts();
+  };
   const inputs = createMemo(() => [subject(), ...input.version()] as const, {
     equals: sameStamp,
   });
@@ -222,6 +231,7 @@ export function usePlanPreview(input: {
     if (retry !== undefined) return;
     const asked = untrack(inputs);
     const [about] = asked;
+    const askedOf = untrack(facts);
     const [actions, project_id, role_id, plan] = about;
     if (!actions || !project_id || (!role_id && !input.automaticAccounts))
       return;
@@ -244,7 +254,7 @@ export function usePlanPreview(input: {
         return;
       }
       skippedDirtyReply = false;
-      setAnswered({ subject: about, result: reply });
+      setAnswered({ subject: about, facts: askedOf, result: reply });
       setLoading(false);
     } catch (problem) {
       if (!stillWanted() || notConnected(problem)) return;
@@ -281,7 +291,7 @@ export function usePlanPreview(input: {
     pacer.stop();
   });
   const accounts = () => input.actions()?.list() ?? [];
-  return { result, error, loading, accounts };
+  return { result, error, loading, accounts, ofNow };
 }
 
 export function AccountPlanStatus(props: {
@@ -606,6 +616,11 @@ export function usePlanRead(input: PlanInput) {
     mode,
     result: () => current()?.result,
     error: () => current()?.error,
+    /** The last answer where it was a failed one, a new object for each. */
+    failed: () => {
+      const last = current();
+      return last?.mode === "unknown" ? last : undefined;
+    },
     /** Unknown while the plan is not read. */
     atLimit: () => {
       const plan = current()?.result?.plan;
@@ -624,15 +639,32 @@ export function useRoleAccountPlan(input: {
 }) {
   const projectId =
     input.projectId ?? (() => input.terminal()?.project_id ?? undefined);
-  const { mode, atLimit } = usePlanRead({
+  const [again, setAgain] = createSignal(0);
+  const { mode, atLimit, failed } = usePlanRead({
     actions: input.actions,
     projectId,
+    asked: again,
   });
   const enabled = () => mode() === "managed";
   const preview = usePlanPreview({
     actions: input.actions,
     projectId: () => (enabled() ? projectId() : undefined),
     roleId: () => input.terminal()?.agent?.role_id,
+    about: () => {
+      const tab = input.terminal();
+      const account = tab?.accounts?.[0]?.account_id;
+      return [
+        input
+          .actions()
+          ?.list()
+          .find((row) => row.id === account),
+        projectId() && input.actions()?.projectRevision(projectId()!),
+        tab?.generation,
+        tab?.state,
+        tab?.limit_room,
+        tab?.bound_lifted,
+      ] as const;
+    },
     version: () => {
       const tab = input.terminal();
       return [
@@ -640,6 +672,8 @@ export function useRoleAccountPlan(input: {
         projectId() && input.actions()?.projectRevision(projectId()!),
         tab?.generation,
         tab?.state,
+        tab?.limit_room,
+        tab?.bound_lifted,
         tab?.agent?.session.verification,
         tab?.account_move_blocked?.block_id,
         tab && blockedByHold(tab),
@@ -667,6 +701,12 @@ export function useRoleAccountPlan(input: {
   };
   return {
     mode,
+    /** The answer that did not say the plan, a new object for each. */
+    failed,
+    /** Reads the plan once more. */
+    readAgain: () => {
+      setAgain((times) => times + 1);
+    },
     enabled,
     atLimit,
     preview,

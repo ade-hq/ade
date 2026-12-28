@@ -7505,6 +7505,15 @@ export const ru: typeof en = {
         ceiling: `Потолок ${percentOf(0)}: агенты на этом аккаунте не запускаются. Поднимите или уберите потолок и запустите агента.`,
         share: `Предел проекта ${percentOf(0)}: агенты проекта на этом аккаунте не запускаются. Увеличьте или уберите предел и запустите агента.`,
       },
+      /** What holds the account now is not known yet: no word of a start. */
+      boundStopped: {
+        ceiling: (limit: number) =>
+          `Агент остановлен на потолке ${percentOf(limit)}. ${appName} сам не продолжит.`,
+        share: (limit: number) =>
+          `Агент остановлен на пределе проекта ${percentOf(limit)}. ${appName} сам не продолжит.`,
+        overflow: (limit: number) =>
+          `Агент остановлен на пороге ${percentOf(limit)} для резервного списка. ${appName} сам не продолжит.`,
+      },
       boundTimePassed: {
         ceiling: (limit: number) =>
           `Агент остановлен на потолке ${percentOf(limit)}, время сброса прошло. Запустите агента сами.`,

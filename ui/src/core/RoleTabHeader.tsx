@@ -23,6 +23,8 @@ import {
 import {
   accountSettingsId,
   AccountPlanStatus,
+  PLAN_RETRY_MS,
+  planReadRefusal,
   roleTitle,
   useRoleAccountPlan,
 } from "../accounts/AccountPlanStatus";
@@ -191,7 +193,12 @@ import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
-import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
+import {
+  createAnswerView,
+  ErrorMessage,
+  LiftHoldLink,
+  type AnswerView,
+} from "./parts";
 import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
 import type { RoleTask } from "./CoreRoster";
 import { onlyPm } from "./sent-role";
@@ -889,18 +896,25 @@ export function RoleTabHeader(props: {
   // The project's share of the role's account, read again when the account's
   // reading or the project's settings change, and at a shown reset time
   // (accounts.md 4.4).
+  const [shareAsked, setShareAsked] = createSignal(0);
   const projectShare = createMemo(async () => {
     const actions = props.controls.accounts();
     const project = props.terminal.project_id;
     const id = currentAccount();
     if (props.rosterStart || props.sandbox || !actions || !project || !id)
       return null;
-    liveAccount();
+    const account = liveAccount();
     clock();
-    actions.projectRevision(project);
-    const result = await actions.getProject(project).catch(() => null);
-    const gate = result?.shares?.find((share) => share.account_id === id);
-    return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
+    shareAsked();
+    const revision = actions.projectRevision(project);
+    try {
+      const { settings, shares } = await actions.getProject(project);
+      const gate = shares?.find((share) => share.account_id === id);
+      const limit = gate && settings.limit_share_percent;
+      return { limit, gate, account, revision, failed: undefined };
+    } catch (error) {
+      return { account, revision, failed: { error } };
+    }
   });
   // ADE-531: whether the core would move this session by itself (accounts.md
   // 5.3), asked only while a line that may stand unsent holds that move.
@@ -955,8 +969,68 @@ export function RoleTabHeader(props: {
         gate: account?.ceiling,
         never: unmeasured(account),
       },
-      { kind: "share", limit: share?.limit, gate: share?.gate },
+      share && !share.failed
+        ? { kind: "share", limit: share.limit, gate: share.gate }
+        : { kind: "share", limit: undefined, gate: undefined },
     ];
+  };
+  /** Whether the bounds above and those of the plan are of now, none late or refused. */
+  const boundsKnown = () => {
+    const account = liveAccount();
+    const actions = props.controls.accounts();
+    if (!account || !actions) return false;
+    const project = props.terminal.project_id;
+    if (!project) return true;
+    const mode = accountPlan.mode();
+    if (mode === "managed") return accountPlan.preview.ofNow();
+    const share = projectShare();
+    return (
+      mode === "none" &&
+      !!share &&
+      !share.failed &&
+      share.account === account &&
+      share.revision === actions.projectRevision(project)
+    );
+  };
+  /** A tab stopped at a bound waits for what holds the account now. */
+  const waitsForBounds = () => {
+    const stop = agent().gate_stop;
+    return (
+      !!stop &&
+      stop.gate !== "vendor_limit" &&
+      props.terminal.limit_goes_on === false &&
+      !!props.terminal.project_id
+    );
+  };
+  // The reads of the plan and of the share that failed there, a new object for each answer.
+  // The preview of the plan has its own words and tries again itself (AccountPlanStatus).
+  const planFailed = createMemo(() =>
+    waitsForBounds() ? accountPlan.failed() : undefined,
+  );
+  const shareFailed = createMemo(() =>
+    waitsForBounds() && accountPlan.mode() === "none"
+      ? projectShare()?.failed
+      : undefined,
+  );
+  const refusedForGood = ({ error }: { error?: unknown }) =>
+    error instanceof CoreError && error.payload.retryable === false;
+  /** One more read after each failed answer; a slow one is left to come. */
+  const readAfter = (
+    failed: () => { error?: unknown } | undefined,
+    readAgain: () => void,
+  ) =>
+    createEffect(failed, (failure) => {
+      if (!failure || refusedForGood(failure)) return;
+      const timer = setTimeout(readAgain, PLAN_RETRY_MS);
+      return () => clearTimeout(timer);
+    });
+  readAfter(planFailed, accountPlan.readAgain);
+  readAfter(shareFailed, () => {
+    setShareAsked((times) => times + 1);
+  });
+  const boundsRefused = () => {
+    const failure = planFailed() ?? shareFailed();
+    return failure && refusedForGood(failure) ? failure : undefined;
   };
   // The limit that stopped the role is over and only the person starts it. An account
   // that has reached its next limit since still refuses the start, and its line says so.
@@ -966,9 +1040,11 @@ export function RoleTabHeader(props: {
     // The account's facts are read for such a stop alone, not in every tab.
     if (!stop || goesOn !== false) return null;
     const account = currentAccount();
-    const planned = accountPlan.enabled()
-      ? accountPlan.preview.result()?.limits
-      : undefined;
+    const known = boundsKnown();
+    const planned =
+      known && accountPlan.enabled()
+        ? accountPlan.preview.result()?.limits
+        : undefined;
     const signIn = readingAccount()?.sign_in.state;
     return ownStartLine({
       stop,
@@ -978,6 +1054,7 @@ export function RoleTabHeader(props: {
       lifted: props.terminal.bound_lifted,
       gates: gates(),
       plan: planned?.find((row) => row.account_id === account)?.gates ?? [],
+      known,
       full: reachedLimit() !== undefined,
       signedOut: signIn === "signed_out" || signIn === "expired",
     });
@@ -2490,6 +2567,11 @@ export function RoleTabHeader(props: {
               )}
             </Show>
           </p>
+        )}
+      </Show>
+      <Show when={boundsRefused()}>
+        {(failure) => (
+          <ErrorMessage error={failure().error} plain texts={planReadRefusal} />
         )}
       </Show>
       <Show when={launchWarning()}>

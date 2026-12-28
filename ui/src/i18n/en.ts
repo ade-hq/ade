@@ -7474,6 +7474,15 @@ export const en = {
         ceiling: `${percentOf(0)} ceiling: agents do not start on this account. Raise or remove the ceiling and start the agent.`,
         share: `Project limit ${percentOf(0)}: this project's agents do not start on this account. Raise or remove the limit and start the agent.`,
       },
+      /** What holds the account now is not known yet: no word of a start. */
+      boundStopped: {
+        ceiling: (limit: number) =>
+          `The agent stopped at the ${percentOf(limit)} ceiling. ${appName} will not go on by itself.`,
+        share: (limit: number) =>
+          `The agent stopped at the project limit of ${percentOf(limit)}. ${appName} will not go on by itself.`,
+        overflow: (limit: number) =>
+          `The agent stopped at the ${percentOf(limit)} overflow maximum. ${appName} will not go on by itself.`,
+      },
       boundTimePassed: {
         ceiling: (limit: number) =>
           `The agent stopped at the ${percentOf(limit)} ceiling, and the reset time has passed. Start the agent yourself.`,

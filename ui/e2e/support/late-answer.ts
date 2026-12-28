@@ -11,6 +11,8 @@ type LateAnswers = {
   results: Record<string, object>;
   /** Operations that the core refuses; without it, none. */
   refused?: string[];
+  /** The refusals pass by themselves: the page may ask again. */
+  passing?: boolean;
   publish: (frame: object) => void;
 };
 
@@ -94,7 +96,7 @@ export async function addLateAnswers(page: Page, first?: string) {
             error: {
               code: "internal",
               message: "the read failed",
-              retryable: false,
+              retryable: late.passing === true,
               admitted: false,
               details: {},
             },
@@ -150,11 +152,19 @@ export const answerWith = (page: Page, op: string, result: object) =>
     { op, result },
   );
 
-/** The core refuses `ops` from the page's load. Call it after `addLateAnswers`. */
-export const refuseFromLoad = (page: Page, ops: string[]) =>
-  page.addInitScript((names) => {
-    (window as unknown as LateWindow).ADE_LATE_ANSWERS.refused = names;
-  }, ops);
+/**
+ * The core refuses `ops` from the page's load. Call it after `addLateAnswers`.
+ * `passing`: it says that the same request can succeed later.
+ */
+export const refuseFromLoad = (page: Page, ops: string[], passing = false) =>
+  page.addInitScript(
+    ({ ops, passing }) => {
+      const late = (window as unknown as LateWindow).ADE_LATE_ANSWERS;
+      late.refused = ops;
+      late.passing = passing;
+    },
+    { ops, passing },
+  );
 
 /** The core answers `op` again. */
 export const refuseNoMore = (page: Page, op: string) =>

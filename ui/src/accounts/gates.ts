@@ -125,6 +125,15 @@ type ReachedBound = {
   resetsAt: string | null | undefined;
 };
 
+/** The ceiling and the project's share, where they hold the account by `now`. */
+function gateBounds(gates: RoleGate[], now: number): ReachedBound[] {
+  return gates.flatMap((one) =>
+    one.limit != null && holds(one, now)
+      ? [{ kind: one.kind, limit: one.limit, resetsAt: one.gate?.resets_at }]
+      : [],
+  );
+}
+
 /** The bounds of the project's plan that hold the account by `now`. */
 function planBounds(
   gates: Common_AccountPlanGate[],
@@ -141,6 +150,24 @@ function planBounds(
   });
 }
 
+/** A bound of nothing lets no agent start, and no reset ends that. */
+const ofNothing = ({ kind, limit }: ReachedBound) =>
+  limit === 0 && kind !== "overflow";
+
+/** The bound that holds the account longest: a start before its end is refused. */
+function longest(held: ReachedBound[]): ReachedBound | undefined {
+  const end = (bound: ReachedBound) =>
+    ofNothing(bound)
+      ? Infinity
+      : bound.resetsAt
+        ? Date.parse(bound.resetsAt)
+        : Number.MAX_VALUE;
+  return held.reduce<ReachedBound | undefined>(
+    (last, bound) => (last && end(last) >= end(bound) ? last : bound),
+    undefined,
+  );
+}
+
 /**
  * What the person does before or beside a start: `signIn`, sign in to the
  * account; `change`, raise or remove this bound. No `line`: another one speaks
@@ -153,8 +180,9 @@ export type OwnStart = {
 };
 
 /** A bound that holds the account, and what the person does about it. */
-function boundHolds({ kind, limit, resetsAt }: ReachedBound): OwnStart {
-  if (limit === 0 && kind !== "overflow")
+function boundHolds(bound: ReachedBound): OwnStart {
+  const { kind, limit, resetsAt } = bound;
+  if (kind !== "overflow" && ofNothing(bound))
     return { line: text.nothingStarts[kind], signIn: false, change: kind };
   const reset = resetsAt ?? null;
   const reached = {
@@ -182,6 +210,8 @@ export type StopFacts = {
   /** The account's ceiling and the project's share, and the bounds of its plan. */
   gates: RoleGate[];
   plan: Common_AccountPlanGate[];
+  /** All of them are of now. Without that nobody knows whether a start is refused. */
+  known: boolean;
   /** The subscription's own limit refuses a start now, and another line says so. */
   full: boolean;
   signedOut: boolean;
@@ -190,7 +220,8 @@ export type StopFacts = {
 /**
  * What the person has to do where nothing else starts the agent that adehq
  * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
- * holds the account now comes first, since the start is refused there.
+ * holds the account now comes first, since the start is refused there; the
+ * recorded stop speaks where nothing newer is known of its bound.
  * Null where `roleGateLine` has the words.
  */
 export function ownStartLine(facts: StopFacts): OwnStart | null {
@@ -206,23 +237,14 @@ export function ownStartLine(facts: StopFacts): OwnStart | null {
     return line === null ? null : starts(line);
   }
   const limit = stop.limit_percent;
-  const holding =
-    room || lifted || passed(stop.resets_at, now)
-      ? [
-          ...facts.gates.flatMap((one) =>
-            one.limit != null && holds(one, now)
-              ? [
-                  {
-                    kind: one.kind,
-                    limit: one.limit,
-                    resetsAt: one.gate?.resets_at,
-                  },
-                ]
-              : [],
-          ),
-          ...planBounds(facts.plan, now),
-        ][0]
-      : { kind, limit, resetsAt: stop.resets_at };
+  const present = [
+    ...gateBounds(facts.gates, now),
+    ...planBounds(facts.plan, now),
+  ];
+  const over = room || lifted || passed(stop.resets_at, now);
+  if (!over && !present.some((bound) => bound.kind === kind))
+    present.push({ kind, limit, resetsAt: stop.resets_at });
+  const holding = longest(present);
   if (holding) return boundHolds(holding);
   if (full) return { line: null, signIn: false };
   // A sign-out takes the numbers away, so an unknown bound is not the reason then.
@@ -232,6 +254,14 @@ export function ownStartLine(facts: StopFacts): OwnStart | null {
       line: gateLine(unknown.kind, unknown.limit, unknown.gate, unknown.never),
       signIn: false,
     };
+  const planUnknown = facts.plan.some(
+    (one) =>
+      bounds[one.kind] &&
+      one.limit_percent !== null &&
+      one.gate.state === "unknown",
+  );
+  if (!facts.known || (planUnknown && !signedOut))
+    return { line: text.boundStopped[kind](limit), signIn: false };
   const words = lifted
     ? text.boundLifted
     : room
