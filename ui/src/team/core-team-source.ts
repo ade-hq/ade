@@ -1257,7 +1257,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         return text;
       },
       question: (questionId) => feed.questions.get(questionId),
-      async answer(question, text) {
+      async answer(question, text, heldShown) {
         const taskId = question.taskId
           ? feed.byKey.get(question.taskId)
           : undefined;
@@ -1268,6 +1268,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           text,
           reply_to: question.id,
           ...(taskId ? { task_id: taskId } : {}),
+          ...(heldShown ? { held_shown: heldShown } : {}),
         });
         return answerKept(kept);
       },

@@ -3813,6 +3813,17 @@ export const ru: typeof en = {
         closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
         keep: "Сохранить как заметку",
         noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
+        // Beside the button while the client does not say who is signed in, and
+        // once the answer is stored and waits (tasks.md 3.3).
+        silent:
+          "Неизвестно, кто вошёл в аккаунт агента. Ход после ответа может быть платным.",
+        waits: {
+          saved: "Ответ сохранён.",
+          payer:
+            "Ответ сохранён. Агент получит его, когда вы нажмёте «Продолжить» на его вкладке.",
+          asking:
+            "Ответ сохранён и ждёт: adehq выясняет, кто оплачивает работу агента.",
+        },
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.

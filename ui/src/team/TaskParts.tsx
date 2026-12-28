@@ -21,11 +21,12 @@ import { ErrorMessage, createAnswerView } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
-import { useNotice } from "../shell/notice";
+import { lateFor, useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
 import { createAnswerDrafts } from "../waiting/answer-drafts";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
+import { answerWaits, createHeldAnswer } from "./held-answer";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
@@ -245,6 +246,17 @@ export function AnswerForm(props: {
     sending,
     { marked: true },
   );
+  const askerTab = () => {
+    const mail =
+      props.session.questionMail(props.questionId) ??
+      answers.mail(props.questionId);
+    return mail?.from.kind === "role"
+      ? waiting?.roleTab(mail.project_id, mail.from.role_id)
+      : undefined;
+  };
+  // A note begins nothing that the person has to be told of here.
+  const held = createHeldAnswer(() => (closed() ? undefined : askerTab()));
+  const lineId = createUniqueId();
   let field: HTMLTextAreaElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();
@@ -258,15 +270,19 @@ export function AnswerForm(props: {
   const send = async () => {
     // Another page may be open by the time the core has answered.
     const { questionId, session, asker } = props;
+    const client = askerTab()?.agent?.client;
+    const shown = held.shown();
     answer.pressed();
     const kept = await answers.send(
       questionId,
       field?.value ?? "",
       async (body) =>
-        (await session.answer(questionId, body)) ??
-        (await waiting?.answerDraft(questionId, body)),
+        (await session.answer(questionId, body, shown)) ??
+        (await waiting?.answerDraft(questionId, body, shown)),
     );
-    if (kept)
+    if (kept && typeof kept === "object")
+      notice.say(answerWaits(kept, client), lateFor);
+    else if (kept)
       notice.say(
         kept === "noted" ? detail.answer.noted : detail.answer.sent(asker),
       );
@@ -283,6 +299,11 @@ export function AnswerForm(props: {
       <label for={fieldId} class="composer-label">
         <KeyText text={detail.answer.label(props.asker)} />
       </label>
+      <Show when={held.line()}>
+        <p id={lineId} class="answer-held" role="status">
+          {detail.answer.silent}
+        </p>
+      </Show>
       <div class="composer-row">
         <textarea
           id={fieldId}
@@ -304,7 +325,13 @@ export function AnswerForm(props: {
             }
           }}
         />
-        <button type="submit" disabled={sending()}>
+        <button
+          type="submit"
+          disabled={sending()}
+          aria-describedby={held.line() ? lineId : undefined}
+          onPointerDown={held.begins}
+          onKeyDown={held.begins}
+        >
           {closed() ? detail.answer.keep : detail.answer.send}
         </button>
       </div>

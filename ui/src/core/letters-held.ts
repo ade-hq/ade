@@ -29,3 +29,8 @@ export function heldLine(
   };
   return `${why()} ${text.wait}`;
 }
+
+/** Whether a press of a button begins with this event: of the keys only Enter and Space press it. */
+export const beginsPress = (event: Event) =>
+  !(event instanceof KeyboardEvent) ||
+  (!event.repeat && ["Enter", " "].includes(event.key));

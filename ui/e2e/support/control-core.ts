@@ -21,7 +21,9 @@ import type {
   Common_RoleRecovery,
   Common_TaskDetail,
   Common_TaskEvent,
+  Common_LettersHeld,
   Common_TaskMail,
+  Common_TaskMailKept,
   Common_TaskMergeCheck,
   Common_Terminal,
   Common_Worktree,
@@ -581,6 +583,8 @@ export type WaitingFixture = {
   later?: readonly Common_TaskMail[];
   /** The core takes the owner's answer only once `waitingCore(page, "release")` says so. */
   holdAnswer?: boolean;
+  /** The owner's answer is stored and waits, for this reason (tasks.md 3.3). */
+  answerWaits?: { kept: Common_TaskMailKept; letters_held: Common_LettersHeld };
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
   /**
@@ -1158,7 +1162,7 @@ function controlBridge(setup: BridgeSetup) {
         project_id: proposal.project_id,
         section: "proposals",
       });
-      return { proposal };
+      return { proposal, ...waiting?.answerWaits };
     }
     const question = waiting?.questions.find((item) => item.id === id);
     if (!question) return null;
@@ -1174,7 +1178,11 @@ function controlBridge(setup: BridgeSetup) {
       sent_at: new Date().toISOString(),
     };
     publish("mail.updated", { message });
-    return { message };
+    const waits = waiting?.answerWaits;
+    if (!waits) return { message };
+    const { kept, letters_held } = waits;
+    const delivery = { ...question.delivery, reach: "on_read", kept };
+    return { message: { ...message, delivery }, letters_held };
   }
 
   /** The answered request leaves the tab's queue, and its agent works on. */

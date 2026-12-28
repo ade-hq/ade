@@ -69,8 +69,13 @@ export function partyOf(
 }
 
 /** The core stores an answer that comes too late as a note (tasks.md 3.6). */
-export function answerKept({ message }: Common_mail_result): AnswerKept {
-  return message.kind === "note" && message.task_id ? "noted" : "sent";
+export function answerKept({
+  message,
+  letters_held: held,
+}: Common_mail_result): AnswerKept {
+  if (message.kind === "note" && message.task_id) return "noted";
+  const { kept } = message.delivery;
+  return kept ? { kept, held } : "sent";
 }
 
 export function shortCommit(commit: string): string {

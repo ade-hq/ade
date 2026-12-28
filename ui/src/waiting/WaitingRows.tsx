@@ -282,7 +282,8 @@ export function QuestionRow(props: {
       <div class="ov-question-body">
         <AnswerForm
           session={{
-            answer: (_id, body) => props.waiting.answer(props.mail, body),
+            answer: (_id, body, heldShown) =>
+              props.waiting.answer(props.mail, body, heldShown),
             questionMail: () => props.mail,
           }}
           questionId={props.mail.id}

@@ -18,6 +18,9 @@ import type {
 import { language, strings } from "../strings";
 import { KeyText } from "./parts";
 import { createAnswerView } from "../core/parts";
+import { lateFor, useNotice } from "../shell/notice";
+import { useWaiting } from "../waiting/waiting";
+import { answerWaits, createHeldAnswer } from "./held-answer";
 
 const text = strings.ownerPages;
 
@@ -100,6 +103,18 @@ export function ProposalCard(props: {
   const [busy, setBusy] = createSignal(false);
   const answer = createAnswerView(problem, busy);
   const pending = props.pending;
+  const notice = useNotice();
+  const waiting = useWaiting();
+  const askerTab = () => {
+    const proposal = props.proposal();
+    const role = proposal?.asked_by.role_id;
+    return proposal && role
+      ? waiting?.roleTab(proposal.project_id, role)
+      : undefined;
+  };
+  // An answer that is sent once more names what was read before the first press.
+  const held = createHeldAnswer(() => (pending() ? undefined : askerTab()));
+  const lineId = createUniqueId();
   const [history, setHistory] = createSignal<Result<"proposal.get">>();
   const [historyLoading, setHistoryLoading] = createSignal(false);
   const [historyProblem, setHistoryProblem] = createSignal(false);
@@ -128,9 +143,11 @@ export function ProposalCard(props: {
   });
 
   async function save() {
+    const shown = held.shown();
     if (busy()) return;
     const proposal = props.proposal();
     if (!proposal) return;
+    const client = askerTab()?.agent?.client;
     const round = proposal.current_round;
     let operation = pending();
     if (!operation) {
@@ -148,13 +165,14 @@ export function ProposalCard(props: {
         expected_verdict_revision: round.verdict?.revision ?? 0,
         option_id: option.id,
         words: words(),
+        ...(shown ? { held_shown: shown } : {}),
       });
       props.setPending(operation);
     }
     setBusy(true);
     setProblem("");
     try {
-      await operation.attempt(props.client());
+      const { kept, letters_held } = await operation.attempt(props.client());
       props.setPending(undefined);
       props.draft.delete(id);
       if (active) {
@@ -162,6 +180,8 @@ export function ProposalCard(props: {
         setWords("");
         setChanged(false);
       }
+      if (kept)
+        notice.say(answerWaits({ kept, held: letters_held }, client), lateFor);
       props.onChanged();
     } catch (error) {
       if (error instanceof CoreError) {
@@ -309,10 +329,18 @@ export function ProposalCard(props: {
               <Show when={changed()}>
                 <p role="status">{text.stale}</p>
               </Show>
+              <Show when={held.line()}>
+                <p id={lineId} class="answer-held" role="status">
+                  {strings.team.task.answer.silent}
+                </p>
+              </Show>
               <button
                 type="button"
                 class="owner-page-button owner-page-primary"
                 disabled={busy() || (!pending() && !selected())}
+                aria-describedby={held.line() ? lineId : undefined}
+                onPointerDown={held.begins}
+                onKeyDown={held.begins}
                 onClick={() => void save()}
               >
                 {busy()

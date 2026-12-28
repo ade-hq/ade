@@ -4,7 +4,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
-import { heldLine } from "./letters-held";
+import { beginsPress, heldLine } from "./letters-held";
 import { RoleAction, dropRepeatedEnter } from "./RoleTabHeader";
 import { waitsForDecision } from "./waits-for-decision";
 
@@ -40,17 +40,11 @@ export function LettersHeldLine(props: {
   const [failed, setFailed] = createSignal<string>();
   /**
    * The `id` that was here as a press began. The button stays while the payer changes under it, and
-   * a press answers only for what the person saw when they began it. Of the keys only Enter and
-   * Space press a button.
+   * a press answers only for what the person saw when they began it.
    */
   let seen: string | undefined;
   const begins = (event: Event) => {
-    if (
-      event instanceof KeyboardEvent &&
-      (event.repeat || !["Enter", " "].includes(event.key))
-    )
-      return;
-    seen = held()?.id;
+    if (beginsPress(event)) seen = held()?.id;
   };
 
   async function goOn() {

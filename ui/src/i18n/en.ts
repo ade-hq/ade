@@ -3781,6 +3781,17 @@ export const en = {
         keep: "Save as a note",
         noted:
           "This question is already closed. Your text is kept in the task as a note.",
+        // Beside the button while the client does not say who is signed in, and
+        // once the answer is stored and waits (tasks.md 3.3).
+        silent:
+          "It is not known who is signed in to the agent's account. The turn after your answer may cost money.",
+        waits: {
+          saved: "Your answer is saved.",
+          payer:
+            "Your answer is saved. The agent gets it when you press “Continue” on its tab.",
+          asking:
+            "Your answer is saved and waiting: adehq is asking who pays for the agent’s work.",
+        },
       },
       write: {
         label: (holder: string) => `Write to ${holder}`,
