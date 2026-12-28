@@ -148,6 +148,7 @@ pub(in crate::pty::lifecycle) struct CodexHistory {
     home: CodexHistoryHome,
     session: String,
     cwd: PathBuf,
+    check_rollout: bool,
 }
 
 enum CodexHistoryHome {
@@ -165,6 +166,7 @@ impl CodexHistory {
             home: CodexHistoryHome::Account(account),
             session,
             cwd,
+            check_rollout: false,
         }
     }
 
@@ -192,6 +194,7 @@ impl CodexHistory {
             home,
             session,
             cwd: cwd.to_owned(),
+            check_rollout: false,
         }))
     }
 
@@ -222,8 +225,14 @@ impl CodexHistory {
         if !same_home {
             return None;
         }
-        if !self.cwd.is_dir() || service.account_home(account).is_none() {
+        let Some(home) = service.account_home(account) else {
             return Some(PaidElsewhere::unnamed());
+        };
+        if !self.cwd.is_dir() {
+            return Some(PaidElsewhere::unnamed());
+        }
+        if self.check_rollout && !transcript_exists(AccountClient::Codex, &home, &self.session) {
+            return None;
         }
         let Ok(env) = super::moves::billing_environment(service, AccountClient::Codex) else {
             return Some(PaidElsewhere::unnamed());
@@ -2538,11 +2547,11 @@ impl Manager {
                     .as_ref()
                     .map(|source| source.account_id.as_str())
                     .or_else(|| args.resume_past.as_ref()?.account_id.as_deref())?;
-                Some(CodexHistory {
-                    home: CodexHistoryHome::Account(account.to_owned()),
-                    session: binding.id.clone()?,
-                    cwd: location.cwd.as_path().to_owned(),
-                })
+                Some(CodexHistory::on_account(
+                    account.to_owned(),
+                    binding.id.clone()?,
+                    location.cwd.as_path().to_owned(),
+                ))
             });
         let mut launch = plan_start(
             service,
@@ -5803,16 +5812,15 @@ fn resolved_codex_history(
             &pristine.binding
         }
     };
-    if !binding.resumable {
-        return Ok(None);
-    }
     let source = resume_source(&store, &row, binding)?;
     let cwd = role_location(service, &store, project_id, &role_cwd(&row))?;
-    let Some(history) =
+    let Some(mut history) =
         CodexHistory::for_resume(service, &store, &row, binding, source, cwd.cwd.as_path())?
     else {
         return Ok(None);
     };
+    // The last drain can miss a rollout that is present again when a person presses Resume.
+    history.check_rollout = !binding.resumable;
     let account_id = &resolved.account_id;
     let account = store
         .account(account_id)
@@ -5891,11 +5899,14 @@ fn check_transcript(home: &Path, binding: &AdapterSession) -> Result<()> {
         .id
         .as_deref()
         .ok_or_else(|| not_resumable("pending"))?;
-    if !Transcript::find_for(binding.client, home, id).is_ok_and(|transcript| transcript.is_some())
-    {
+    if !transcript_exists(binding.client, home, id) {
         return Err(not_resumable("missing"));
     }
     Ok(())
+}
+
+fn transcript_exists(client: AccountClient, home: &Path, id: &str) -> bool {
+    Transcript::find_for(client, home, id).is_ok_and(|transcript| transcript.is_some())
 }
 
 fn resume_registration(
