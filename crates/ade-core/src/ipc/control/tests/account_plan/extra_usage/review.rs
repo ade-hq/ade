@@ -1268,3 +1268,32 @@ async fn an_unidentified_codex_return_asks_again_about_top_up() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_without_a_question_fails_at_the_named_wait() {
+    assert!(claude_usage_is_supported());
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    read(&mut owner, &account).await;
+    let reads_before = vendor.reads.load(Ordering::SeqCst);
+    let launches_before = vendor.launches.load(Ordering::SeqCst);
+    let mut press = tokio::spawn(async move { start(&mut owner, &project, "worker").await });
+    wait("the fresh plan to start without another question", || {
+        (press.is_finished() && vendor.launches.load(Ordering::SeqCst) > launches_before)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), reads_before);
+    wait_for_refusal_question(
+        &vendor,
+        reads_before,
+        launches_before,
+        &mut press,
+        "negative control agent.start",
+    )
+    .await;
+}
