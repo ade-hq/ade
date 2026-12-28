@@ -1,0 +1,80 @@
+diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+index 49aa1a1cc0a0bbc6a8244b27780a765b0e7804fe..f318712266916f64931d1cde709e33c79dedd4a4 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+@@ -1552,6 +1552,11 @@ impl Manager {
+                 && service.extra_charges_need_reading(&account)
+                 && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
+             {
++                let stop = db.newest_limit_stop(source, None, now()).ok().flatten();
++                println!(
++                    "ADE1105 ASK by the extra charges, {:?} ms after the stop",
++                    stop.map(|stop| now() - stop.since)
++                );
+                 heard.open = Some(Question::Limits(source.clone()));
+                 return Ok(Attempt::busy(source));
+             }
+@@ -1646,6 +1651,15 @@ impl Manager {
+                 || gate::needs_full_answer(&account, now())
+                 || unknown_gate(&account)?)
+         {
++            {
++                let db = store.lock().expect("store poisoned");
++                let id = &account.account.id;
++                let stop = db.newest_limit_stop(id, None, now()).ok().flatten();
++                println!(
++                    "ADE1105 ASK by the limits (unknown {unknown}, older {older}), {:?} ms after the stop",
++                    stop.map(|stop| now() - stop.since)
++                );
++            }
+             heard.open = Some(Question::Limits(account.account.id.clone()));
+             return Ok(Attempt::busy(source));
+         }
+diff --git a/crates/ade-core/tests/fixtures/claude/role_recovery.rs b/crates/ade-core/tests/fixtures/claude/role_recovery.rs
+index d55c6d34e965a1aa700f57e0971b99d4ee6d31ed..9af47cc61fdafcb7f626a0910a628c315e8bb1a1 100644
+--- a/crates/ade-core/tests/fixtures/claude/role_recovery.rs
++++ b/crates/ade-core/tests/fixtures/claude/role_recovery.rs
+@@ -1459,12 +1459,41 @@ fn a_role_brought_back_after_a_crash_is_told_once_to_go_on() {
+ 
+ #[test]
+ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
+-    let mut case = GoingOn::new();
++    // a: as it stands. b: a session's room and a client that answers. c: a session's room and
++    // the client of this case, whose answer gives no numbers.
++    let scene = std::env::var("ADE1105_SCENE").unwrap_or_default();
++    let mut case = if scene == "b" {
++        GoingOn::answering(|ctx| {
++            answers_with_charges(ctx, Some(4));
++        })
++    } else {
++        GoingOn::new()
++    };
+     let first = case.first.clone();
+     let limit = case.fixture.at_limit(&first);
+-    case.fixture.answered_room(&case.account);
++    if scene.is_empty() {
++        case.fixture.answered_room(&case.account);
++    } else {
++        case.fixture.room(&case.account);
++    }
++    println!("ADE1105 SCENE {scene:?} begins");
+     case.fixture.power_loss_at_limit(&first, &limit);
++    if scene == "c" {
++        let role = case.role.clone();
++        poll("a wait for the reading", || {
++            let view = case.fixture.role_view(&role);
++            (view["recovery"]["waiting"] == "reading").then_some(())
++        });
++        std::thread::sleep(Duration::from_millis(2500));
++        let view = case.fixture.role_view(&role)["recovery"].clone();
++        println!("ADE1105 SCENE c waits: {view}");
++        assert_eq!(view["waiting"], "reading");
++        assert_eq!(case.fixture.listed()[0]["generation"], 1);
++        assert!(case.launches.resumed(&case.session).is_empty());
++        return;
++    }
+     case.goes_on("a limit");
++    println!("ADE1105 SCENE {scene:?} went on");
+ }
+ 
+ /// The agent stops at its limit during a turn, its session still tells of room, and then the

@@ -55,7 +55,9 @@ if [[ ${1:-} =~ ^(suites|store|accounts|agents|plans|plans-standing|programs|ada
     fi
   fi
   tr -d '\r' < logs/suites.log | grep -acE '^test .* \.\.\. ok$' | sed 's/^/CASES PASSED: /'
-  tr -d '\r' < logs/suites.log | grep -aqE '^running [1-9]' || { echo '::error::no case ran'; code=1; }
+  # Counted to the end: a grep that leaves early breaks the pipe, and pipefail calls that a fault.
+  ran=$(tr -d '\r' < logs/suites.log | grep -acE '^running [1-9]')
+  [ "$ran" -gt 0 ] || { echo '::error::no case ran'; code=1; }
   if [ "${RUNNER_OS:-}" = Windows ]; then
     # A case that returns at once on Windows counts as not run, whatever the harness prints.
     sed -nE 's/^test .*::([a-z0-9_]+) \.\.\. ok$/\1/p' logs/suites.log | sort -u > logs/passed.txt
@@ -247,7 +249,7 @@ rounds() {
     return
   fi
   for round in $(seq "$times"); do
-    log="logs/$short-$round.log"
+    log="logs/$short${ADE1105_SCENE:+-scene-$ADE1105_SCENE}-$round.log"
     cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox "${target[@]}" \
       -- "$module::$name" --exact --show-output > "$log" 2>&1 || {
         fell=$((fell + 1))
@@ -256,10 +258,10 @@ rounds() {
     grep -aqE '^test result: .* [01] passed; [01] failed; .* filtered out' "$log" && grep -aq '^running 1 test' "$log" || {
       echo "NOT RUN: $name"; missing=1; tail -n 40 "$log"
     }
-    echo "##### $short, round $round of $times"
+    echo "##### $short${ADE1105_SCENE:+, scene $ADE1105_SCENE}, round $round of $times"
     { grep -aE '^ADE996|^ADE1105|^test |panicked at|^assertion|^Codex must|^the late answer|^the 100 percent|^one press|^a failed question|^nobody asks|^a later stop|^dated|^started|^nothing starts|^no question|^asked|^the question gives|^nobody named|^the press asks|^the stale|^a known|^ +(left|right):|^waiting for|^called |^the core asks' "$log" || true; } | awk '!seen[$0]++' | cut -c1-2600
   done
-  echo "RESULT $short: fell $fell of $times, $named by /$by/, must $must"
+  echo "RESULT $short${ADE1105_SCENE:+, scene $ADE1105_SCENE}: fell $fell of $times, $named by /$by/, must $must"
   case $must in
     pass) [ "$fell" -eq 0 ] ;;
     fall) [ "$named" -eq "$times" ] ;;
@@ -353,7 +355,6 @@ recovery() {
 }
 once=a_role_brought_back_after_a_limit_is_told_once_to_go_on
 at_once=a_stop_without_a_reset_is_asked_about_at_once
-charges=a_stop_without_a_reset_is_asked_about_with_the_extra_charges
 no_room=an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again_at_once
 # One line of the head is off.
 off() {
@@ -370,13 +371,17 @@ way() {
   export ADE1105_ROW=
 }
 case ${1:?} in
-  recovery) recovery 10 $once $at_once $charges $no_room ;;
-  without-ask)
-    recovery 3 $once
-    must=fall by='timed out waiting for generation 2'
-    recovery 3 $at_once $charges
-    by='timed out waiting for the question'
-    recovery 3 $no_room
+  recovery)
+    # a: the old case as it stands in the head.
+    recovery 10 $once $at_once $no_room
+    if [ "${RUNNER_OS:-}" != Windows ]; then
+      # b: a session's room, and the client answers. c: the same, and its answer has no numbers.
+      ADE1105_SCENE=b recovery 10 $once
+      ADE1105_SCENE=c recovery 3 $once
+      for log in logs/$once-scene-[bc]-*.log; do
+        grep -aq '^ADE1105 ASK by ' "$log" || { echo "::error::$log: nobody asked"; wrong=1; }
+      done
+    fi
     ;;
   old-yes)
     stored 10 $left
@@ -477,21 +482,6 @@ case ${1:?} in
     export ADE1105_ROW=Codex by='the turn ended'
     kept 3
     export ADE1105_ROW=
-    # The lines of the recovery's question.
-    off ask
-    by='timed out waiting for generation 2'
-    recovery 3 $at_once
-    by='timed out waiting for the question'
-    recovery 3 $no_room
-    off ask-after
-    by='timed out waiting for generation 2'
-    recovery 3 $at_once
-    off charges-after
-    recovery 3 $charges
-    must=pass by=
-    recovery 3 $at_once
-    off ask
-    recovery 3 $charges
     ;;
   answers) ahead 10; order 10 ;;
   points)

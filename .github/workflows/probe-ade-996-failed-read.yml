@@ -1,4 +1,4 @@
-name: ADE-1105 a recovery asks about its stop, and one control per line
+name: ADE-1105 the head without the recovery mend, who asks after a stop, and one control per line
 on:
   push:
     branches: ["DXVSI/probe-ade-1105-b1"]
@@ -87,6 +87,7 @@ jobs:
       - name: The tree of the controls
         run: |
           git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/switch.patch"
+          git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/recovery-asks.patch"
           cargo check --locked -p ade-core --tests --features test-loopback,sandbox
   linux:
     needs: compile-linux
@@ -108,7 +109,6 @@ jobs:
             beside,
             plans,
             plans-standing,
-            without-ask,
           ]
     defaults:
       run:
@@ -128,6 +128,7 @@ jobs:
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
             controls) set -- closed switch ;;
+            recovery) set -- closed recovery-asks ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"
@@ -195,6 +196,7 @@ jobs:
       - name: The tree of the controls
         run: |
           git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/switch.patch"
+          git apply --whitespace=nowarn "$RUNNER_TEMP/ade-996/recovery-asks.patch"
           cargo check --locked -p ade-core --tests --features test-loopback,sandbox
   windows:
     needs: compile-windows
@@ -235,6 +237,7 @@ jobs:
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
             controls) set -- closed switch ;;
+            recovery) set -- closed recovery-asks ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"

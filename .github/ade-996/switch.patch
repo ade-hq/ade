@@ -154,39 +154,6 @@ index 461cf9a96c56ee6353bd13d46b864e501ed61497..f06c4b8ce87ac7a736d1c36fe7881f18
  mod accounts;
  pub mod ade_mcp;
  mod agents;
-diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-index c400de1b271b660897f47e2ccd9b23f718a6467d..cd01cb82eaac766a35d6f578fae0aab6fa7c5778 100644
---- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-+++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-@@ -1567,7 +1567,10 @@ impl Manager {
-                 && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
-             {
-                 let stop = undated_stop(&db, episode, source).map_err(store_failure)?;
--                heard.open = Some(Question::Limits(source.clone(), stop));
-+                heard.open = Some(Question::Limits(
-+                    source.clone(),
-+                    stop.filter(|_| !crate::probe_off("charges-after")),
-+                ));
-                 return Ok(Attempt::busy(source));
-             }
-         }
-@@ -1658,11 +1661,14 @@ impl Manager {
-             && !heard.limits
-             && (unknown
-                 || older
--                || unresolved && account.reads_undated_limits()
-+                || unresolved && account.reads_undated_limits() && !crate::probe_off("ask")
-                 || gate::needs_full_answer(&account, now())
-                 || unknown_gate(&account)?)
-         {
--            heard.open = Some(Question::Limits(account.account.id.clone(), stop));
-+            heard.open = Some(Question::Limits(
-+                account.account.id.clone(),
-+                stop.filter(|_| !crate::probe_off("ask-after")),
-+            ));
-             return Ok(Attempt::busy(source));
-         }
-         // Nobody can ask this account: once the reset that was announced for it has passed, that
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
 index 28136b31ec49a9e36cf8c4e79dbf8d8291d9da02..70e4720f24237d218d4fcc4dafd205dc7ee4d147 100644
 --- a/crates/ade-core/src/store/claude.rs

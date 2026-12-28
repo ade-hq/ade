@@ -341,22 +341,10 @@ index 5892b25c3ac0ff2b4bfb65882dc5d02b24977af8..67b6e9b3b15450307501c8b058ef876f
                      // The client is asked once before its silence counts for nothing.
                      let unread = !first
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 82d59fb989207a576a17c5de35d2c24916b65d31..0f9fcfe258a08b4f5025467a0e875492937b1ee4 100644
+index 82d59fb989207a576a17c5de35d2c24916b65d31..2c68cd608f5ec33adc17c5b9ee6e9ac6eb650250 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
-@@ -342,9 +342,11 @@ impl Service {
-         &self,
-         id: &str,
-         waiting: Option<super::recovery_payer::Waiting>,
-+        after_stop: Option<i64>,
-     ) -> Result<ReadLimitsResult> {
-         let mut read = LimitRead {
-             waiting,
-+            after_stop,
-             ..LimitRead::default()
-         };
-         self.read_limits_with(id, Beside::Start, &mut read, None)
-@@ -415,8 +417,12 @@ impl Service {
+@@ -415,8 +415,12 @@ impl Service {
      pub(super) fn read_pressed_limits(
          &self,
          id: &str,
@@ -370,7 +358,7 @@ index 82d59fb989207a576a17c5de35d2c24916b65d31..0f9fcfe258a08b4f5025467a0e875492
          let mut proof = None;
          self.read_limits_with(id, Beside::Start, &mut read, Some(&mut proof))?;
          Ok(super::extra_usage::PressedLimitAnswer {
-@@ -569,10 +575,16 @@ impl Service {
+@@ -569,10 +573,16 @@ impl Service {
                  && beside == Beside::Start
                  && super::gate::refresh_full_before_press(self, &current, at)
              {
@@ -391,7 +379,7 @@ index 82d59fb989207a576a17c5de35d2c24916b65d31..0f9fcfe258a08b4f5025467a0e875492
                  {
                      self.publish_account(current.clone(), false);
                  }
-@@ -645,9 +657,16 @@ impl Service {
+@@ -645,9 +655,16 @@ impl Service {
              true
          } else {
              // Such roles can ask one after another. That must not hold a start back for longer
@@ -410,7 +398,7 @@ index 82d59fb989207a576a17c5de35d2c24916b65d31..0f9fcfe258a08b4f5025467a0e875492
                  .is_none()
          };
          if counts {
-@@ -1278,6 +1297,63 @@ mod qwen_tests {
+@@ -1278,6 +1295,63 @@ mod qwen_tests {
          }
      }
  
@@ -1306,10 +1294,10 @@ index 67a278b7988e2658c9bcfeb52362ad4aee85b58c..a95ed1b1dfeb3ec903dfb8c87472c399
      assert_eq!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a277bc4e337085f50e4aae3599b8e388b8b3c88
+index 0000000000000000000000000000000000000000..2b33334fcc502ba3f948fde3619bfd865dbf5052
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
-@@ -0,0 +1,1024 @@
+@@ -0,0 +1,1056 @@
 +//! A person presses on an account whose room was asked for before an agent stopped at its limit.
 +use super::{
 +    failed_read::{Failure, HOUR, Program, after, answered},
@@ -1362,6 +1350,35 @@ index 0000000000000000000000000000000000000000..5a277bc4e337085f50e4aae3599b8e38
 +    fn by_plan(self) -> bool {
 +        matches!(self, Self::ByPlan | Self::ResumeByPlan)
 +    }
++}
++
++/// Who settles the account of a press, and with it the answer that carries the question.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Settled {
++    /// The request, the person's saved choice or the running session: that account is refused.
++    Account,
++    /// The project's plan of accounts: it has no launch left.
++    Plan,
++}
++
++/// The whole question about unknown limits, with the id of its offer.
++fn question(answer: &Value, account: &Account, name: &str, settled: Settled) -> Value {
++    let (code, reason) = match settled {
++        Settled::Account => ("account_unusable", "vendor_limit_unknown"),
++        Settled::Plan => ("no_account", "no_eligible_option"),
++    };
++    assert_eq!(answer["ok"], false, "started without a question: {answer}");
++    let refusal = &answer["error"];
++    assert_eq!(refusal["code"], code, "{answer}");
++    assert_eq!(refusal["admitted"], false, "{answer}");
++    let details = &refusal["details"];
++    assert_eq!(details["reason"], reason, "{answer}");
++    assert_eq!(details["account_id"], account.id, "{answer}");
++    let offer = &details[OFFER];
++    assert!(offer["offer_id"].is_string(), "{answer}");
++    assert_eq!(offer["account_name"], name, "{answer}");
++    assert_eq!(offer["may_charge_extra"], true, "{answer}");
++    offer["offer_id"].clone()
 +}
 +
 +struct Scene {
@@ -1538,13 +1555,12 @@ index 0000000000000000000000000000000000000000..5a277bc4e337085f50e4aae3599b8e38
 +
 +    /// The question that says that the limits are unknown.
 +    fn unknown(&self, answer: &Value) -> Value {
++        self.unknown_from(answer, Settled::Account)
++    }
++
++    fn unknown_from(&self, answer: &Value, settled: Settled) -> Value {
 +        self.nothing_starts(answer);
-+        let details = &answer["error"]["details"];
-+        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
-+        assert_eq!(details["account_id"], self.account.id, "{answer}");
-+        assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
-+        assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
-+        details[OFFER]["offer_id"].clone()
++        question(answer, &self.account, "codex-one", settled)
 +    }
 +
 +    fn yes(&self, (op, args): &(&'static str, Value), offer: &Value) -> (&'static str, Value) {
@@ -2126,7 +2142,10 @@ index 0000000000000000000000000000000000000000..5a277bc4e337085f50e4aae3599b8e38
 +            let op = "agent.relaunch";
 +            let mut next = stop(&started);
 +            next["session"] = json!("new");
++            next["account_id"] = json!(account.id);
++            next["client"] = json!("claude_code");
 +            let mut old = next.clone();
++            old["by_plan"] = json!(false);
 +            old[OFFER] = args[OFFER].clone();
 +            old["expect_account_id"] = json!(account.id);
 +            let old = owner.mutation(op, old, Uuid::now_v7()).await;
@@ -2146,6 +2165,7 @@ index 0000000000000000000000000000000000000000..5a277bc4e337085f50e4aae3599b8e38
 +            let fresh = &asked["error"]["details"][OFFER]["offer_id"];
 +            assert!(fresh.is_string(), "started without a question: {asked}");
 +            next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
++            next["by_plan"] = json!(false);
 +            next["expect_account_id"] = json!(account.id);
 +            ok(&owner.mutation(op, next, Uuid::now_v7()).await);
 +            core.launches.recv_timeout(BOUND).unwrap();
@@ -2568,10 +2588,10 @@ index 0000000000000000000000000000000000000000..0bb4077e0cffc29ab7c998a26dc3dcb7
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/late_yes.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/late_yes.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602dad8ab7e
+index 0000000000000000000000000000000000000000..5e9618139c69f1244ce39b860f678eed4ca264d5
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question/late_yes.rs
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,241 @@
 +//! The person says yes after the question has expired. The page sends that yes with its own fields.
 +//! The stop still stands, so the press gets a new question, starts nothing and ends no agent.
 +use super::*;
@@ -2598,6 +2618,14 @@ index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602
 +}
 +
 +impl Order {
++    /// Who settles the account of a press that names none.
++    fn settles(self) -> Settled {
++        match self {
++            Self::Unplanned | Self::OwnChoice => Settled::Account,
++            Self::NoChoice | Self::OtherClient => Settled::Plan,
++        }
++    }
++
 +    async fn holds(self, core: &Core, team: &mut Team, account: &Account, role: &Value) {
 +        if self == Self::Unplanned {
 +            return;
@@ -2625,13 +2653,18 @@ index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602
 +        .holds(&scene.core, &mut scene.team, &scene.account, &role)
 +        .await;
 +    let press = scene.args(road);
++    let settled = match road {
++        Road::Start => Settled::Account, // It names the account.
++        Road::Resume | Road::New => order.settles(),
++    };
 +    let asked = scene.press(&press).await;
 +    println!("ADE1105 {road:?}, {order:?}, the question: {asked}");
-+    let offer = scene.unknown(&asked);
++    let offer = scene.unknown_from(&asked, settled);
 +
 +    expire(&scene.core);
 +    let late = scene.press(&scene.pages_yes(&press, &offer)).await;
 +    println!("ADE1105 {road:?}, {order:?}, the late yes: {late}");
++    // A yes names the account of its question.
 +    let fresh = scene.unknown(&late);
 +    assert_ne!(fresh, offer, "the old question came back: {late}");
 +    assert!(
@@ -2691,7 +2724,7 @@ index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602
 +            .await;
 +        let press = scene.args(Road::Resume);
 +        let asked = scene.press(&press).await;
-+        let offer = scene.unknown(&asked);
++        let offer = scene.unknown_from(&asked, Order::NoChoice.settles());
 +
 +        let second = Account::create_codex(&mut scene.team.owner, "codex-two").await;
 +        second.catalogue(&["gpt-6.2-sol"]);
@@ -2753,15 +2786,16 @@ index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602
 +            .unwrap()
 +    };
 +    let before = row();
-+    let question = |answer: &Value| {
-+        assert_eq!(answer["ok"], false, "started without a question: {answer}");
-+        let details = &answer["error"]["details"];
-+        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
-+        assert_eq!(details["account_id"], account.id, "{answer}");
-+        assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
++    let asks = |answer: &Value, settled: Settled| {
 +        assert!(core.launches.try_recv().is_err(), "started: {answer}");
 +        assert_eq!(row(), before, "the agent did not stay as it was: {answer}");
-+        details[OFFER]["offer_id"].clone()
++        question(answer, &account, "claude-stopped", settled)
++    };
++    // A session in a dialogue stays on its account, whatever the plan has.
++    let settled = if dialogue {
++        Settled::Account
++    } else {
++        order.settles()
 +    };
 +    let yes = |offer: &Value| {
 +        let mut args = args.clone();
@@ -2773,12 +2807,12 @@ index 0000000000000000000000000000000000000000..2491645f8d8b1aa9c5eea9fcda7b1602
 +    let op = "agent.relaunch";
 +    let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
 +    println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the question: {asked}");
-+    let offer = question(&asked);
++    let offer = asks(&asked, settled);
 +
 +    expire(&core);
 +    let late = owner.mutation(op, yes(&offer), Uuid::now_v7()).await;
 +    println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the late yes: {late}");
-+    let fresh = question(&late);
++    let fresh = asks(&late, Settled::Account);
 +    assert_ne!(fresh, offer, "the old question came back: {late}");
 +
 +    let answer = owner.mutation(op, yes(&fresh), Uuid::now_v7()).await;
@@ -3984,105 +4018,6 @@ index 15964e175aaab1b25282e0f93521782a328f5e52..989d597db2e0b7ff52b3a502de2f8758
      /// The turn of one agent among its own starts. It is taken before the project's order, never
      /// within it.
      pub(in crate::pty::lifecycle) fn role_turn(&self, project: &str, key: &str) -> Arc<Mutex<()>> {
-diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-index 49aa1a1cc0a0bbc6a8244b27780a765b0e7804fe..c400de1b271b660897f47e2ccd9b23f718a6467d 100644
---- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-+++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-@@ -93,6 +93,19 @@ fn room_predates_stop(
-     Ok(since.is_some_and(|since| evidence < since))
- }
- 
-+/// When the agent stopped at its limit on this account, where that stop names no reset and still
-+/// stands.
-+fn undated_stop(
-+    store: &Store,
-+    episode: &Episode,
-+    account: &str,
-+) -> std::result::Result<Option<i64>, StoreError> {
-+    Ok(store
-+        .undated_limit(&episode.terminal_id, episode.current_generation)?
-+        .filter(|(bound, _)| bound == account)
-+        .map(|(_, limit)| limit.since))
-+}
-+
- /// Crash episodes with admitted launches per role in a rolling day.
- const CRASH_EPISODES: u32 = 3;
- const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-@@ -516,7 +529,8 @@ fn route_key(row: &AccountRecord) -> String {
- /// What a client has to say before an attempt can go on. It can take a quarter of a minute, so it
- /// is asked while no lock is held, and the attempt then begins anew.
- enum Question {
--    Limits(String),
-+    /// The account, and the stop that its answer has to come after.
-+    Limits(String, Option<i64>),
-     Charges(Box<duty::ChargeLook>),
-     Route(Box<RouteQuestion>),
- }
-@@ -595,9 +609,9 @@ impl Heard {
-             })
-         };
-         match question {
--            Question::Limits(account) => {
-+            Question::Limits(account, after_stop) => {
-                 self.limits = true;
--                let _ = service.read_limits_for_recovery(&account, waiting(&account));
-+                let _ = service.read_limits_for_recovery(&account, waiting(&account), after_stop);
-             }
-             Question::Charges(mut look) => {
-                 self.limits = true;
-@@ -1552,7 +1566,8 @@ impl Manager {
-                 && service.extra_charges_need_reading(&account)
-                 && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
-             {
--                heard.open = Some(Question::Limits(source.clone()));
-+                let stop = undated_stop(&db, episode, source).map_err(store_failure)?;
-+                heard.open = Some(Question::Limits(source.clone(), stop));
-                 return Ok(Attempt::busy(source));
-             }
-         }
-@@ -1615,12 +1630,10 @@ impl Manager {
-         // The client whose numbers have no time is still held in the folder, and nothing newer
-         // comes from it.
-         let told = unknown && ran && service.undated_verdict(&account).is_some();
--        let (unresolved, due, handed_off, older) = {
-+        let (stop, due, handed_off, older) = {
-             let db = store.lock().expect("store poisoned");
--            let unresolved = db
--                .undated_limit(&episode.terminal_id, episode.current_generation)
--                .map_err(store_failure)?
--                .is_some_and(|(id, _)| id == account.account.id);
-+            let stop = undated_stop(&db, episode, &account.account.id).map_err(store_failure)?;
-+            let unresolved = stop.is_some();
-             let due = if unresolved {
-                 db.undated_limit_due(&account.account.id)
-                     .map_err(store_failure)?
-@@ -1632,21 +1645,24 @@ impl Manager {
-                     .undated_limit_handed_off(&account.account.id)
-                     .map_err(store_failure)?;
-             (
--                unresolved,
-+                stop,
-                 due,
-                 handed_off,
-                 room_predates_stop(&db, episode, &account).map_err(store_failure)?,
-             )
-         };
-+        let unresolved = stop.is_some();
-+        // The numbers of a session prove no room after such a stop, however new they are.
-         if !told
-             && due.is_none()
-             && !heard.limits
-             && (unknown
-                 || older
-+                || unresolved && account.reads_undated_limits()
-                 || gate::needs_full_answer(&account, now())
-                 || unknown_gate(&account)?)
-         {
--            heard.open = Some(Question::Limits(account.account.id.clone()));
-+            heard.open = Some(Question::Limits(account.account.id.clone(), stop));
-             return Ok(Attempt::busy(source));
-         }
-         // Nobody can ask this account: once the reset that was announced for it has passed, that
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
 index cdcf141c51392873a5bb1ff9fec9f94c46b0ef96..d0967b8e5d09f4b4a489eb557c1d6e087ad1acbf 100644
 --- a/crates/ade-core/src/pty/mod.rs
@@ -5024,7 +4959,7 @@ index 019a4eae79c6e61841a1ee39b7fb1138b9a53294..21b234d66e84826b1251088f06d3b6c8
          &self,
          account: Option<&str>,
 diff --git a/crates/ade-core/tests/fixtures/claude/role_recovery.rs b/crates/ade-core/tests/fixtures/claude/role_recovery.rs
-index c352e7e7581db7565c7b1a57d123f37822271cba..37d03b71f82f325302ce8f606fcd1ad222fdb384 100644
+index c352e7e7581db7565c7b1a57d123f37822271cba..d55c6d34e965a1aa700f57e0971b99d4ee6d31ed 100644
 --- a/crates/ade-core/tests/fixtures/claude/role_recovery.rs
 +++ b/crates/ade-core/tests/fixtures/claude/role_recovery.rs
 @@ -8,10 +8,10 @@
@@ -5108,7 +5043,7 @@ index c352e7e7581db7565c7b1a57d123f37822271cba..37d03b71f82f325302ce8f606fcd1ad2
          let account = fixture.plan_account();
          let first = fixture.start();
          fixture.verify(&first, "startup");
-@@ -1433,11 +1462,112 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
+@@ -1433,11 +1462,101 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
      let mut case = GoingOn::new();
      let first = case.first.clone();
      let limit = case.fixture.at_limit(&first);
@@ -5133,8 +5068,7 @@ index c352e7e7581db7565c7b1a57d123f37822271cba..37d03b71f82f325302ce8f606fcd1ad2
 +}
 +
 +/// Answers with the used percent of the five hours, or with no numbers, and says that nothing is
-+/// charged beyond the plan. That stays fresh for minutes, so only the stop is left to ask about.
-+/// Says whether it was asked, and not only introduced.
++/// charged beyond the plan. Says whether it was asked, and not only introduced.
 +fn answers_with_charges(ctx: &ProcCtx, used: Option<u64>) -> bool {
 +    use crate::claude_answers::{Limits, keep, reply, request};
 +
@@ -5155,8 +5089,9 @@ index c352e7e7581db7565c7b1a57d123f37822271cba..37d03b71f82f325302ce8f606fcd1ad2
 +    reply(ctx, &request, answer)
 +}
 +
-+/// recovery.md, "Room": the numbers of a session prove no room after a stop that names no reset,
-+/// so the account is asked at once.
++/// recovery.md, "Room": the numbers of a session prove no room after a stop that names no reset.
++/// Nobody has told of extra charges on this account yet, so the recovery asks it about them, and
++/// the numbers of that answer prove the room.
 +#[test]
 +fn a_stop_without_a_reset_is_asked_about_at_once() {
 +    if ade_platform::host_os() == ade_platform::HostOs::Windows {
@@ -5169,17 +5104,6 @@ index c352e7e7581db7565c7b1a57d123f37822271cba..37d03b71f82f325302ce8f606fcd1ad2
 +        ends_at_its_limit(&mut case, power_loss);
 +        case.goes_on("a limit");
 +    }
-+}
-+
-+/// The same where the question about extra charges is due as well: the one question serves both.
-+#[test]
-+fn a_stop_without_a_reset_is_asked_about_with_the_extra_charges() {
-+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-+        return; // Nobody asks Claude Code there.
-+    }
-+    let mut case = GoingOn::answering(crate::claude_answers::numbers);
-+    ends_at_its_limit(&mut case, false);
-+    case.goes_on("a limit");
 +}
 +
 +#[test]
@@ -5719,19 +5643,6 @@ index daf95be35c91f73071323cc1b1d35755f7f6901d..1778034db5f0eb422f38b143d0e313d7
  | `op_id_expired` | no | 2.8. |
  | `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
  | `not_found` | no | `kind`, `id`. |
-diff --git a/docs/contracts/recovery.md b/docs/contracts/recovery.md
-index ed3e04276684de2d62d9ea57829f7782965918d5..9efd7c4b70eced9ec6c26951b51b162b6161b8c7 100644
---- a/docs/contracts/recovery.md
-+++ b/docs/contracts/recovery.md
-@@ -265,7 +265,7 @@ When the model of the saved session is blocked as overloaded ([pick.md](pick.md#
- 
- The start bound is for the same session on its own account, whatever ended it. A successor is another account and needs room by the move bound, by default at most 90%. So an agent at 93% goes on after a restart, and one at 98% waits for the reset with the reason `limit`. `full` pace changes neither bound here (pick.md, "The pace of an account").
- 
--For a limit episode, persist the limiting account, blocking windows and next check. Use the latest known reset among the blocking windows and gates as the scheduled wake when all have a known end. If the vendor moves a reset, recompute it from the new reading. A reading that already shows room can wake recovery sooner. Missing reset dates mean waiting for the reader, including an undated quota error, without guessing a rolling window. Gate-provided reset estimates can schedule a check, and even a vendor timestamp only wakes the scheduler. A fresh room reading and clear start gates at admission still decide. A weekly window can keep a role blocked after a five-hour window resets.
-+For a limit episode, persist the limiting account, blocking windows and next check. Use the latest known reset among the blocking windows and gates as the scheduled wake when all have a known end. If the vendor moves a reset, recompute it from the new reading. A reading that already shows room can wake recovery sooner. Missing reset dates mean waiting for the reader, including an undated quota error, without guessing a rolling window. At a stop without a reset an account that can be asked is asked at once, also where a session has told of room since. Gate-provided reset estimates can schedule a check, and even a vendor timestamp only wakes the scheduler. A fresh room reading and clear start gates at admission still decide. A weekly window can keep a role blocked after a five-hour window resets.
- 
- Refresh through the existing reader at the earliest time its throttle allows, for Claude Code also beside a live session as for a start ([accounts.md 4.3](accounts.md)), share one probe per account, and reevaluate on a newer reading or account-policy change. Newer means later than the reading and the edit that the last attempt judged, not later than the attempt's end: what comes while an attempt still runs wakes the episode at the next tick, and what the attempt itself has read does not. An overload that ends during an attempt, and a reset that passes during one, are due at once in the same way. Where the project moves its agents by itself, the same goes for another account of its plan that is not known to be full. A wait that is `busy` hears those too, though not its own account: a Codex that said nothing of its settings does not hold the agent back from another account, and one more look after a start that failed in passing does no harm. What a person does that no reading or edit of an account shows makes the waits it concerns due at once: saving the project's accounts or plan, replacing the pick policy and lifting a hold. The end of a terminal does so for the waits of its project that say a conversation is open, or that something is still busy or settling. A terminal without a project can hold any project's conversation: its end does so for the waits on an open conversation in every project, and for no other. A look that was asked for while an attempt judged also keeps that attempt from giving up: the next tick judges again. The core admits at most one recovery start on an account in a tick. An agent passed over keeps its wait as it was and uses no attempt, and the next tick looks again. When room remains unknown after a dated reset, or no date exists, use probe delays of 1, 5, then 15 minutes, each subject to the reader's minimum interval. A client of another account that does not say who is signed in is waited for as `sign_in_check` with these delays; while the reset of the role's own account is known, that wait does not count towards the 24 hours. Give up if 24 hours pass without usable evidence in that wait. Allow a known future window to wait until its reset, with an absolute episode deadline of eight days from the qualifying stop. Persist the wait start and deadline across restarts. This accommodates a weekly reset while bounding an unavailable reader or an account whose reset keeps moving.
- 
 diff --git a/ui/e2e/unknown-limit.spec.ts b/ui/e2e/unknown-limit.spec.ts
 index 68183aaf7ec554734faf5117bf037198dd6ff04c..2f90f0a409b2023cdcaae28075c5253cf6a893a7 100644
 --- a/ui/e2e/unknown-limit.spec.ts
