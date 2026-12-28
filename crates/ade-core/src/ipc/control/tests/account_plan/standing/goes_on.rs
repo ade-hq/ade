@@ -697,8 +697,9 @@ async fn room_read_after_a_dated_reset_does_not_need_another_limits_answer() {
 }
 
 async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
-    let (mut core, _vendor, mut owner, pair) =
-        with_pair(looks_often("reading_min_interval_ms = 1\n")).await;
+    let (mut core, vendor, mut owner, pair) = extra_usage::with_extra_usage().await;
+    // Leave fresh billing evidence so a quota read can only be required for recovery.
+    extra_usage::extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
     let next_reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (100, next_reset), Told::Ago(0));
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
@@ -713,11 +714,21 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     client.leaves(&core);
 
     let client = Stays::install(&mut core, (vendor_used, next_reset), Told::Ago(0));
-    core.service().accounts.proofs.age(2 * MINUTE);
-    under_lock(&core, || {
+    let service = core.service();
+    // The old reader's in-memory proof would make Claude reuse the synthetic reading.
+    // Age that proof without ageing the separately stored answer about extra charges.
+    service.accounts.proofs.age(2 * MINUTE);
+    {
+        let handle = store(&core);
+        let locked = handle.lock().unwrap();
+        let account = locked.account(&pair.first.id).unwrap().unwrap();
+        assert!(
+            !service.extra_charges_need_reading(&account),
+            "the client must have a fresh answer about extra charges before recovery"
+        );
         let db = core.db();
-        // Move the recorded cut and its reset into the past so a minute need not elapse.
-        // The second scene keeps the later turn end: room after the reset then still predates it.
+        // Move the stop and its reset into the past without changing their order.
+        // Only the time of the quota question differs between the two cases.
         let reset = now() - 1_000;
         let stop = reset - MINUTE;
         assert_eq!(
@@ -729,17 +740,15 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
             .unwrap(),
             1
         );
-        if !room_after_reset {
-            assert_eq!(
-                db.execute(
-                    "UPDATE generations SET launch = json_set(launch, '$.adapter.turn.end.at', ?2)
-                     WHERE terminal_id = ?1 AND n = 1 AND ended_at IS NOT NULL",
-                    params![terminal, stop],
-                )
-                .unwrap(),
-                1
-            );
-        }
+        assert_eq!(
+            db.execute(
+                "UPDATE generations SET launch = json_set(launch, '$.adapter.turn.end.at', ?2)
+                 WHERE terminal_id = ?1 AND n = 1 AND ended_at IS NOT NULL",
+                params![terminal, stop],
+            )
+            .unwrap(),
+            1
+        );
         let asked = if room_after_reset {
             reset + 1
         } else {
@@ -767,7 +776,7 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
             .unwrap(),
             1
         );
-    });
+    }
 
     if !room_after_reset && vendor_used == 100 {
         wait(
