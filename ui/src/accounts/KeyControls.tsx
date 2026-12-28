@@ -31,6 +31,26 @@ export function KeyControls(props: {
   const [removing, setRemoving] = createSignal(false);
   const [checked, setChecked] = createSignal<Common_AccountKey>();
   const [waitingForUnlock, setWaitingForUnlock] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false);
+  createEffect(
+    () => props.account.key?.previous_key_use?.until,
+    (until) => {
+      const remaining = until ? Date.parse(until) - Date.now() : 0;
+      setRefreshing(remaining > 0);
+      if (!(remaining > 0)) return;
+      const timer = setTimeout(() => setRefreshing(false), remaining);
+      return () => clearTimeout(timer);
+    },
+  );
+  const previousKeyInUse = () =>
+    refreshing() &&
+    props.account.key?.previous_key_use?.terminals.some((entry) => {
+      const terminal = props.core.terminal(entry.terminal_id);
+      return (
+        terminal?.state === "running" &&
+        terminal.generation === entry.generation
+      );
+    });
   const retry = () => {
     const error = action.error();
     return (
@@ -132,6 +152,11 @@ export function KeyControls(props: {
           onKeyDown={dropRepeatedEnter}
         >
           <p role="status">{keyStatus(key())}</p>
+          <Show when={previousKeyInUse()}>
+            <p class="muted account-key-spending-note" role="status">
+              {text.previousKeyInUse}
+            </p>
+          </Show>
           <Show when={key().state === "stored"}>
             <KeyFacts
               client={props.client}

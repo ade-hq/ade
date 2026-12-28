@@ -3004,6 +3004,13 @@ export type Common_AccountKey = {
   checked_at: Common_Timestamp;
   cleanup_pending?: true;
   cleanup_op_id?: Common_Uuid7;
+  previous_key_use?: {
+    until: Common_Timestamp;
+    terminals: {
+      terminal_id: Common_Uuid7;
+      generation: number;
+    }[];
+  };
 };
 
 export type Accounts_key_models = Common_AccountModelOption[];

@@ -69,6 +69,8 @@ const CLAUDE_FEDERATION: &[&str] = &["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_
 const CODEX_ROUTE: &[&str] = &["OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 const CODEX_OWNED_OVERRIDES: &[&str] = &["OPENAI_API_KEY", "CODEX_PROFILE", "CODEX_CONFIG"];
 const CODEX_OWNED_PROVIDER: &str = "adehq_key";
+pub(crate) const OWNED_KEY_REFRESH_MS: i64 = 60_000;
+pub(crate) const CLAUDE_KEY_REFRESH_ENV: &str = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS";
 
 /// Why the plan is not shown to pay for a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -484,6 +486,7 @@ pub(crate) fn owned_codex_provider(forwarder: &Path) -> io::Result<[String; 2]> 
             "auth".into(),
             toml::Value::Table(toml::Table::from_iter([
                 ("command".into(), command.into()),
+                ("refresh_interval_ms".into(), OWNED_KEY_REFRESH_MS.into()),
                 (
                     "args".into(),
                     toml::Value::Array(vec!["--ade-cli".into(), "account-key".into()]),
@@ -1018,7 +1021,14 @@ fn claude_file(fs: &dyn HomeFs, root: &Path, file: &str, usage: ClaudeSettingsUs
             return Err((kind, route_host(address)));
         }
         if matches!(usage, ClaudeSettingsUse::OwnedKeyManaged)
-            && settings.get("policyHelper").is_some()
+            && (settings.get("policyHelper").is_some()
+                || env.is_some_and(|env| {
+                    env.iter().any(|(name, value)| {
+                        name.eq_ignore_ascii_case(CLAUDE_KEY_REFRESH_ENV)
+                            && value.as_str().and_then(|value| value.parse().ok())
+                                != Some(OWNED_KEY_REFRESH_MS)
+                    })
+                }))
         {
             return Err((Kind::Way, None));
         }

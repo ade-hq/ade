@@ -23,7 +23,7 @@ use crate::{
         JsonObject,
         account_keys::{
             ADD, AccountKey, AccountKeyState, KeyAddArgs, KeyAdded, KeyChecked, KeyReplaceArgs,
-            KeyVendor, PendingKeyAdd, REPLACE,
+            KeyVendor, PendingKeyAdd, PreviousKeyUse, REPLACE,
         },
         accounts::{
             AccountClient, AccountKind, AccountResult, HomeOrigin, ModelCatalogError, Payer,
@@ -626,6 +626,13 @@ impl Service {
         let at = now();
         let mut key = stored_key(at, slot_id, Some(previous.added_at));
         key.replaced_at = Some(at);
+        let terminals = self.pty.terminals_on_owned_key(&row);
+        if !terminals.is_empty() {
+            key.previous_key_use = Some(PreviousKeyUse {
+                until: timestamp(at + super::billing_route::OWNED_KEY_REFRESH_MS),
+                terminals,
+            });
+        }
         row.account.key = Some(key);
         row.account.payer_ref = checked.payer_ref.take();
         row.touch(at);
@@ -1284,6 +1291,7 @@ fn stored_key(at: i64, slot: Uuid, added_at: Option<String>) -> AccountKey {
         checked_at: at,
         cleanup_pending: false,
         cleanup_op_id: None,
+        previous_key_use: None,
         slot: Some(slot),
         replaced_at: None,
         check_requested_at: None,

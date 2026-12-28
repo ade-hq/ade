@@ -66,6 +66,115 @@ fn with(name: &str) -> String {
     json!({"env": {name: VALUE}}).to_string()
 }
 
+fn refresh_launch(
+    client: AccountClient,
+    root: &Path,
+) -> (crate::claude::LaunchPlan, std::path::PathBuf) {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let claude = client == AccountClient::ClaudeCode;
+    let account = LaunchAccount {
+        account_id: "fixture".into(),
+        resolved_by: ResolvedBy::Explicit,
+        kind: AccountKind::ApiKey,
+        program: root.join(client.storage_name()),
+        home: Some(root.into()),
+        client_version: Some(if claude { "2.1.345" } else { "0.180.0" }.into()),
+    };
+    let forwarder = root.join("ade-core");
+    let request = LaunchRequest {
+        terminal_id: "terminal",
+        role_id: "role",
+        generation: 1,
+        cwd: root,
+        owner_home: root,
+        account: &account,
+        resume: None,
+        model: None,
+        effort: None,
+        prompt: None,
+        title: "Agent",
+        forwarder: &forwarder,
+        generation_dir: root,
+    };
+    let env = Environment::new();
+    let plan = if claude {
+        LaunchPlan::build(request, env, 1_797_000_000_000)
+    } else {
+        LaunchPlan::build_codex(request, env, 1_797_000_000_000)
+    }
+    .unwrap();
+    (plan, forwarder)
+}
+
+#[test]
+fn linked_claude_launch_refreshes_its_helper_after_sixty_seconds() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut plan, forwarder) = refresh_launch(AccountClient::ClaudeCode, root.path());
+    let name = OsStr::new("CLAUDE_CODE_API_KEY_HELPER_TTL_MS");
+    assert_eq!(plan.spec.env.get(name), None);
+    plan.install_account_key_helper(&forwarder).unwrap();
+    assert_eq!(plan.spec.env.get(name), Some(OsStr::new("60000")));
+    assert_eq!(
+        plan.settings.as_ref().unwrap()["env"]["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"],
+        "60000"
+    );
+
+    let files = Files::new();
+    let file = "managed-settings.json";
+    fs::write(
+        files.path(file),
+        json!({"env": {"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "300000"}}).to_string(),
+    )
+    .unwrap();
+    for usage in [
+        ClaudeSettingsUse::OwnedKeyPersonal,
+        ClaudeSettingsUse::Existing,
+    ] {
+        assert_eq!(
+            claude_file(&files.fs, files.root.path(), file, usage).any,
+            Ok(())
+        );
+    }
+    files.names(
+        claude_file(
+            &files.fs,
+            files.root.path(),
+            file,
+            ClaudeSettingsUse::OwnedKeyManaged,
+        )
+        .any,
+        file,
+        Kind::Way,
+    );
+}
+
+#[test]
+fn linked_codex_launch_refreshes_its_helper_after_sixty_seconds() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut plan, forwarder) = refresh_launch(AccountClient::Codex, root.path());
+    plan.install_codex_account_key_helper(&forwarder).unwrap();
+    let provider = plan
+        .spec
+        .args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .find(|arg| arg.starts_with("model_providers.adehq_key="))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(
+        provider["model_providers"]["adehq_key"]["auth"]
+            .as_table()
+            .and_then(|auth| auth.get("refresh_interval_ms"))
+            .and_then(toml::Value::as_integer),
+        Some(60_000)
+    );
+}
+
 #[test]
 fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
     use crate::{

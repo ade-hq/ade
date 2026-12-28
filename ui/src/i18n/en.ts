@@ -6578,6 +6578,8 @@ export const en = {
       listedModels: (count: number, vendor: string) =>
         `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
       spendingOff: "Agent starts on this key require a spending limit.",
+      previousKeyInUse:
+        "Agents already running switch to the new key within a minute. Until then the previous key pays.",
       retry: "Retry",
       rejected: (vendor: string) =>
         `${vendor} did not accept this key. Check that you copied all of it and that it was not deleted in the console.`,

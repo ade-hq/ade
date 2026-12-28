@@ -369,6 +369,24 @@ impl Session {
 }
 
 impl Manager {
+    pub(crate) fn terminals_on_owned_key(
+        &self,
+        account: &crate::store::AccountRecord,
+    ) -> Vec<crate::wire::account_keys::KeyTerminal> {
+        self.all()
+            .into_iter()
+            .filter_map(|session| {
+                let running = session.running()?;
+                running.owned_key.as_ref()?.is_for(account).then(|| {
+                    crate::wire::account_keys::KeyTerminal {
+                        terminal_id: session.id.clone(),
+                        generation: running.generation,
+                    }
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn account_key_for_peer(
         &self,
         service: &Arc<Service>,

@@ -4,7 +4,10 @@ import {
   addControlCore,
   controlRequests,
   keyAccount,
+  publishTerminal,
+  terminals,
   updateAccount,
+  workerTerminal,
 } from "./support/control-core";
 import { shot } from "./support/core-build";
 
@@ -93,6 +96,94 @@ async function refuseKeyOperation(
 const fixture = accounts.find(({ id }) => id === keyAccount)!;
 const label = "Work OpenAI API";
 const cleanupOp = "019c0000-0000-7000-8000-000000000002";
+
+test("replacement warns only while a previous key generation is running", async ({
+  page,
+}, testInfo) => {
+  const frame = testInfo.project.name === "webkit";
+  const language = frame ? "ru" : "en";
+  await page.addInitScript(
+    (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+    language,
+  );
+  const running = {
+    ...terminals.find(({ id }) => id === workerTerminal)!,
+    accounts: [
+      { client: "codex", account_id: keyAccount, resolved_by: "role" } as const,
+    ],
+  };
+  const key = {
+    state: "stored" as const,
+    added_at: fixture.created_at,
+    checked_at: fixture.updated_at,
+  };
+  const account = { ...fixture, label, key };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [account],
+    terminals: [running],
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  await page
+    .getByRole("button", {
+      name: frame ? `Подробнее: ${label}` : `Details: ${label}`,
+    })
+    .click();
+  const controls = page.getByRole("region", {
+    name: frame ? "Ключ" : "Key",
+    exact: true,
+  });
+  const message = controls.getByText(
+    frame
+      ? "Агенты, которые уже работают, перейдут на новый ключ в течение минуты. До этого платит прежний."
+      : "Agents already running switch to the new key within a minute. Until then the previous key pays.",
+    { exact: true },
+  );
+  await expect(controls).toBeVisible();
+  await expect(message).toHaveCount(0);
+
+  const previous_key_use = {
+    until: new Date(Date.now() + 60_000).toISOString(),
+    terminals: [{ terminal_id: running.id, generation: running.generation }],
+  };
+  const replaced = { ...account, key: { ...key, previous_key_use } };
+  await updateAccount(page, replaced);
+  await expect(message).toBeVisible();
+  await expect(message).toHaveAttribute("role", "status");
+  if (frame) {
+    for (const width of [390, 1024, 1200, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await message.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: testInfo.outputPath(`key-replacement.ru.${width}.png`),
+      });
+    }
+  }
+  await publishTerminal(page, { ...running, state: "exited" });
+  await expect(message).toHaveCount(0);
+  await publishTerminal(page, {
+    ...running,
+    generation: running.generation + 1,
+  });
+  await expect(message).toHaveCount(0);
+  await updateAccount(page, {
+    ...replaced,
+    key: {
+      ...key,
+      previous_key_use: {
+        ...previous_key_use,
+        until: new Date(Date.now() - 1_000).toISOString(),
+        terminals: [
+          { terminal_id: running.id, generation: running.generation + 1 },
+        ],
+      },
+    },
+  });
+  await expect(message).toHaveCount(0);
+});
 
 async function openAccounts(
   page: Page,
