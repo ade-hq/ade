@@ -2,7 +2,7 @@
 //! other payer, and no silence either: the tab says which of the two it is, and only a new sign-in
 //! brings what waits (docs/contracts/accounts.md 1.7).
 use super::{
-    changed_payer::{later, some_looks},
+    changed_payer::{asked_who, later, some_looks},
     changed_wait::{at_rest, in_time, queued, still_open, waits},
     extra_charges::{answers, line_of},
     lifted::{held, press, signs_in_anew},
@@ -109,7 +109,7 @@ async fn a_subscription_of_another_person_in_the_folder_goes_on() {
 }
 
 /// Events: the client says nothing, and the person begins to press. Meanwhile it says that nobody is
-/// signed in. The press was for the silence, so it lets nothing through. One at the new line does.
+/// signed in. The press was for the silence, so it lets nothing through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_at_the_silence_does_not_answer_for_nobody() {
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -138,8 +138,81 @@ async fn a_press_at_the_silence_does_not_answer_for_nobody() {
     );
     some_looks().await;
     assert_eq!(queued(&core, &role), 1, "the letter was taken");
+}
 
-    ok(&press(&core, &role, &nobody).await);
-    let answer = in_time(&mut open, "the letter after the press").await;
-    assert_eq!(ok(&answer)["state"], "met", "{answer}");
+/// Event: a page asks to let the agent go on although nobody is signed in there, or the sign-in has
+/// expired. A letter would be spent on a turn that fails, so the core refuses it. The letter waits, and
+/// comes once after the sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_letter_is_delivered_before_a_sign_in_is_back() {
+    for (method, _) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let scene = (&core, &*vendor, &pair);
+        let (mut open, line) = without_a_sign_in(scene, &role, method).await;
+        assert!(line["signed_out"].is_string(), "the scene: {line}");
+        let answer = press(&core, &role, &line).await;
+        assert_eq!(
+            answer["error"]["details"]["reason"], "signed_out",
+            "{method}: a press without a sign-in: {answer}"
+        );
+        some_looks().await;
+        assert!(still_open(&core, &role), "{method}: the wait ended");
+        assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+        assert_eq!(held(&core, &role).await, line, "{method}: the line");
+        comes_after_a_sign_in((&core, &*vendor, &pair), &role, &mut open).await;
+    }
+}
+
+/// Events: the client says nothing, and the person lets the agent go on. Then the client says that
+/// nobody is signed in, or that the sign-in has expired. The person's word was for the silence, so from
+/// then on a letter waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_word_for_the_silence_is_none_for_nobody() {
+    for (method, why) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let scene = (&core, &*vendor, &pair);
+        let (mut open, silent) = without_a_sign_in(scene, &role, "silent").await;
+        ok(&press(&core, &role, &silent).await);
+        ok(&in_time(&mut open, "the letter after the press").await);
+
+        // The client is asked with the next letter, which comes on the person's word.
+        answers(&vendor, Some(method));
+        later(&core, 2 * MINUTE);
+        let questions = || asked_who(&vendor) + vendor.asked();
+        let before = questions();
+        let mut open = waits(&core, &role, 20_000).await;
+        letter(&core, &pair, &role);
+        ok(&in_time(&mut open, "the letter on the word of the person").await);
+        wait("the question", || (questions() > before).then_some(())).await;
+        some_looks().await;
+
+        let mut open = waits(&core, &role, 60_000).await;
+        letter(&core, &pair, &role);
+        let line = line_of(&core, &role).await;
+        assert_eq!(
+            line["signed_out"], why,
+            "{method}: the word goes on: {line}"
+        );
+        some_looks().await;
+        assert!(still_open(&core, &role), "{method}: the wait ended");
+        assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+        comes_after_a_sign_in((&core, &*vendor, &pair), &role, &mut open).await;
+    }
+}
+
+/// Somebody signs in, and the letter that waited comes, once.
+async fn comes_after_a_sign_in(
+    (core, vendor, pair): (&Core, &Vendor, &Pair),
+    role: &Role,
+    open: &mut Client,
+) {
+    signs_in_anew(pair, "{ }");
+    answers(vendor, None);
+    later(core, 2 * MINUTE);
+    let answer = in_time(open, "the letter after the sign-in").await;
+    let messages = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{answer}");
+    assert_eq!(queued(core, role), 0, "it came and still waits");
 }
