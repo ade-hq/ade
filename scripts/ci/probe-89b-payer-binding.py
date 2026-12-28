@@ -6,8 +6,8 @@ import sys
 def remove_binding():
     header = Path("ui/src/core/RoleTabHeader.tsx")
     source = header.read_text(encoding="utf-8")
-    old = "      const expected = named?.resolution.binding.account_id ?? expectedAccount;"
-    new = "      const expected = named?.resolution.binding.account_id;"
+    old = "      if (expected) args.expect_account_id = expected;"
+    new = f"{old}\n      delete args.expect_account_id;"
     assert source.count(old) == 1, "Could not isolate the Replace binding"
     header.write_text(source.replace(old, new), encoding="utf-8", newline="\n")
 

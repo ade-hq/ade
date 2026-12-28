@@ -55,7 +55,14 @@ jobs:
       matrix:
         engine: [chromium, webkit]
         group:
-          [role-tab-1, role-tab-2, start-account-1, start-account-2, full-limit]
+          [
+            role-tab-1,
+            role-tab-2,
+            start-account-1,
+            start-account-2,
+            full-limit,
+            handover,
+          ]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -79,8 +86,8 @@ jobs:
               file="${TEST_GROUP%-*}"
               shard=(--shard="${TEST_GROUP##*-}/2" --fully-parallel)
               ;;
-            full-limit)
-              file=full-limit
+            full-limit|handover)
+              file="$TEST_GROUP"
               shard=()
               ;;
             *) exit 2 ;;
