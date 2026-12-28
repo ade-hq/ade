@@ -6421,3 +6421,80 @@ for (const [reason, words] of [
         });
       },
     );
+
+test("ADE-1080 shows two skipped accounts after a limit stop @webkit", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date("2026-12-10T10:00:00.000Z"));
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+  });
+  const possible: Common_Account = {
+    ...subscription,
+    id: secondAccountId,
+    is_default: false,
+    label: "Резервная подписка",
+    overage: "possible",
+  };
+  const cloud: Common_Account = {
+    ...subscription,
+    id: "01a254bc-f780-7007-8007-5eed00000007",
+    is_default: false,
+    label: "Antigravity",
+    client: "antigravity",
+    antigravity_google_cloud: true,
+    sign_in: { ...subscription.sign_in, method: "google" },
+  };
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal: {
+      ...terminal,
+      survivors: "none",
+      limit_goes_on: false,
+      agent: {
+        ...terminal.agent!,
+        notes: [],
+        gate_stop: {
+          gate: "vendor_limit",
+          limit_percent: 100,
+          percent: 100,
+          window: "five_hour",
+          resets_at: "2026-12-10T14:00:00.000Z",
+        },
+      },
+      account_move_skips: [
+        {
+          account_id: possible.id,
+          reason: "unavailable",
+          explanation: { reason: "possible_overage" },
+        },
+        {
+          account_id: cloud.id,
+          reason: "billing_route_unknown",
+          explanation: { reason: "antigravity_adc" },
+        },
+      ],
+    },
+    epoch,
+    at,
+    accounts: [subscription, possible, cloud],
+    limitAnswer: true,
+  });
+  await page.goto(`/?project=${projectId}&tab=worktree&terminal=${terminalId}`);
+  const header = page.getByRole("region", {
+    name: terminal.title,
+    exact: true,
+  });
+  const list = header.locator(".role-tab-notice ul");
+  await expect(list.getByRole("listitem")).toHaveText([
+    "Резервная подписка · На этом аккаунте возможна доплата после лимита.",
+    "Antigravity · Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
+  ]);
+  await expect(list).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => document.fonts.ready);
+  await shot(page, {
+    path: info.outputPath("ade-1080-ru-390.png"),
+    animations: "disabled",
+  });
+});

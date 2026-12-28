@@ -1,0 +1,208 @@
+name: ADE-1080 move reasons
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1080-move-reasons-fixed]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  ADE_1080_PRODUCT: d3aab641605e25a50b621ad62213b282a060716e
+
+jobs:
+  clippy:
+    name: Core Clippy and named cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Check the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1080_PRODUCT"
+          git diff --exit-code "$ADE_1080_PRODUCT" -- . ':(exclude).github/workflows/*' ':(exclude)ui/e2e/role-tab.spec.ts'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run types
+      - run: bun run build
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the named cases
+        run: |
+          mkdir -p probe-logs
+          result=0
+          for group in \
+            displayed_move_tests \
+            antigravity_refusals_explain_the_skip_without_changing_its_wait \
+            a_limit_move_leaves_out_antigravity_with_credits_on \
+            an_antigravity_candidate_keeps_its_exact_billing_refusal_without_a_wait \
+            agents::introductions \
+            notifications::tests::language; do
+            log="probe-logs/${group//::/-}.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              -- "$group" --nocapture 2>&1 | tee "$log" || result=1
+            grep -Eq '^running [1-9][0-9]* tests?$' "$log" || result=1
+          done
+          exit "$result"
+      - name: Remove each explanation rule in the control
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace(path, old, new):
+              text = path.read_text()
+              if text.count(old) != 1:
+                  raise SystemExit(f"control did not find one place in {path}")
+              path.write_text(text.replace(old, new, 1))
+
+          move = Path("crates/ade-core/src/pty/lifecycle")
+          replace(
+              move / "managed_plan.rs",
+              """        let observed = criteria
+                      .observed_billing
+                      .get(id)
+                      .copied()
+                      .or_else(|| move_skip_billing(store, id));""",
+              "        let observed = move_skip_billing(store, id);",
+          )
+          replace(
+              move / "moves.rs",
+              """    AccountMoveSkip {
+                  account_id,
+                  reason,
+                  explanation,
+                  until,""",
+              """    let _ = explanation;
+              AccountMoveSkip {
+                  account_id,
+                  reason,
+                  explanation: None,
+                  until,""",
+          )
+          wire = Path("crates/ade-core/src/wire/accounts.rs")
+          text = wire.read_text()
+          start = text.index("pub enum MoveSkipExplanation {")
+          part = text[start:]
+          part = part.replace("    AccountHeld,\n", "", 1)
+          part = part.replace("    Metered,\n", "    Metered,\n    AccountHeld,\n", 1)
+          wire.write_text(text[:start] + part)
+          PY
+      - name: Prove the controls fall at their own assertions
+        if: runner.os == 'Linux'
+        run: |
+          check_red() {
+            local case_name="$1" file="$2" line_pattern="$3" witness="$4" line
+            if [[ -n "$line_pattern" ]]; then
+              line=$(grep -nF "$line_pattern" "$file" | cut -d: -f1)
+            else
+              line=$(awk '/^fn a_hold_explains_a_refusal_before_its_charge_reason/ { inside=1 } inside && /assert_eq!/ { print NR; exit }' "$file")
+            fi
+            test -n "$line" || return 1
+            local log="probe-logs/control-$case_name.log"
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+                -- "$case_name" --nocapture 2>&1 | tee "$log"; then
+              printf 'Control stayed green %s\n' "$case_name"
+              return 1
+            fi
+            grep -F "panicked at $file:$line:" "$log" &&
+              grep -F 'assertion `left == right` failed' "$log" &&
+            grep -F "$witness" "$log"
+          }
+          result=0
+          check_red an_antigravity_candidate_keeps_its_exact_billing_refusal_without_a_wait \
+            crates/ade-core/src/ipc/control/tests/account_plan/failed_answers/launch_roads.rs \
+            'assert_eq!(actual, expected)' 'Update Antigravity to version 1.5.32' || result=1
+          check_red antigravity_refusals_explain_the_skip_without_changing_its_wait \
+            crates/ade-core/src/pty/lifecycle/moves.rs \
+            'assert_eq!(skip.explanation, Some(shown)' 'Some(PaidKey { client: Antigravity })' || result=1
+          check_red a_hold_explains_a_refusal_before_its_charge_reason \
+            crates/ade-core/src/pty/lifecycle/managed_plan/displayed_move_tests.rs \
+            '' 'This account is on hold.' || result=1
+          exit "$result"
+      - name: Keep the Rust logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1080-core-${{ runner.os }}
+          path: probe-logs
+          if-no-files-found: ignore
+
+  browser:
+    name: Role tab (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Check the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1080_PRODUCT"
+          git diff --exit-code "$ADE_1080_PRODUCT" -- . ':(exclude).github/workflows/*' ':(exclude)ui/e2e/role-tab.spec.ts'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Check the strings and move wording
+        if: matrix.engine == 'chromium'
+        run: bun run test:ui ui/src/strings.test.ts ui/src/core/moves.test.ts
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps "${{ matrix.engine }}"
+      - name: Run the whole role-tab spec
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/role-tab.spec.ts --project="${{ matrix.engine }}" --workers=4 --trace=retain-on-failure
+      - name: Keep the frame
+        if: matrix.engine == 'webkit'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1080-ru-390
+          path: artifacts/browser/**/ade-1080-ru-390.png
+          if-no-files-found: error
+      - name: Keep failed browser cases
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1080-browser-${{ matrix.engine }}
+          path: artifacts/browser
+          if-no-files-found: ignore
