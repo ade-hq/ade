@@ -1286,7 +1286,7 @@ async fn project_dispatch_order(recall: bool) {
             [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
             [usage, format] if usage == "usage" && format == "--json" => {
                 if questions
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
                         left.checked_sub(1)
                     })
                     .is_ok()
