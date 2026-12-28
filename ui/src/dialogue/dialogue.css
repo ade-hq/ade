@@ -273,6 +273,48 @@
   max-inline-size: min(100%, 36rem);
 }
 
+.role-view
+  > .role-view-terminal:has(> .stopped-role + .stopped-answer)
+  > .stopped-answer {
+  align-self: stretch;
+  /* Match the inset of the card's text, including the card's border. */
+  padding-inline: calc(var(--space-3) + 1px);
+}
+
+/* At widths where the card is centred in the terminal's grid, use its
+   column for the refusal too. The refusal must not size the column. */
+@media (width < 44rem), (width < 64rem) and (height > 42rem) {
+  .role-view-terminal:has(> .stopped-role + .stopped-answer):not(
+      :has(> .transcript-drawer)
+    ) {
+    display: grid;
+    grid-template-columns: minmax(0, max-content);
+    grid-template-rows: 1fr auto 1fr;
+    justify-content: center;
+  }
+
+  .role-view-terminal:has(> .stopped-role + .stopped-answer):not(
+      :has(> .transcript-drawer)
+    ):has(> .stopped-role .stopped-role-notes [data-kept]) {
+    grid-template-columns: min(100%, 36rem);
+  }
+
+  .role-views
+    ~ .role-view
+    > .role-view-terminal:has(> .stopped-role + .stopped-answer):not(
+      :has(> .transcript-drawer)
+    ) {
+    grid-template-rows: auto auto;
+  }
+
+  .role-view-terminal:has(> .stopped-role + .stopped-answer):not(
+      :has(> .transcript-drawer)
+    )
+    > .stopped-answer {
+    contain: inline-size;
+  }
+}
+
 .terminal-transcript {
   min-inline-size: 0;
   color: var(--text-muted);

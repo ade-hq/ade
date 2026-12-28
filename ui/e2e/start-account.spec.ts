@@ -6925,6 +6925,98 @@ for (const width of [1000, 1024, 1200, 1440]) {
   );
 }
 
+for (const width of [390, 1000, 1024, 1200, 1440]) {
+  test(
+    `ADE-1092 a refusal aligns with its stopped card at ${width}px`,
+    { annotation: desktopStoppedCardCoverage },
+    async ({ page }, info) => {
+      const saved = legacyStopped(false);
+      const terminal: Common_Terminal = {
+        ...saved,
+        agent: { ...saved.agent, state: "ended" },
+      };
+      const account = legacyIncluded;
+      const heldUntil = new Date(Date.now() + 60 * 60_000).toISOString();
+      const plan: Preview = {
+        ...preview(null, "start"),
+        reason: "account_held",
+        choice: {
+          account_id: account.id,
+          client: account.client,
+          applies: true,
+          reason: "account_held",
+          retry_at: heldUntil,
+        },
+      };
+      const view = await open(
+        page,
+        "ru",
+        width,
+        {
+          previews: { new: plan, resume: plan },
+          planOf: [account],
+          accounts: [account],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start, output } = stoppedCardActions(page);
+      const card = page.locator(".role-view-terminal .stopped-role");
+      const cardText = card.locator(".stopped-plan-reason p");
+      await expect(cardText).toBeVisible();
+      await expect(start).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready);
+      const before = await Promise.all([
+        stoppedButtonBox(start),
+        stoppedButtonBox(output),
+      ]);
+      if (width === 1440)
+        await shot(page, {
+          path: info.outputPath("ru-1440-stopped-refusal-before.png"),
+          animations: "disabled",
+        });
+
+      await start.click();
+      const answer = page.locator(".stopped-answer").getByRole("alert");
+      const refusalText = answer.getByText(
+        view.words.refused(account.label, view.words.reasons.held(heldUntil)),
+        { exact: true },
+      );
+      const chooseAccount = answer.getByRole("button", {
+        name: ru.core.launchAccount.chooseAnother,
+        exact: true,
+      });
+      await expect(refusalText).toBeVisible();
+      await expect(chooseAccount).toBeVisible();
+      const cardLeft = (await cardText.boundingBox())!.x;
+      expect(
+        Math.abs((await refusalText.boundingBox())!.x - cardLeft),
+        "The refusal text aligns with the stopped card's text",
+      ).toBeLessThan(1);
+      expect(
+        Math.abs((await chooseAccount.boundingBox())!.x - cardLeft),
+        "The account choice aligns with the stopped card's text",
+      ).toBeLessThan(1);
+      if (width === 1440) {
+        expect(
+          await Promise.all([
+            stoppedButtonBox(start),
+            stoppedButtonBox(output),
+          ]),
+          "The stopped buttons keep their place in both frames",
+        ).toEqual(before);
+        await shot(page, {
+          path: info.outputPath("ru-1440-stopped-refusal-after.png"),
+          animations: "disabled",
+        });
+      }
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
 test(
   "ADE-1092 a card resize keeps focus on Show output",
   { annotation: stoppedCardChargeCoverage },
