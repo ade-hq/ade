@@ -246,6 +246,24 @@ impl Setup {
         assert_eq!(given["ok"], true, "{given}");
     }
 
+    /// A letter without a task. The role still has its first one and takes no second beside it.
+    fn writes(&mut self, text: &str) {
+        let to = json!({"kind":"role", "role_id":self.first["role"]["id"]});
+        let letter = json!({"project_id":self.fixture.project, "to":to, "text":text});
+        let sent = self.fixture.write("mail.send", letter);
+        assert_eq!(sent["ok"], true, "{sent}");
+        let project = json!({"project_id":self.fixture.project});
+        let mail = ok(self.fixture.read("mail.list", project))["messages"].clone();
+        let mut mail = mail.as_array().unwrap().iter();
+        let letter = mail.find(|letter| letter["text"] == text).unwrap();
+        println!("ADE1105 the letter: {letter}");
+        assert!(letter["task_id"].is_null(), "{letter}");
+        assert_eq!(
+            letter["to"]["role_id"], self.first["role"]["id"],
+            "{letter}"
+        );
+    }
+
     /// Nothing of a limit keeps the agent or its letters.
     fn free(&mut self, when: &str) {
         let tab = self.tab();
@@ -300,8 +318,9 @@ fn a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it() {
                 "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
         let end = json!({"hook_event_name":"Stop"});
         turn(&mut setup, &answered.to_string(), end, "waiting_input");
-        setup.gives("Count the columns");
+        setup.writes("Count the columns too");
         setup.free("with the next letter");
+        println!("ADE1105 the letter's case is through, ended {ended}");
     }
 }
 
