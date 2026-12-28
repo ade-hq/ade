@@ -134,24 +134,11 @@ pub(super) fn suspend_after_key_change(
     account: &mut Account,
     replacement: bool,
 ) -> Option<AccountSpending> {
-    let mut terms = match account.spending.clone() {
-        Some(saved) => saved,
-        None if replacement => AccountSpending {
-            revision: 0,
-            on: false,
-            restored: false,
-            replaced: false,
-            limit: None,
-            task_limit_minor: None,
-            spent: None,
-            held: None,
-        },
-        None => return None,
-    };
+    let mut terms = account.spending.clone()?;
     // SQLite stores a signed 64-bit revision. Adding one here cannot wrap u64.
     terms.revision += 1;
+    terms.replaced |= replacement && terms.on;
     terms.on = false;
-    terms.replaced |= replacement;
     account.spending = Some(terms.clone());
     Some(terms)
 }

@@ -239,7 +239,7 @@ async fn check_consent_after_key_change(remove_first: bool) {
     let replacing = &ok(&response)["account"]["spending"];
     assert_eq!(replacing["on"], false, "{replacing}");
     assert_eq!(replacing["revision"], revision);
-    assert_eq!(replacing["replaced"], true);
+    assert_eq!(replacing["replaced"], !remove_first);
     assert_eq!(replacing["limit"]["amount_minor"], 2000);
 
     core.restart();
@@ -247,7 +247,7 @@ async fn check_consent_after_key_change(remove_first: bool) {
     let after_restart = spending(&mut owner, &account).await;
     assert_eq!(after_restart["on"], false, "{after_restart}");
     assert_eq!(after_restart["revision"], revision);
-    assert_eq!(after_restart["replaced"], true);
+    assert_eq!(after_restart["replaced"], !remove_first);
     let lower_without_consent = owner
         .mutation(
             "account.spending_set",
@@ -263,10 +263,12 @@ async fn check_consent_after_key_change(remove_first: bool) {
         "{lower_without_consent}"
     );
     let start = start_line(&mut owner, &project, &account, "after-key-change").await;
-    assert_eq!(
-        start["error"]["details"]["reason"], "key_spending_replaced",
-        "{start}"
-    );
+    let reason = if remove_first {
+        "key_spending_off"
+    } else {
+        "key_spending_replaced"
+    };
+    assert_eq!(start["error"]["details"]["reason"], reason, "{start}");
     let old_consent = owner
         .mutation(
             "account.spending_set",

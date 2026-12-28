@@ -14,7 +14,7 @@ CREATE TABLE account_spending (
   CHECK ((consent_actor IS NULL) = (consent_at IS NULL)),
   CHECK ((consent_at IS NULL) = (consent_revision IS NULL)),
   CHECK ((limit_minor IS NULL) = (period IS NULL)),
-  CHECK (restored = 1 OR replaced = 1 OR limit_minor IS NOT NULL),
+  CHECK (restored = 1 OR limit_minor IS NOT NULL),
   CHECK (enabled = 0 OR (restored = 0 AND replaced = 0 AND consent_revision IS NOT NULL))
 ) STRICT;
 
