@@ -85,6 +85,10 @@ async fn a_long_codex_turn_keeps_the_linked_key_refusal_after_its_start_leaves_t
             adapter(&scene.core, &scene.terminal).unwrap()["binding"]["state"],
             "waiting_input"
         );
+        let args = json!({"terminal_id":scene.terminal["id"],"id":tab["waits"]["id"]});
+        ok(&scene.owner.req("agent.go_on", args).await);
+        assert_ne!(scene.tab().await["waits"]["reason"], BALANCE_WAIT);
+        assert_no_subscription_prompt(&scene);
     }
 }
 
