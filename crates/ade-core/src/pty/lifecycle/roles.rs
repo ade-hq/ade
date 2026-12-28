@@ -4735,7 +4735,9 @@ fn plan_launch(
                             &home,
                             cwd,
                         )?;
-                        let answer = reads.read(&role, &location, source, read)?;
+                        // A client error belongs to the files it read. A changed launch state
+                        // still ends the operation without asking the client again.
+                        let answer = reads.read(&role, &location, source, || Ok(read()))?;
                         if !launch_versions.current(&service.platform)
                             || *state != reads.account(resolve, &account, *gates)?
                         {

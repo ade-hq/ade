@@ -267,6 +267,7 @@ async fn a_codex_config_write_during_the_resume_read_gets_one_more_question() {
     let (at_config, question) = mpsc::channel();
     let (release, kept) = mpsc::channel();
     let kept = Mutex::new(Some(kept));
+    let no_answer = account.home.join(SAYS_NOTHING);
     let (launches, asked) = counted(&core, move |number| {
         if number == 1 {
             at_config.send(()).unwrap();
@@ -276,6 +277,9 @@ async fn a_codex_config_write_during_the_resume_read_gets_one_more_question() {
                 .unwrap()
                 .recv_timeout(BOUND)
                 .unwrap();
+            fs::write(&no_answer, "").unwrap();
+        } else if number == 2 {
+            fs::remove_file(&no_answer).unwrap();
         }
     });
     let mut args = stop(&worker);
