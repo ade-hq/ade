@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        list: [without-reader, reader, proof, resets, scenes, restarts, counted, counted-mended]
+        list: [without-plan, without-press, without-reader, reader, proof, resets, scenes, restarts, counted, counted-mended]
     defaults:
       run:
         shell: bash
