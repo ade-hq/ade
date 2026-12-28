@@ -8596,7 +8596,11 @@ test(
   },
 );
 
-for (const change of ["wording only", "account charges"] as const) {
+for (const change of [
+  "wording only",
+  "wording only with release beside Start",
+  "account charges",
+] as const) {
   test(
     `ADE-1092 changing card width during Start with ${change}`,
     {
@@ -8667,19 +8671,49 @@ for (const change of ["wording only", "account charges"] as const) {
             account: { ...account, overage: "unknown" },
           });
         }
-        await expect(cost).toHaveText(
-          change === "wording only"
-            ? view.words.overagePossible(account.label)
-            : view.words.overageUnknown(account.label),
+        await expect(
+          cost,
+          "The wide cost wording is visible before releasing Start",
+        ).toHaveText(
+          change === "account charges"
+            ? view.words.overageUnknown(account.label)
+            : view.words.overagePossible(account.label),
         );
-        // Deliver the click to the original button even though the browser
-        // may drop a click whose target moved across the viewport.
-        await start.dispatchEvent("click", { detail: 1 });
+        if (change === "account charges") {
+          // Exercise the click guard even if the browser drops the click after blur.
+          await start.dispatchEvent("click", { detail: 1 });
+          await page.mouse.move(0, 0);
+        } else {
+          const wide = await stoppedButtonBox(start);
+          const release = {
+            x:
+              change === "wording only"
+                ? wide.x
+                : Math.round(wide.x - wide.width / 2 - 3),
+            y: wide.y,
+          };
+          expect(
+            await start.evaluate(
+              (button, { x, y }) =>
+                button.contains(document.elementFromPoint(x, y)),
+              release,
+            ),
+            "The release lands on the intended target",
+          ).toBe(change === "wording only");
+          await page.mouse.move(release.x, release.y);
+        }
       } finally {
-        await page.mouse.move(0, 0);
         await page.mouse.up();
       }
 
+      if (change === "wording only with release beside Start") {
+        await expect(cost).toHaveText(
+          view.words.overagePossible(account.label),
+        );
+        await settled(page);
+        expect(await view.relaunches()).toEqual([]);
+        return;
+      }
       if (change === "account charges") {
         expect(
           await view.relaunches(),
@@ -12015,7 +12049,11 @@ test(
   },
 );
 
-async function runningAntigravity(page: Page, account?: Common_Account) {
+async function runningAntigravity(
+  page: Page,
+  account?: Common_Account,
+  newAccount: Common_Account = googleCloudRestart,
+) {
   const stopped = legacyStopped(true);
   const terminal: Common_Terminal = {
     ...stopped,
@@ -12036,8 +12074,8 @@ async function runningAntigravity(page: Page, account?: Common_Account) {
     resolves: true,
     accounts: [
       own,
-      googleCloudRestart,
-      ...(account && account.id !== googleCloudRestart.id ? [account] : []),
+      newAccount,
+      ...(account && account.id !== newAccount.id ? [account] : []),
     ],
     roles: [
       {
@@ -12046,7 +12084,7 @@ async function runningAntigravity(page: Page, account?: Common_Account) {
         model: "gemini-4-neon-high",
       },
     ],
-    resolveAntigravity: resolvedLaunch(googleCloudRestart, "role"),
+    resolveAntigravity: resolvedLaunch(newAccount, "role"),
   });
 }
 
@@ -12630,6 +12668,54 @@ for (const client of ["qwen_code", "open_code2"] as const) {
   }
 }
 
+test(
+  "ADE-1092 Antigravity Resume keeps its own warning while New session is open",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const free = { ...antigravitySubscription, overage: "none" as const };
+    const view = await runningAntigravity(page, undefined, free);
+    const question = await paletteRelaunch(page, "new");
+    await expect(
+      question.getByText(
+        view.words.startsOn(free.label, view.words.roleAccount),
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible();
+    await expect(
+      question.getByText(view.words.maybePaidStart, { exact: true }),
+    ).toHaveCount(0);
+    await view.openMenu();
+    const resume = view.menu.getByRole("button", {
+      name: view.role.restartSession,
+      exact: true,
+    });
+    await expect(resume).toBeEnabled();
+    await expect(
+      resume
+        .locator("..")
+        .getByText(view.words.maybePaidStart, { exact: true }),
+      "Resume's menu warning belongs to its own session",
+    ).toBeVisible();
+
+    await resume.click();
+    await expect(
+      question.getByRole("button", {
+        name: view.role.confirmYes(view.role.restartSession),
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await expect(
+      question.getByText(view.words.maybePaidStart, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      question.getByRole("button", { name: view.role.cancel, exact: true }),
+    ).toBeFocused();
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
 for (const reply of ["known", "error", "timeout"] as const) {
   test(
     `ADE-1092 r6 Antigravity confirmation handles a pending payer then ${reply}`,
@@ -12691,6 +12777,28 @@ for (const reply of ["known", "error", "timeout"] as const) {
         question.getByRole("button", { name: view.role.cancel, exact: true }),
       ).toBeFocused();
       expect(await view.relaunches()).toEqual([]);
+      if (reply === "known") {
+        const renamed = { ...googleCloudRestart, label: "New account name" };
+        await publishEvent(page, "account.updated", 800, { account: renamed });
+        await expect(
+          question.getByText(
+            view.words.startsOn(renamed.label, view.words.roleAccount),
+            { exact: true },
+          ),
+          "The question names the live account",
+        ).toBeVisible();
+        await expect(
+          question.getByText(warning, { exact: true }),
+        ).toBeVisible();
+      }
+      await yes.click();
+      await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+      const [request] = await view.relaunches();
+      if (reply === "known")
+        expect(request?.expect_account_id).toBe(googleCloudRestart.id);
+      else expect(request).not.toHaveProperty("expect_account_id");
+      await settled(page);
+      expect(await view.relaunches()).toHaveLength(1);
     },
   );
 }
