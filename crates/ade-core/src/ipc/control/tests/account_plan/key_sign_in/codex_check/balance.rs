@@ -97,10 +97,12 @@ async fn a_late_quota_failure_on_the_previous_key_never_sets_a_subscription_limi
     let mut scene = Scene::for_payer(true, &[BALANCE_FEATURE]).await;
     // The account changed slots while the generation still held the previous entry.
     let handle = scene.core.service().store_handle().unwrap();
-    assert_eq!(handle.lock().unwrap().connection.execute(
+    let guard = handle.lock().unwrap();
+    assert_eq!(scene.core.db().execute(
         "UPDATE accounts SET key_binding = json_set(key_binding, '$.slot', ?2) WHERE id = ?1",
         params![scene.account.id, Uuid::now_v7().to_string()],
     ).unwrap(), 1);
+    drop(guard);
     quota_failure(&scene).await;
     let state = adapter(&scene.core, &scene.terminal).unwrap();
     assert!(

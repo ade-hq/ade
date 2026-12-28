@@ -1275,6 +1275,12 @@ impl Flow<'_> {
     }
 
     fn stop(&mut self, grace_ms: Option<u32>) -> Result<()> {
+        #[cfg(test)]
+        if self.balance_prompt.is_some() {
+            self.service
+                .pty
+                .pass_gate(&format!("{}/balance-stop", self.row.terminal_id));
+        }
         crate::projects::create::fault::point("handover_stopping");
         // The project is free during the PTY close. A concurrent explicit
         // stop holds the project lock and runs after this tab's close.

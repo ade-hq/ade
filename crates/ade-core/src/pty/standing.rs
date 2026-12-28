@@ -1270,6 +1270,10 @@ impl Manager {
         self.park(terminal)
     }
 
+    pub(crate) fn park_before_balance_stop_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/balance-stop"))
+    }
+
     /// Holds the role's next recovery attempt between its last look at the account and what is
     /// written of it, or right after it fetched a package. Or holds the check of the agent that is
     /// to take the role over while the old one still stands.
