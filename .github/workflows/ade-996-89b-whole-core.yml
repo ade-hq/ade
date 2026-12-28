@@ -1,0 +1,90 @@
+name: ADE-996 joined whole core
+on:
+  push:
+    branches: [DXVSI/probe-ade-996-89b-whole-core]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: c1949ce51c935bcf4db02bf539e7741b0e9e845a
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  core:
+    name: Core (${{ matrix.os }}, ${{ matrix.part }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            part: native
+          - os: ubuntu-24.04
+            part: loopback
+          - os: windows-2025
+            part: native
+          - os: windows-2025
+            part: loopback-rest
+          - os: windows-2025
+            part: loopback-standing
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the unmodified product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ':!.github/workflows/quick.yml' ':!.github/workflows/ade-996-89b-whole-core.yml'
+          node scripts/check-public.mjs
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Prepare the Linux test directory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Put Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run all core targets in the assigned build
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir -p out ui/dist
+          printf '<!doctype html>\n' > ui/dist/index.html
+          cmd=(cargo test --locked -p ade-core --no-fail-fast)
+          standing=ipc::control::tests::account_plan::standing::
+          case "$PART" in
+            native) cmd+=(--features sandbox) ;;
+            loopback) cmd+=(--features test-loopback,sandbox) ;;
+            loopback-rest) cmd+=(--features test-loopback,sandbox -- --skip "$standing") ;;
+            loopback-standing) cmd+=(--features test-loopback,sandbox --lib -- "$standing") ;;
+            *) exit 2 ;;
+          esac
+          result=0
+          "${cmd[@]}" > out/core.log 2>&1 || result=$?
+          grep -aE '^error|panicked at|^test .*FAILED|^test result:|^NO START|^LATE|^NEVER' out/core.log || true
+          exit "$result"
+      - name: Save the complete core log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whole-core-${{ matrix.os }}-${{ matrix.part }}
+          path: out/
+          retention-days: 7
