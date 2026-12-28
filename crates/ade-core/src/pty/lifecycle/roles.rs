@@ -2073,7 +2073,8 @@ impl Manager {
             let cwd = past_cwd.as_ref().unwrap_or(cwd);
             let location = role_location(service, &store, &args.project_id, cwd)?;
             let at = now();
-            let registered_role = existing.is_some() && !staged_role;
+            let saved_role = existing.is_some();
+            let registered_role = saved_role && !staged_role;
             // A role a creation wrote starts with its stored first prompt unless the request
             // brings its own (core-ipc 13.4). The prompt stays as the role's brief afterwards
             // (core-ipc 15.4, 16.6), so only a role that never started takes it.
@@ -2155,7 +2156,8 @@ impl Manager {
                     at,
                 )?,
             };
-            let basis = Basis::read(self, &store, &role, &row, &location, registered_role)?;
+            let mut basis = Basis::read(self, &store, &role, &row, &location, registered_role)?;
+            basis.saved_role = saved_role;
             first.holds(&basis)?;
             Ok(StartRead::Goes(Box::new(StartFacts {
                 role,

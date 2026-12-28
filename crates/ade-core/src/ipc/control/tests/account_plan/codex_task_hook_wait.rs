@@ -61,6 +61,7 @@ fn hook_program(core: &Core, unanswered: usize) -> (mpsc::Receiver<Launch>, Arc<
         .unwrap()
         .as_path()
         .to_owned();
+    let runtime = paths.canonicalize(&paths.dirs().runtime).unwrap();
     let launches = fake_codex_at_version(
         core,
         "0.178.0",
@@ -69,7 +70,10 @@ fn hook_program(core: &Core, unanswered: usize) -> (mpsc::Receiver<Launch>, Arc<
                 return;
             }
             let home = Path::new(process.environment().get(OsStr::new("CODEX_HOME")).unwrap());
-            assert!(home.starts_with(&paths.dirs().runtime));
+            assert!(
+                home.starts_with(runtime.as_path()),
+                "the probe home {home:?} must be inside canonical runtime {runtime:?}"
+            );
             if count.fetch_add(1, Ordering::SeqCst) < unanswered {
                 process.exit(0);
                 return;
@@ -189,8 +193,6 @@ async fn current_codex_hook_approval_admits_the_task_directly() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trusting_codex_hooks_admits_the_same_held_task_once() {
-    use crate::store::{Completion, OperationLookup};
-
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex_with_current_hook(&core);
     let mut owner = core.owner().await;
@@ -200,6 +202,19 @@ async fn trusting_codex_hooks_admits_the_same_held_task_once() {
     let op_id = Uuid::now_v7();
     assert_hold(&owner.mutation("agent.start", args.clone(), op_id).await);
     save_hook_approval(&account, CURRENT_HASH, true);
+    assert_held_order_starts_once(&core, &mut owner, &launches, &task, args, op_id).await;
+}
+
+async fn assert_held_order_starts_once(
+    core: &Core,
+    owner: &mut Client,
+    launches: &mpsc::Receiver<Launch>,
+    task: &Value,
+    args: Value,
+    op_id: Uuid,
+) {
+    use crate::store::{Completion, OperationLookup};
+
     wait("the held Codex launch", || {
         launches.try_iter().find(task_launch)
     })
@@ -219,7 +234,7 @@ async fn trusting_codex_hooks_admits_the_same_held_task_once() {
     );
     let replay = owner.mutation("agent.start", args, op_id).await;
     let assignment = &ok(&replay)["assignment_id"];
-    let assignments = task_assignments(&mut owner, &task).await;
+    let assignments = task_assignments(owner, task).await;
     let work: Vec<_> = assignments
         .as_array()
         .unwrap()
@@ -679,6 +694,61 @@ async fn a_held_start_keeps_the_payment_terms_of_its_order() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_role_chosen_by_plan_starts_once_after_hook_approval() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let (task, mut args) = start_request(&mut owner, &project, &account).await;
+    args["by_plan"] = json!(true);
+    args.as_object_mut().unwrap().remove("account_id");
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args.clone(), op).await);
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    assert_held_order_starts_once(&core, &mut owner, &launches, &task, args, op).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_held_role_chosen_by_plan_prevents_its_launch() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let service = core.service();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let (task, mut args) = start_request(&mut owner, &project, &account).await;
+    args["by_plan"] = json!(true);
+    args.as_object_mut().unwrap().remove("account_id");
+    let before = task_assignments(&mut owner, &task).await;
+    let op = Uuid::now_v7();
+    let held = owner.mutation("agent.start", args, op).await;
+    assert_hold(&held);
+    let role = &held["error"]["details"]["role_id"];
+    assert!(role.is_string(), "{held}");
+    assert!(service.pty.test_codex_task_attempt(op).is_some());
+    ok(&owner
+        .mutation("role.remove", json!({"role_id":role}), Uuid::now_v7())
+        .await);
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    wait("the watcher drops the removed role's order", || {
+        service
+            .pty
+            .test_codex_task_attempt(op)
+            .is_none()
+            .then_some(())
+    })
+    .await;
+    assert_eq!(held_starts(&mut owner).await, json!([]));
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_project_keeps_the_held_task_and_starts_it_after_the_pause() {
     let core = Core::start(FakeContainment::Cgroup);
     let (launches, questions) = hook_program(&core, 0);
@@ -819,6 +889,7 @@ async fn full_and_unknown_limit_yeses_expire_while_waiting_for_hooks() {
             let at = now() - 60 * 60 * 1000;
             account.reading_at(&core, 20, at + FIVE_HOURS, at);
             fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+            plan(&core, &project, &[(&account, None)], &[], false);
         }
         let (task, mut args) = start_request(&mut owner, &project, &account).await;
         let offer = owner
@@ -866,4 +937,51 @@ async fn full_and_unknown_limit_yeses_expire_while_waiting_for_hooks() {
         assert_eq!(task_assignments(&mut owner, &task).await, before);
         assert_no_child_task(launches.try_iter());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_limit_yes_still_serves_the_same_start_after_hook_approval() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let at = now() - 60 * 60 * 1000;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+    let (task, mut args) = start_request(&mut owner, &project, &account).await;
+    let offer = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let confirmation = &offer["error"]["details"]["confirm_unknown_limit"];
+    assert!(confirmation["offer_id"].is_string(), "{offer}");
+    args["expect_account_id"] = json!(account.id);
+    args["confirm_unknown_limit"] = json!({
+        "offer_id":confirmation["offer_id"], "confirm_extra_charge":confirmation["may_charge_extra"],
+    });
+
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args.clone(), op).await);
+    save_hook_approval(&account, CURRENT_HASH, true);
+    assert_held_order_starts_once(&core, &mut owner, &launches, &task, args, op).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unread_vendor_limit_outside_a_plan_allows_the_held_start_after_trust() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let at = now() - 60 * 60 * 1000;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    fs::write(account.home.join(TELLS_NO_LIMITS), []).unwrap();
+    let (task, args) = start_request(&mut owner, &project, &account).await;
+
+    // Outside a plan an unread vendor limit does not refuse an otherwise eligible owner press.
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args.clone(), op).await);
+    save_hook_approval(&account, CURRENT_HASH, true);
+    assert_held_order_starts_once(&core, &mut owner, &launches, &task, args, op).await;
 }

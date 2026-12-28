@@ -17,6 +17,8 @@ pub(in crate::pty::lifecycle) struct Basis {
     client: Option<AccountClient>,
     stops: u64,
     registered: bool,
+    /// A staged role already has a saved identity, even before its first admission.
+    pub(super) saved_role: bool,
 }
 
 impl Basis {
@@ -71,6 +73,7 @@ impl Basis {
                 None => 0,
             },
             registered,
+            saved_role: registered,
             session,
             role,
         })
@@ -115,7 +118,7 @@ struct Found {
 impl First {
     /// Asked at every reading of the agent.
     pub(in crate::pty::lifecycle) fn holds(&mut self, now: &Basis) -> Result<()> {
-        let role = now.registered.then_some(&now.role.id);
+        let role = now.saved_role.then_some(&now.role.id);
         self.compare(role, &now.tab.0, now.stops)
     }
 
