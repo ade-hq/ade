@@ -30,7 +30,7 @@ test(
     await page.addInitScript(() => {
       localStorage.setItem("ade.ui.language.v1", "en");
       type Bridge = { invoke(command: string, args: unknown): Promise<unknown> };
-      const shell = window as OpeningWindow & { __TAURI_INTERNALS__?: Bridge };
+      const shell = window as unknown as OpeningWindow & { __TAURI_INTERNALS__?: Bridge };
       shell.openingReads = [];
       const pending: Array<() => Promise<unknown>> = [];
       let holding = true;
@@ -66,7 +66,7 @@ test(
       });
     });
 
-    const accountReads = async () => (await page.evaluate(() => (window as OpeningWindow).openingReads)).filter(({ op, args }) =>
+    const accountReads = async () => (await page.evaluate(() => (window as unknown as OpeningWindow).openingReads)).filter(({ op, args }) =>
       op === "account.list" ? args.client === "claude_code" : args.project_id === teamProject.id,
     );
     const drainedSends = () => page.evaluate(() => new Promise<void>((done) => {
@@ -110,7 +110,7 @@ test(
       console.log(`Terminals selected by one press in ${await press()} ms while account reads are held`);
     }
     const released = Date.now();
-    await page.evaluate(() => (window as OpeningWindow).releaseOpeningReads());
+    await page.evaluate(() => (window as unknown as OpeningWindow).releaseOpeningReads());
     await expect(terminalTab).toBeVisible({ timeout: 5_000 });
     console.log(`Terminals visible ${Date.now() - released} ms after releasing only the account replies`);
     if ((await terminalTab.getAttribute("aria-selected")) !== "true") {

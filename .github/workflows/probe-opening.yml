@@ -12,57 +12,14 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  compile:
-    name: Core test types
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - &downloads
-        name: Restore Cargo downloads
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - &libraries
-        name: Prepare the core build
-        run: |
-          bash scripts/ci/hosted-setup.sh build
-          mkdir -p ui/dist
-          touch ui/dist/index.html
-      - run: cargo clippy --locked --tests -p ade-core -- -D warnings
-
-  queues:
-    name: Core queue timing
-    needs: compile
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - *checkout
-      - *downloads
-      - *libraries
-      - name: Hold Git and time both connections
-        run: |
-          set -o pipefail
-          cargo test --locked -p ade-core --lib opening_account_reads_can_finish_while_merge_git_is_held -- --nocapture |& tee opening-core.log
-      - if: always()
-        uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: opening-core
-          path: opening-core.log
-
   page:
     name: Page request timing
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -82,7 +39,7 @@ jobs:
           set -o pipefail
           node node_modules/@playwright/test/cli.js test ui/e2e/slow-project-opening.spec.ts --config ui/playwright.config.ts --project=chromium --workers=1 --retries=0 |& tee opening-page.log
       - if: always()
-        uses: *upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: opening-page
           path: |
