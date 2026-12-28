@@ -754,6 +754,7 @@ async fn a_stop_while_extra_charges_are_checked_wins_over_the_start() {
         works_on_all(&core, &project);
         read(&mut owner, &account).await;
         let started = worker_at_rest(&mut owner, &vendor, &project).await;
+        wait_for_account_gate(&core, &account).await;
         charges_are_old(&core, &account);
         let release = Arc::new(AtomicBool::new(false));
         *vendor.reply.lock().unwrap() = ClaudeReply::Held {
@@ -762,6 +763,7 @@ async fn a_stop_while_extra_charges_are_checked_wins_over_the_start() {
         };
         let before = vendor.reads.load(Ordering::SeqCst);
         let mut window = core.owner().await;
+        assert_charges_are_old(&core, &account, op);
         let press = tokio::spawn(async move { start(&mut window, &project, "worker").await });
         wait("the charge question", || {
             (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
