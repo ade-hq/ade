@@ -99,6 +99,7 @@ async fn a_linked_key_without_a_limit_does_not_block_the_reviewer() {
             state: AccountKeyState::Stored,
             added_at: row.account.created_at.clone(),
             checked_at: row.account.created_at.clone(),
+            previous_key_use: None,
             cleanup_pending: false,
             cleanup_op_id: None,
             slot: Some(slot),

@@ -695,6 +695,11 @@ impl LaunchPlan {
             .ok_or_else(|| io::Error::other("invalid Claude permissions"))?
             .push(json!("Bash(*account-key*)"));
         billing_route::owned_key_environment(AccountClient::ClaudeCode, &mut self.spec.env);
+        let refresh = billing_route::OWNED_KEY_REFRESH_MS.to_string();
+        self.spec
+            .env
+            .set(billing_route::CLAUDE_KEY_REFRESH_ENV, refresh.as_str());
+        settings["env"][billing_route::CLAUDE_KEY_REFRESH_ENV] = json!(refresh);
         self.recorded["env_names"] = json!(
             self.spec
                 .env

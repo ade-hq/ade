@@ -108,6 +108,8 @@ pub struct AccountKey {
     pub cleanup_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_op_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_key_use: Option<PreviousKeyUse>,
     /// Private system-store entry selected by the committed account row.
     #[serde(skip)]
     pub(crate) slot: Option<uuid::Uuid>,
@@ -118,6 +120,18 @@ pub struct AccountKey {
     pub(crate) check_requested_at: Option<i64>,
     #[serde(skip)]
     pub(crate) check_accepted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PreviousKeyUse {
+    pub until: Timestamp,
+    pub terminals: Vec<KeyTerminal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct KeyTerminal {
+    pub terminal_id: String,
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
