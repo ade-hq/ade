@@ -725,6 +725,8 @@ async fn a_rejection_forwards_only_a_valid_retry_delay_header() {
 
 #[tokio::test]
 async fn dropping_the_connection_future_still_settles_the_received_answer() {
+    use tokio::io::AsyncWriteExt as _;
+
     let fixture = Fixture::new();
     let (listener, upstream) = server().await;
     let (send, server) = {
@@ -733,7 +735,7 @@ async fn dropping_the_connection_future_still_settles_the_received_answer() {
             json!({"model":"stand-in-model","input":"one turn"}),
         );
         tokio::pin!(forwarding);
-        let (socket, path, _) = tokio::select! {
+        let (mut socket, path, _) = tokio::select! {
             request = receive(&listener) => request,
             result = &mut forwarding => panic!("request ended before the downstream disconnected: {result:?}"),
         };
@@ -742,13 +744,13 @@ async fn dropping_the_connection_future_still_settles_the_received_answer() {
         let (send, release) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             release.await.unwrap();
-            answer(
-                socket,
-                "application/json",
-                "identity",
-                &final_response().to_string(),
-            )
-            .await;
+            let body = final_response().to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            // The negative control may already have closed the upstream socket.
+            let _ = socket.write_all(response.as_bytes()).await;
         });
         // Return the two controls only. The forwarding future is dropped here.
         (send, server)
@@ -757,7 +759,15 @@ async fn dropping_the_connection_future_still_settles_the_received_answer() {
     server.await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let (_, charged, _) = accounting(&fixture.store);
+            let charged: i64 = fixture
+                .store
+                .lock()
+                .unwrap()
+                .connection()
+                .query_row("SELECT count(*) FROM spending_charges", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
             if charged != 0 {
                 break;
             }
