@@ -189,11 +189,13 @@ export type Coverage =
   /** `commit` is null for an earlier report. */
   | { kind: "stale"; commit: string | null };
 
-/** One independent review round. */
+/** One submitted review receipt. */
 export interface ReviewRound {
   kind: "review";
   id: string;
   round: number;
+  budgetRound?: number;
+  part?: { position: number; total: number; scope: string };
   reviewer: Party;
   makers: Maker[];
   verdict: "approve" | "changes";
@@ -432,7 +434,7 @@ export interface Task {
   /** What looks wrong about a holder that runs (tasks.md 2.4). */
   holderWarning?: HolderWarning | null;
   /** The review round now and the limit, for the board's row. */
-  rounds?: { used: number; max: number } | null;
+  rounds?: { used: number; max: number; parts?: number } | null;
   /** The record's parts beyond the board's row are read when it opens. */
   partial?: boolean;
   /** How a closed task ended. */

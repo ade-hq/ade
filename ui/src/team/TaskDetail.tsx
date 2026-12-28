@@ -307,9 +307,11 @@ function CheckResults(props: { task: Task; checks: Checks | null }) {
 function partLines(session: TeamSession, task: Task) {
   const log = task.reviewLog ?? legacyLog(task);
   const verdict = lastVerdict(task.reviewLog);
-  const rounds = task.reviewLog
-    ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
-    : (task.review?.round ?? 0);
+  const rounds =
+    task.rounds?.used ??
+    (task.reviewLog
+      ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
+      : (task.review?.round ?? 0));
   const failing = failingItems(task.merge);
   const lastMessage = task.messages.at(-1);
   return {
@@ -326,17 +328,23 @@ function partLines(session: TeamSession, task: Task) {
           )
         : detail.messagesEmpty,
     review:
-      rounds === 0
-        ? detail.reviewNone
-        : detail.reviewLine(
-            rounds,
-            verdict
-              ? detail.verdictOf[verdict]
-              : task.review
-                ? detail.verdict[task.review.verdict]
-                : "",
-            openBlocking(log ?? undefined),
-          ),
+      task.rounds?.parts !== undefined
+        ? detail.roundWithParts(
+            task.rounds.used,
+            task.rounds.max,
+            task.rounds.parts,
+          )
+        : rounds === 0
+          ? detail.reviewNone
+          : detail.reviewLine(
+              rounds,
+              verdict
+                ? detail.verdictOf[verdict]
+                : task.review
+                  ? detail.verdict[task.review.verdict]
+                  : "",
+              openBlocking(log ?? undefined),
+            ),
     checks: task.ciStanding
       ? detail.standing.short[task.ciStanding.state]
       : task.checks

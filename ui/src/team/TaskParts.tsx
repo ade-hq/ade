@@ -686,7 +686,14 @@ function RoundItem(props: { session: TeamSession; entry: ReviewRound }) {
     >
       <p class="review-entry-head">
         <span class="review-entry-name">
-          {detail.roundOf(props.entry.round)}
+          {props.entry.part
+            ? detail.reviewPart(
+                props.entry.budgetRound ?? props.entry.round,
+                props.entry.part.position,
+                props.entry.part.total,
+                props.entry.part.scope,
+              )
+            : detail.roundOf(props.entry.round)}
         </span>
         <PartyLink
           session={props.session}
@@ -832,10 +839,16 @@ export function ReviewLogBody(props: {
   return (
     <>
       <p class="team-card-meta muted">
-        {detail.roundsUsed(
-          props.task.rounds?.used ?? rounds(),
-          props.task.rounds?.max ?? props.log.maxRounds,
-        )}
+        {props.task.rounds?.parts !== undefined
+          ? detail.roundWithParts(
+              props.task.rounds.used,
+              props.task.rounds.max,
+              props.task.rounds.parts,
+            )
+          : detail.roundsUsed(
+              props.task.rounds?.used ?? rounds(),
+              props.task.rounds?.max ?? props.log.maxRounds,
+            )}
       </p>
       <Show
         when={props.log.entries.length > 0}

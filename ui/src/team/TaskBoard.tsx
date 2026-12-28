@@ -360,7 +360,15 @@ function TaskCard(props: {
           )}
         </Show>
         <Show when={round() > 0}>
-          <span class="board-meta">{strings.team.tasks.round(round())}</span>
+          <span class="board-meta">
+            {props.task.rounds?.parts !== undefined
+              ? strings.team.task.roundWithParts(
+                  round(),
+                  props.task.rounds.max,
+                  props.task.rounds.parts,
+                )
+              : strings.team.tasks.round(round())}
+          </span>
         </Show>
         <span class="team-sr-only">{stepPosition(props.task)}</span>
       </div>

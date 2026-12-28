@@ -3838,6 +3838,10 @@ export const en = {
       },
       rounds: "Review rounds",
       roundOf: (round: number) => `Round ${numbers.format(round)}`,
+      roundWithParts: (round: number, max: number, parts: number) =>
+        `Round ${numbers.format(round)} of ${numbers.format(max)}, ${numbers.format(parts)} ${parts === 1 ? "part" : "parts"}`,
+      reviewPart: (round: number, part: number, total: number, scope: string) =>
+        `Round ${numbers.format(round)}, part ${numbers.format(part)} of ${numbers.format(total)} · ${scope}`,
       roundsUsed: (used: number, max: number) =>
         `rounds in this opening: ${numbers.format(used)} of ${numbers.format(max)}`,
       reviewLine: (rounds: number, verdict: string, open: number) =>
@@ -3984,6 +3988,7 @@ export const en = {
         no_branch: "no branch",
         dirty: "unsaved changes in the working folder",
         none: "no review yet",
+        parts_pending: "review parts still pending",
         stale: "review for an older commit",
         changes: "review requests changes",
         other_content: "what merged is not what was approved",

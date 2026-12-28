@@ -3869,6 +3869,10 @@ export const ru: typeof en = {
       },
       rounds: "Круги ревью",
       roundOf: (round: number) => `Круг ${numbers.format(round)}`,
+      roundWithParts: (round: number, max: number, parts: number) =>
+        `круг ${numbers.format(round)} из ${numbers.format(max)}, частей ${numbers.format(parts)}`,
+      reviewPart: (round: number, part: number, total: number, scope: string) =>
+        `Круг ${numbers.format(round)}, часть ${numbers.format(part)} из ${numbers.format(total)} · ${scope}`,
       roundsUsed: (used: number, max: number) =>
         `кругов в этом открытии: ${numbers.format(used)} из ${numbers.format(max)}`,
       reviewLine: (rounds: number, verdict: string, open: number) =>
@@ -4016,6 +4020,7 @@ export const ru: typeof en = {
         no_branch: "ветки нет",
         dirty: "в рабочей папке есть несохранённое",
         none: "ревью не было",
+        parts_pending: "не все части ревью готовы",
         stale: "ревью для старого коммита",
         changes: "ревью просит правок",
         other_content: "влито не то, что одобрили",

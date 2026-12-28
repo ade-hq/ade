@@ -126,7 +126,11 @@ export function summaryTask(
       commit: null,
     },
     rounds: summary.review
-      ? { used: summary.review.rounds_used, max: summary.review.max_rounds }
+      ? {
+          used: summary.review.rounds_used,
+          max: summary.review.max_rounds,
+          parts: summary.review.parts?.declared,
+        }
       : null,
     stackedOn: keys.key(summary.stacked_on),
     partial: true,
@@ -406,6 +410,8 @@ export function reviewLogOf(
     kind: "review",
     id: receipt.id,
     round: receipt.round,
+    budgetRound: receipt.budget_round,
+    part: receipt.part,
     reviewer: partyOf(receipt.by),
     makers: receipt.vendors,
     verdict: receipt.verdict,
