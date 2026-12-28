@@ -160,6 +160,7 @@ type Setup = FixtureBuild & {
   planStatusError?: true;
   /** The core names an account for a client asked about by itself. */
   resolves?: true;
+  resolvedAccount?: Result<"account.resolve">;
   noAccountsFeature?: true;
   resolveAntigravity?: Result<"account.resolve">;
   /**
@@ -434,6 +435,8 @@ function bridge(setup: Setup) {
       }
       case "account.resolve": {
         const { client, account_id } = args as Args<"account.resolve">;
+        if (setup.resolvedAccount?.binding.client === client)
+          return result(setup.resolvedAccount);
         if (client === "antigravity" && !account_id && setup.resolveAntigravity)
           return result(setup.resolveAntigravity);
         const refusal = setup.unusable?.[account_id ?? client];
@@ -643,7 +646,7 @@ async function open(
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
-    Pick<Setup, "resolveAntigravity"> &
+    Pick<Setup, "resolveAntigravity" | "resolvedAccount"> &
     Pick<Setup, "planStays" | "unusable"> &
     Partial<
       Pick<
@@ -12220,16 +12223,13 @@ async function openPayerReplacement(
     accounts: [account],
     planOf: [account],
     previews: { new: preview(account, "start"), resume },
-    resolves: true,
+    resolvedAccount: replacePayerResolution(),
     unplanned: mode === "unplanned" ? true : undefined,
   });
   await view.openMenu();
   await view.menu
     .getByRole("button", {
-      name:
-        mode === "unplanned"
-          ? view.handover.menuWithoutAccount
-          : view.handover.menu,
+      name: view.handover.menu,
       exact: true,
     })
     .click();
@@ -12249,6 +12249,10 @@ async function openPayerReplacement(
       exact: true,
     }),
     cost: form.getByText(view.words.overagePossible(account.label), {
+      exact: true,
+    }),
+    yes: page.locator(".core-confirm").getByRole("button", {
+      name: view.role.confirmYes(view.handover.submit),
       exact: true,
     }),
   };
@@ -12304,6 +12308,7 @@ for (const mode of ["planned", "unplanned"] as const) {
         (form as HTMLFormElement).requestSubmit(),
       );
       await settled(page);
+      if (await view.yes.isVisible()) await view.yes.click();
       expect(
         await view.relaunches(),
         "Enter cannot replace before the conversation payer is known",
@@ -12323,6 +12328,7 @@ for (const mode of ["planned", "unplanned"] as const) {
       await expect(view.warning).toBeVisible();
       await expect(view.resumeSession).toBeFocused();
       await view.submit.click();
+      await view.yes.click();
       await expect
         .poll(view.relaunches)
         .toMatchObject([
@@ -12364,15 +12370,16 @@ test(
     const view = await openPayerReplacement(page, "planned");
     await answerIsLate(page);
     await expect(view.submit).toBeDisabled();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
     await page.clock.runFor(3000);
-    await releaseAnswers(page);
+    const planRequests = await sentTimes(page, "account.plan.get");
     await holdAnswers(page, "account.plan.preview");
-    // Changing the draft starts a preview after the plan arrives.
-    const newSession = view.form.getByRole("radio", {
-      name: view.handover.fresh,
-    });
-    await newSession.check();
-    await view.resumeSession.check();
+    for (let index = 0; index < planRequests; index++)
+      await releaseNextAnswer(page);
+    await expect
+      .poll(() => sentTimes(page, "account.plan.preview"))
+      .toBeGreaterThan(0);
+    expect(await receivedTimes(page, "account.plan.preview")).toBe(0);
     await answerIsLate(page);
     await expect(view.submit).toBeDisabled();
     await page.clock.runFor(2000);
@@ -12381,6 +12388,7 @@ test(
       "The second reader does not buy five more seconds",
     ).toBeVisible();
     await expect(view.submit).toBeEnabled();
+    expect(await receivedTimes(page, "account.plan.preview")).toBe(0);
   },
 );
 
@@ -12414,11 +12422,20 @@ test(
     const received = await receivedTimes(page, op);
     await answerWith(page, op, replacePayerResolution(true));
     await publishEvent(page, "account.updated", 800, {
-      account: { ...replacementPayerAccount, is_default: true },
+      account: {
+        ...replacementPayerAccount,
+        is_default: true,
+        home: {
+          ...replacementPayerAccount.home,
+          changed: new Date().toISOString(),
+        },
+      },
     });
     await expect.poll(() => receivedTimes(page, op)).toBeGreaterThan(received);
     await settled(page);
     await page.mouse.up();
+    if (!(await view.warning.isVisible()) && (await view.yes.isVisible()))
+      await view.yes.click();
     expect(
       await view.relaunches(),
       "The payer read after pointer-down cannot authorize Replace",
@@ -12426,6 +12443,7 @@ test(
     await expect(view.warning).toBeVisible();
     await expect(view.cancel).toBeFocused();
     await view.submit.click();
+    await view.yes.click();
     await expect
       .poll(view.relaunches)
       .toMatchObject([
@@ -12434,63 +12452,96 @@ test(
   },
 );
 
+async function askGenericReplacement(page: Page, model?: string) {
+  await addLateAnswers(page);
+  const account = { ...googleCloudRestart, antigravity_google_cloud: false };
+  const saved = legacyStopped(true);
+  const terminal: Common_Terminal = {
+    ...saved,
+    state: "running",
+    exit: null,
+    accounts: [resolvedLaunch(account, "role").binding],
+    agent: {
+      ...saved.agent,
+      client: "antigravity",
+      model: "gemini-4-neon-high",
+      state: "waiting_input",
+      session: { ...saved.agent.session, client: "antigravity" },
+    },
+  };
+  const view = await open(page, "ru", 800, {
+    terminal,
+    previews: byPlan,
+    unplanned: true,
+    accounts: [account],
+    roles: [
+      {
+        ...savedLegacyRole(terminal),
+        client: "antigravity",
+        model: "gemini-4-neon-high",
+      },
+    ],
+    resolvedAccount: resolvedLaunch(account, "role"),
+  });
+  await view.openMenu();
+  await view.menu
+    .getByRole("button", {
+      name: view.handover.menuWithoutAccount,
+      exact: true,
+    })
+    .click();
+  const form = page.locator(".handover-panel");
+  if (model) {
+    await form
+      .getByRole("combobox", { name: ru.modelPicker.model, exact: true })
+      .click();
+    await page.getByRole("option", { name: ru.modelPicker.other }).click();
+    await form
+      .getByRole("textbox", { name: ru.modelPicker.custom, exact: true })
+      .fill(model);
+  }
+  await form
+    .getByRole("radio", { name: view.handover.stopNow, exact: true })
+    .check();
+  await expect(form.locator(".legacy-account-hint")).toBeVisible();
+  await form
+    .getByRole("button", { name: view.handover.submit, exact: true })
+    .click();
+  const question = page.locator(".core-confirm");
+  const yes = question.getByRole("button", {
+    name: view.role.confirmYes(view.handover.submit),
+    exact: true,
+  });
+  const warning = question.getByText(ru.core.antigravityRoute.warning, {
+    exact: true,
+  });
+  await expect(warning).toHaveCount(0);
+  await expect(yes).toBeEnabled();
+  return { ...view, yes, warning };
+}
+
 for (const draft of ["replacement", "model change"] as const) {
   test(
     `ADE-1094 a generic ${draft} confirmation rejects changed terms after blur`,
     { annotation: replacePayerCoverage },
     async ({ page }) => {
-      await addLateAnswers(page);
-      const account = {
-        ...googleCloudRestart,
-        antigravity_google_cloud: false,
-      };
-      const view = await runningAntigravity(page, account);
-      await view.openMenu();
-      await view.menu
-        .getByRole("button", {
-          name: view.handover.menuWithoutAccount,
-          exact: true,
-        })
-        .click();
-      const form = page.locator(".handover-panel");
-      if (draft === "model change") {
-        await form
-          .getByRole("combobox", { name: ru.modelPicker.model, exact: true })
-          .click();
-        await page.getByRole("option", { name: ru.modelPicker.other }).click();
-        await form
-          .getByRole("textbox", { name: ru.modelPicker.custom, exact: true })
-          .fill("gemini-3-pro-high");
-      }
-      await form
-        .getByRole("radio", { name: view.handover.stopNow, exact: true })
-        .check();
-      await form
-        .getByRole("button", { name: view.handover.submit, exact: true })
-        .click();
-      const question = page.locator(".core-confirm");
-      const yes = question.getByRole("button", {
-        name: view.role.confirmYes(view.handover.submit),
-        exact: true,
-      });
-      const warning = question.getByText(ru.core.antigravityRoute.warning, {
-        exact: true,
-      });
-      await expect(warning).toHaveCount(0);
-      await expect(yes).toBeEnabled();
-      await beginReplacementPress(page, yes);
+      const view = await askGenericReplacement(
+        page,
+        draft === "model change" ? "gemini-3-pro-high" : undefined,
+      );
+      await beginReplacementPress(page, view.yes);
       await publishEvent(page, "account.updated", 800, {
         account: googleCloudRestart,
       });
-      await expect(warning).toBeVisible();
+      await expect(view.warning).toBeVisible();
       // Dispatch to the same button even if drawing the line changed its box.
-      await yes.dispatchEvent("click", { detail: 1 });
+      await view.yes.dispatchEvent("click", { detail: 1 });
       await page.mouse.up();
       expect(
         await view.relaunches(),
         "Changed generic confirmation terms cannot authorize the old press",
       ).toEqual([]);
-      await expect(warning).toBeVisible();
+      await expect(view.warning).toBeVisible();
     },
   );
 }
@@ -12500,41 +12551,17 @@ test(
   { annotation: replacePayerCoverage },
   async ({ page }) => {
     await page.clock.install();
-    await addLateAnswers(page);
-    const account = { ...googleCloudRestart, antigravity_google_cloud: false };
-    const view = await runningAntigravity(page, account);
-    await view.openMenu();
-    await view.menu
-      .getByRole("button", {
-        name: view.handover.menuWithoutAccount,
-        exact: true,
-      })
-      .click();
-    const form = page.locator(".handover-panel");
-    await form
-      .getByRole("radio", { name: view.handover.stopNow, exact: true })
-      .check();
-    await form
-      .getByRole("button", { name: view.handover.submit, exact: true })
-      .click();
-    const question = page.locator(".core-confirm");
-    const yes = question.getByRole("button", {
-      name: view.role.confirmYes(view.handover.submit),
-      exact: true,
-    });
-    const warning = question.getByText(ru.core.antigravityRoute.warning, {
-      exact: true,
-    });
-    await expect(warning).toHaveCount(0);
+    const view = await askGenericReplacement(page);
     await publishEvent(page, "account.updated", 800, {
       account: googleCloudRestart,
     });
-    await settled(page);
-    await yes.dblclick();
+    await expect(view.warning).toBeVisible();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await view.yes.dblclick({ force: true });
     expect(
       await view.relaunches(),
       "A double click cannot confirm renewed replacement terms",
     ).toEqual([]);
-    await expect(warning).toBeVisible();
+    await expect(view.warning).toBeVisible();
   },
 );
