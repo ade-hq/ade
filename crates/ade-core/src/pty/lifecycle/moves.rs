@@ -2879,6 +2879,11 @@ impl Run {
         if self.record.trigger == MoveTrigger::Manual {
             self.recheck_target(false)?;
         }
+        #[cfg(test)]
+        if self.automatic.is_some_and(|prompt| prompt.balance) {
+            self.manager()
+                .pass_gate(&format!("{}/balance-stop", self.record.terminal_id));
+        }
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self

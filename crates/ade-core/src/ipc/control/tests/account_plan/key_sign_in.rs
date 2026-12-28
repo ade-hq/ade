@@ -4,6 +4,7 @@ use super::*;
 use crate::wire::tasks::TaskMailKept;
 
 mod announced_mail;
+mod balance_stop;
 mod claude_balance;
 pub(super) mod codex_check;
 mod overview;
