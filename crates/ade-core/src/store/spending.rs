@@ -617,12 +617,30 @@ pub(crate) fn response_cents(
     tokens: &AdapterTokens,
     upper: &UsageMicros,
 ) -> Result<u64, StoreError> {
+    response_cents_with_cache_writes(tokens, upper, 0, upper.cache_write)
+}
+
+/// The regular cache-write rate in `rates` covers the longer lifetime.
+pub(crate) fn response_cents_with_cache_writes(
+    tokens: &AdapterTokens,
+    rates: &UsageMicros,
+    short_writes: u64,
+    short_write_rate: u64,
+) -> Result<u64, StoreError> {
+    let long_writes =
+        tokens
+            .cache_write_tokens
+            .checked_sub(short_writes)
+            .ok_or(StoreError::InvalidData(
+                "short cache writes exceed total writes",
+            ))?;
     const CENT_NUMERATOR: u128 = 10_000_000_000;
     let terms = [
-        (tokens.input_tokens, upper.input),
-        (tokens.cache_write_tokens, upper.cache_write),
-        (tokens.cache_read_tokens, upper.cache_read),
-        (tokens.output_tokens, upper.output),
+        (tokens.input_tokens, rates.input),
+        (short_writes, short_write_rate),
+        (long_writes, rates.cache_write),
+        (tokens.cache_read_tokens, rates.cache_read),
+        (tokens.output_tokens, rates.output),
     ];
     let numerator = terms
         .into_iter()
