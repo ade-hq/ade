@@ -1971,6 +1971,12 @@ export const en = {
         unanswered: (program: string) =>
           `${program} does not say who is signed in. adehq will ask again.`,
         wait: "Letters and events for the agent are waiting.",
+        signedOut: {
+          nobody: (program: string) =>
+            `Nobody is signed in to the ${program} account. Letters and events for the agent wait until you sign in.`,
+          expired: (program: string) =>
+            `The sign-in to the ${program} account has expired. Letters and events for the agent wait until you sign in.`,
+        },
         ownCommand:
           "The agent's background command is still running; it may go on by itself after it.",
         ownWork:

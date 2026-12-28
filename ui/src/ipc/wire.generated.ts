@@ -4485,6 +4485,7 @@ export type Common_LettersHeld = {
   id: string;
   since: Common_Timestamp;
   paid_elsewhere?: Common_PaidElsewhere;
+  signed_out?: "nobody" | "expired";
 };
 
 export type Common_AccountBinding = {

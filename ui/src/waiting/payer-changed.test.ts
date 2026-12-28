@@ -7,6 +7,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
+import { heldLine } from "../core/letters-held";
 import { language, setLanguage, strings } from "../strings";
 import { waitReason, waitSentence, waitTitle } from "./agent-wait";
 
@@ -72,4 +73,23 @@ test("the row asks for a decision and says why in the words of the tab", () => {
     setLanguage(before);
     flush();
   }
+});
+
+test("the row of a long wait says what the tab says of the sign-in", () => {
+  const wait: Common_Waits = {
+    id: "payer_unanswered:1:7:nobody",
+    reason: "payer_changed",
+    since: "2026-12-28T01:00:00.000Z",
+  };
+  const held = {
+    id: wait.id,
+    since: wait.since,
+    signed_out: "nobody",
+  } as const;
+  const why = heldLine(held, "claude_code");
+  expect(waitReason(wait, "claude_code", held)).toBe(why);
+  expect(waitSentence({ ...tab, letters_held: held }, wait)).toBe(
+    `${waitTitle(tab, wait)}. ${why}`,
+  );
+  expect(waitReason(wait, "claude_code"), "a silent client").not.toBe(why);
 });

@@ -3,6 +3,7 @@
 // also beside another wait of the same tab.
 import type {
   Common_AccountClient,
+  Common_LettersHeld,
   Common_PaidElsewhere,
   Common_Terminal,
   Common_Waits,
@@ -80,9 +81,10 @@ const keptLetter = (wait: Common_Waits) =>
 export function waitReason(
   wait: Common_Waits,
   client?: Common_AccountClient,
+  held?: Common_LettersHeld,
 ): string | undefined {
   // The line of the tab, word for word.
-  if (wait.reason === "payer_changed") return heldLine(wait, client);
+  if (wait.reason === "payer_changed") return heldLine(held ?? wait, client);
   if (keptLetter(wait))
     return payerUnknown(wait) ?? strings.waiting.payer.letterByKey;
   const unknown =
@@ -94,6 +96,6 @@ export function waitReason(
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   const title = waitTitle(terminal, wait);
   return keptLetter(wait) || wait.reason === "payer_changed"
-    ? `${title}. ${waitReason(wait, terminal.agent?.client)}`
+    ? `${title}. ${waitReason(wait, terminal.agent?.client, terminal.letters_held)}`
     : title;
 }

@@ -31,6 +31,7 @@ use crate::{
         },
         agents::RolePermission,
         common::ErrorCode,
+        terminals::SignedOut,
     },
 };
 
@@ -118,8 +119,29 @@ pub(crate) enum PaysNow {
     Plan,
     /// Something else, and it has a name: `Service::payers` gives it.
     Another,
-    /// Nobody has said who does.
-    Untold,
+    /// Nobody has said who does. With a reason the client has said that nobody is signed in.
+    Untold(Option<SignedOut>),
+}
+
+/// Why the client does not name the plan of the account.
+enum NotNamed {
+    SignedOut(SignInState),
+    Route(RouteFailure),
+}
+
+impl From<RouteFailure> for NotNamed {
+    fn from(cause: RouteFailure) -> Self {
+        Self::Route(cause)
+    }
+}
+
+impl From<NotNamed> for RouteFailure {
+    fn from(why: NotNamed) -> Self {
+        match why {
+            NotNamed::SignedOut(_) => Self::GiveUp(RecoveryEndReason::SignIn),
+            NotNamed::Route(cause) => cause,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -755,7 +777,7 @@ impl Service {
                     return said(skipped(id, MoveSkipReason::SignedOut));
                 }
                 Live::SignIn(_) => return said(by_key(may_spend(id, request.confirm_spend))),
-                Live::Nobody => return said(skipped(id, MoveSkipReason::SignedOut)),
+                Live::Nobody(_) => return said(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoNumbers => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
                 live @ (Live::NoAnswer | Live::Silent) => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
@@ -1089,7 +1111,7 @@ impl Service {
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
         self.route_stands(row, cwd, env, whose, codex)?;
-        self.plan_signed_in(row, cwd, env, start, whose)
+        Ok(self.plan_signed_in(row, cwd, env, start, whose)?)
     }
 
     /// The part of `route_for` that asks the client.
@@ -1100,7 +1122,7 @@ impl Service {
         env: &Environment,
         start: Start,
         whose: Whose,
-    ) -> std::result::Result<(), RouteFailure> {
+    ) -> std::result::Result<(), NotNamed> {
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
@@ -1108,11 +1130,11 @@ impl Service {
                     && names_a_token(row, &live)
                     && self.token_in_settings(row, cwd, env) => {}
                 // No answer from the client: ask again at the next check.
-                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
+                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check").into()),
                 SignInState::SignedIn => {
-                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute).into());
                 }
-                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+                state => return Err(NotNamed::SignedOut(state)),
             }
         }
         Ok(())
@@ -1134,7 +1156,7 @@ impl Service {
             || self.require_account_home(row).is_err()
             || self.account_view(row.clone()).home.state != HomeState::Ok
         {
-            return PaysNow::Untold;
+            return PaysNow::Untold(None);
         }
         let start = Start::Unpressed {
             renew_charges: false,
@@ -1142,11 +1164,17 @@ impl Service {
         match self.plan_signed_in(row, cwd, env, start, whose) {
             Ok(()) => PaysNow::Plan,
             // A client that says nothing leaves open what it named before.
-            Err(RouteFailure::Wait(_)) => PaysNow::Untold,
-            Err(RouteFailure::GiveUp(_)) if self.payers(row, cwd, env).is_empty() => {
-                PaysNow::Untold
-            }
-            Err(RouteFailure::GiveUp(_)) => PaysNow::Another,
+            Err(NotNamed::Route(RouteFailure::Wait(_))) => PaysNow::Untold(None),
+            Err(_) if !self.payers(row, cwd, env).is_empty() => PaysNow::Another,
+            // After it has refused a sign-in, the client says no more than that nobody is signed in.
+            Err(NotNamed::SignedOut(state)) => PaysNow::Untold(Some(
+                if [state, row.account.sign_in.state].contains(&SignInState::Expired) {
+                    SignedOut::Expired
+                } else {
+                    SignedOut::Nobody
+                },
+            )),
+            Err(NotNamed::Route(RouteFailure::GiveUp(_))) => PaysNow::Untold(None),
         }
     }
 
@@ -1260,7 +1288,7 @@ impl Service {
         Ok(match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
-                Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+                Ok(Live::Nobody(ended)) => Some((ended, "claude.ai")),
                 // The client has answered, so nobody waits for it.
                 Ok(Live::NoNumbers) => {
                     let why = RecoveryEndReason::Forwarded(NO_NUMBERS.into());
