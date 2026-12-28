@@ -1296,6 +1296,11 @@ impl Manager {
         self.park(&format!("{terminal}/handover-pack"))
     }
 
+    /// Holds a person's handover while its payment read is outside the role and repository locks.
+    pub(crate) fn park_handover_payment_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/handover-payment"))
+    }
+
     /// Holds the role's next recovery attempt between its last look at the account and what is
     /// written of it, or right after it fetched a package. Or holds the check of the agent that is
     /// to take the role over while the old one still stands.

@@ -51,6 +51,7 @@ struct Scope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Press {
+    offer: Uuid,
     account: Uuid,
     terms: Option<[u8; 32]>,
 }
@@ -107,12 +108,14 @@ impl Scope {
     fn of(receipt: &Receipt, mut args: JsonObject, account: Uuid) -> Option<Self> {
         // The accepted offer supplies the account and possibly its client. Everything else
         // belongs to the original request, including its project, role, generation and session.
+        // The payment snapshot has its own comparison and can be corrected on a later press.
         for field in [
             FIELD,
             "account_id",
             "expect_account_id",
             "client",
             "by_plan",
+            "payment_terms",
         ] {
             args.remove(field);
         }
@@ -196,9 +199,8 @@ impl Offers {
         cause
     }
 
-    /// Claim for one operation ID. Retries with that same ID still go through the normal
-    /// operation receipt, so a repeated response cannot spawn a second process.
-    pub(crate) fn claim(
+    /// Read the offer to check the choice. Admission binds it to one operation.
+    pub(crate) fn inspect(
         &self,
         receipt: &Receipt,
         args: &impl Serialize,
@@ -227,9 +229,9 @@ impl Offers {
         let client = args.get("client").cloned();
         let scope = Scope::of(receipt, args, account).ok_or_else(internal)?;
         let operation = receipt.request.op_id;
-        let mut offers = self.0.lock().expect("limit offers poisoned");
+        let offers = self.0.lock().expect("limit offers poisoned");
         let terms = offers
-            .get_mut(&confirmation.offer_id)
+            .get(&confirmation.offer_id)
             .filter(|offer| {
                 offer.expires > Instant::now()
                     && offer.scope == scope
@@ -237,11 +239,29 @@ impl Offers {
                     && offer.may_charge == confirmation.confirm_extra_charge
                     && client.is_none_or(|client| client == json!(offer.client))
             })
-            .map(|offer| {
-                offer.operation = Some(operation);
-                offer.terms
-            });
-        Ok(Press { account, terms })
+            .map(|offer| offer.terms);
+        Ok(Press {
+            offer: confirmation.offer_id,
+            account,
+            terms,
+        })
+    }
+
+    /// Bind an offer at admission, after checking the payment terms. The same operation still
+    /// goes through its existing receipt and cannot start a second process.
+    pub(crate) fn bind(&self, press: Press, receipt: &Receipt) -> Result<(), Error<ErrorCode>> {
+        let operation = receipt.request.op_id;
+        let mut offers = self.0.lock().expect("limit offers poisoned");
+        let offer = offers
+            .get_mut(&press.offer)
+            .filter(|offer| {
+                offer.expires > Instant::now()
+                    && Some(offer.terms) == press.terms
+                    && offer.operation.is_none_or(|op| op == operation)
+            })
+            .ok_or_else(retry)?;
+        offer.operation = Some(operation);
+        Ok(())
     }
 }
 

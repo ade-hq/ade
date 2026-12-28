@@ -208,7 +208,7 @@ export function HandoverStatus(props: {
         ...ids,
         action,
         pack_sha256: current.sha,
-        ...shownPayment(props.controls.client(), account()),
+        ...shownPayment(props.controls.client(), account(), Boolean(payment())),
       };
     else return;
     setError(undefined);

@@ -510,7 +510,7 @@ pub(super) async fn the_person_starts(
     ok(&started).clone()
 }
 
-async fn shown_terms(owner: &mut Client, account: &Account) -> Value {
+pub(super) async fn shown_terms(owner: &mut Client, account: &Account) -> Value {
     let listed = owner.req("account.list", json!({})).await;
     ok(&listed)["accounts"]
         .as_array()

@@ -938,7 +938,11 @@ export function HandoverPanel(props: {
       args: {
         ...args,
         ...(!local()
-          ? shownPayment(props.controls.client(), paymentAccount())
+          ? shownPayment(
+              props.controls.client(),
+              paymentAccount(),
+              Boolean(legacyWords()?.cost || cloudWarning()),
+            )
           : {}),
       },
       pack: fresh(),

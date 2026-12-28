@@ -157,7 +157,11 @@ import {
   type ResolveLaunch,
   type ShownResolution,
 } from "./legacy-launch";
-import { shownPayment, supportsPaymentTerms } from "./payment-terms";
+import {
+  paymentWarning,
+  shownPayment,
+  supportsPaymentTerms,
+} from "./payment-terms";
 import {
   clientPromptsLine,
   createClientPrompts,
@@ -1524,12 +1528,6 @@ export function RoleTabHeader(props: {
           account_id: restoreLimit() ? currentAccount() : undefined,
           expect_account_id: resolution?.resolution.binding.account_id,
         }),
-    ...(!local()
-      ? shownPayment(
-          props.controls.client(),
-          resolution?.resolution.account ?? sessionCostAccount(session),
-        )
-      : {}),
   });
   const confirmationLookup = (
     session: LaunchSession,
@@ -1560,16 +1558,33 @@ export function RoleTabHeader(props: {
       session: LaunchSession,
       then = (run: () => void) => run(),
       legacyVisible = () => false,
+      visibleCost: () => string | undefined = () => undefined,
     ) =>
     () => {
       if (props.controls.busy() || naming(session)) return;
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
+      const hasTerms = !local() && (session !== "resume" || resumeAccount());
+      const costAccount = hasTerms
+        ? (resolution?.resolution.account ?? sessionCostAccount(session))
+        : undefined;
+      const confirmationCost = hasTerms
+        ? sessionCost(session, costAccount)
+        : undefined;
+      const running = props.terminal.state === "running";
+      const displayed = running ? confirmationCost : visibleCost();
       const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
         ...shownNow(session, resolution),
+        ...(hasTerms && (running || legacyVisible() || displayed)
+          ? shownPayment(
+              props.controls.client(),
+              costAccount,
+              Boolean(displayed),
+            )
+          : {}),
       });
       const preview = launchPreviews[session].preview();
       const refusal = refusedBeforePress(preview, agent().role_id);
@@ -1624,10 +1639,11 @@ export function RoleTabHeader(props: {
                 ...at,
                 ...(named && {
                   expect_account_id: named.resolution.binding.account_id,
-                  ...shownPayment(
+                  payment_terms: shownPayment(
                     props.controls.client(),
                     named.resolution.account,
-                  ),
+                    Boolean(accountCostHint(named.resolution.account)),
+                  ).payment_terms,
                 }),
               },
               props.rosterStart ? true : undefined,
@@ -1637,7 +1653,7 @@ export function RoleTabHeader(props: {
           },
           undefined,
           account,
-          sessionCost(session),
+          confirmationCost,
           () => Boolean(chargeAccount()),
           accountId,
           lookup,
@@ -1884,10 +1900,11 @@ export function RoleTabHeader(props: {
       const args = { ...request.args, ...at };
       if (named) {
         args.expect_account_id = named.resolution.binding.account_id;
-        Object.assign(
-          args,
-          shownPayment(props.controls.client(), named.resolution.account),
-        );
+        args.payment_terms = shownPayment(
+          props.controls.client(),
+          named.resolution.account,
+          Boolean(accountCostHint(named.resolution.account)),
+        ).payment_terms;
       }
       const resolution = named ?? request.resolution;
       if (request.pack) {
@@ -2179,18 +2196,15 @@ export function RoleTabHeader(props: {
       props.controls.accounts()?.list(),
     );
   };
-  const sessionCost = (session: LaunchSession) => {
-    const account = sessionCostAccount(session);
-    return (
-      accountCostHint(account) ??
-      (!account &&
-      !local() &&
-      supportsPaymentTerms(props.controls.client()) &&
-      (session !== "resume" || resumeAccount())
-        ? strings.core.launchAccount.maybePaidStart
-        : undefined)
-    );
-  };
+  const sessionCost = (
+    session: LaunchSession,
+    account = sessionCostAccount(session),
+  ) =>
+    local() || (session === "resume" && !resumeAccount())
+      ? undefined
+      : supportsPaymentTerms(props.controls.client())
+        ? paymentWarning(props.controls.client(), account)
+        : accountCostHint(account);
   const startCostId = createUniqueId();
   const cost = useChargeNotice(
     startCostId,
@@ -2302,6 +2316,7 @@ export function RoleTabHeader(props: {
           session,
           undefined,
           () => Boolean(startHint()),
+          startCost,
         )();
       })}
       primary
@@ -3153,6 +3168,7 @@ export function RoleTabHeader(props: {
                       "resume",
                       (run) => closeThen(run)(),
                       () => !resumeOwn() && !resumeReason(),
+                      () => (resumeOwn() ? undefined : menuCost("resume")),
                     )}
                   />
                 </Show>
@@ -3170,6 +3186,7 @@ export function RoleTabHeader(props: {
                       "new",
                       (run) => closeThen(run)(),
                       () => true,
+                      () => menuCost("new"),
                     )}
                   />
                 </Show>

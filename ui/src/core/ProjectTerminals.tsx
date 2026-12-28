@@ -754,7 +754,7 @@ export function createProjectTerminals(
           "session" in sent
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
-        const paymentSnapshot = shownPayment(connected, account);
+        const paymentSnapshot = shownPayment(connected, account, true);
         const cost =
           (paymentSnapshot.payment_terms
             ? paymentCost(paymentSnapshot.payment_terms, account?.label ?? "")
@@ -792,7 +792,7 @@ export function createProjectTerminals(
         const accountClient = refusal.client ?? account?.client ?? sent.client;
         sent = {
           ...sent,
-          ...paymentSnapshot,
+          payment_terms: paymentSnapshot.payment_terms,
           ...(!resume &&
           accountClient &&
           (refusal.kind !== "full" ||
@@ -807,14 +807,18 @@ export function createProjectTerminals(
                 confirm_full_limit: undefined,
                 confirm_unknown_limit: {
                   offer_id: refusal.offerId,
-                  ...(cost ? { confirm_extra_charge: true } : {}),
+                  ...(refusal.mayChargeExtra
+                    ? { confirm_extra_charge: true }
+                    : {}),
                 },
               }
             : {
                 confirm_unknown_limit: undefined,
                 confirm_full_limit: {
                   read_at: refusal.readAt,
-                  ...(cost ? { confirm_extra_charge: true } : {}),
+                  ...(refusal.mayChargeExtra
+                    ? { confirm_extra_charge: true }
+                    : {}),
                 },
               }),
         };

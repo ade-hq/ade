@@ -187,9 +187,6 @@ export function startWaitingRole(
             },
           }
         : namedArgs(role)),
-      ...(role.local
-        ? {}
-        : shownPayment(controls.client(), resolution?.resolution.account)),
       ...shown,
     },
     undefined,
@@ -290,15 +287,23 @@ export function createWaitingLaunch(
     if (account() || isPaused(shown) || shown.choice?.applies) return;
     return shown;
   };
-  const paymentAccounts = hold(() => controls.accounts()?.list() ?? []);
   const paymentAccount = hold(() => {
     const sent = shownArgs(preview());
-    const id = sent.expect_account_id;
     return (
       shownLegacy()?.resolution.account ??
-      paymentAccounts().find((row) => row.id === id)
+      controls
+        .accounts()
+        ?.list()
+        .find((row) => row.id === sent.expect_account_id)
     );
   });
+  const warning = () => paymentWarning(controls.client(), paymentAccount());
+  const cost = () =>
+    role().local ? undefined : (legacyWords()?.cost ?? warning());
+  const paymentForRow = () =>
+    role().local
+      ? {}
+      : shownPayment(controls.client(), paymentAccount(), Boolean(cost()));
   return {
     naming,
     preview,
@@ -328,11 +333,7 @@ export function createWaitingLaunch(
     /** The account cell holds a sentence, too long for its column. */
     wholeRow: () => !naming() && needsWholeRow(preview()),
     resolved: () => Boolean(legacyWords()),
-    cost: () =>
-      role().local
-        ? undefined
-        : (legacyWords()?.cost ??
-          paymentWarning(controls.client(), paymentAccount())),
+    cost,
     /** The account a person chose for the role, by its name, whether or not it can start now. */
     chosenAccount: () => {
       const choice = preview()?.choice;
@@ -378,6 +379,7 @@ export function createWaitingLaunch(
       model?: string,
       fromCard?: ShownResolution,
       defaultFullAccount?: string,
+      payment = paymentForRow(),
     ) {
       if (!picked) {
         if (naming()) return;
@@ -406,16 +408,7 @@ export function createWaitingLaunch(
             ? { client_chosen: true }
             : {}),
           ...(model ? { model } : {}),
-          ...(role().local
-            ? {}
-            : shownPayment(
-                controls.client(),
-                picked || defaultFullAccount
-                  ? paymentAccounts().find(
-                      (row) => row.id === (picked ?? defaultFullAccount),
-                    )
-                  : (resolution?.resolution.account ?? paymentAccount()),
-              )),
+          ...payment,
         },
         resolution,
         Boolean(defaultFullAccount),

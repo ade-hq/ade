@@ -9,20 +9,29 @@ import { strings } from "../strings";
 const feature = "payment_terms";
 const text = strings.core.launchAccount;
 
-export function supportsPaymentTerms(client: CoreClient | undefined): boolean {
+type PaymentConnection = {
+  welcome: Pick<CoreClient["welcome"], "features">;
+};
+
+export function supportsPaymentTerms(
+  client: PaymentConnection | undefined,
+): boolean {
   return Boolean(client?.welcome.features.includes(feature));
 }
 
 export function shownPayment(
-  client: CoreClient | undefined,
+  client: PaymentConnection | undefined,
   account: Common_Account | undefined,
+  costShown: boolean,
 ) {
   if (
     !supportsPaymentTerms(client) ||
     (account && !hasPaymentTerms(account.client))
   )
     return {};
-  return { payment_terms: paymentSnapshot(account) };
+  const terms = paymentSnapshot(account);
+  if (!costShown && paymentCost(terms, account?.label ?? "")) return {};
+  return { payment_terms: terms };
 }
 
 export function hasPaymentTerms(client: Common_Account["client"]): boolean {
@@ -47,7 +56,7 @@ export function paymentWarning(
   client: CoreClient | undefined,
   account: Common_Account | undefined,
 ): string | undefined {
-  const snapshot = shownPayment(client, account).payment_terms;
+  const snapshot = shownPayment(client, account, true).payment_terms;
   if (snapshot) return paymentCost(snapshot, account?.label ?? "");
   if (account?.antigravity_google_cloud)
     return strings.core.antigravityRoute.warning;

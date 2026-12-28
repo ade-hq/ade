@@ -748,17 +748,14 @@ impl Manager {
                     .or_else(|| args.account_id.clone()),
                 session: AdapterSessionMode::New,
             };
-            let (role, terminal, snapshot, location, sandbox, project_record) = {
-                let db = store.lock().expect("store poisoned");
-                if let Some(result) = receipt.check(&*db)? {
-                    return Ok(result);
-                }
-                let role = live_role(&db, &args.role_id)?;
-                refuse(&db, &role.id)?;
-                let terminal = role_terminal(&db, &role)?;
+            let preflight = |db: &Store, first: &mut First| -> Result<_> {
+                let role = live_role(db, &args.role_id)?;
+                refuse(db, &role.id)?;
+                let terminal = role_terminal(db, &role)?;
+                first.sees(self, db, &role, Some(&terminal))?;
                 expect_generation(terminal.generation, Some(args.expect_generation))?;
-                let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
-                let mut snapshot = Snapshot::read(&db, &role.id, &target, None)?;
+                let location = role_location(service, db, &project, &role_cwd(&terminal))?;
+                let mut snapshot = Snapshot::read(db, &role.id, &target, None)?;
                 super::roles::refuse_profile_client(args.profile, snapshot.to.client)?;
                 if matches!(args.model, Some(None)) {
                     snapshot.to.model = None;
@@ -777,11 +774,11 @@ impl Manager {
                     snapshot.to.account_id.as_deref(),
                 )?;
                 let worktree = location.worktree.as_deref();
-                let sandbox = relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
+                let sandbox = relaunch_sandbox(service, db, receipt, &role, args, worktree)?;
                 super::roles::sandbox_account_preflight(
                     service,
                     sandbox.mode,
-                    &db,
+                    db,
                     snapshot.to.client,
                     snapshot.to.account_id.as_deref(),
                 )?;
@@ -789,43 +786,51 @@ impl Manager {
                 successor.patch_profile(args.profile);
                 super::roles::permission_preflight(
                     service,
-                    &db,
+                    db,
                     &successor,
                     snapshot.to.client,
                     snapshot.to.account_id.as_deref(),
                     location.cwd.as_path(),
                 )?;
-                refuse_held(&db, snapshot.to.account_id.as_deref())?;
-                let project = role_project_record(&db, &project)?;
-                (role, terminal, snapshot, location, sandbox, project)
+                refuse_held(db, snapshot.to.account_id.as_deref())?;
+                let project = role_project_record(db, &project)?;
+                Ok((role, terminal, snapshot, location, sandbox, project))
+            };
+            let mut first = First::default();
+            let (before, _terminal, snapshot, _, _, _) = {
+                let db = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*db)? {
+                    return Ok(result);
+                }
+                preflight(&db, &mut first)?
             };
             let binding = payment_binding(&snapshot.to);
             drop(_turn);
             drop(_order);
+            #[cfg(test)]
+            self.pass_gate(&format!("{}/handover-payment", _terminal.id));
             let payment_check = payment_terms::Check::read(
                 service,
                 store,
                 binding.as_ref(),
                 args.payment_terms.as_ref(),
                 pressed.wait(),
-            )?;
+            );
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
-            {
+            let (role, terminal, snapshot, location, sandbox, project_record) = {
                 let db = store.lock().expect("store poisoned");
                 if let Some(result) = receipt.check(&*db)? {
                     return Ok(result);
                 }
-                let fresh = live_role(&db, &args.role_id)?;
-                refuse(&db, &fresh.id)?;
-                expect_generation(
-                    role_terminal(&db, &fresh)?.generation,
-                    Some(terminal.generation),
-                )?;
-                if fresh != role {
+                let (role, terminal, snapshot, location, sandbox, project_record) =
+                    preflight(&db, &mut first)?;
+                if role != before || payment_binding(&snapshot.to) != binding {
                     return Err(stale());
                 }
-            }
+                (role, terminal, snapshot, location, sandbox, project_record)
+            };
+            let payment_check = payment_check?;
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
             let id = Uuid::now_v7();

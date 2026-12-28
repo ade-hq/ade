@@ -9544,6 +9544,7 @@ async function runningAntigravity(
   account?: Common_Account,
   language: Language = "ru",
   restoreLimit?: Common_Terminal["restore_limit"],
+  paymentTerms?: true,
 ) {
   const stopped = legacyStopped(true);
   const terminal: Common_Terminal = {
@@ -9562,6 +9563,7 @@ async function runningAntigravity(
   return open(page, language, 800, {
     terminal,
     previews: byPlan,
+    paymentTerms,
     unplanned: true,
     resolves: true,
     accounts: [
@@ -10100,5 +10102,78 @@ test(
         { payment_terms: shown },
         { expect_account_id: account.id, payment_terms: current },
       ]);
+  },
+);
+
+test(
+  "ADE-1083 the waiting-role palette does not send undisclosed payment terms",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const lead = {
+      ...roles.find((role) => role.id === leadRole)!,
+      client: "antigravity",
+      model: "gemini-4-neon-high",
+    } satisfies Common_AdapterRole;
+    const view = await open(
+      page,
+      "en",
+      1024,
+      {
+        previews: byPlan,
+        naming: "hold",
+        control: true,
+        roles: [lead],
+        paymentTerms: true,
+      },
+      "agents",
+    );
+    const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+    await expect(row).toContainText(en.accounts.plan.checking);
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: en.shell.palette.title });
+    const label = en.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    const start = palette.getByRole("option", { name: label, exact: true });
+    await start.click();
+    const selected = start.filter({ hasText: lead.title });
+    await expect(selected).not.toContainText(
+      en.core.launchAccount.maybePaidStart,
+    );
+    await expect(selected).not.toContainText(
+      en.core.launchAccount.payment.chargesUnreadable,
+    );
+    await selected.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    const [request] = await view.changes();
+    expect(request?.args).toMatchObject({ role: { key: lead.key } });
+    expect(request?.args).not.toHaveProperty("payment_terms");
+  },
+);
+
+test(
+  "ADE-1083 a plain Resume without an account sends no payment terms",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const view = await runningAntigravity(
+      page,
+      undefined,
+      "ru",
+      undefined,
+      true,
+    );
+    const question = await paletteRelaunch(page, "resume");
+    await expect(question).toBeVisible();
+    await expect(question.locator(".role-launch-cost")).toHaveCount(0);
+    await expect(question.getByText(googleCloudRestart.label)).toHaveCount(0);
+    await question
+      .getByRole("button", {
+        name: view.role.confirmYes(view.role.restartSession),
+      })
+      .click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    const [request] = await view.relaunches();
+    expect(request).toMatchObject({ session: "resume" });
+    expect(request).not.toHaveProperty("expect_account_id");
+    expect(request).not.toHaveProperty("payment_terms");
   },
 );

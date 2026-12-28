@@ -1,3 +1,4 @@
+use super::super::super::super::unseen_payer::shown_terms;
 use super::*;
 
 const OFFER: &str = "confirm_unknown_limit";
@@ -36,7 +37,8 @@ async fn a_saved_antigravity_resume_uses_a_persons_unknown_limit_consent_once() 
     let mut case = paid_resume().await;
     let reply = case.press().await;
     let offer = question(&case, &reply, true);
-    let args = accept(&case, offer, true);
+    let mut args = accept(&case, offer, true);
+    args["payment_terms"] = shown_terms(&mut case.owner, &case.account).await;
 
     let answer = case
         .owner
@@ -58,6 +60,55 @@ async fn a_saved_antigravity_resume_uses_a_persons_unknown_limit_consent_once() 
         "the same offer cannot start a second process: {replay}"
     );
     assert!(case.vendor.launches.try_recv().is_err());
+}
+
+async fn payment_refusal_keeps_offer(stale: bool) {
+    let mut case = Resume::new(true).await;
+    let earlier = if stale {
+        Some(shown_terms(&mut case.owner, &case.account).await)
+    } else {
+        None
+    };
+    credits_on(&case.account);
+    case.vendor.silent.store(true, Ordering::Release);
+    let reply = case.press().await;
+    let offer = question(&case, &reply, true);
+    let shown = shown_terms(&mut case.owner, &case.account).await;
+    let mut args = accept(&case, offer, true);
+    if let Some(earlier) = earlier {
+        assert_eq!(earlier["extra_charges"], "none");
+        args["payment_terms"] = earlier;
+    }
+    let expected = if stale {
+        "payment_terms_changed"
+    } else {
+        "payment_terms_required"
+    };
+    let refused = case
+        .owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["details"]["reason"], expected, "{refused}");
+    assert!(case.vendor.launches.try_recv().is_err());
+
+    args["payment_terms"] = shown;
+    let started = case
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    assert_eq!(started["ok"], true, "the same offer still works: {started}");
+    assert_account(ok(&started), &case.account);
+    case.vendor.launches.recv_timeout(BOUND).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_payment_terms_do_not_use_up_an_unknown_limit_offer() {
+    payment_refusal_keeps_offer(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outdated_payment_terms_do_not_use_up_an_unknown_limit_offer() {
+    payment_refusal_keeps_offer(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

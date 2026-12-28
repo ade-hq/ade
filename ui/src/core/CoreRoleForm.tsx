@@ -458,6 +458,7 @@ export function CoreRoleForm(props: {
     const payment = shownPayment(
       props.controls.client(),
       account,
+      true,
     ).payment_terms;
     return payment && paymentCost(payment, account?.label ?? "");
   };
@@ -728,6 +729,7 @@ export function CoreRoleForm(props: {
                           ...shownPayment(
                             props.controls.client(),
                             costAccount(),
+                            Boolean(googleCloudWarning()),
                           ),
                         }),
                     ...(managed() && writesInDialogue(startClient())

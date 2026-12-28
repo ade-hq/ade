@@ -1259,7 +1259,7 @@ impl Manager {
                 service
                     .accounts
                     .unknown_limits
-                    .claim(receipt, args, confirmation)?;
+                    .inspect(receipt, args, confirmation)?;
             }
             if args.confirm_full_limit.is_some() {
                 direct_launch_gates(receipt, args.confirm_full_limit.as_ref(), false, false)?;
@@ -1427,7 +1427,7 @@ impl Manager {
             {
                 return Err(invalid(unknown_limit::POINTER));
             }
-            Gates::PressedAtUnknown(service.accounts.unknown_limits.claim(
+            Gates::PressedAtUnknown(service.accounts.unknown_limits.inspect(
                 receipt,
                 args,
                 confirmation,
@@ -2615,7 +2615,7 @@ impl Manager {
             {
                 return Err(invalid(unknown_limit::POINTER));
             }
-            Gates::PressedAtUnknown(service.accounts.unknown_limits.claim(
+            Gates::PressedAtUnknown(service.accounts.unknown_limits.inspect(
                 receipt,
                 args,
                 confirmation,
@@ -3366,6 +3366,9 @@ impl Manager {
             let decision = (launch.account_pick.as_ref())
                 .and_then(|pick| pick.admitted(None, launch.row.generation));
             let changes = history::changes(decision.as_ref());
+            if let Gates::PressedAtUnknown(press) = gates {
+                service.accounts.unknown_limits.bind(press, receipt)?;
+            }
             if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                 return Ok(result);
             }
@@ -4424,6 +4427,9 @@ impl Manager {
                     .update_operation(receipt.request.op_id, &progress, None, now(), &changes)
                     .map_err(store_failure)?,
                 Some(receipt) => {
+                    if let Gates::PressedAtUnknown(press) = gates {
+                        service.accounts.unknown_limits.bind(press, receipt)?;
+                    }
                     if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                         return Ok(result);
                     }

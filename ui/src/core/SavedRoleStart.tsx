@@ -1,4 +1,4 @@
-import { paymentWarning } from "./payment-terms";
+import { paymentWarning, shownPayment } from "./payment-terms";
 import {
   Match,
   Show,
@@ -494,17 +494,25 @@ export function SavedRoleStart(props: {
     const account = legacyCostAccount();
     return account && canCheckUnknownCharges(account) ? account.id : undefined;
   };
-  const cloudWarning = props.hold(() => {
-    if (legacyWords()?.cost) return;
+  const paymentAccount = props.hold(() => {
     const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
-    return paymentWarning(
-      controls.client(),
+    return (
       controls
         .accounts()
         ?.list()
-        .find((account) => account.id === id),
+        .find((account) => account.id === id) ?? legacy()?.resolution.account
     );
   });
+  const cloudWarning = () =>
+    legacyWords()?.cost
+      ? undefined
+      : paymentWarning(controls.client(), paymentAccount());
+  const payment = () =>
+    shownPayment(
+      controls.client(),
+      paymentAccount(),
+      Boolean(legacyWords()?.cost || cloudWarning()),
+    );
   const cloudWarningId = createUniqueId();
   const accountHintId = createUniqueId();
   function openSetup() {
@@ -639,6 +647,9 @@ export function SavedRoleStart(props: {
                         launch.start(
                           account().id,
                           needsModel() ? model().trim() : undefined,
+                          undefined,
+                          undefined,
+                          payment(),
                         )
                       }
                     >
@@ -809,6 +820,7 @@ export function SavedRoleStart(props: {
                   !launch.planned() && !accountChoice() && resolved?.atFull
                     ? resolved.id
                     : undefined,
+                  payment(),
                 );
               }}
             >

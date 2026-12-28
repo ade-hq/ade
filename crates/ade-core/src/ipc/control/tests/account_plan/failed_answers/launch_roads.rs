@@ -546,6 +546,55 @@ async fn a_handover_with_credits_switched_on_keeps_the_outgoing_agent_running() 
     assert!(team.vendor.launches.try_recv().is_err());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_the_handover_payment_read_prevents_relaunch() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let mut stopper = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&team.antigravity, None)],
+        &[],
+        false,
+    );
+    let terminal = &team.started["terminal"];
+    let gate = core
+        .service()
+        .pty
+        .park_handover_payment_of(terminal["id"].as_str().unwrap());
+    let waiting = gate.clone();
+    let (reply, stopped) = tokio::join!(team.replacement(&mut owner), async {
+        let parked = tokio::task::spawn_blocking(move || waiting.parks_within(BOUND))
+            .await
+            .unwrap();
+        let stopped = if parked {
+            let mut args = stop(&team.started);
+            args["stop_now"] = json!(true);
+            stopper.mutation("agent.stop", args, Uuid::now_v7()).await
+        } else {
+            Value::Null
+        };
+        gate.open();
+        stopped
+    });
+    assert!(
+        matches!(
+            ok(&stopped)["outcome"].as_str(),
+            Some("graceful" | "forced")
+        ),
+        "{stopped}"
+    );
+    assert_eq!(reply["error"]["code"], "interrupted", "{reply}");
+    assert_eq!(
+        reply["error"]["message"], "The agent was stopped before it started",
+        "{reply}"
+    );
+    assert!(team.vendor.launches.try_recv().is_err());
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+}
+
 async fn handover_after_stop(change_credits: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;

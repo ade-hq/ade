@@ -1612,7 +1612,11 @@ export function StartForm(props: {
                     ? { expect_account_id: expected }
                     : {}),
               ...(!local()
-                ? shownPayment(props.controls.client(), paymentAccount())
+                ? shownPayment(
+                    props.controls.client(),
+                    paymentAccount(),
+                    Boolean(launchWarning()),
+                  )
                 : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
