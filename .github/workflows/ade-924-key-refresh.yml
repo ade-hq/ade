@@ -1,0 +1,145 @@
+name: ADE-924 linked key refresh evidence
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-refresh]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  named:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and key refresh cases (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy for all core targets
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run both launch cases by exact name
+        run: |
+          set -euo pipefail
+          for client in claude codex; do
+            case_name="accounts::billing_route::tests::linked_${client}_launch_refreshes_its_helper_after_sixty_seconds"
+            output=$(mktemp)
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact 2>&1 | tee "$output"
+            grep -Fx 'running 1 test' "$output"
+            grep -F 'test result: ok. 1 passed; 0 failed' "$output"
+          done
+      - name: Remove just the refresh settings
+        run: |
+          node --input-type=module <<'JS_CONTROL'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          const claude = 'crates/ade-core/src/agents/claude/launch.rs';
+          const source = readFileSync(claude, 'utf8');
+          const start = source.indexOf('        let refresh = billing_route::OWNED_KEY_REFRESH_MS.to_string();');
+          const end = source.indexOf('        self.recorded["env_names"]', start);
+          const settings = source.slice(start, end);
+          if (start < 0 || !settings.includes('CLAUDE_KEY_REFRESH_ENV, refresh.as_str()') ||
+              !settings.includes('CLAUDE_KEY_REFRESH_ENV] = json!(refresh)') ||
+              settings.trimEnd().split('\n').length !== 5) {
+            throw Error('Could not isolate the Claude launch refresh settings');
+          }
+          writeFileSync(claude, source.slice(0, start) + source.slice(end));
+          const codex = 'crates/ade-core/src/accounts/billing_route.rs';
+          const provider = readFileSync(codex, 'utf8');
+          const interval = '                ("refresh_interval_ms".into(), OWNED_KEY_REFRESH_MS.into()),\n';
+          if (provider.split(interval).length !== 2) throw Error('Could not isolate the Codex launch refresh setting');
+          writeFileSync(codex, provider.replace(interval, ''));
+          JS_CONTROL
+      - name: Require both cases to detect the missing refresh setting
+        run: |
+          set -euo pipefail
+          for client in claude codex; do
+            case_name="accounts::billing_route::tests::linked_${client}_launch_refreshes_its_helper_after_sixty_seconds"
+            output=$(mktemp)
+            status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact >"$output" 2>&1 || status=$?
+            cat "$output"
+            test "$status" = 101
+            grep -Fx 'running 1 test' "$output"
+            grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
+            grep -F 'left: None' "$output"
+            grep -F 'right: Some' "$output"
+          done
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Key replacement (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run account key cases
+        run: |
+          bash scripts/browser-e2e.sh account-key-locked.spec.ts \
+            --project "$ENGINE" --workers 2
+      - name: Require the phone frame
+        run: |
+          if [[ "$ENGINE" == webkit ]]; then language=ru; else language=en; fi
+          path=$(find artifacts -name "key-replacement.$language.390.png" -print -quit)
+          test -n "$path"
+          printf '%s\n' "$path"
+      - name: Upload browser frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-924-key-refresh-${{ matrix.engine }}
+          path: artifacts/
+          retention-days: 7
