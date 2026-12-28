@@ -220,17 +220,52 @@ async fn a_persons_yes_takes_the_waiting_letter_along() {
     letter.went_in(&scene.core, owner, &launch).await;
 }
 
+/// The agent's tab in the first event that shows it `is` so.
+async fn tab_event(events: &mut Client, idle: &Value, is: impl Fn(&Value) -> bool) -> Value {
+    let mut last = Value::Null;
+    let seen = tokio::time::timeout(BOUND, async {
+        loop {
+            let event = events.read().await;
+            let tab = &event["data"]["terminal"];
+            if event["name"] == "terminal.updated" && tab["id"] == idle["terminal"]["id"] {
+                last = tab.clone();
+                if is(tab) {
+                    return;
+                }
+            }
+        }
+    });
+    let seen = seen.await;
+    println!("ADE1108 the tab of a letter: {}", last["waits"]);
+    assert!(seen.is_ok(), "no such event of the tab: {last}");
+    last
+}
+
 /// Nobody can ask such an account, as every Claude Code account on Windows, so the queue says that
-/// the person has to start the agent.
+/// the person has to start the agent. So does the agent's tab, until the letter is taken back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_says_that_nobody_can_ask_the_account() {
     let (core, mut team, account, _, idle, _peer) =
         by_agents::claude_with_an_idle_agent("unknown").await;
+    let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let subscribed = json!({"topics":["terminals"]});
+    ok(&events.req("events.subscribe", subscribed).await);
     let letter = Letter::given(&core, &mut team, idle).await;
     let details = letter
         .waits((&core, &mut team.owner), &account, "vendor_limit_unknown")
         .await;
     assert_eq!(details["unaskable"], true, "{details}");
+    let entry = letter.entry(&mut team.owner, |_| true).await;
+    let id = format!("limit_letter:{}", entry["op_id"].as_str().unwrap());
+    let tab = tab_event(&mut events, &letter.idle, |tab| tab["waits"]["id"] == id).await;
+    assert_eq!(tab["waits"]["reason"], "limit", "{tab}");
+    let recall = json!({"queued_dispatch_id":entry["op_id"], "why":"No longer needed"});
+    let recalled = team
+        .owner
+        .mutation("task.recall", recall, Uuid::now_v7())
+        .await;
+    assert_eq!(recalled["ok"], true, "{recalled}");
+    tab_event(&mut events, &letter.idle, |tab| tab["waits"].is_null()).await;
 }
 
 /// Work past the plan may cost money there, and the person says yes to that. The letter that goes
