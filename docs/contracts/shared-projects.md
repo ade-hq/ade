@@ -248,8 +248,10 @@ and reply ID. Check active membership before resending the grant.
 Every admitted frame carries `v, kind, project_id, epoch, sender_member_id,
 installation_id, op_id, stream, seq, payload`. Use unsigned decimal strings
 for sequence numbers. The sender owns the sequence per recipient and stream.
-The board also carries its own project sequence. Never expose gaps in a
-private ledger. Timestamps are display data.
+From piece 2, board events, snapshots and resume carry the board position
+`(epoch, writer_term, sequence)`. Compare board sequences only within the
+same epoch and writer term. Never expose gaps in a private ledger.
+Timestamps are display data.
 
 - `grant, revoke` carry the grant ID and terminal state. A grant includes
   the creator, roster, rights and epoch. A revocation can close an older
@@ -277,9 +279,9 @@ private ledger. Timestamps are display data.
 
 Control replies and heartbeats do not advance data cursors. For the first
 piece a complete board snapshot can skip obsolete revisions. The guest
-acks the new revision only after commit. Use the next contiguous sequence
-for later deltas. On a lost acknowledgement resume from the guest's
-committed cursor.
+acks the new revision only after commit. Later deltas use the next
+contiguous sequence within the same board base. On a lost acknowledgement
+resume from the guest's committed cursor.
 
 The first piece sends full lists on change. This fits the small trial.
 Coalesce changes while a transfer is pending. Store revision and outgoing
@@ -446,7 +448,7 @@ the accepted version or a conflict with both values and a choice to retry.
   A board move cannot close work. Publish the resulting placement with its
   execution event. Keep one holder and one open assignment chain per task.
 
-Keep the last confirmed sequence and a snapshot at compaction. Replay
+Keep the last confirmed board position and a snapshot at compaction. Replay
 contiguous events only if their fields are still allowed. A missing range
 or a range containing withdrawn content gets a fresh authorized snapshot.
 Keep local drafts apart from confirmed rows. A later binding to
@@ -460,9 +462,17 @@ epoch before admitting writes under it. While waiting, the creator can block
 its own sends and record a pending removal. Show the last confirmed roster
 and pending change.
 If the writer left, was removed or lost their installation, the creator
-can explicitly take writing back. Advance the epoch and revoke the old
-writer grant. Resume from the last confirmed board. Reject old writer
-traffic when it returns. Unconfirmed edits stay local drafts.
+can explicitly take writing back. Advance the epoch, revoke the old
+writer grant and set a new base from the creator's last confirmed board.
+The full recovery snapshot contains only the shared part of the creator's
+board, with every card marked private excluded.
+
+Replay no deltas across the recovery base. Each still-admitted peer
+entering the new epoch atomically replaces its confirmed board with the
+full snapshot. Keep old-epoch confirmed rows and edits absent from the
+snapshot as local drafts with a visible note. Resubmitted drafts get new
+keys. A disconnected former writer can still confirm writes locally until
+it learns of the new epoch. Those writes then follow the same draft rule.
 
 ### 3. Agent mail and the team's chat (not built)
 
@@ -591,10 +601,16 @@ Each work offer carries the PM term. A new term invalidates pending offers
 from older terms. Check the term with the current writer before committing
 an assignment. Reject a stale term.
 
-For handback, the acting PM durably freezes offers first. The writer
+For ordinary handback, the acting PM durably freezes offers and the writer
 commits the last accepted action and new PM term before the returning PM
-can dispatch. Retry with the same operation ID after a lost reply. The
-acting PM stays frozen.
+can dispatch. If the acting PM is also the writer, freeze and commit the
+action and term in one transaction. Retry with the same operation ID
+after a lost reply. The acting PM stays frozen.
+
+If the acting PM left, was removed or lost their installation, the creator
+can explicitly take PM duty back without waiting for a freeze. Advance the
+epoch and PM term, void the old delegation and refuse its offers. If the
+same member held both duties, recover them in the same epoch change.
 The creator settles disputed choices.
 
 Board writing and PM duty are separate. For writer handoff the old writer
@@ -664,7 +680,9 @@ Keep the ordinary safeguards in force.
   `pty/lifecycle/gates.rs` and `pty/lifecycle/moves.rs`, reset and
   `go_on` in `pty/standing.rs` and `pty/managed.rs`, and recovery and
   window restore in `pty/lifecycle/roles/recovery.rs` and
-  `pty/lifecycle/roles/window_close.rs`. Preserve the mark on reassignment
+  `pty/lifecycle/roles/window_close.rs`. Include the queue and recovery
+  callers in `pty/lifecycle/queued_dispatch.rs`, `supervisor/duty.rs` and
+  `supervisor/continuation.rs`. Preserve the mark on reassignment
   in `tasks/dispatch_queue.rs`.
 
 If a client can pick up a pending message by itself, keep the message
@@ -828,7 +846,7 @@ relevant module and case permissions in its brief.
 | K. Sharing controls | `shared/policy.rs`, `usage/limits.rs`, `usage/LimitsView.tsx`, `team/Roster.tsx` | Per-account and recipient switches, new member, retry after withdrawal, new and changed skills held for review and stale limits. |
 | L. Journal | `shared/launches.rs`, `store/pick.rs`, `store/usage.rs`, `usage/ModelsView.tsx` | Refusal, launch, retry, correction, unknown usage, hidden account withdraws past rows on reconnect and partial totals. |
 | M. Work offers and local share | `shared/offers.rs`, `store/shared.rs`, `accounts/gate.rs`, all turn and queue paths under [the local person's yes](#the-local-persons-yes-not-built), `accounts/AccountPlanEditor.tsx`, `waiting/WaitingOverview.tsx` | Local-only setting. Check every plan mode, unmeasured and non-subscription accounts, stale evidence, own work counting, concurrent turns, and no turn or account move at the share. Check every automatic turn path before and after local takeover, reassignment, stale payer, Cancel focus, Enter, withdrawal and duplicate receipt. |
-| N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | Writer recovery after departure or loss, old writer returns, takeover with writer away, stale offers, handback and lost reply. |
+| N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | After writer recovery, the returning writer and a third member each hold later old-epoch rows. Both apply the new snapshot, keep those edits as drafts and receive no private cards. Check PM recovery after departure, removal or loss, including a holder of both duties. Check takeover with writer away, stale offers and ordinary handback with a lost reply, including when the acting PM is the writer. |
 
 ## Business questions for the owner (not built)
 
