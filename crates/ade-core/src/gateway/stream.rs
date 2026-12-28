@@ -14,6 +14,23 @@ pub(super) enum Provider {
     OpenAi,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CacheLifetime {
+    Short,
+    Long,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UsageIssue {
+    Model,
+    ServiceTier,
+    Speed,
+    Region,
+    ServerTool,
+    Iterations,
+    CacheBreakdown,
+}
+
 pub(super) struct Usage {
     provider: Provider,
     line: Vec<u8>,
@@ -32,7 +49,12 @@ enum State {
 }
 
 impl Usage {
-    pub(super) fn new(provider: Provider) -> Self {
+    pub(super) fn new(
+        provider: Provider,
+        _model: &str,
+        _dated_model: Option<&str>,
+        _cache_lifetime: CacheLifetime,
+    ) -> Self {
         Self {
             provider,
             line: Vec::new(),
@@ -73,6 +95,24 @@ impl Usage {
             }
             self.line.clear();
         }
+    }
+
+    pub(super) fn cache_writes(&self) -> Option<(u64, u64)> {
+        self.final_tokens()
+            .map(|tokens| (0, tokens.cache_write_tokens))
+    }
+
+    pub(super) fn charge_cents(
+        &self,
+        rates: &crate::wire::usage::UsageMicros,
+        _short_write_rate: u64,
+    ) -> Option<Result<u64, crate::store::StoreError>> {
+        self.final_tokens()
+            .map(|tokens| crate::store::spending::response_cents(tokens, rates))
+    }
+
+    pub(super) fn issue(&self) -> Option<UsageIssue> {
+        None
     }
 
     pub(super) fn final_tokens(&self) -> Option<&AdapterTokens> {
