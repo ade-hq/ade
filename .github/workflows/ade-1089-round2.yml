@@ -1,0 +1,311 @@
+name: ADE-1089 round 2 candidate
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-round2]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Compile and Clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check committed content before printing source locations
+        run: node scripts/check-public.mjs
+      - name: Static UI checks
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+          node scripts/check-policy.mjs
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy for all core targets
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  library:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    name: Whole ade-core library (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode: [native, loopback]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the whole ade-core library
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          features=sandbox
+          if [[ "$MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          status=0
+          cargo test --color never --locked -p ade-core --features "$features" --no-fail-fast --lib 2>&1 | tee library.log || status=${PIPESTATUS[0]}
+          node --input-type=module - "$status" "$RUNNER_OS" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { LIST, parts, readList } from './scripts/ci/windows-tests.mjs';
+          const [exit, os] = process.argv.slice(2);
+          const log = readFileSync('library.log', 'utf8');
+          const result = parts.find(({ id }) => id === '3-loopback').read({ log, exit: Number(exit) });
+          const { known, flaky } = readList(readFileSync(LIST, 'utf8'));
+          const unexpected = os === 'Windows'
+            ? result.failures.filter(name => !known.has(name) && !flaky.has(name))
+            : result.failures;
+          console.log(JSON.stringify(result));
+          if (!result.passed || unexpected.length || result.problems.length) {
+            throw Error('Unexpected library results: ' + JSON.stringify({ unexpected, problems: result.problems }));
+          }
+          JS
+
+  integration:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    name: All integration programs including conformance (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode: [native, loopback]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run every applicable ade-core integration program
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          features=sandbox
+          if [[ "$MODE" == loopback ]]; then features=test-loopback,sandbox; fi
+          cargo metadata --locked --no-deps --format-version 1 > integration-metadata.json
+          node --input-type=module - "$features" <<'JS' > integration-targets.txt
+          import { readFileSync } from 'node:fs';
+          const features = process.argv[2].split(',');
+          const metadata = JSON.parse(readFileSync('integration-metadata.json', 'utf8'));
+          const core = metadata.packages.find(({ name }) => name === 'ade-core');
+          for (const target of core.targets) {
+            if (target.kind.includes('test') &&
+                (target['required-features'] ?? []).every(feature => features.includes(feature))) {
+              console.log(target.name);
+            }
+          }
+          JS
+          mapfile -t targets < integration-targets.txt
+          test "${#targets[@]}" -gt 0
+          args=()
+          for target in "${targets[@]}"; do args+=("--test=$target"); done
+          status=0
+          cargo test --color never --locked -p ade-core --features "$features" --no-fail-fast "${args[@]}" 2>&1 | tee integration.log || status=${PIPESTATUS[0]}
+          node --input-type=module - "$status" "$RUNNER_OS" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { LIST, countsOf, linesOf, parts, programsOf, readList } from './scripts/ci/windows-tests.mjs';
+          const [exit, os] = process.argv.slice(2);
+          const log = readFileSync('integration.log', 'utf8');
+          const expected = readFileSync('integration-targets.txt', 'utf8').trim().split(/\r?\n/);
+          const complete = new Set();
+          for (const program of programsOf(linesOf(log))) {
+            const name = program[0].match(/^ {5}Running tests[\\/]([^\\/ ]+?)(?:\.rs|[\\/]main\.rs) /)?.[1];
+            if (name && countsOf(program).complete) complete.add(name);
+          }
+          const missing = expected.filter(name => !complete.has(name));
+          if (missing.length) throw Error('Programs without a complete result: ' + missing.join(', '));
+          const result = parts.find(({ id }) => id === '3-loopback').read({ log, exit: Number(exit) });
+          const { known, flaky } = readList(readFileSync(LIST, 'utf8'));
+          const unexpected = os === 'Windows'
+            ? result.failures.filter(name => !known.has(name) && !flaky.has(name))
+            : result.failures;
+          console.log(expected.length + ' of ' + expected.length + ' integration programs completed');
+          console.log(JSON.stringify(result));
+          if (unexpected.length || result.problems.length || (exit !== '0' && !result.failures.length)) {
+            throw Error('Unexpected integration results: ' + JSON.stringify({ unexpected, problems: result.problems }));
+          }
+          JS
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Balance pages in ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run both balance page files
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: bash scripts/browser-e2e.sh roster-start.spec.ts waiting.spec.ts --project="$BROWSER" --workers 2 --reporter=list
+
+  phone:
+    if: github.repository == 'ade-hq/ade'
+    name: Phone suite in ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install workspace packages
+        run: bun install --frozen-lockfile
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the whole phone suite against the real core
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$BROWSER"
+
+      - name: Upload phone screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1089-phone-${{ matrix.browser }}
+          path: artifacts/phone/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  ui:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    name: UI unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Run the UI unit suite
+        run: |
+          bun install --frozen-lockfile
+          bun run test:ui
