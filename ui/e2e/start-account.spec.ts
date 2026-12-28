@@ -6930,6 +6930,38 @@ for (const width of [390, 1200]) {
             below: true,
           })),
         );
+        if (blocked || answer === "next account") {
+          const words = blocked
+            ? text.blocked(terminal.title, text.held)
+            : text.next;
+          const status = (scope: Locator) =>
+            scope
+              .locator(".account-plan-status")
+              .getByText(words, { exact: !blocked });
+          const project = page.locator(".project-terminals");
+          await expect(status(project)).toHaveCount(1);
+          await expect(status(card)).toBeVisible();
+          if (width === 390) {
+            await switcher
+              .getByRole("button", { name: "Диалог", exact: true })
+              .click();
+            await expect(card).toBeHidden();
+            await expect(
+              status(header),
+              "The plan status stays visible in Dialogue",
+            ).toBeVisible();
+            await expect(status(project)).toHaveCount(1);
+            if (blocked)
+              await expect(
+                header.getByRole("link", { name: ru.core.pickPolicy.lift }),
+              ).toBeVisible();
+            await terminalSwitch.click();
+            await expect(status(card)).toBeVisible();
+            await expect(status(project)).toHaveCount(1);
+            await expect(status(header)).toHaveCount(0);
+            expect(await view.relaunches()).toEqual([]);
+          }
+        }
       },
     );
   }
