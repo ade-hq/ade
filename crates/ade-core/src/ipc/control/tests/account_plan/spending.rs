@@ -76,6 +76,7 @@ pub(super) async fn turn_spending_on(
                 "on": true,
                 "limit": {"amount_minor":amount_minor, "currency":"USD", "period":"month"},
                 "expected_revision": expected_revision,
+                "confirm_spend": true,
             }),
             Uuid::now_v7(),
         )
@@ -119,6 +120,78 @@ pub(super) async fn spending(owner: &mut Client, account: &Account) -> Value {
         .find(|row| row["id"] == account.id)
         .expect("the spending account has not been removed");
     row["spending"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_can_enable_or_raise_spending_with_current_consent() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = linked_claude(&core, &mut owner).await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (running, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let mut worker = verified_claude(&core, &running["terminal"], &launch, false).await;
+
+    let args = |revision, amount, consent| {
+        json!({
+            "account_id": account.id, "expected_revision": revision, "on": true,
+            "limit": {"amount_minor":amount, "currency":"USD", "period":"month"},
+            "confirm_spend": consent,
+        })
+    };
+    let denied = worker
+        .mutation("account.spending_set", args(0, 2000, true), Uuid::now_v7())
+        .await;
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    let missing = owner
+        .mutation("account.spending_set", args(0, 2000, false), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        missing["error"]["details"]["reason"], "spending_consent_required",
+        "{missing}"
+    );
+    turn_spending_on(&mut owner, &account, 2000, 0).await;
+
+    let id = Uuid::now_v7();
+    let lower = args(1, 1500, false);
+    let saved = owner
+        .mutation("account.spending_set", lower.clone(), id)
+        .await;
+    assert_eq!(ok(&saved)["account"]["spending"]["revision"], 2);
+    assert_eq!(
+        ok(&owner.mutation("account.spending_set", lower, id).await),
+        ok(&saved)
+    );
+    let stale = owner
+        .mutation("account.spending_set", args(1, 3000, true), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        stale["error"]["details"]["reason"], "stale_revision",
+        "{stale}"
+    );
+    let raise = owner
+        .mutation("account.spending_set", args(2, 3000, false), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        raise["error"]["details"]["reason"], "spending_consent_required",
+        "{raise}"
+    );
+    let denied = worker
+        .mutation("account.spending_set", args(2, 3000, true), Uuid::now_v7())
+        .await;
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    let current = spending(&mut owner, &account).await;
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["limit"]["amount_minor"], 1500);
+    turn_spending_on(&mut owner, &account, 3000, 2).await;
+    assert_no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -245,6 +318,8 @@ async fn busy_settlement(first_snapshot: bool) {
         i64::try_from(file.metadata().unwrap().len()).unwrap()
     };
     if first_snapshot {
+        // The unfinished snapshot is synthetic. Our captured Claude transcript
+        // repeats a completed message with the same token counts.
         entry["message"]["stop_reason"] = Value::Null;
         entry["message"]["usage"]["output_tokens"] = json!(1000);
         let observed = append(&entry);
