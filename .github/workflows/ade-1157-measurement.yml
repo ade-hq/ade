@@ -1,0 +1,854 @@
+name: ADE-1157 and ADE-1139 isolated measurement
+on:
+  push:
+    branches:
+      - real/ade-1157-measure/round-1
+      - real/ade-1157-measure/round-2
+      - real/ade-1157-measure/round-3
+permissions:
+  contents: read
+jobs:
+  policy:
+    name: Check revised policy and fixtures
+    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      baseline: ${{ steps.pair.outputs.baseline }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Require one probe commit on top of the baseline
+        id: pair
+        shell: bash
+        run: |-
+          test "$GITHUB_RUN_ATTEMPT" -eq 1
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
+          before=$(git rev-parse HEAD^)
+          git diff --name-only "$before" HEAD | while IFS= read -r file; do
+            case "$file" in
+              .github/workflows/gate.yml|.github/workflows/quick.yml|.github/workflows/ade-1157-measurement.yml|scripts/check-policy.mjs|scripts/ci/ade-1157-measurement-evidence.mjs) ;;
+              scripts/ci/rust-tests.mjs|scripts/ci/native-jobs.mjs|scripts/ci/quick-evidence.mjs|scripts/ci/windows-tests.mjs|scripts/ci/full-gate-with-macos-retry.mjs) ;;
+              scripts/ci/fixtures/gate-jobs.fixture.mjs|scripts/ci/fixtures/quick-evidence.fixture.mjs|scripts/ci/fixtures/windows-tests.fixture.mjs|scripts/ci/full-gate-with-macos-retry.fixture.mjs|scripts/merge-guard.fixture.mjs) ;;
+              *) echo "Unexpected probe change: $file" >&2; exit 1 ;;
+            esac
+          done
+          printf "baseline=%s\n" "$before" >> "$GITHUB_OUTPUT"
+          printf "Baseline %s\nProposal %s\n" "$before" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check the workflow policy and five affected fixtures
+        shell: bash
+        run: |-
+          node scripts/check-policy.mjs workflows
+          node --test scripts/ci/fixtures/{gate-jobs,quick-evidence,windows-tests}.fixture.mjs scripts/merge-guard.fixture.mjs scripts/ci/full-gate-with-macos-retry.fixture.mjs
+  linux-before:
+    name: Measure Linux before / ${{ matrix.suite }}
+    needs:
+      - policy
+    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: core-control
+            mode: library-control
+            limit: 20
+            command: bun run test:rust:library:control
+          - suite: loopback-tasks
+            mode: loopback-tasks
+            limit: 25
+            command: bun run test:rust:loopback:tasks
+          - suite: loopback-standing
+            mode: loopback-standing
+            limit: 20
+            command: node scripts/ci/rust-tests.mjs loopback-standing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.policy.outputs.baseline }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Measure the original Rust step
+        id: measure
+        timeout-minutes: ${{ matrix.limit }}
+        env:
+          MEASURE_COMMAND: ${{ matrix.command }}
+        run: bash -e -o pipefail -c "$MEASURE_COMMAND" 2>&1 | tee linux-unit.log
+      - name: Record listed names from the same libtest build
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        timeout-minutes: 2
+        env:
+          MEASURE_MODE: ${{ matrix.mode }}
+        run: |-
+          grep -Eq '^running [1-9][0-9]* tests?$' linux-unit.log
+          node --input-type=module <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { writeFileSync } from "node:fs";
+          import { rustTestCommands } from "./scripts/ci/rust-tests.mjs";
+
+          const cargo = (args) => execFileSync("cargo", args, {
+            encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+            stdio: ["ignore", "pipe", "inherit"],
+          });
+          const metadata = JSON.parse(cargo(["metadata", "--locked", "--no-deps", "--format-version", "1"]));
+          const [[...args]] = rustTestCommands(metadata)[process.env.MEASURE_MODE];
+          const list = (filters) => cargo(["test", "--locked", ...filters, "--list", "--format", "terse"])
+            .split(/\r?\n/).filter((line) => line.endsWith(": test"))
+            .map((line) => line.slice(0, -6));
+          const whole = list([...args.slice(0, args.indexOf("--")), "--"]);
+          writeFileSync("linux-list.json", JSON.stringify({ whole, selected: list(args) }));
+          NODE
+      - name: Keep raw completions and the selection
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-before-${{ matrix.suite }}
+          path: |-
+            linux-unit.log
+            linux-list.json
+          if-no-files-found: error
+          retention-days: 3
+  linux-after:
+    name: Measure Linux after / ${{ matrix.suite }}
+    needs:
+      - policy
+    if: ${{ always() && github.repository == 'ade-hq/ade' && ((github.ref == 'refs/heads/real/ade-1157-measure/round-1' && needs.policy.result == 'success') || ((github.ref == 'refs/heads/real/ade-1157-measure/round-2' || github.ref == 'refs/heads/real/ade-1157-measure/round-3') && needs.policy.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: core-control
+            mode: library-control
+            limit: 20
+            command: bun run test:rust:library:control
+          - suite: core-control-account-plan
+            mode: library-control-account-plan
+            limit: 20
+            command: node scripts/ci/rust-tests.mjs library-control-account-plan
+          - suite: loopback-tasks
+            mode: loopback-tasks
+            limit: 25
+            command: bun run test:rust:loopback:tasks
+          - suite: loopback-account-plan
+            mode: loopback-account-plan
+            limit: 20
+            command: node scripts/ci/rust-tests.mjs loopback-account-plan
+          - suite: loopback-standing
+            mode: loopback-standing
+            limit: 20
+            command: node scripts/ci/rust-tests.mjs loopback-standing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Measure the original Rust step
+        id: measure
+        timeout-minutes: ${{ matrix.limit }}
+        env:
+          MEASURE_COMMAND: ${{ matrix.command }}
+        run: bash -e -o pipefail -c "$MEASURE_COMMAND" 2>&1 | tee linux-unit.log
+      - name: Record listed names from the same libtest build
+        if: ${{ github.ref == 'refs/heads/real/ade-1157-measure/round-1' && !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        timeout-minutes: 2
+        env:
+          MEASURE_MODE: ${{ matrix.mode }}
+        run: |-
+          grep -Eq '^running [1-9][0-9]* tests?$' linux-unit.log
+          node --input-type=module <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { writeFileSync } from "node:fs";
+          import { rustTestCommands } from "./scripts/ci/rust-tests.mjs";
+
+          const cargo = (args) => execFileSync("cargo", args, {
+            encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+            stdio: ["ignore", "pipe", "inherit"],
+          });
+          const metadata = JSON.parse(cargo(["metadata", "--locked", "--no-deps", "--format-version", "1"]));
+          const [[...args]] = rustTestCommands(metadata)[process.env.MEASURE_MODE];
+          const list = (filters) => cargo(["test", "--locked", ...filters, "--list", "--format", "terse"])
+            .split(/\r?\n/).filter((line) => line.endsWith(": test"))
+            .map((line) => line.slice(0, -6));
+          const whole = list([...args.slice(0, args.indexOf("--")), "--"]);
+          writeFileSync("linux-list.json", JSON.stringify({ whole, selected: list(args) }));
+          NODE
+      - name: Keep raw completions and the selection
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-after-${{ matrix.suite }}
+          path: |-
+            linux-unit.log
+            linux-list.json
+          if-no-files-found: error
+          retention-days: 3
+  windows-before:
+    name: Measure original Windows workspace
+    needs:
+      - policy
+    runs-on: windows-2025
+    timeout-minutes: 76
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.policy.outputs.baseline }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Run Clippy for the native target
+        if: runner.os == 'Windows'
+        run: bun run lint:rust
+      - name: Run the Windows platform tests
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: cargo test --locked -p ade-platform --no-fail-fast
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        if: runner.os == 'Windows'
+        run: mkdir -p out
+      - name: Vitest
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          set +e
+          bun run test:ui --bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee -i out/1-ui.log
+          echo "${PIPESTATUS[0]}" > out/1-ui.exit
+      - name: Rust workspace
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 60
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/2-rust bash -c '
+            set +e
+            bun run test:rust --no-fail-fast 2>&1 | tee -i out/2-rust.log
+            echo "${PIPESTATUS[0]}" > out/2-rust.exit
+          '
+      - name: Report the workspace Windows disk timeline
+        if: ${{ always() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/2-rust || true
+      - name: Upload the workspace Windows unit test logs
+        id: windows-logs
+        if: ${{ always() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-workspace-before
+          path: out/
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1'
+  windows-after:
+    name: Measure split Windows workspace
+    needs:
+      - policy
+    runs-on: windows-2025
+    timeout-minutes: 76
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Run Clippy for the native target
+        if: runner.os == 'Windows'
+        run: bun run lint:rust
+      - name: Run the Windows platform tests
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: cargo test --locked -p ade-platform --no-fail-fast
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        if: runner.os == 'Windows'
+        run: mkdir -p out
+      - name: Vitest
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          set +e
+          bun run test:ui --bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee -i out/1-ui.log
+          echo "${PIPESTATUS[0]}" > out/1-ui.exit
+      - name: Rust workspace binaries and integration tests
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/2-rust bash -c '
+            set +e
+            node scripts/ci/rust-tests.mjs windows-workspace-targets 2>&1 | tee -i out/2-rust.log
+            echo "${PIPESTATUS[0]}" > out/2-rust.exit
+          '
+      - name: Rust workspace libraries other than ade-core
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/7-rust-libraries bash -c '
+            set +e
+            node scripts/ci/rust-tests.mjs windows-workspace-libraries 2>&1 | tee -i out/7-rust-libraries.log
+            echo "${PIPESTATUS[0]}" > out/7-rust-libraries.exit
+          '
+      - name: Rust workspace doctests
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/8-rust-docs bash -c '
+            set +e
+            node scripts/ci/rust-tests.mjs windows-workspace-docs 2>&1 | tee -i out/8-rust-docs.log
+            echo "${PIPESTATUS[0]}" > out/8-rust-docs.exit
+          '
+      - name: Report the workspace Windows disk timeline
+        if: ${{ always() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/2-rust out/7-rust-libraries out/8-rust-docs || true
+      - name: Upload the workspace Windows unit test logs
+        id: windows-logs
+        if: ${{ always() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-workspace-after
+          path: out/
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+    if: ${{ always() && github.repository == 'ade-hq/ade' && ((github.ref == 'refs/heads/real/ade-1157-measure/round-1' && needs.policy.result == 'success') || ((github.ref == 'refs/heads/real/ade-1157-measure/round-2' || github.ref == 'refs/heads/real/ade-1157-measure/round-3') && needs.policy.result == 'skipped')) }}
+  windows-core:
+    name: Measure isolated Windows core library
+    needs:
+      - policy
+    runs-on: windows-2025
+    timeout-minutes: 62
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        run: mkdir -p out
+      - name: Rust core library
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 55
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/6-core-library bash -c '
+            set +e
+            node scripts/ci/rust-tests.mjs windows-core-library 2>&1 | tee -i out/6-core-library.log
+            echo "${PIPESTATUS[0]}" > out/6-core-library.exit
+          '
+      - name: Report the core library Windows disk timeline
+        if: ${{ always() && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/6-core-library || true
+      - name: Upload the core library Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-core-after
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+    if: ${{ always() && github.repository == 'ade-hq/ade' && ((github.ref == 'refs/heads/real/ade-1157-measure/round-1' && needs.policy.result == 'success') || ((github.ref == 'refs/heads/real/ade-1157-measure/round-2' || github.ref == 'refs/heads/real/ade-1157-measure/round-3') && needs.policy.result == 'skipped')) }}
+  windows-loopback:
+    name: Record unchanged Windows loopback and desktop
+    needs:
+      - policy
+    runs-on: windows-2025
+    timeout-minutes: 68
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.policy.outputs.baseline }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        run: mkdir -p out
+      - name: Rust loopback
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 50
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/3-loopback bash -c '
+            set +e
+            bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: 2>&1 | tee -i out/3-loopback.log
+            echo "${PIPESTATUS[0]}" > out/3-loopback.exit
+          '
+      - name: Rust desktop
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 6
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/4-desktop bash -c '
+            set +e
+            bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee -i out/4-desktop.log
+            echo "${PIPESTATUS[0]}" > out/4-desktop.exit
+          '
+      - name: Report the loopback and desktop Windows disk timelines
+        if: ${{ always() && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/3-loopback out/4-desktop || true
+      - name: Upload the loopback Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-loopback
+          path: out/
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1'
+  windows-standing:
+    name: Record unchanged Windows loopback standing
+    needs:
+      - policy
+    runs-on: windows-2025
+    timeout-minutes: 68
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.policy.outputs.baseline }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        run: mkdir -p out
+      - name: Rust loopback standing
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 50
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/5-loopback-standing bash -c '
+            set +e
+            bun run test:rust:loopback --no-fail-fast --lib -- ipc::control::tests::account_plan::standing:: 2>&1 | tee -i out/5-loopback-standing.log
+            echo "${PIPESTATUS[0]}" > out/5-loopback-standing.exit
+          '
+      - name: Report the loopback standing Windows disk timeline
+        if: ${{ always() && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/5-loopback-standing || true
+      - name: Upload the loopback Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-standing
+          path: out/
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1'
+  compare-before:
+    name: Compare Windows receipts (before)
+    needs:
+      - policy
+      - windows-before
+      - windows-loopback
+      - windows-standing
+    if: ${{ always() && github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1' && needs.policy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      WINDOWS_UNIT_TESTS_REPORT_ONLY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.policy.outputs.baseline }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Download the Windows unit test logs
+        if: needs.windows-before.outputs.windows-logs || needs.windows-loopback.outputs.windows-logs || needs.windows-standing.outputs.windows-logs
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.windows-before.outputs.windows-logs }},${{ needs.windows-loopback.outputs.windows-logs }},${{ needs.windows-standing.outputs.windows-logs }}
+          path: ${{ format('{0}/windows-unit-tests', runner.temp) }}
+          merge-multiple: true
+      - name: Compare Windows unit tests with the known failures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+          result=0
+          node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
+          if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
+            echo "New Windows unit test failures are report-only." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ((result)); then
+            echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+            node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing} || true
+          else
+            echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
+  compare-after:
+    name: Compare Windows receipts (after)
+    needs:
+      - policy
+      - windows-after
+      - windows-core
+      - windows-loopback
+      - windows-standing
+    if: ${{ always() && github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1' && needs.policy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      WINDOWS_UNIT_TESTS_REPORT_ONLY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Download the Windows unit test logs
+        if: needs.windows-after.outputs.windows-logs || needs.windows-core.outputs.windows-logs || needs.windows-loopback.outputs.windows-logs || needs.windows-standing.outputs.windows-logs
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.windows-after.outputs.windows-logs }},${{ needs.windows-core.outputs.windows-logs }},${{ needs.windows-loopback.outputs.windows-logs }},${{ needs.windows-standing.outputs.windows-logs }}
+          path: ${{ format('{0}/windows-unit-tests', runner.temp) }}
+          merge-multiple: true
+      - name: Compare Windows unit tests with the known failures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+          result=0
+          node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
+          if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
+            echo "New Windows unit test failures are report-only." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ((result)); then
+            echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+            node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs} || true
+          else
+            echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
+  proof:
+    name: Require the same test names and Windows receipts
+    needs:
+      - policy
+      - linux-before
+      - linux-after
+      - windows-before
+      - windows-after
+      - windows-core
+      - windows-loopback
+      - windows-standing
+      - compare-before
+      - compare-after
+    if: ${{ always() && github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/real/ade-1157-measure/round-1' && needs.policy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Download test receipts from both arms
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: measurement-receipts
+      - name: Compare both arms and require all test and comparison jobs
+        env:
+          MEASUREMENT_RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/ci/ade-1157-measurement-evidence.mjs measurement-receipts

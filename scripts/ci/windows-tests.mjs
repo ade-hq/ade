@@ -26,7 +26,7 @@ export const parts = [
   { id: "3-loopback", script: "test:rust:loopback", read: readCargo },
   { id: "4-desktop", script: "test:rust:desktop-e2e", read: readCargo },
 ];
-// The full gate splits the loopback build. The standalone workflow still runs it whole.
+// The full gate splits the workspace and loopback builds. The standalone workflow runs each whole.
 export const splitParts = [
   ...parts,
   {
@@ -34,6 +34,13 @@ export const splitParts = [
     script: "test:rust:loopback (standing)",
     read: readCargo,
   },
+  { id: "6-core-library", script: "test:rust (core library)", read: readCargo },
+  {
+    id: "7-rust-libraries",
+    script: "test:rust (other libraries)",
+    read: readCargo,
+  },
+  { id: "8-rust-docs", script: "test:rust (doctests)", read: readCargo },
 ];
 export const NEW_FAILURES = 3;
 const FLAKY = "[comes and goes]";

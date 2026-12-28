@@ -1408,9 +1408,15 @@ const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
   "core-control": ["bun run test:rust:library:control"],
+  "core-control-account-plan": [
+    "node scripts/ci/rust-tests.mjs library-control-account-plan",
+  ],
   "core-standing": ["node scripts/ci/rust-tests.mjs library-standing"],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
+  "loopback-account-plan": [
+    "node scripts/ci/rust-tests.mjs loopback-account-plan",
+  ],
   "loopback-standing": ["node scripts/ci/rust-tests.mjs loopback-standing"],
   features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
 };
@@ -1447,6 +1453,20 @@ function requireUnitSuites(jobs, aggregate) {
       expected,
       `the unit suite ${suite} must run exactly its own tests`,
     );
+  for (const [suite, limit] of Object.entries({
+    "core-control": 20,
+    "core-control-account-plan": 20,
+    "loopback-tasks": 25,
+    "loopback-account-plan": 20,
+    "loopback-standing": 20,
+  }))
+    assert.equal(
+      tests.find((step) => step.if === `matrix.suite == '${suite}'`)?.[
+        "timeout-minutes"
+      ],
+      limit,
+      `the unit suite ${suite} must have a ${limit}-minute test limit`,
+    );
   assert.equal(
     tests.length,
     Object.values(unitSuites).flat().length,
@@ -1482,9 +1502,11 @@ function checkUnitSuites(file, jobs, aggregate) {
   for (const suite of [
     "core-library",
     "core-control",
+    "core-control-account-plan",
     "core-standing",
     "loopback-library",
     "loopback-tasks",
+    "loopback-account-plan",
     "loopback-standing",
   ]) {
     const own = (step) => step.run === unitSuites[suite][0];
@@ -1547,8 +1569,17 @@ const windowsTests = {
         "1-ui",
         "--bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json",
       ],
-      ["test:rust", "2-rust", "--no-fail-fast"],
+      ["windows-workspace-targets", "2-rust", ""],
+      ["windows-workspace-libraries", "7-rust-libraries", ""],
+      ["windows-workspace-docs", "8-rust-docs", ""],
     ],
+  },
+  "native-windows-core-library": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-core-library",
+    suites: [["windows-core-library", "6-core-library", ""]],
   },
   "native-windows-loopback": {
     condition:
@@ -1589,7 +1620,7 @@ if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
 fi
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
-  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing} || true
+  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs} || true
 else
   echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -1603,7 +1634,7 @@ const macOSSuites = {
 const suitesIn = (command) =>
   [
     ...command.matchAll(
-      /\bbun run (test[\w:-]*)|\brust-tests\.mjs (macos-[\w-]+)/g,
+      /\bbun run (test[\w:-]*)|\brust-tests\.mjs ((?:macos|windows)-[\w-]+)/g,
     ),
   ].map(([, suite, part]) => suite ?? macOSSuites[part] ?? part);
 const macOSList = {
@@ -1699,7 +1730,7 @@ bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
 echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
           : `node scripts/ci/windows-disk-clock.mjs run out/${file} bash -c '
   set +e
-  bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
+  ${flags ? `bun run ${suite} ${flags}` : `node scripts/ci/rust-tests.mjs ${suite}`} 2>&1 | tee -i out/${file}.log
   echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit
 '`,
         true,
@@ -1734,8 +1765,21 @@ echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
   }
   assert.deepEqual(
     suites.sort(),
-    [...suitesIn(wholeTest), "test:rust:loopback"].sort(),
-    "the three Windows jobs must cover every suite of `bun run test` and split loopback",
+    suitesIn(wholeTest)
+      .flatMap((suite) =>
+        suite === "test:rust"
+          ? [
+              "windows-workspace-targets",
+              "windows-workspace-libraries",
+              "windows-workspace-docs",
+              "windows-core-library",
+            ]
+          : suite === "test:rust:loopback"
+            ? [suite, suite]
+            : [suite],
+      )
+      .sort(),
+    "the Windows jobs must cover every suite of `bun run test` and split the workspace and loopback builds",
   );
   assert.ok(
     jobs.native.steps.some(
@@ -1866,7 +1910,7 @@ function checkNativeJobs(file, jobs) {
   );
   assert.throws(
     () => requireWindowsUnitTests(jobs, `${wholeTest} && bun run test:new`),
-    /the three Windows jobs must cover every suite/,
+    /the Windows jobs must cover every suite/,
   );
   const altered = (change) => {
     const changed = JSON.parse(JSON.stringify(jobs));

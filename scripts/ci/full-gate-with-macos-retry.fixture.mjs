@@ -158,9 +158,11 @@ for (const [runId, macOSId] of [
     for (const name of [
       "Unit tests (core library)",
       "Unit tests (core library control)",
+      "Unit tests (core library control, account plan)",
       "Unit tests (core library standing)",
       "Unit tests (core library, loopback)",
       "Unit tests (core library tasks, loopback)",
+      "Unit tests (core library account plan, loopback)",
       "Unit tests (core library standing, loopback)",
     ]) {
       const library = { ...unit, id: 1, name };
