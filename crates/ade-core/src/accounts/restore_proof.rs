@@ -31,7 +31,8 @@ pub(crate) struct RestoreProofs(Mutex<HashMap<String, Asked>>);
 
 /// An account that this restore has asked, and on whose charges the vendor has given its word.
 struct Asked {
-    at: i64,
+    /// The word that was stored before the question.
+    before: Observation,
     said_off: Option<SaidOff>,
 }
 
@@ -69,10 +70,12 @@ impl Service {
     pub(super) fn keep_word_on_charges(&self, row: AccountRecord, at: i64) {
         if row.account.client != AccountClient::ClaudeCode
             || row.account.kind != AccountKind::Subscription
-            || row.charges.evidence.program.is_none()
         {
             return;
         }
+        let Some(before) = row.charges.evidence.program else {
+            return;
+        };
         let said_off = said_off(self, &row, at).map(|word| SaidOff {
             word,
             given_for: ProgramFile::installed(&self.platform)
@@ -87,7 +90,7 @@ impl Service {
             .0
             .lock()
             .expect("proofs poisoned");
-        proofs.insert(row.account.id, Asked { at, said_off });
+        proofs.insert(row.account.id, Asked { before, said_off });
     }
 
     /// The restore is over.
@@ -102,8 +105,9 @@ impl Service {
     }
 
     /// Whether the vendor's word says now that nothing is charged. `None`: this restore has not
-    /// asked the account, there was no word before the question, or the question has brought one
-    /// that is still fresh, so the ordinary rule decides.
+    /// asked the account, there was no word before the question, or the question has brought a new
+    /// one, so the ordinary rule decides. A new word is still fresh here, and passes neither the
+    /// person's "possible" nor an earlier charge on this sign-in.
     pub(super) fn word_still_holds(&self, row: &AccountRecord, at: i64) -> Option<bool> {
         let proofs = self
             .accounts
@@ -115,9 +119,12 @@ impl Service {
         let fresh_ms = self.accounts.limits.fresh_ms;
         let stored = row.charges.evidence.program;
         if let Some(stored) = stored
-            && stored.at > asked.at
+            && stored.at > asked.before.at
         {
-            return (!stored.fresh(at, fresh_ms)).then_some(false);
+            let counts = stored.fresh(at, fresh_ms)
+                && !row.charges.contradicted
+                && !person_says_possible(row);
+            return (!counts).then_some(false);
         }
         let Some(SaidOff {
             word,
