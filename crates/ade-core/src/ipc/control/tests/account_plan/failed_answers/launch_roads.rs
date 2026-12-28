@@ -1777,6 +1777,9 @@ async fn a_codex_limit_prompt_with_a_silent_successor(recover: bool) {
     let shared = service.store_handle().unwrap();
     let episode = || shared.lock().unwrap().episode_of(role_id, 1).unwrap();
     if recover {
+        use std::io::Write as _;
+
+        let watching = Instant::now();
         wait(
             "the limit prompt stops after the only successor stays silent",
             || {
@@ -1786,12 +1789,24 @@ async fn a_codex_limit_prompt_with_a_silent_successor(recover: bool) {
             },
         )
         .await;
+        writeln!(
+            std::io::stderr().lock(),
+            "Codex silent successor: stopped generation observed at {} ms",
+            watching.elapsed().as_millis()
+        )
+        .unwrap();
         // The stopped row can be visible before the core asks recovery to look again.
         let waiting = wait("the stopped agent was handed to recovery", || {
             crate::supervisor::duty::tick(&service);
             episode()
         })
         .await;
+        writeln!(
+            std::io::stderr().lock(),
+            "Codex silent successor: recovery episode observed at {} ms",
+            watching.elapsed().as_millis()
+        )
+        .unwrap();
         assert_eq!(
             waiting.wait_reason.as_deref(),
             Some("handover_unanswered_antigravity")
