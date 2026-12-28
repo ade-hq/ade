@@ -54,10 +54,11 @@ fi
 [[ "$phase" == cases ]]
 
 if [[ "$arm" == candidate ]]; then
-  cargo test "${args[@]}" --lib -- "$account_plan::antigravity_press::" --nocapture
-  cargo test "${args[@]}" --lib -- "$account_plan::failed_answers::launch_roads::gate_proof::consent::" --nocapture
-  cargo test "${args[@]}" --lib -- "$account_plan::failed_answers::launch_roads::a_stop_during_the_handover_payment_read_prevents_relaunch" --exact --nocapture
-  exit
+  failed=0
+  cargo test "${args[@]}" --lib -- "$account_plan::antigravity_press::" --nocapture || failed=1
+  cargo test "${args[@]}" --lib -- "$account_plan::failed_answers::launch_roads::gate_proof::consent::" --nocapture || failed=1
+  cargo test "${args[@]}" --lib -- "$account_plan::failed_answers::launch_roads::a_stop_during_the_handover_payment_read_prevents_relaunch" --exact --nocapture || failed=1
+  exit "$failed"
 fi
 
 mkdir -p proof-logs
