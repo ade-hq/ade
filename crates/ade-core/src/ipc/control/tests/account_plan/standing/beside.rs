@@ -335,8 +335,13 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
     if !has_a_probe() {
         return;
     }
-    let (core, vendor, mut owner, pair, one) =
-        alone(looks_often("reading_min_interval_ms = 1\n")).await;
+    let core = looks_often("reading_min_interval_ms = 1\n");
+    core.service()
+        .accounts
+        .limits
+        .trace_claude_questions
+        .store(true, Ordering::Relaxed);
+    let (core, vendor, mut owner, pair, one) = alone(core).await;
     ok(&owner
         .req(
             "account.update",
@@ -369,10 +374,28 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
         );
     });
     let before = vendor.asked_of(&pair.first);
+    let snapshot = now();
     let args = json!({"role_id": one.id, "expect_generation": 1, "session": "resume",
                       "grace_ms": 0, "by_plan": true});
+    let press = now();
     let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
-    assert_eq!(vendor.asked_of(&pair.first), before + 1, "{answer}");
+    let reply = now();
+    if let Err(failure) = std::panic::catch_unwind(|| {
+        assert_eq!(vendor.asked_of(&pair.first), before + 1, "{answer}");
+    }) {
+        eprintln!(
+            "get_usage checkpoints (Unix ms): snapshot={snapshot} press={press} reply={reply}"
+        );
+        let account = format!("{} ", pair.first.id);
+        for event in core.trace.0.lock().unwrap().iter() {
+            if event.stage == Stage::Core("test.claude_get_usage")
+                && let Some(question) = event.tag.strip_prefix(&account)
+            {
+                eprintln!("get_usage sent {question}");
+            }
+        }
+        std::panic::resume_unwind(failure);
+    }
     assert_eq!(ok(&answer)["terminal"]["generation"], 2);
     assert_resume(&last_launch(&core), &pair.first, &one.launch);
 }
