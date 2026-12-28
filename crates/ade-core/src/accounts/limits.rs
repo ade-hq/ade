@@ -42,6 +42,57 @@ pub(super) struct LimitRead {
     pub(super) waiting: Option<super::recovery_payer::Waiting>,
     /// Present only for a recovery that needs the charge answer.
     pub(super) charge_question: Option<Arc<AtomicBool>>,
+    #[cfg(test)]
+    pub(super) question_source: Option<&'static std::panic::Location<'static>>,
+}
+
+#[cfg(test)]
+static QUESTION_TRACES: std::sync::LazyLock<Mutex<HashMap<String, bool>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+pub(crate) struct QuestionTrace(String);
+
+#[cfg(test)]
+impl QuestionTrace {
+    pub(crate) fn watch(id: &str) -> Self {
+        QUESTION_TRACES.lock().unwrap().insert(id.to_owned(), false);
+        Self(id.to_owned())
+    }
+
+    pub(crate) fn pressed_reader_entered(&self) -> bool {
+        QUESTION_TRACES.lock().unwrap()[&self.0]
+    }
+}
+
+#[cfg(test)]
+impl Drop for QuestionTrace {
+    fn drop(&mut self) {
+        QUESTION_TRACES.lock().unwrap().remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn trace_question(
+    row: &AccountRecord,
+    source: Option<&std::panic::Location<'_>>,
+    what: &str,
+) {
+    let id = &row.account.id;
+    if !QUESTION_TRACES.lock().unwrap().contains_key(id) {
+        return;
+    }
+    let at = now();
+    let read = row.account.limits.as_ref();
+    let charges = row.charges.evidence.program;
+    eprintln!(
+        "QUESTION {what} account={id} at={at} source={} charge_age_ms={:?} charges={charges:?} reading={read:?}",
+        source.map_or_else(
+            || "direct Claude sign-in or models".to_owned(),
+            ToString::to_string
+        ),
+        charges.map(|observation| at - observation.at),
+    );
 }
 
 pub(crate) struct Policy {
@@ -353,10 +404,12 @@ impl Service {
         })
     }
 
+    #[cfg_attr(test, track_caller)]
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
         self.read_limits_with(id, beside, &mut LimitRead::default(), None)
     }
 
+    #[cfg_attr(test, track_caller)]
     fn read_limits_with(
         &self,
         id: &str,
@@ -364,6 +417,15 @@ impl Service {
         read: &mut LimitRead,
         proof: Option<&mut Option<super::agy_usage::Proof>>,
     ) -> Result<ReadLimitsResult> {
+        #[cfg(test)]
+        {
+            let source = std::panic::Location::caller();
+            read.question_source = Some(source);
+            if let Some(entered) = QUESTION_TRACES.lock().unwrap().get_mut(id) {
+                *entered |= proof.is_some();
+                eprintln!("QUESTION entered account={id} at={} source={source}", now());
+            }
+        }
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");

@@ -146,6 +146,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
     let account = &pair.first;
+    let _trace = crate::accounts::limits::QuestionTrace::watch(&account.id);
     let mut agents = Vec::new();
     for key in ["first", "second"] {
         agents.push(start_claude_for_reboot(&core, &mut owner, &pair, key).await);
@@ -222,6 +223,21 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
         .await;
         assert!(terminal_generation(&core, &started["terminal"], 3).is_none());
     }
+    let row = store(&core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let program = row.charges.evidence.program;
+    eprintln!(
+        "RECOVERY clean answer account={} at={} before={before} questions={} program={program:?} age_ms={:?} reading={:?}",
+        account.id,
+        now(),
+        vendor.asked_of(account),
+        program.map(|observation| now() - observation.at),
+        row.account.limits,
+    );
     assert_eq!(
         vendor.asked_of(account),
         before + 3,

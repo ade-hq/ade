@@ -651,6 +651,12 @@ impl Service {
             let until = Instant::now() + self.accounts.vendor_timeout;
             self.accounts.folders.enter_after(folder, until)
         } else if self.accounts.folders.lingers(folder) {
+            #[cfg(test)]
+            super::limits::trace_question(
+                &before,
+                reading.question_source,
+                "models hold the folder",
+            );
             // The client there has just brought the numbers, and is being asked for its models.
             let kept = before.account.limits;
             return Ok((self.limit_result(id, kept, now()), false));
@@ -696,6 +702,16 @@ impl Service {
                 .filter(|asked| at.saturating_sub(*asked) < interval)
                 .map(|asked| asked.saturating_add(interval));
             if repeats || reading.floor_until.is_some() {
+                #[cfg(test)]
+                super::limits::trace_question(
+                    &row,
+                    reading.question_source,
+                    if repeats {
+                        "newer answer kept"
+                    } else {
+                        "interval kept"
+                    },
+                );
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {
@@ -745,6 +761,7 @@ impl Service {
 
     /// Asks the client in the folder of `row` for the limits. What it says is stored, also when
     /// it comes after the caller has stopped waiting.
+    #[cfg_attr(test, track_caller)]
     pub(super) fn ask_claude(
         &self,
         row: &AccountRecord,
@@ -755,6 +772,7 @@ impl Service {
         self.ask_claude_recording(row, turn, ask, models, &mut LimitRead::default())
     }
 
+    #[cfg_attr(test, track_caller)]
     fn ask_claude_recording(
         &self,
         row: &AccountRecord,
@@ -815,11 +833,19 @@ impl Service {
             let state = state.clone();
             Box::new(move |output, last| claude_usage::after_answer(output, &state, asked, last))
         };
+        #[cfg(test)]
+        let question_source = reading
+            .question_source
+            .or(Some(std::panic::Location::caller()));
+        #[cfg(test)]
+        super::limits::trace_question(row, question_source, "prepared");
         let sent = {
             let charge_question = reading.charge_question.clone();
             let service = self.self_weak.get().cloned();
             let row = row.clone();
             Box::new(move || {
+                #[cfg(test)]
+                super::limits::trace_question(&row, question_source, "sent get_usage");
                 if let Some(sent) = charge_question {
                     sent.store(true, Ordering::Relaxed);
                 }

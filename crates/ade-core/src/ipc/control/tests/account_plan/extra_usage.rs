@@ -29,6 +29,7 @@ enum ClaudeReply {
 struct ClaudeProbe {
     reply: Mutex<ClaudeReply>,
     reads: AtomicUsize,
+    held_reads: AtomicUsize,
     launches: AtomicUsize,
     auth_silent: AtomicBool,
     auth_method: Mutex<&'static str>,
@@ -38,6 +39,7 @@ fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
     let probe = Arc::new(ClaudeProbe {
         reply: Mutex::new(reply),
         reads: AtomicUsize::new(0),
+        held_reads: AtomicUsize::new(0),
         launches: AtomicUsize::new(0),
         auth_silent: AtomicBool::new(false),
         auth_method: Mutex::new("claude.ai"),
@@ -73,6 +75,9 @@ fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     vendor.reads.fetch_add(1, Ordering::SeqCst);
                     let reply = vendor.reply.lock().unwrap().clone();
+                    if matches!(reply, ClaudeReply::Held { .. }) {
+                        vendor.held_reads.fetch_add(1, Ordering::SeqCst);
+                    }
                     send_claude_reply(&ctx, &request, reply);
                 }
                 _ if words.contains(&"--session-id") => {

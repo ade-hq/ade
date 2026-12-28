@@ -743,12 +743,33 @@ async fn a_stop_while_extra_charges_are_checked_wins_over_the_start() {
 }
 
 /// What happens to the agent while the client is asked and says nothing.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Meanwhile {
     Stopped,
     Removed,
     Renamed,
     Nothing,
+}
+
+fn question_state(core: &Core, account: &Account) -> Value {
+    let row = store(core).lock().unwrap().account(&account.id).unwrap();
+    row.map_or(Value::Null, |row| {
+        let program = row.charges.evidence.program;
+        json!({
+            "at": now(),
+            "reading": row.account.limits,
+            "charges": row.account.overage,
+            "program": program,
+            "program_age_ms": program.map(|observation| now() - observation.at),
+            "sign_in": row.account.sign_in.state,
+        })
+    })
+}
+
+async fn question_after(vendor: &ClaudeProbe, before: usize) {
+    while vendor.reads.load(Ordering::SeqCst) <= before {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// The answer to a person's press whose question ends as a refusal. `chosen`: on the account they
@@ -760,6 +781,7 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    let _trace = crate::accounts::limits::QuestionTrace::watch(&account.id);
     plan(&core, &project, &[(&account, None)], &[], false);
     read(&mut owner, &account).await;
     let started = worker_at_rest(&mut owner, &vendor, &project).await;
@@ -781,7 +803,12 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     let restart = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
         "session": "new"});
     let restarts = op == "agent.relaunch";
-    let press = tokio::spawn(async move {
+    eprintln!(
+        "STOP QUESTION at press account={} {op} chosen={chosen} meanwhile={meanwhile:?} before={before} state={}",
+        account.id,
+        question_state(&core, &account),
+    );
+    let mut press = tokio::spawn(async move {
         if restarts {
             let id = Uuid::now_v7();
             window.mutation("agent.relaunch", restart, id).await
@@ -789,10 +816,36 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
             start(&mut window, &project, "worker").await
         }
     });
-    wait("the question to the client", || {
-        (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
-    })
-    .await;
+    let question = tokio::select! {
+        biased;
+        () = question_after(&vendor, before) => true,
+        answer = &mut press => {
+            let answer = answer.unwrap();
+            eprintln!(
+                "STOP QUESTION early answer account={} {op} chosen={chosen} meanwhile={meanwhile:?} before={before} reads={} launches={} state={} answer={answer}",
+                account.id,
+                vendor.reads.load(Ordering::SeqCst),
+                vendor.launches.load(Ordering::SeqCst),
+                question_state(&core, &account),
+            );
+            release.store(true, Ordering::SeqCst);
+            assert!(!press.is_finished(), "{op}: the press waits for the answer");
+            false
+        }
+        () = tokio::time::sleep(BOUND) => false,
+    };
+    if !question {
+        eprintln!(
+            "STOP QUESTION wait ended account={} {op} chosen={chosen} meanwhile={meanwhile:?} before={before} reads={} launches={} finished={} state={}",
+            account.id,
+            vendor.reads.load(Ordering::SeqCst),
+            vendor.launches.load(Ordering::SeqCst),
+            press.is_finished(),
+            question_state(&core, &account),
+        );
+        release.store(true, Ordering::SeqCst);
+    }
+    assert!(question, "waiting for the question to the client");
     match meanwhile {
         Meanwhile::Stopped => {
             let stop = stop(&started);
@@ -820,6 +873,13 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     }
     let answer = press.await.unwrap();
     release.store(true, Ordering::SeqCst);
+    eprintln!(
+        "STOP QUESTION answer account={} {op} chosen={chosen} meanwhile={meanwhile:?} before={before} reads={} launches={} state={} answer={answer}",
+        account.id,
+        vendor.reads.load(Ordering::SeqCst),
+        vendor.launches.load(Ordering::SeqCst),
+        question_state(&core, &account),
+    );
     assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}: {answer}");
     (answer["error"].clone(), again)
 }
@@ -864,6 +924,99 @@ async fn a_stop_during_a_question_wins_over_its_refusal() {
             let offer = &refused["details"]["confirm_full_limit"]["read_at"];
             assert_eq!(offer.is_string(), chosen, "{op}: the offer: {refused}");
         }
+    }
+}
+
+/// Hold a standing reader across a press and distinguish its answer from any new question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_press_overlaps_a_held_standing_question() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for (op, chosen) in [
+        ("agent.start", true),
+        ("agent.relaunch", true),
+        ("agent.start", false),
+        ("agent.relaunch", false),
+    ] {
+        let core = core();
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+        let trace = crate::accounts::limits::QuestionTrace::watch(&account.id);
+        plan(&core, &project, &[(&account, None)], &[], false);
+        read(&mut owner, &account).await;
+        let started = worker_at_rest(&mut owner, &vendor, &project).await;
+        let role = started["role"]["id"].clone();
+        if chosen {
+            account.reading_at(&core, 100, now() + HOUR_MS, now() - HOUR_MS / 10);
+            super::super::choice::choose(&core, &role, &account);
+        } else {
+            charges_are_old(&core, &account);
+        }
+
+        let release = Arc::new(AtomicBool::new(false));
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release.clone(),
+            enabled: false,
+        };
+        let service = core.service();
+        let id = account.id.clone();
+        let own = tokio::task::spawn_blocking(move || service.read_limits_beside_session(&id));
+        wait("the standing question to hold its reply", || {
+            (vendor.held_reads.load(Ordering::SeqCst) > 0).then_some(())
+        })
+        .await;
+        let before = vendor.reads.load(Ordering::SeqCst);
+        *vendor.reply.lock().unwrap() = ClaudeReply::Silent;
+        eprintln!(
+            "FORCED at press account={} {op} chosen={chosen} before={before} state={}",
+            account.id,
+            question_state(&core, &account),
+        );
+        let mut window = core.owner().await;
+        let press = tokio::spawn(async move {
+            if op == "agent.relaunch" {
+                window
+                    .mutation(
+                        "agent.relaunch",
+                        json!({"role_id":role, "expect_generation":1, "grace_ms":0, "session":"new"}),
+                        Uuid::now_v7(),
+                    )
+                    .await
+            } else {
+                start(&mut window, &project, "worker").await
+            }
+        });
+        let overlapped = tokio::time::timeout(BOUND, async {
+            while !trace.pressed_reader_entered() && !press.is_finished() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        let before_release = vendor.launches.load(Ordering::SeqCst);
+        eprintln!(
+            "FORCED releasing account={} {op} chosen={chosen} entered={} finished={} launches={before_release} state={}",
+            account.id,
+            trace.pressed_reader_entered(),
+            press.is_finished(),
+            question_state(&core, &account),
+        );
+        release.store(true, Ordering::SeqCst);
+        let own = own.await.unwrap();
+        let answer = press.await.unwrap();
+        eprintln!(
+            "FORCED answer account={} {op} chosen={chosen} before={before} reads={} launches={} state={} own={own:?} answer={answer}",
+            account.id,
+            vendor.reads.load(Ordering::SeqCst),
+            vendor.launches.load(Ordering::SeqCst),
+            question_state(&core, &account),
+        );
+        assert!(
+            overlapped.is_ok(),
+            "{op}: press never reached the held question"
+        );
     }
 }
 
