@@ -2499,10 +2499,7 @@ async fn report_codex(
     resume: bool,
 ) {
     let (client, server) = tokio::io::duplex(65_536);
-    let mut peer = Client {
-        stream: client,
-        id: 0,
-    };
+    let mut peer = Client::new(client);
     let connection = tokio::spawn(ipc::connection(
         core.service(),
         Local::new(server),

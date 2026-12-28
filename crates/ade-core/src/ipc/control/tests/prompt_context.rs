@@ -45,10 +45,7 @@ fn owner_mail(
 
 async fn hook_peer(core: &Core, pid: u32, parent: Option<ProcessStamp>) -> Client {
     let (client, server) = tokio::io::duplex(65_536);
-    let mut client = Client {
-        stream: client,
-        id: 0,
-    };
+    let mut client = Client::new(client);
     tokio::spawn(ipc::connection(
         core.service(),
         Local::new(server),

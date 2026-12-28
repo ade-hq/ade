@@ -531,6 +531,7 @@ async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
     let mut window = limit_tab_events(&core).await;
+    window.keep_events();
     assert!(
         tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null(),
         "the source cannot pay unattended, but the successor can still take the worker"

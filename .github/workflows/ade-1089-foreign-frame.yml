@@ -1,0 +1,78 @@
+name: ADE-1089 mail IPC frame diagnostic
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-foreign-frame]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  diagnostic:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install CI dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check committed content before printing diagnostic frames
+        run: node scripts/check-public.mjs
+      - name: Compile the loopback library tests
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json > "$RUNNER_TEMP/ade-1089-build.jsonl"
+          node --input-type=module - "$RUNNER_TEMP/ade-1089-build.jsonl" <<'JS' >> "$GITHUB_ENV"
+          import { readFileSync } from "node:fs";
+          const messages = readFileSync(process.argv[2], "utf8").trim().split("\n").map(line => JSON.parse(line));
+          const tests = messages.filter(message => message.reason === "compiler-artifact" &&
+            message.target.name === "ade_core" && message.profile.test && message.executable);
+          if (tests.length !== 1) throw Error("Expected one ade-core library test executable");
+          console.log("ADE_1089_TEST_EXECUTABLE=" + tests[0].executable);
+          JS
+      - name: Repeat the mail case beside the linked-key cases
+        run: |
+          group=ipc::control::tests::account_plan::key_sign_in::
+          case_name="${group}announced_mail::replacing_the_key_after_a_late_billing_record_reannounces_the_returned_letter_once"
+          records="$RUNNER_TEMP/ade-1089-foreign-frame"
+          mkdir -p "$records"
+          (
+            for batch in 1 2 3 4; do
+              log="$records/group-$batch.log"
+              if ! "$ADE_1089_TEST_EXECUTABLE" "$group" --skip "$case_name" --test-threads=4 --color never > "$log" 2>&1; then
+                cat "$log"
+                exit 1
+              fi
+              grep -F 'test result:' "$log"
+            done
+          ) &
+          group_pid=$!
+          result=0
+          for round in $(seq 1 40); do
+            echo "Exact case round $round"
+            log="$records/case-$round.log"
+            if ! "$ADE_1089_TEST_EXECUTABLE" "$case_name" --exact --color never > "$log" 2>&1; then
+              cat "$log"
+              result=1
+              break
+            fi
+            cat "$log"
+            if ! grep -Fx 'running 1 test' "$log"; then
+              result=1
+              break
+            fi
+          done
+          wait "$group_pid" || result=1
+          exit "$result"
