@@ -10,7 +10,8 @@ wrong=0
 must=pass
 # A fall counts only with this text in the case's log: another cause is no proof.
 by=
-cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > logs/build.log 2>&1 || {
+# The whole core and the letter's case build what they need by themselves.
+[[ ${1:-} == core-* || ${1:-} == letter ]] || cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > logs/build.log 2>&1 || {
   grep -aA14 '^error' logs/build.log | sed -n 1,160p
   exit 1
 }
@@ -26,6 +27,27 @@ if [ "${1:-}" = suites ]; then
     cat logs/not-run.txt
   fi
   grep -aE 'panicked at|^test .*FAILED|^test result|^failures:|^    [a-z_:]+$' logs/suites.log || true
+  exit "$code"
+fi
+# The first job of the big run: the letter's case alone, both ways to its end. Nothing big starts
+# before it passed.
+if [ "${1:-}" = letter ]; then
+  name=role_tabs::qwen::move_by_hand::press_after_stop::a_letter_goes_with_the_yes_and_waits_for_no_limit_after_it
+  code=0
+  for round in 1 2 3; do
+    log=logs/letter-$round.log
+    cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter -- "$name" --exact --show-output > "$log" 2>&1 || code=1
+    grep -aq '^running 1 test' "$log" || { echo "NOT RUN: $name"; tail -n 60 "$log"; code=1; }
+    grep -aE -A3 '^ADE1105|^test |panicked at' "$log" | cut -c1-1500 || true
+    for ended in false true; do
+      if grep -aq "^ADE1105 the letter's case is through, ended $ended" "$log"; then
+        echo "RESULT round $round, ended $ended: through"
+      else
+        echo "::error::round $round, ended $ended: not reached"
+        code=1
+      fi
+    done
+  done
   exit "$code"
 fi
 # The one of the eleven scenes that stands in another test program.
@@ -120,22 +142,65 @@ if [ "${1:-}" = locked ]; then
   grep -aqE '^running [1-9]' logs/locked.log || code=1
   exit "$code"
 fi
-# Tells who starts; the arm refuses nobody, so the cases that expect a question fall here.
-if [[ ${1:-} == starts-* ]]; then
+# Tells who starts; the arm refuses nobody, so the cases that expect a question fall here. One part
+# of all the library's cases: starts-<part>-of-<parts>. Red when a case did not end, and when a start
+# that no person pressed would be asked.
+if [[ ${1:-} =~ ^starts-([0-9]+)-of-([0-9]+)$ ]]; then
+  part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
   export ADE1105_STARTS=$PWD/logs/starts.txt
   : > "$ADE1105_STARTS"
   if [ "${RUNNER_OS:-}" = Windows ]; then
     ADE1105_STARTS=$(cygpath -w "$ADE1105_STARTS")
   fi
+  core=(cargo test --locked -p ade-core --no-fail-fast --features "test-loopback,sandbox" --lib --)
+  "${core[@]}" --list --format terse 2> logs/list.log | tr -d '\r' | sed -n 's/: test$//p' | sort > logs/all.txt
+  awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts' logs/all.txt > logs/names.txt
+  [ -s logs/names.txt ] || { echo "::error::no cases for part $part"; exit 1; }
+  # Windows takes about 32000 letters in one command.
+  xargs -s 24000 timeout 700 "${core[@]}" --exact < logs/names.txt > logs/starts.log 2>&1 || true
+  tr -d '\r' < logs/starts.log | sed -nE 's/^test (.*) \.\.\. (ok|FAILED|ignored.*)$/\1/p; s/^test (.*) - should panic \.\.\. (ok|FAILED)$/\1/p' | sort -u > logs/ended.txt
+  code=0
+  sort -u logs/names.txt | comm -23 - logs/ended.txt > logs/missing.txt
+  echo "PART $part of $parts: $(wc -l < logs/names.txt) of $(wc -l < logs/all.txt) cases, without an end $(wc -l < logs/missing.txt)"
+  if [ -s logs/missing.txt ]; then
+    echo "::error::$(wc -l < logs/missing.txt) cases have no end"
+    cat logs/missing.txt
+    code=1
+  fi
+  grep -aE '^test .*FAILED|^test result|has been running' logs/starts.log || true
+  python=python3
+  command -v python3 > /dev/null || python=python
+  "$python" "$own/starts.py" logs/starts.txt || code=1
+  exit "$code"
+fi
+# Every target of the core. Red on any fall, and on Linux when one of the cases that need the locked
+# Rulesync package did not run.
+if [[ ${1:-} == core-* ]]; then
+  standing=ipc::control::tests::account_plan::standing::
   case $1 in
-    starts-standing) set -- account_plan::standing:: ;;
-    starts-plan) set -- account_plan:: --skip account_plan::standing:: ;;
-    starts-rest) set -- --skip account_plan:: ;;
+    core-native) set -- --features sandbox ;;
+    core-loopback) set -- --features test-loopback,sandbox ;;
+    core-loopback-rest) set -- --features test-loopback,sandbox -- --skip "$standing" ;;
+    core-loopback-standing) set -- --features test-loopback,sandbox --lib -- "$standing" ;;
+    *) exit 2 ;;
   esac
-  cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$@" > logs/starts.log 2>&1
-  grep -aE '^test .*FAILED|^test result' logs/starts.log || true
-  python3 "$own/starts.py" logs/starts.txt || python "$own/starts.py" logs/starts.txt
-  exit
+  code=0
+  cargo test --locked -p ade-core --no-fail-fast "$@" > logs/core.log 2>&1 || code=1
+  tr -d '\r' < logs/core.log | grep -aE '^error|panicked at|^test .*FAILED|^test result:|has been running' || true
+  tr -d '\r' < logs/core.log | sed -nE 's/^test (.*::)?([a-z0-9_]+) \.\.\. ok$/\2/p' | sort -u > logs/passed.txt
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    tr -d '\r' < "$own/windows-returns.txt" | sort -u | comm -12 - logs/passed.txt > logs/not-run.txt
+    echo "NOT RUN ON WINDOWS: $(wc -l < logs/not-run.txt) of the cases printed as passed return at once here:"
+    cat logs/not-run.txt
+  elif [ "$(wc -l < logs/passed.txt)" -gt 0 ] && [[ $* != *--lib* ]]; then
+    sort -u "$own/rulesync-cases.txt" | comm -23 - logs/passed.txt > logs/rulesync-missing.txt
+    echo "RULESYNC: $(wc -l < "$own/rulesync-cases.txt") cases, not passed $(wc -l < logs/rulesync-missing.txt)"
+    if [ -s logs/rulesync-missing.txt ]; then
+      cat logs/rulesync-missing.txt
+      code=1
+    fi
+  fi
+  exit "$code"
 fi
 rounds() {
   local name=$1 times=$2 short=${1##*::} fell=0 named=0 round log

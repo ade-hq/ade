@@ -10,7 +10,7 @@ const [head, half] = arm.split("-without-");
 const { base, tree } = {
   card: { base: "f4c44bc1c6f3c29b6e75ce1b3652c6221bdc2d59", tree: "ffd5ea6fa0ceb16445e310fff075a6d0d0ddaf4c" },
   before: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "e0eba2b609578d046eee44840e69671ff24cde06" },
-  closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "94f30d197fc11c119b4488e5833ca443d4ffd7c5" },
+  closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "b9b29931c4fea9879fcab5728b763e2ed7c2de5d" },
 }[head];
 // The mends lie one upon another: a half takes the later ones away first.
 const halves = { turn: ["turn"], ended: ["ended"], second: ["second"], reader: ["reader"], question: ["reader", "question"], yes: ["turn", "reader", "question", "yes"], press: ["turn", "reader", "question", "yes", "press"], plan: ["turn", "reader", "question", "yes", "plan"] };

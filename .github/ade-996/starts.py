@@ -44,3 +44,4 @@ for (case, start, text), times in sorted(asked.items()):
 for (case, who, gates), times in sorted(stood.items()):
     print(f"LAUNCHED AT A STOP {case}: {who}, {gates} x{times}")
 print(f"NOT A START OF A PERSON: {wrong}")
+sys.exit(1 if wrong else 0)
