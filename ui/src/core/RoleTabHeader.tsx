@@ -2090,8 +2090,8 @@ export function RoleTabHeader(props: {
     return shownAccount(shown) !== undefined && !cannotStart;
   };
   /** Why «Запустить» cannot start now. */
-  const startReason = () =>
-    (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
+  const startReason = (session = startSession()) =>
+    (session === "resume" ? resumeReason() : busyReason()) ?? naming(session);
   const startProgress = () => {
     const launch = props.controls.attemptedLaunch();
     return (
@@ -2102,8 +2102,8 @@ export function RoleTabHeader(props: {
       launch.args.role_id === agent().role_id
     );
   };
-  const launchRefused = () =>
-    props.startRefused && !resolutions[startSession()].retrying();
+  const launchRefused = (session = startSession()) =>
+    props.startRefused && !resolutions[session].retrying();
   const startHint = () =>
     startProgress() || launchRefused() ? undefined : startAccount();
   const shownForResume = () =>
@@ -2149,10 +2149,14 @@ export function RoleTabHeader(props: {
       .filter(Boolean)
       .join(" ") || undefined;
   const startCostId = createUniqueId();
-  const startCostLine = (live = false, form?: "narrow-card") => {
-    const session = startSession();
+  const startCostLine = (
+    live = false,
+    form?: "narrow-card",
+    session = startSession(),
+  ) => {
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
-    if (startProgress() || launchRefused() || startReason()) return;
+    if (startProgress() || launchRefused(session) || startReason(session))
+      return;
     const known = sessionCost(session, live, form);
     if (known) return known;
     const answered =
@@ -2207,9 +2211,11 @@ export function RoleTabHeader(props: {
     terms: startTerms(false),
   }));
   const menuCost = (session: LaunchSession) =>
-    !naming(session) && launchAccount(session)
-      ? sessionCost(session)
-      : undefined;
+    stopped()
+      ? startCostLine(false, undefined, session)
+      : !naming(session) && launchAccount(session)
+        ? sessionCost(session)
+        : undefined;
   const startAccountId = createUniqueId();
   const checkStartCharges = () => {
     if (!startCost() || !props.controls.accounts()) return undefined;
