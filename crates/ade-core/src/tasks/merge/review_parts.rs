@@ -48,10 +48,10 @@ fn submit(repo: &Repo, task_id: &str, head: &str, path: &str, changes: bool) -> 
 fn declared_parts_join_the_round_at_the_cap_and_cannot_merge_early() {
     run(async {
         let repo = Repo::new().await;
-        repo.no_ci();
         repo.commit("a.txt", "a", "Implement part A");
         let head = repo.commit("b.txt", "b", "Implement part B");
         let (id, _) = repo.task(None);
+        repo.no_ci();
         repo.call(
             &Caller::Owner,
             "task.update",
@@ -82,11 +82,11 @@ fn a_split_review_summarizes_all_standing_verdicts() {
     run(async {
         for first_requests_changes in [false, true] {
             let repo = Repo::new().await;
-            repo.no_ci();
             repo.commit("a.txt", "a", "Implement part A");
             repo.commit("b.txt", "b", "Implement part B");
             let head = repo.commit("c.txt", "c", "Implement part C");
             let (id, _) = repo.task(None);
+            repo.no_ci();
             let plan = json!([
                 part("a", "Part A", "a.txt"),
                 part("b", "Part B", "b.txt"),
@@ -140,6 +140,8 @@ fn a_split_review_summarizes_all_standing_verdicts() {
 #[test]
 fn fifth_or_unlisted_part_is_refused() {
     run(async {
+        use crate::wire::{DecodeError, RequestDecoder};
+
         let repo = Repo::new().await;
         let plan: Vec<_> = (1..=5)
             .map(|n| {
@@ -149,9 +151,27 @@ fn fifth_or_unlisted_part_is_refused() {
             })
             .collect();
         let (id, _) = repo.task(None);
-        let too_many = dispatch(&repo, &id, "1", Some(json!(plan))).unwrap_err();
-        assert_eq!(too_many.code, ErrorCode::InvalidArgument);
-        assert_eq!(too_many.details["pointer"], "/args/review_plan");
+        let request = json!({
+            "t": "req", "id": 1, "op": "task.dispatch", "op_id": Uuid::now_v7(),
+            "args": {
+                "task_id": id,
+                "to": crate::tasks::caller_holder(&repo.reviewer),
+                "purpose": "review",
+                "review_part": "1",
+                "review_plan": plan,
+            }
+        });
+        let too_many = RequestDecoder::new()
+            .unwrap()
+            .decode_with_extensions(request, true, false, false, false, (false, true))
+            .unwrap_err();
+        assert_eq!(
+            too_many,
+            DecodeError::InvalidArgument {
+                id: 1,
+                pointer: "/args/review_plan".into(),
+            },
+        );
 
         let missing = dispatch(&repo, &id, "unknown", Some(json!([plan[0]]))).unwrap_err();
         assert_eq!(missing.code, ErrorCode::InvalidArgument);
@@ -165,10 +185,10 @@ fn a_fix_keeps_only_approvals_for_unchanged_files() {
     run(async {
         for changes_a in [false, true] {
             let repo = Repo::new().await;
-            repo.no_ci();
             repo.commit("a.txt", "a", "Implement part A");
             let head = repo.commit("b.txt", "b", "Implement part B");
             let (id, _) = repo.task(None);
+            repo.no_ci();
             let a = part("a", "Part A", "a.txt");
             let b = part("b", "Part B", "b.txt");
             dispatch(&repo, &id, "a", Some(json!([a, b]))).unwrap();
@@ -242,10 +262,10 @@ fn a_plan_refuses_a_changed_file_without_a_part() {
 fn an_approval_cannot_cover_a_new_file_outside_the_old_parts() {
     run(async {
         let repo = Repo::new().await;
-        repo.no_ci();
         repo.commit("a.txt", "a", "Implement part A");
         let head = repo.commit("b.txt", "b", "Implement part B");
         let (id, _) = repo.task(None);
+        repo.no_ci();
         let a = part("a", "Part A", "a.txt");
         let b = part("b", "Part B", "b.txt");
         dispatch(&repo, &id, "a", Some(json!([a, b]))).unwrap();
@@ -284,11 +304,11 @@ fn an_approval_cannot_cover_a_new_file_outside_the_old_parts() {
 fn three_parts_keep_unchanged_approvals_through_two_repairs() {
     run(async {
         let repo = Repo::new().await;
-        repo.no_ci();
         repo.commit("a.txt", "a", "Implement part A");
         repo.commit("b.txt", "b", "Implement part B");
         let head = repo.commit("c.txt", "c", "Implement part C");
         let (id, _) = repo.task(None);
+        repo.no_ci();
         repo.call(
             &Caller::Owner,
             "task.update",
@@ -354,9 +374,9 @@ fn a_whole_approval_stands_until_a_new_verdict() {
         use crate::wire::tasks::TaskAssignmentEndReason;
 
         let repo = Repo::new().await;
-        repo.no_ci();
         repo.commit("a.txt", "a", "Implement work");
         let (id, head) = repo.task(None);
+        repo.no_ci();
         repo.call(
             &Caller::Owner,
             "task.update",
@@ -377,7 +397,16 @@ fn a_whole_approval_stands_until_a_new_verdict() {
         };
 
         let recalled = ask();
-        assert_eq!(repo.check(&[&id])["ready"], true);
+        let check = repo.check(&[&id]);
+        assert!(
+            check["members"][0]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["name"] == "review_approved" && item["state"] == "pass"),
+            "{check}",
+        );
+        assert_eq!(check["ready"], true, "{check}");
         repo.call(
             &repo.pm,
             "task.recall",
@@ -418,10 +447,10 @@ fn a_whole_approval_stands_until_a_new_verdict() {
 fn a_recalled_reviewer_cannot_submit_after_the_part_is_assigned_again() {
     run(async {
         let repo = Repo::new().await;
-        repo.no_ci();
         repo.commit("a.txt", "a", "Implement part A");
         let head = repo.commit("b.txt", "b", "Implement part B");
         let (id, _) = repo.task(None);
+        repo.no_ci();
         repo.call(
             &Caller::Owner,
             "task.update",
