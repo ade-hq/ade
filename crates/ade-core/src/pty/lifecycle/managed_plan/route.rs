@@ -485,6 +485,7 @@ impl Press {
             | Gates::AskedOnOwn
             | Gates::Pressed
             | Gates::PressedWithoutFull
+            | Gates::PressedWithoutUnknown
             | Gates::PressedWithUnknown
             | Gates::PressedByPlan
             | Gates::PressedAtUnknown(_)

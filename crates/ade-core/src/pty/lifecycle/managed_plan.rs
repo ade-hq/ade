@@ -2690,6 +2690,7 @@ impl Asker {
         Ok(match gate::Gates::of(principal) {
             gate::Gates::Pressed
             | gate::Gates::PressedWithoutFull
+            | gate::Gates::PressedWithoutUnknown
             | gate::Gates::PressedWithUnknown
             | gate::Gates::PressedByPlan
             | gate::Gates::PressedAtUnknown(_)

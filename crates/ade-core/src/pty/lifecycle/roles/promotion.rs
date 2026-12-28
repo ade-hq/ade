@@ -204,6 +204,7 @@ impl Promotion<'_> {
                 review_pool: None,
                 checks,
                 queued: None,
+                carried: false,
             }),
             Some(key),
         ))

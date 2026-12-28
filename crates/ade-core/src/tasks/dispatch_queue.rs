@@ -176,6 +176,7 @@ fn settle_active(
     if let Some(mut dispatch) = active(store, task)? {
         dispatch.state = state;
         dispatch.reason = None;
+        dispatch.error = None;
         dispatch.superseded_at =
             (state == TaskDispatchQueueState::Superseded).then(|| timestamp(at));
         update(task, mutation, dispatch, at);
@@ -399,6 +400,7 @@ pub(crate) fn recall(
     let mut mutation = TaskMutation::default();
     view.state = TaskDispatchQueueState::Withdrawn;
     view.reason = None;
+    view.error = None;
     update(task, &mut mutation, view.clone(), now());
     mutation.events.last_mut().ok_or_else(internal)?.data.note = Some(why.to_owned());
     Ok((mutation, view))

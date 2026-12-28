@@ -400,7 +400,7 @@ impl RoleLaunch {
             gated: self.gated,
             gates: self.gates,
             by_person: self.by_person || asks.is_some_and(is_person),
-            queued: (self.task_start.as_ref()).is_some_and(|start| start.queued.is_some()),
+            queued: (self.task_start.as_ref()).is_some_and(TaskStart::by_the_queue),
             rollback: self.rollback,
             non_metered: self.non_metered
                 || self.plan.antigravity_pin.is_some() && !self.named_antigravity_pin,
@@ -614,6 +614,15 @@ pub(super) struct TaskStart {
     /// As the brief was written, so that writing it again gives the same text.
     pub(super) checks: bool,
     pub(super) queued: Option<(String, String)>,
+    /// A press of the agent takes the queued letter along. That press speaks for the account.
+    pub(super) carried: bool,
+}
+
+impl TaskStart {
+    /// The queue starts the agent for this task, and nobody has pressed.
+    fn by_the_queue(&self) -> bool {
+        self.queued.is_some() && !self.carried
+    }
 }
 
 pub(super) struct LaunchOptions<'a> {
@@ -1641,7 +1650,7 @@ impl Manager {
                     Gates::PressedWithUnknown
                 }
             } else {
-                gates
+                gates.without_unknown_confirmation()
             }
         };
         let agent = (args.project_id.as_str(), args.role.key.as_str());
@@ -2546,6 +2555,7 @@ impl Manager {
                     review_pool,
                     checks,
                     queued: None,
+                    carried: false,
                 })
             })
             .transpose()?;
@@ -2867,7 +2877,7 @@ impl Manager {
             } else if args.by_plan {
                 gates.without_full_confirmation()
             } else {
-                gates
+                gates.without_unknown_confirmation()
             }
         };
         // recovery.md: an integrated duty's recovery request goes through the
@@ -3291,6 +3301,18 @@ impl Manager {
             )
         } else {
             args.prompt.clone().or(line)
+        };
+        let letter = if promotion.is_none() && !core && prompt.is_none() && role.local.is_none() {
+            self.waiting_letter(service, store, (&row, &role))?
+        } else {
+            None
+        };
+        let task_start = match letter {
+            Some((start, brief)) => {
+                prompt = Some(brief);
+                Some(start)
+            }
+            None => task_start,
         };
         let read_mail = promotion.is_none() && !core && resume.is_some() && prompt.is_none();
         if read_mail && role.local.is_some() {
@@ -4296,10 +4318,7 @@ impl Manager {
                 binding.client == AccountClient::Antigravity
                     && plan.antigravity_pin.is_none()
                     && !rollback
-                    && (!by_person
-                        || task_start
-                            .as_ref()
-                            .is_some_and(|start| start.queued.is_some()))
+                    && (!by_person || task_start.as_ref().is_some_and(TaskStart::by_the_queue))
             }) {
                 let approved_payer = checked
                     .as_ref()
@@ -4526,6 +4545,7 @@ impl Manager {
                     }
                     queued.state = crate::wire::tasks::TaskDispatchQueueState::Admitted;
                     queued.reason = None;
+                    queued.error = None;
                     queued.assignment_id = Some(planned.id.clone());
                     crate::tasks::dispatch_queue::update(
                         &mut task,

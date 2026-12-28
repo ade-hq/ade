@@ -48,7 +48,8 @@ pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
 pub(crate) enum Gates {
     Skipped,
     Strict,
-    /// A handover without a named account keeps the strict gates and checks full windows.
+    /// A person's handover without a named account, their move of a running session, or a letter to
+    /// an agent that has stopped after its hand-in: the strict gates, and full windows and stops.
     StrictHandover,
     /// An agent asked for this start (`asked_checks`).
     Asked,
@@ -56,6 +57,8 @@ pub(crate) enum Gates {
     AskedOnOwn,
     /// A person did.
     Pressed,
+    /// The same where no question about an unknown limit can follow.
+    PressedWithoutUnknown,
     /// A direct launch that can ask the person about an unknown subscription limit.
     PressedWithUnknown,
     /// The person chose the plan's route, where only an unknown limit can be confirmed.
@@ -99,6 +102,7 @@ impl Gates {
             Self::Asked
                 | Self::AskedOnOwn
                 | Self::Pressed
+                | Self::PressedWithoutUnknown
                 | Self::PressedWithUnknown
                 | Self::PressedByPlan
                 | Self::PressedWithoutFull
@@ -110,6 +114,7 @@ impl Gates {
     pub(crate) fn without_full_confirmation(self) -> Self {
         match self {
             Self::Pressed
+            | Self::PressedWithoutUnknown
             | Self::PressedWithUnknown
             | Self::PressedByPlan
             | Self::PressedAtFull(_)
@@ -118,10 +123,19 @@ impl Gates {
         }
     }
 
+    pub(crate) fn without_unknown_confirmation(self) -> Self {
+        if self == Self::Pressed {
+            Self::PressedWithoutUnknown
+        } else {
+            self
+        }
+    }
+
     pub(crate) fn offers_full_confirmation(self) -> bool {
         matches!(
             self,
             Self::Pressed
+                | Self::PressedWithoutUnknown
                 | Self::PressedWithUnknown
                 | Self::PressedAtFull(_)
                 | Self::PressedAtUnknown(_)
@@ -148,13 +162,25 @@ impl Gates {
         self.asked() && !matches!(self, Self::Asked | Self::AskedOnOwn)
     }
 
+    /// A person pressed where no question about an unknown limit can follow. A stop refuses such a
+    /// press and says until when it holds.
+    fn refuses_at_a_stop(self) -> bool {
+        matches!(
+            self,
+            Self::StrictHandover | Self::PressedWithoutUnknown | Self::PressedWithoutFull
+        )
+    }
+
     /// An agent asked. Its word is no yes to work past the plan.
     fn by_an_agent(self) -> bool {
         matches!(self, Self::Asked | Self::AskedOnOwn)
     }
 
     pub(crate) fn direct_press(self) -> bool {
-        matches!(self, Self::Pressed | Self::PressedWithUnknown)
+        matches!(
+            self,
+            Self::Pressed | Self::PressedWithoutUnknown | Self::PressedWithUnknown
+        )
     }
 
     pub(crate) fn confirmation_pointer(self) -> Option<&'static str> {
@@ -806,7 +832,9 @@ fn asked_checks(
         }
     }
     if gates == Gates::StrictHandover {
-        return checks_by(store, row, plan, times, false);
+        let mut found = checks_by(store, row, plan, times, false)?;
+        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+        return Ok(found);
     }
     if !duty::cannot_be_asked(row) {
         let mut found = checks_by(store, row, plan, times, unread)?;
@@ -834,9 +862,9 @@ fn asked_checks(
 }
 
 /// A stop that no answer has followed leaves the vendor's limit unknown for a person's press, and
-/// the yes of the person takes that away again. A start that an agent asked for is held by that stop
-/// and by a window known as used up, with a plan of accounts as without one, unless the person has
-/// allowed paid work there.
+/// the yes of the person takes that away again. Where no question can follow, it refuses the press.
+/// A start that an agent asked for is held by that stop and by a window known as used up, with a
+/// plan of accounts as without one, unless the person has allowed paid work there.
 fn judge_by_stop(
     service: &Service,
     store: &Store,
@@ -855,8 +883,9 @@ fn judge_by_stop(
     let held = match full {
         Some(full) => Some(full),
         None => unanswered_stop(service, store, row, at, gates)?.map(|stop| {
-            // A person is asked whatever the stop says. An agent is told until when it holds.
-            let reset = stop.stop.resets_at.filter(|_| gates.by_an_agent());
+            // A person is asked whatever the stop says. A refusal says until when it holds.
+            let refuses = gates.by_an_agent() || gates.refuses_at_a_stop();
+            let reset = stop.stop.resets_at.filter(|_| refuses);
             AccountLimitGate {
                 resets_at: reset.map(timestamp),
                 ..gate(if reset.is_some() {
@@ -890,7 +919,7 @@ fn judge_by_stop(
 /// The person has allowed paid work after the limit on this account in this project (control.md 5.4),
 /// and such work is possible, so no limit of the vendor holds a start that an agent asked for. A plan
 /// of accounts keeps its limits.
-fn allows_paid_work(
+pub(crate) fn allows_paid_work(
     service: &Service,
     store: &Store,
     row: &AccountRecord,
@@ -941,7 +970,7 @@ pub(crate) fn unanswered_stop(
     gates: Gates,
 ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
     let agent = gates.by_an_agent();
-    if !(agent || gates.offers_unknown_confirmation())
+    if !(agent || gates.offers_unknown_confirmation() || gates.refuses_at_a_stop())
         || row.account.kind != AccountKind::Subscription
     {
         return Ok(None);
@@ -1578,6 +1607,7 @@ impl Service {
             Payer::Token => matches!(
                 gates,
                 Gates::Pressed
+                    | Gates::PressedWithoutUnknown
                     | Gates::PressedWithUnknown
                     | Gates::PressedByPlan
                     | Gates::PressedWithoutFull
@@ -1627,6 +1657,7 @@ impl Service {
         let ask = || match gates {
             Gates::StrictHandover
             | Gates::Pressed
+            | Gates::PressedWithoutUnknown
             | Gates::PressedWithUnknown
             | Gates::PressedByPlan
             | Gates::PressedWithoutFull
