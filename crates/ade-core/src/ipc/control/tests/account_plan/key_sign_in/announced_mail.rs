@@ -277,7 +277,7 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
                             "SELECT n, json_extract(launch, '$.account_id') FROM generations
                              WHERE terminal_id = ?1 AND json_extract(process, '$.pid') = ?2",
                             params![terminal["id"].as_str(), resumed.pid],
-                            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+                            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
                         )
                         .ok()
                 })
@@ -287,7 +287,7 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
                     .query_row(
                         "SELECT from_account_id, to_account_id, trigger, op_id IS NOT NULL
                          FROM account_moves WHERE terminal_id = ?1 AND generation = ?2",
-                        params![terminal["id"].as_str(), generation],
+                        params![terminal["id"].as_str(), terminal["generation"].as_i64()],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
                     .unwrap();
@@ -305,7 +305,7 @@ async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
                     account.key.is_some(),
                     account.plan_may_take(),
                 );
-                assert_eq!(next, generation + 1);
+                assert_eq!(next, terminal["generation"].as_i64().unwrap() + 1);
                 assert_eq!(trigger, "limit_prompt");
                 assert!(!person_receipt);
                 assert_eq!(from, pair.first.id);
