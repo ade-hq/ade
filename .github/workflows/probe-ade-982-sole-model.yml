@@ -10,15 +10,10 @@ defaults:
 jobs:
   browser:
     if: github.repository == 'ade-hq/ade'
-    name: Local models (${{ matrix.engine }})
+    name: Sole model frames (Chromium)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
     env:
-      ENGINE: ${{ matrix.engine }}
       LIBGL_ALWAYS_SOFTWARE: "1"
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
@@ -36,19 +31,15 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Install the Playwright browser
-        run: node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
-      - name: Run the Local models page and Engines cases
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Capture the two requested frames
         run: |
-          node node_modules/@playwright/test/cli.js test --list -c ui/playwright.config.ts engines.spec.ts local-models.spec.ts --project="$ENGINE"
-          node node_modules/@playwright/test/cli.js test -c ui/playwright.config.ts engines.spec.ts local-models.spec.ts --project="$ENGINE"
-      - name: Run Local models units
-        if: matrix.engine == 'chromium' && !cancelled()
-        run: bun run test:ui ui/src/usage/engine-rows.test.ts ui/src/usage/local-model-size.test.ts
+          node node_modules/@playwright/test/cli.js test -c ui/playwright.config.ts engines.spec.ts --project=chromium --grep 'ADE-982 sole model frame'
       - name: Upload built page frames
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-982-sole-model-${{ matrix.engine }}
+          name: ade-982-sole-model-frames
           path: artifacts/browser/
           if-no-files-found: ignore
           retention-days: 7

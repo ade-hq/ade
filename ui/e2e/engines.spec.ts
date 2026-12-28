@@ -1628,7 +1628,17 @@ for (const { width, height } of [
         await document.fonts.ready;
         element.scrollIntoView({ block: "center" });
       });
-      await wordsIntact(row);
+      const clipped = await row.evaluate((root) =>
+        [
+          root,
+          ...root.querySelectorAll(
+            "strong, p, span:not(.visually-hidden), li, button",
+          ),
+        ]
+          .filter((element) => element.scrollWidth > element.clientWidth + 1)
+          .map((element) => element.textContent),
+      );
+      expect(clipped, "the visible model name and row text fit").toEqual([]);
       await shot(page, {
         path: test.info().outputPath(`ade982-ru-${width}-one-model.png`),
         animations: "disabled",
