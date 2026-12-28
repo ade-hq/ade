@@ -7438,6 +7438,111 @@ for (const change of [
   );
 }
 
+for (const scene of [
+  "the old box is missed",
+  "the selected header remounts",
+] as const) {
+  test(
+    `ADE-1092 a visible new cost cannot start when ${scene}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      await addLateAnswers(page);
+      const account = legacyIncluded;
+      const terminal = legacyStopped(false);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: {
+            new: preview(account, "start"),
+            resume: preview(account, "resume"),
+          },
+          accounts: [account],
+          planOf: [account],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start, accountLine, cost } = stoppedCardActions(page);
+      const tab = page.locator(`[role="tab"][data-terminal="${terminal.id}"]`);
+      const switchTo = {
+        ...terminal,
+        id: "01a254bc-f780-7002-8002-5eed00000792",
+        position: terminal.position + 1,
+        title: "Соседний терминал",
+        agent: undefined,
+        shell: { program: "/bin/bash", args: [] },
+      } satisfies Common_Terminal;
+      const neighbour = page.locator(
+        `[role="tab"][data-terminal="${switchTo.id}"]`,
+      );
+      if (scene === "the selected header remounts") {
+        await publishEvent(page, "terminal.updated", 790, {
+          terminal: switchTo,
+        });
+        await expect(neighbour).toBeVisible();
+      } else {
+        await page.setViewportSize({ width: 390, height: 740 });
+      }
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveCount(0);
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const point = await stoppedButtonBox(start);
+      const oldStart = await start.elementHandle();
+      expect(oldStart).not.toBeNull();
+      if (scene === "the old box is missed") {
+        await page.evaluate(() => window.scrollBy(0, 110));
+        expect(
+          await stoppedButtonBox(start),
+          "The button moved after the box was read",
+        ).not.toEqual(point);
+      }
+      await page.mouse.move(point.x, point.y);
+      expect(
+        await start.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          point,
+        ),
+        "The old pointer point only hits Start in the remount scene",
+      ).toBe(scene === "the selected header remounts");
+      await page.mouse.down();
+      try {
+        if (scene === "the selected header remounts") {
+          // Changing the selected terminal replaces the keyed role header.
+          await tab.focus();
+          await page.keyboard.press("ArrowRight");
+          await expect(neighbour).toHaveAttribute("aria-selected", "true");
+          expect(await oldStart!.evaluate((button) => button.isConnected)).toBe(
+            false,
+          );
+          await page.keyboard.press("ArrowLeft");
+          await expect(tab).toHaveAttribute("aria-selected", "true");
+          await expect(start).toBeEnabled();
+        }
+        await publishEvent(page, "account.updated", 800, {
+          account: { ...account, overage: "possible" },
+        });
+        await expect(
+          cost,
+          "The new cost is visible while the pointer is still down",
+        ).toHaveText(view.words.overagePossible(account.label));
+      } finally {
+        await page.mouse.up();
+      }
+      expect(await view.relaunches(), "The release starts nobody").toEqual([]);
+      await start.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+    },
+  );
+}
+
 test(
   "ADE-1092 stopped Start shows the cost fallback immediately after an error",
   { annotation: stoppedCardChargeCoverage },
