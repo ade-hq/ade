@@ -1024,6 +1024,14 @@ impl Manager {
                         super::move_explanation::apply_known_keys(&mut final_skips, &keys);
                         final_skips
                     });
+                    let mut kept = false;
+                    if let Some(skipped) = &final_skips {
+                        let shown = &skipped[..skipped.len().min(64)];
+                        match db.keep_move_skips(terminal_id, generation, shown) {
+                            Ok(changed) => kept = changed,
+                            Err(_) => service.trace("account.move_explanation_failed"),
+                        }
+                    }
                     managed_plan::wait_for_account(
                         service,
                         &mut db,
@@ -1036,30 +1044,11 @@ impl Manager {
                     // Without a hold, an overloaded model or a kept reserve the stopped agent has
                     // no wait that could tell it.
                     if let Some(skipped) = &final_skips {
-                        let shown: Vec<_> = skipped.iter().take(64).cloned().collect();
-                        let show = || -> Result<()> {
-                            if db
-                                .keep_move_skips(terminal_id, generation, &shown)
-                                .map_err(store_failure)?
-                            {
-                                let view =
-                                    self.load_view(service, &db, terminal(&db, terminal_id)?)?;
-                                let project = view.project_id.clone();
-                                service.hub.publish(
-                                    SubscriptionData::TerminalUpdated { terminal: view },
-                                    project,
-                                );
-                            }
-                            Ok(())
-                        };
-                        if show().is_err() {
-                            service.trace("account.move_explanation_failed");
-                        }
                         let letter = MoveLetter {
                             coverage: Some(move_coverage(spares.as_deref(), skipped)),
                             billing: billing_reasons,
                         };
-                        crate::tasks::ended::no_account(
+                        let told = crate::tasks::ended::no_account(
                             service,
                             &mut db,
                             &role.id,
@@ -1067,7 +1056,13 @@ impl Manager {
                             MoveDecision::NoWait(skipped, &letter),
                             false,
                             now(),
-                        )?;
+                        );
+                        // The gate's final publication follows the drop of its move guard. Other
+                        // callers may have no assignment or publication of their own.
+                        if kept && !self.gate_moves(terminal_id) {
+                            self.publish_limit_answer_change(service, &db, terminal_id);
+                        }
+                        told?;
                     }
                     return Err(cause);
                 }

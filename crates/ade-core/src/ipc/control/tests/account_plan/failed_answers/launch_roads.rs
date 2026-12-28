@@ -728,6 +728,50 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_tab_gets_the_move_explanation_without_an_assignment() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start_before_idle(&core, &mut owner).await;
+    let terminal = &team.started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &team.launch, false).await;
+    idle(&core, &mut peer, terminal, &team.launch).await;
+    credits_on(&team.antigravity);
+
+    let features = [FEATURES, &["limit_goes_on"]].concat();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    ok(&window
+        .req("events.subscribe", json!({"topics": ["terminals"]}))
+        .await);
+    // No task was given to this role. There is no dispatcher notice to update any tab.
+    team.reaches_limit(&core);
+
+    let tab = tokio::time::timeout(BOUND, async {
+        loop {
+            let event = window.read().await;
+            let tab = &event["data"]["terminal"];
+            if event["name"] == "terminal.updated"
+                && tab["id"] == terminal["id"]
+                && !tab["account_move_skips"].is_null()
+            {
+                return tab.clone();
+            }
+        }
+    })
+    .await
+    .expect("a window already open gets the saved explanation without a task");
+    assert_eq!(
+        (
+            tab["limit_goes_on"].clone(),
+            tab["account_move_skips"][0]["explanation"].clone()
+        ),
+        (json!(false), json!({"reason":"possible_overage"})),
+        "the first explanation comes with the settled answer: {tab}"
+    );
+    assert!(tab["account_move_blocked"].is_null(), "{tab}");
+    assert!(team.vendor.launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_antigravity_candidate_keeps_its_exact_billing_refusal_without_a_wait() {
     use crate::{
         accounts::billing_route::AntigravityRefusal::*, ipc::control::tests::stop_reasons::Lead,
