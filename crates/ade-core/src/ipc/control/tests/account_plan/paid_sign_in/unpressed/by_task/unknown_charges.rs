@@ -193,3 +193,44 @@ async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
     assert!(terminal_generation(&case.core, &started["terminal"], 2).is_none());
     still_unknown(&case, &mut owner).await;
 }
+
+/// The core starts again where nobody can ask for the limits and extra charges are not ruled out.
+/// No agent comes back by itself, and a person's press with the terms that it showed starts one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_brings_nobody_back_and_a_press_with_the_shown_terms_starts_one() {
+    const OFFER: &str = "confirm_unknown_limit";
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let role = case.working().await;
+    reboot_policy(&mut case.owner, &role.started).await;
+    let row = ("subscription", "unknown", Some("claude.ai"));
+    case.without_numbers(row, Some("claude.ai")).await;
+    cannot_be_asked(&case);
+    case.core.restart();
+    let mut owner = case.core.owner().await;
+    let id = role.started["role"]["id"].as_str().unwrap();
+    let last = wait_recovery(&mut owner, &case.project, &role.started, "failed").await;
+    println!("ADE1105 after the restart: {last}");
+    assert_eq!(last["reason"], "extra_charges_unchecked", "{last}");
+    case.nobody_launched();
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
+
+    // In a plan of accounts the press asks about limits that nobody can read.
+    plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+    let mut args = json!({"role_id":id, "expect_generation":1, "grace_ms":0, "session":"resume"});
+    let asked = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    println!("ADE1105 the press after the restart: {asked}");
+    assert_eq!(asked["ok"], false, "started without a question: {asked}");
+    case.nobody_launched();
+    let offer = &asked["error"]["details"][OFFER];
+    assert_eq!(offer["may_charge_extra"], true, "{asked}");
+    args[OFFER] = json!({"offer_id":offer["offer_id"], "confirm_extra_charge":true});
+    args["expect_account_id"] = json!(case.own.id);
+    let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(started["ok"], true, "a fair yes was refused: {started}");
+    assert_account(ok(&started), &case.own);
+    assert_eq!(case.launched().session, role.launch.session);
+    case.nobody_launched();
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_some());
+}
