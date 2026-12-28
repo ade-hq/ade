@@ -90,6 +90,18 @@ async fn an_agent_sends_nobody_on_after_a_stop_on_a_claude_that_nobody_can_ask()
     still_runs(&core, &worker, &answer);
 }
 
+/// The person has allowed paid work after the limit on that account in this project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_consent_to_paid_work_lets_an_agents_start_past_a_stop_on_claude() {
+    let (core, mut team, account, _, worker, _peer) = claude_with_an_idle_agent("unknown").await;
+    let consent = json!({"project_id":team.project, "account_id":account.id, "allowed":true});
+    ok(&team.owner.req("control.overage.set", consent).await);
+    let begun = starts(&core, 0).len();
+    let answer = the_lead_sends_on(&core, &team, &worker).await;
+    println!("ADE1108 an agent sends Claude Code on after a stop, paid work allowed: {answer}");
+    began_once(&core, begun, &answer);
+}
+
 /// Work past the plan costs nothing there. Only a reset that the stop names holds an agent, and no
 /// longer than until then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
