@@ -7,6 +7,7 @@ use super::*;
 use crate::wire::{common::Principal, tasks::TaskHolder};
 
 mod no_checks_tests;
+mod review_parts;
 
 const ORIGIN: &str = "https://github.com/ade-hq/ade.git";
 
