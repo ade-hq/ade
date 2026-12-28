@@ -22,7 +22,7 @@ use crate::{
     pick::{Allowed, CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
-        accounts::AccountBinding,
+        accounts::{AccountBinding, MoveOutcome, MoveState, MoveTrigger},
         agents::{
             AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterState,
             AdapterVerification,
@@ -519,6 +519,83 @@ impl Store {
             params![ended.terminal_id, sqlite_integer(ended.n)?, ended.ended_at],
             |row| row.get(0),
         )?)
+    }
+
+    /// The conversation stayed with the source when a managed move's admitted pick
+    /// failed its pre-spawn eligibility check. A failed spawn alone does not prove this.
+    pub(crate) fn conversation_generation(
+        &self,
+        terminal: &str,
+        attempted: u64,
+        client: AccountClient,
+        session: Option<&str>,
+    ) -> Result<u64, StoreError> {
+        let Some(session) = session.filter(|_| client == AccountClient::ClaudeCode) else {
+            return Ok(attempted);
+        };
+        let Some(failed) = self.generation(terminal, attempted)? else {
+            return Ok(attempted);
+        };
+        if failed.end_reason != Some(EndReason::SpawnFailed)
+            || failed.ended_at.is_none()
+            || failed.process.is_some()
+            || failed.tree.is_some()
+            || failed.survivors != Survivors::None
+        {
+            return Ok(attempted);
+        }
+        let Some(pick) = self.pick_decision_of(terminal, attempted)? else {
+            return Ok(attempted);
+        };
+        let Some(moved) = self.account_move(&pick.op_id)? else {
+            return Ok(attempted);
+        };
+        if moved.terminal_id != terminal
+            || moved.op_id.is_some()
+            || moved.trigger != MoveTrigger::Relaunch
+            || moved.state != MoveState::Failed
+            || moved.outcome != Some(MoveOutcome::OldLost)
+            || moved.generation.checked_add(1) != Some(attempted)
+            || moved.client != client
+            || moved.vendor_session_id != session
+            || moved.from_account_id == moved.to_account_id
+            || !moved.failure.as_ref().is_some_and(|failure| {
+                failure.code == "no_account"
+                    && failure
+                        .details
+                        .get("reason")
+                        .and_then(|reason| reason.as_str())
+                        == Some(crate::pick::NO_ELIGIBLE_OPTION)
+            })
+            || !self
+                .claude_account(terminal, attempted)?
+                .is_some_and(|account| account.account_id == moved.to_account_id)
+        {
+            return Ok(attempted);
+        }
+        let source = moved.generation;
+        let started = self.generation(terminal, source)?.is_some_and(|record| {
+            record.process.is_some()
+                && record.ended_at.is_some()
+                && record.survivors == Survivors::None
+        });
+        let same_session = self
+            .claude_generation(terminal, source)?
+            .is_some_and(|adapter| {
+                let binding = adapter.binding.session;
+                binding.client == client
+                    && binding.id.as_deref() == Some(session)
+                    && binding.verification == AdapterVerification::Verified
+            });
+        if started
+            && same_session
+            && self
+                .claude_account(terminal, source)?
+                .is_some_and(|account| account.account_id == moved.from_account_id)
+        {
+            return Ok(source);
+        }
+        Ok(attempted)
     }
 
     pub(crate) fn claude_account(

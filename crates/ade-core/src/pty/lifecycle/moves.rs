@@ -794,8 +794,24 @@ impl Manager {
             else {
                 return Ok(false);
             };
+            let binding = &adapter.binding.session;
+            let source_generation = db
+                .conversation_generation(
+                    terminal_id,
+                    generation,
+                    binding.client,
+                    binding.id.as_deref(),
+                )
+                .map_err(store_failure)?;
+            let adapter = if source_generation == generation {
+                adapter
+            } else {
+                db.claude_generation(terminal_id, source_generation)
+                    .map_err(store_failure)?
+                    .ok_or_else(internal)?
+            };
             let Some(source) = db
-                .claude_account(terminal_id, generation)
+                .claude_account(terminal_id, source_generation)
                 .map_err(store_failure)?
             else {
                 return Ok(false);
@@ -1256,6 +1272,7 @@ impl Manager {
                 plan_pick: Some(pick),
                 billing_shown: false,
                 copy_approved_by_press: false,
+                returning_home: false,
                 codex_rights: CodexRights::default(),
             };
             drop(db);
@@ -1472,6 +1489,23 @@ impl Manager {
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?
                 .ok_or_else(|| unsupported("no_session_id"))?;
+            let binding = &adapter.binding.session;
+            let source = store
+                .conversation_generation(
+                    &row.id,
+                    row.generation,
+                    binding.client,
+                    binding.id.as_deref(),
+                )
+                .map_err(store_failure)?;
+            let adapter = if source == row.generation {
+                adapter
+            } else {
+                store
+                    .claude_generation(&row.id, source)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| unsupported("no_session_id"))?
+            };
             let target = store
                 .account(&args.to_account_id)
                 .map_err(store_failure)?
@@ -1536,7 +1570,7 @@ impl Manager {
             end_told,
         } = apart.unwrap_or_default();
         let left_out = excluded.clone();
-        let (row, role, adapter, source, project, session, resume, restored, managed) = {
+        let (row, role, adapter, source, move_source, project, session, resume, restored, managed) = {
             let store = store.lock().expect("store poisoned");
             if let Some((receipt, _)) = manual
                 && let Some(result) = receipt.check(&*store)?
@@ -1589,8 +1623,16 @@ impl Manager {
             let Some(adapter) = adapter else {
                 return Err(unsupported("no_session_id"));
             };
+            let source_generation = store
+                .conversation_generation(
+                    &row.id,
+                    row.generation,
+                    resume.client,
+                    resume.id.as_deref(),
+                )
+                .map_err(store_failure)?;
             let source = store
-                .claude_account(&row.id, row.generation)
+                .claude_account(&row.id, source_generation)
                 .map_err(store_failure)?;
             if managed.is_none()
                 && role.client == AccountClient::Codex
@@ -1621,11 +1663,34 @@ impl Manager {
                 .map_err(store_failure)?;
             super::roles::sandbox_preflight(service, mode, &store, row.worktree_id.as_deref())?;
             let source = source.ok_or_else(|| unsupported("no_resume"))?;
+            // A failed spare can be the window's saved account while the conversation is still
+            // at home. Admit the move from the saved account, and read history from home.
+            let move_source = if restore_limit.is_some()
+                && source_generation != row.generation
+                && manual.is_some_and(|(_, args)| args.to_account_id == source.account_id)
+            {
+                store
+                    .claude_account(&row.id, row.generation)
+                    .map_err(store_failure)?
+                    .map(|account| account.account_id)
+                    .ok_or_else(|| unsupported("no_resume"))?
+            } else {
+                source.account_id.clone()
+            };
+            let history = if source_generation == row.generation {
+                adapter
+            } else {
+                store
+                    .claude_generation(&row.id, source_generation)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| unsupported("no_session_id"))?
+            };
             (
                 row,
                 role,
-                adapter,
+                history,
                 source,
+                move_source,
                 project,
                 session,
                 resume,
@@ -1633,6 +1698,7 @@ impl Manager {
                 managed,
             )
         };
+        let returning_home = move_source != source.account_id;
         let id = resume.id.clone().ok_or_else(internal)?;
         let check_history = |target: &crate::store::AccountRecord| {
             check_resume_history(service, &adapter, target, &id)
@@ -1641,7 +1707,7 @@ impl Manager {
         let admit = |target: &str, confirm_spend, billing: Option<BillingCheck<'_>>| {
             let request = TargetRequest {
                 role_key: &role.id,
-                source: &source.account_id,
+                source: &move_source,
                 target,
                 client: role.client,
                 cwd: row.cwd_canonical.as_path(),
@@ -1697,7 +1763,7 @@ impl Manager {
         let mut plan_pick = None;
         let mut seen = managed_plan::history::Seen::default();
         let target = if let Some((_, args)) = manual {
-            if args.to_account_id == source.account_id {
+            if args.to_account_id == move_source {
                 return Err(invalid_argument("/args/to_account_id", "same_account"));
             }
             Some(admit(
@@ -2073,6 +2139,23 @@ impl Manager {
             if restored != restore_limit.is_some() {
                 return Err(unsupported("not_at_limit"));
             }
+            if returning_home {
+                let source_generation = store
+                    .conversation_generation(&row.id, generation, client, Some(&id))
+                    .map_err(store_failure)?;
+                if source_generation == generation
+                    || !store
+                        .claude_account(&row.id, source_generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|binding| binding.account_id == source.account_id)
+                    || !store
+                        .claude_account(&row.id, generation)
+                        .map_err(store_failure)?
+                        .is_some_and(|binding| binding.account_id == move_source)
+                {
+                    return Err(unsupported("no_resume"));
+                }
+            }
             let resets = if restored {
                 None
             } else {
@@ -2087,7 +2170,7 @@ impl Manager {
                 .map_err(unsupported)?
             };
             let reading = store
-                .account(&source.account_id)
+                .account(&move_source)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
             let evidence = if let Some(reset) = restore_limit {
@@ -2283,7 +2366,7 @@ impl Manager {
                 has_role: true,
                 generation: row.generation,
                 client,
-                from_account_id: source.account_id.clone(),
+                from_account_id: move_source.clone(),
                 to_account_id: target.account.id.clone(),
                 trigger: if manual.is_some() {
                     MoveTrigger::Manual
@@ -2339,8 +2422,11 @@ impl Manager {
             store: store.clone(),
             session: session.clone(),
             record,
-            copy_approved_by_press: manual
-                .is_some_and(|(receipt, _)| managed_plan::is_person(&receipt.request.principal)),
+            copy_approved_by_press: !returning_home
+                && manual.is_some_and(|(receipt, _)| {
+                    managed_plan::is_person(&receipt.request.principal)
+                }),
+            returning_home,
             project: role.project_id.clone(),
             binding: resume,
             limit_until,
@@ -2455,6 +2541,7 @@ struct Run {
     session: Arc<Session>,
     record: MoveRecord,
     copy_approved_by_press: bool,
+    returning_home: bool,
     project: String,
     /// The role's verified session when the move began.
     binding: AdapterSession,
@@ -2652,7 +2739,9 @@ impl Run {
     }
 
     fn requires_copy_approval(&self) -> bool {
-        self.record.client == AccountClient::ClaudeCode && !self.copy_approved_by_press
+        self.record.client == AccountClient::ClaudeCode
+            && !self.returning_home
+            && !self.copy_approved_by_press
     }
 
     fn same_copy_organization(&self) -> Step<Option<crate::store::AccountRecord>> {
@@ -2665,10 +2754,7 @@ impl Run {
             {
                 return Ok(None);
             }
-            let state = store
-                .claude_generation(&self.record.terminal_id, self.record.generation)
-                .map_err(store_failure)
-                .map_err(Exit::Failed)?;
+            let state = self.conversation_adapter(&store)?;
             let target = store
                 .account(&self.record.to_account_id)
                 .map_err(store_failure)
@@ -2772,6 +2858,23 @@ impl Run {
             .claude_generation(&self.record.terminal_id, generation)
             .map_err(|_| Exit::Failed(internal()))?
             .ok_or(Exit::Failed(internal()))
+    }
+
+    fn conversation_adapter(&self, store: &Store) -> Step<Option<Generation>> {
+        let terminal = &self.record.terminal_id;
+        let generation = store
+            .conversation_generation(
+                terminal,
+                self.record.generation,
+                self.binding.client,
+                self.binding.id.as_deref(),
+            )
+            .map_err(store_failure)
+            .map_err(Exit::Failed)?;
+        store
+            .claude_generation(terminal, generation)
+            .map_err(store_failure)
+            .map_err(Exit::Failed)
     }
 
     /// `waiting_turn_end`: a session at the limit prompt has ended its turn.
@@ -3071,7 +3174,9 @@ impl Run {
             let runtime = shared_session(&self.service, &id).map_err(Exit::Failed)?;
             return Ok(Verify::Shared { runtime, id });
         }
-        let adapter = self.adapter(self.record.generation)?;
+        let adapter = self
+            .conversation_adapter(&self.store.lock().expect("store poisoned"))?
+            .ok_or(Exit::Failed(internal()))?;
         let target = self
             .store
             .lock()
@@ -3086,6 +3191,22 @@ impl Run {
         let route = carry::route(&adapter.home, &target_home, &self.record.vendor_session_id)
             .map_err(carry_failure)
             .map_err(Exit::Failed)?;
+        if self.returning_home {
+            if route.source != route.target {
+                return Err(Exit::Failed(not_resumable("unverified")));
+            }
+            let path = route
+                .source
+                .canonicalize()
+                .map_err(|_| Exit::Failed(not_resumable("missing")))?;
+            let (bytes, sha256) =
+                carry::digest(&path).map_err(|_| Exit::Failed(not_resumable("missing")))?;
+            return Ok(Verify::File(Expected {
+                path,
+                bytes,
+                sha256,
+            }));
+        }
         let carried = carry::carry(&route)
             .map_err(carry_failure)
             .map_err(Exit::Failed)?;
@@ -3612,12 +3733,13 @@ impl Run {
             } else if let Some(pick) = &self.plan_pick {
                 pick.apply(&mut role);
             }
-            let departure = (self.record.evidence.is_some() || self.limit_until.is_some())
-                .then_some(Departure {
-                    role_key: &self.record.role_key,
-                    account_id: &self.record.from_account_id,
-                    until,
-                });
+            let departure = (!self.returning_home
+                && (self.record.evidence.is_some() || self.limit_until.is_some()))
+            .then_some(Departure {
+                role_key: &self.record.role_key,
+                account_id: &self.record.from_account_id,
+                until,
+            });
             let mut changes = vec![
                 Change::SetTerminalAccounts(&row.id, &bindings),
                 Change::PutMove(&self.record),
@@ -3788,7 +3910,9 @@ impl Run {
             let runtime = shared_session(&self.service, &id).map_err(Exit::Failed)?;
             Verify::Shared { runtime, id }
         } else {
-            let adapter = self.adapter(self.record.generation)?;
+            let adapter = self
+                .conversation_adapter(&self.store.lock().expect("store poisoned"))?
+                .ok_or(Exit::Failed(internal()))?;
             let source = Transcript::find(&adapter.home, &self.record.vendor_session_id)
                 .ok()
                 .flatten()

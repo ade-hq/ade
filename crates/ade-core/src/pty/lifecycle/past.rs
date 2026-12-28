@@ -164,7 +164,12 @@ fn discover(
                 .and_then(|r| r.terminal_id.as_deref())
             && let Some(row) = store.terminal(terminal).map_err(store_failure)?
             && let Some(binding) = store
-                .claude_account(terminal, row.generation)
+                .claude_account(
+                    terminal,
+                    store
+                        .conversation_generation(terminal, row.generation, client, Some(&entry.id))
+                        .map_err(store_failure)?,
+                )
                 .map_err(store_failure)?
             && home.accounts.contains(&binding.account_id)
         {
@@ -396,11 +401,18 @@ fn find_ownership_copy(
         if matches!(terminal.state, State::Starting | State::Running) {
             return None;
         }
-        let account = store
-            .claude_account(&terminal.id, terminal.generation)
-            .ok()??;
+        let session = role.session?;
+        let generation = store
+            .conversation_generation(
+                &terminal.id,
+                terminal.generation,
+                session.client,
+                session.id.as_deref(),
+            )
+            .ok()?;
+        let account = store.claude_account(&terminal.id, generation).ok()??;
         let account = store.account(&account.account_id).ok()??;
-        (role.session?.id?, terminal.cwd_canonical, account)
+        (session.id?, terminal.cwd_canonical, account)
     };
     let mut copies = candidates.iter().filter_map(|candidate| {
         if candidate.row.live

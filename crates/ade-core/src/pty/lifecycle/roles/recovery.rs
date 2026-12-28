@@ -1067,8 +1067,9 @@ impl Manager {
     ) -> Result<()> {
         use super::super::managed_plan::{Looked, held_skip, wait_for_account};
         let mut store = store.lock().expect("store poisoned");
+        let source = duty::conversation_generation(&store, episode).map_err(store_failure)?;
         let Some(account) = store
-            .claude_account(&episode.terminal_id, episode.current_generation)
+            .claude_account(&episode.terminal_id, source)
             .map_err(store_failure)?
         else {
             return Ok(());
@@ -1835,8 +1836,16 @@ impl Manager {
         let adapter = {
             let store = store.lock().expect("store poisoned");
             let terminal = &exact.row.id;
+            let source = store
+                .conversation_generation(
+                    terminal,
+                    exact.row.generation,
+                    exact.binding.client,
+                    exact.binding.id.as_deref(),
+                )
+                .map_err(store_failure)?;
             match store
-                .claude_generation(terminal, exact.row.generation)
+                .claude_generation(terminal, source)
                 .map_err(store_failure)?
             {
                 Some(held) => Some(held),

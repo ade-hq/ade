@@ -48,7 +48,15 @@ pub(in crate::pty::lifecycle) fn resume_source(
             .map_err(store_failure)
             .map(|held| held.map(|held| held.account_id))
     };
-    if let Some(account) = account(row.generation)? {
+    let source = store
+        .conversation_generation(
+            &row.id,
+            row.generation,
+            binding.client,
+            binding.id.as_deref(),
+        )
+        .map_err(store_failure)?;
+    if let Some(account) = account(source)? {
         return Ok(Some(account));
     }
     // A start that was refused to a handover of the core's own holds no account: the session
