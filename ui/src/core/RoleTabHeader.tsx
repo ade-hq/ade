@@ -67,7 +67,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
-import { createPress, type Hold } from "../shell/press";
+import { createPointerPress, createPress, type Hold } from "../shell/press";
 import {
   createChargeProgress,
   pressChargeAccount,
@@ -1428,6 +1428,7 @@ export function RoleTabHeader(props: {
     const resolution = resolutionOf(session);
     return {
       shown: press.hold(resolution.shown),
+      live: resolution.shown,
       retrying: press.hold(resolution.retrying),
       loading: resolution.loading,
     };
@@ -2095,19 +2096,20 @@ export function RoleTabHeader(props: {
       launch.args.role_id === agent().role_id
     );
   };
+  const launchRefused = () =>
+    props.startRefused && !resolutions[startSession()].retrying();
   const startHint = () =>
-    startProgress() ||
-    (props.startRefused && !resolutions[startSession()].retrying())
-      ? undefined
-      : startAccount();
+    startProgress() || launchRefused() ? undefined : startAccount();
   const shownForResume = () =>
     startSession() === "resume" && Boolean(startHint());
   const shownForNew = () => startSession() === "new" && Boolean(startHint());
-  const sessionCostAccount = (session: LaunchSession) => {
+  const sessionResolution = (session: LaunchSession, live: boolean) =>
+    live ? resolutions[session].live() : resolutions[session].shown();
+  const sessionCostAccount = (session: LaunchSession, live = false) => {
     const role = props.controls.savedModel(agent().role_id);
     if (accountPlan.mode() === "none") {
       return resolutionCostAccount(
-        resolutions[session].shown()?.resolution,
+        sessionResolution(session, live)?.resolution,
         role.model,
       );
     }
@@ -2117,35 +2119,38 @@ export function RoleTabHeader(props: {
       props.controls.accounts()?.list(),
     );
   };
-  const payerWarning = (session: LaunchSession) => {
+  const payerWarning = (session: LaunchSession, live = false) => {
     if (session !== "resume") return undefined;
     const payer =
       accountPlan.mode() === "none"
-        ? resolutions.resume.shown()?.resolution.paid_elsewhere
+        ? sessionResolution(session, live)?.resolution.paid_elsewhere
         : launchPreviews.resume.preview()?.paid_elsewhere;
     if (payer?.kind === "key" && !payer.path && !payer.variable) {
-      const account = sessionCostAccount(session);
+      const account = sessionCostAccount(session, live);
       if (account && usesPaidBilling(account)) return undefined;
     }
     return payer && strings.waiting.payer.unknown(payer);
   };
-  const sessionCost = (session: LaunchSession) =>
-    [payerWarning(session), accountCostHint(sessionCostAccount(session))]
+  const sessionCost = (session: LaunchSession, live = false) =>
+    [
+      payerWarning(session, live),
+      accountCostHint(sessionCostAccount(session, live)),
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   const startCostId = createUniqueId();
-  const startCostLine = () => {
+  const startCostLine = (live = false) => {
     const session = startSession();
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
-    if (startProgress() || props.startRefused || naming(session)) return;
-    if (props.startOnly && startReason()) return;
-    const known = sessionCost(session);
+    if (startProgress() || launchRefused() || startReason()) return;
+    const known = sessionCost(session, live);
     if (known) return known;
     const answered =
       accountPlan.mode() === "none"
-        ? resolutions[session].shown()
+        ? sessionResolution(session, live)
         : launchPreviews[session].preview();
-    if (!answered) return strings.core.launchAccount.maybePaidStart;
+    if (!answered && !limitNote()?.describes)
+      return strings.core.launchAccount.maybePaidStart;
   };
   const cost = useChargeNotice(
     startCostId,
@@ -2163,6 +2168,25 @@ export function RoleTabHeader(props: {
     accountPlan.enabled() &&
     shownAccount(launchPreviews[startSession()].preview());
   const shownPlanStartAccount = press.hold(planStartAccount);
+  const startTerms = (live: boolean) => {
+    const session = startSession();
+    return {
+      session,
+      account:
+        accountPlan.mode() === "none"
+          ? sessionResolution(session, live)?.resolution.binding.account_id
+          : live
+            ? planStartAccount()
+            : shownPlanStartAccount(),
+      cost: live ? startCostLine(true) : heldStartCostLine(),
+    };
+  };
+  const startActionReason = () =>
+    managedFallback() ? undefined : (startReason() ?? startWaiting());
+  const startPress = createPointerPress(() => ({
+    blocked: Boolean(startActionReason()),
+    terms: startTerms(false),
+  }));
   const menuCost = (session: LaunchSession) =>
     !naming(session) && launchAccount(session)
       ? sessionCost(session)
@@ -2365,7 +2389,7 @@ export function RoleTabHeader(props: {
       hint={props.startOnly ? shownStartHint() : undefined}
       hintNote={props.startOnly ? startCost() : undefined}
       hintNoteId={props.startOnly ? startCostId : undefined}
-      reason={managedFallback() ? undefined : (startReason() ?? startWaiting())}
+      reason={startActionReason()}
       hideReason={Boolean(startProgress() && startReason() === text.busy)}
       keepFocus={
         Boolean(naming(startSession()) || startWaiting()) ||
@@ -2386,13 +2410,28 @@ export function RoleTabHeader(props: {
               .join(" ") || undefined
       }
       showReason={props.startOnly}
-      onPointerDown={press.begin}
-      run={closeThen(() => {
-        if (
+      onPointerDown={(event) => {
+        startPress.begin(event);
+        press.begin(event);
+      }}
+      run={(event) => {
+        const pressed = startPress.take(event);
+        closeMenu();
+        if (pressed) {
+          const live = startTerms(true);
+          if (
+            pressed.blocked ||
+            pressed.terms.session !== live.session ||
+            pressed.terms.account !== live.account ||
+            pressed.terms.cost !== live.cost
+          )
+            return;
+        } else if (
           planStartAccount() !== shownPlanStartAccount() ||
           startCostLine() !== heldStartCostLine()
-        )
+        ) {
           return;
+        }
         const fallback = managedFallback();
         if (fallback) {
           fallback();
@@ -2405,7 +2444,7 @@ export function RoleTabHeader(props: {
           undefined,
           () => Boolean(startHint()),
         )();
-      })}
+      }}
       primary
       compact
     />

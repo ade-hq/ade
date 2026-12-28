@@ -6928,18 +6928,38 @@ for (const [width, overage] of [
   );
 }
 
-for (const overage of ["none", "possible"] as const) {
+for (const [width, overage] of [
+  [390, "none"],
+  [390, "possible"],
+  [1200, "none"],
+  [1200, "possible"],
+] as const) {
   test(
-    `ADE-1092 stopped buttons keep their boxes without a press when charges are ${overage}`,
-    { annotation: stoppedCardChargeCoverage },
+    `ADE-1092 stopped buttons keep their boxes without a press when charges are ${overage} at ${width}px`,
+    {
+      annotation: [
+        stoppedCardChargeCoverage,
+        {
+          type: "why-widths",
+          description:
+            "At 1200px the dialogue narrows the stopped card independently of the window.",
+        },
+      ],
+    },
     async ({ page }) => {
       const account: Common_Account = {
         ...legacyIncluded,
         label: "Подписка для длительной работы над проектом",
         overage,
       };
-      const view = await stoppedCardWithAccount(page, 390, account, false);
+      const view = await stoppedCardWithAccount(page, width, account, false);
       const { output, start, accountLine, cost } = stoppedCardActions(page);
+      if (width === 1200) {
+        await expect(page.locator(".role-view-dialogue")).toBeVisible();
+        expect((await stoppedButtonBox(start)).y).toBe(
+          (await stoppedButtonBox(output)).y,
+        );
+      }
       await output.scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready);
       const boxes = async () => [
@@ -7469,6 +7489,259 @@ test(
       .toMatchObject([{ session: "new", expect_account_id: account.id }]);
   },
 );
+
+for (const change of [
+  "account cost",
+  "plan account",
+  "saved Codex payer",
+] as const) {
+  test(
+    `ADE-1092 blur during Start keeps the terms before a changed ${change}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      await addLateAnswers(
+        page,
+        change === "account cost" ? "account.resolve" : undefined,
+      );
+      const account = legacyIncluded;
+      const other: Common_Account = {
+        ...account,
+        id: planned.id,
+        label: "Резервная подписка Codex",
+        overage: "possible",
+        is_default: false,
+      };
+      const resume = change === "saved Codex payer";
+      const terminal = legacyStopped(resume);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: {
+            new: preview(account, "start"),
+            resume: preview(account, "resume"),
+          },
+          unplanned: change === "account cost" ? true : undefined,
+          resolves: true,
+          accounts: [account, other],
+          planOf: [account, other],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      if (change === "account cost") {
+        await answerIsLate(page);
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+      }
+      const { start, accountLine, cost } = stoppedCardActions(page);
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveCount(0);
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const point = await stoppedButtonBox(start);
+      await page.mouse.move(point.x, point.y);
+      expect(
+        await start.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          point,
+        ),
+        "The pointer must land on Start before the window blurs",
+      ).toBe(true);
+      const release = start.evaluate(
+        (button) =>
+          new Promise<boolean>((resolve) => {
+            window.addEventListener(
+              "click",
+              (event) => {
+                resolve(button.contains(event.target as Node));
+              },
+              { capture: true, once: true },
+            );
+          }),
+      );
+      await page.mouse.down();
+      const next = change === "plan account" ? other : account;
+      try {
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              window.dispatchEvent(new Event("blur"));
+              // Let the blur's 0 ms release run before the answer reaches the page.
+              setTimeout(resolve, 0);
+            }),
+        );
+        if (change === "plan account")
+          await answerWith(
+            page,
+            "account.plan.preview",
+            preview(other, "start"),
+          );
+        if (resume)
+          await answerWith(page, "account.plan.preview", {
+            ...preview(account, "resume"),
+            paid_elsewhere: savedCodexPayer,
+          } satisfies Preview);
+        await publishEvent(page, "account.updated", 800, {
+          account:
+            change === "account cost"
+              ? { ...account, overage: "possible" }
+              : {
+                  ...account,
+                  label: "Подписка Codex",
+                },
+        });
+        await expect(cost).toHaveText(
+          resume
+            ? ru.waiting.payer.unknown(savedCodexPayer)
+            : view.words.overagePossible(next.label),
+        );
+        await expect(start).toBeEnabled();
+      } finally {
+        await page.mouse.up();
+      }
+      expect(await release, "The release still clicks Start").toBe(true);
+      expect(
+        await view.relaunches(),
+        "A blurred press cannot launch on changed terms",
+      ).toEqual([]);
+      await start.focus();
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([
+          { session: resume ? "resume" : "new", expect_account_id: next.id },
+        ]);
+    },
+  );
+}
+
+for (const scene of [
+  "the old box is missed",
+  "the selected header remounts",
+] as const) {
+  test(
+    `ADE-1092 a visible new cost cannot start when ${scene}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      await addLateAnswers(page);
+      const account = legacyIncluded;
+      const terminal = legacyStopped(false);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: {
+            new: preview(account, "start"),
+            resume: preview(account, "resume"),
+          },
+          accounts: [account],
+          planOf: [account],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      const { start, accountLine, cost } = stoppedCardActions(page);
+      const tab = page.locator(`[role="tab"][data-terminal="${terminal.id}"]`);
+      const switchTo = {
+        ...terminal,
+        id: "01a254bc-f780-7002-8002-5eed00000792",
+        position: terminal.position + 1,
+        title: "Соседний терминал",
+        agent: undefined,
+        shell: { program: "/bin/bash", args: [] },
+      } satisfies Common_Terminal;
+      const neighbour = page.locator(
+        `[role="tab"][data-terminal="${switchTo.id}"]`,
+      );
+      if (scene === "the selected header remounts") {
+        await publishEvent(page, "terminal.updated", 790, {
+          terminal: switchTo,
+        });
+        await expect(neighbour).toBeVisible();
+      } else {
+        await page.setViewportSize({ width: 390, height: 740 });
+      }
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveCount(0);
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const point = await stoppedButtonBox(start);
+      const oldStart = await start.elementHandle();
+      expect(oldStart).not.toBeNull();
+      if (scene === "the old box is missed") {
+        await page.evaluate(() => window.scrollBy(0, 110));
+        expect(
+          await stoppedButtonBox(start),
+          "The button moved after the box was read",
+        ).not.toEqual(point);
+      }
+      await page.mouse.move(point.x, point.y);
+      expect(
+        await start.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          point,
+        ),
+        "The old pointer point only hits Start in the remount scene",
+      ).toBe(scene === "the selected header remounts");
+      await page.mouse.down();
+      try {
+        if (scene === "the selected header remounts") {
+          // Changing the selected terminal replaces the keyed role header.
+          await tab.focus();
+          await page.keyboard.press("ArrowRight");
+          await expect(neighbour).toHaveAttribute("aria-selected", "true");
+          await expect(neighbour).toBeFocused();
+          expect(await oldStart!.evaluate((button) => button.isConnected)).toBe(
+            false,
+          );
+          await page.keyboard.press("ArrowLeft");
+          await expect(tab).toHaveAttribute("aria-selected", "true");
+          await expect(start).toBeEnabled();
+        }
+        await publishEvent(page, "account.updated", 800, {
+          account: { ...account, overage: "possible" },
+        });
+        await expect(
+          cost,
+          "The new cost is visible while the pointer is still down",
+        ).toHaveText(view.words.overagePossible(account.label));
+        if (scene === "the selected header remounts") {
+          await start.scrollIntoViewIfNeeded();
+          const next = await stoppedButtonBox(start);
+          await page.mouse.move(next.x, next.y);
+          expect(
+            await start.evaluate(
+              (button, { x, y }) =>
+                button.contains(document.elementFromPoint(x, y)),
+              next,
+            ),
+            "The release point is over the newly mounted Start",
+          ).toBe(true);
+        }
+      } finally {
+        await page.mouse.up();
+      }
+      expect(await view.relaunches(), "The release starts nobody").toEqual([]);
+      await start.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+    },
+  );
+}
 
 test(
   "ADE-1092 stopped Start shows the cost fallback immediately after an error",

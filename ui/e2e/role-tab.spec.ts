@@ -953,10 +953,12 @@ for (const scene of ["unproven", "openai", "new"] as const) {
       await releaseAnswers(page);
       const tab = page.getByRole("region", { name: "Агент", exact: true });
       const warning = "adehq не знает, кто оплачивает работу.";
-      const start = page
-        .locator(".stopped-role")
-        .getByRole("button", { name: "Запустить", exact: true });
-      await expect(tab.locator("[data-launch-account]")).toContainText(
+      const card = page.locator(".stopped-role");
+      const start = card.getByRole("button", {
+        name: "Запустить",
+        exact: true,
+      });
+      await expect(card.locator("[data-launch-account]")).toContainText(
         `Продолжится на «${account.label}»`,
       );
       if (scene === "new") {
@@ -974,12 +976,14 @@ for (const scene of ["unproven", "openai", "new"] as const) {
         await expect(action).toContainText(account.label);
         await expect(action.getByText(warning, { exact: true })).toHaveCount(0);
       } else if (scene === "unproven") {
-        await expect(tab.getByText(warning, { exact: true })).toBeVisible();
+        await expect(card.getByText(warning, { exact: true })).toBeVisible();
+        await expect(tab.getByText(warning, { exact: true })).toHaveCount(0);
         await expect(start).toHaveAccessibleDescription(new RegExp(warning));
         await expect(start).toBeEnabled();
       } else {
         await expect(start).toBeEnabled();
         await expect(tab.getByText(warning, { exact: true })).toHaveCount(0);
+        await expect(card.getByText(warning, { exact: true })).toHaveCount(0);
       }
       expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     },
@@ -1045,15 +1049,17 @@ test(
     await releaseAnswers(page);
 
     const tab = page.getByRole("region", { name: "Агент", exact: true });
-    const start = page
-      .locator(".stopped-role")
-      .getByRole("button", { name: "Запустить", exact: true });
-    await expect(tab.locator("[data-launch-account]")).toContainText(
+    const card = page.locator(".stopped-role");
+    const start = card.getByRole("button", { name: "Запустить", exact: true });
+    await expect(card.locator("[data-launch-account]")).toContainText(
       `Продолжится на «${account.label}»`,
     );
     await expect(start).toBeEnabled();
-    await expect(tab).toContainText("Аккаунт платный: работа тратит деньги.");
+    await expect(card).toContainText("Аккаунт платный: работа тратит деньги.");
     await expect(tab).not.toContainText(
+      "adehq не знает, кто оплачивает работу.",
+    );
+    await expect(card).not.toContainText(
       "adehq не знает, кто оплачивает работу.",
     );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);
