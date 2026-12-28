@@ -10743,3 +10743,100 @@ test(
       .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
   },
 );
+
+test(
+  "89b payer freshness: stable terminal updates leave the open menu's account reads alone",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal: Common_Terminal = {
+      ...legacyStopped(true),
+      state: "running",
+      generation: 2,
+    };
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      roles: [savedLegacyRole(terminal)],
+      terminal,
+      previews: byPlan,
+      unplanned: true,
+      resolves: true,
+    });
+    await view.openMenu();
+    await answerIsLate(page);
+    await answerWith(page, "account.resolve", {
+      ...resolvedLaunch(account, "role"),
+      paid_elsewhere: codexPayer,
+    });
+    await releaseAnswers(page);
+    await expect(view.menu).toContainText(codexPayerLine);
+    // The menu describes both a new session and a resume, with one read for each.
+    const openingReads = await sentTimes(page, "account.resolve");
+    expect(openingReads).toBe(2);
+    for (const update of [1, 2, 3]) {
+      const title = `Codex worker ${update}`;
+      await publishEvent(page, "terminal.updated", 800 + update, {
+        terminal: { ...terminal, title },
+      });
+      await expect(
+        page.locator(".role-tab-header").getByRole("heading", { name: title }),
+      ).toHaveText(title);
+    }
+    expect(
+      await sentTimes(page, "account.resolve"),
+      "Terminal updates leave the account lookup count unchanged",
+    ).toBe(openingReads);
+  },
+);
+
+test(
+  "89b payer freshness: a stale plan preview cannot confirm a Codex restart",
+  { annotation: payerEngines },
+  async ({ page }) => {
+    await page.clock.install();
+    await addLateAnswers(page);
+    const account = legacyIncluded;
+    const view = await open(page, "ru", 1200, {
+      accounts: [account],
+      previews: {
+        new: preview(account, "start"),
+        resume: preview(account, "resume"),
+      },
+    });
+    const op = "account.plan.preview";
+    await expect.poll(() => receivedTimes(page, op)).toBeGreaterThanOrEqual(2);
+    await page.clock.fastForward(5_001);
+    await holdAnswers(page, op);
+    await answerWith(page, op, {
+      ...preview(account, "resume"),
+      paid_elsewhere: codexPayer,
+    });
+    await askCodexRestartFromPalette(page);
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const yes = question.locator("button.danger");
+    await expect(
+      yes,
+      "A stale plan preview cannot confirm Restart",
+    ).toBeDisabled();
+    await expect(yes).toHaveText(view.words.checkingCharges);
+    await expect(
+      question.getByRole("button", { name: view.role.cancel, exact: true }),
+    ).toBeFocused();
+    await answerIsLate(page);
+    await yes.dispatchEvent("click");
+    expect(await view.relaunches()).toEqual([]);
+    await releaseAnswers(page);
+    await expect(question.locator(".role-launch-cost")).toHaveText(
+      codexPayerLine,
+    );
+    await expect(yes).toBeEnabled();
+    expect(await view.relaunches()).toEqual([]);
+    await yes.click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "resume", expect_account_id: account.id }]);
+  },
+);

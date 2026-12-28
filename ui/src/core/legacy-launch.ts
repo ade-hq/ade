@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
+import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
@@ -206,42 +207,44 @@ export function createLegacyResolution(input: {
     resolution: AccountResolution;
     readAt?: number;
   }>();
-  createEffect(
-    () => ({
-      actions: input.actions(),
-      key: key(),
-      defaultAccount: defaultAccount(),
-      version: input.version?.(),
-      retry: retried() !== undefined,
-      hasOrder: input.order?.() !== undefined,
-    }),
-    ({ actions, key, retry, hasOrder }) => {
-      setAnswer((held) =>
-        held?.actions === actions && held?.key === key
-          ? { ...held, readAt: undefined }
-          : undefined,
-      );
-      const args = input.request();
-      if (!actions || !key || !args || retry || hasOrder) return;
-      let active = true;
-      void actions.resolve(args).then(
-        (resolution) => {
-          if (active)
-            setAnswer(
-              hasBinding(resolution)
-                ? { actions, key, resolution, readAt: Date.now() }
-                : undefined,
-            );
-        },
-        () => {
-          if (active) setAnswer(undefined);
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
+  const request = createMemo(
+    () =>
+      [
+        input.actions(),
+        key(),
+        retried() !== undefined,
+        input.order?.() !== undefined,
+        defaultAccount(),
+        input.version?.(),
+      ] as const,
+    { equals: sameStamp },
   );
+  createEffect(request, ([actions, key, retry, hasOrder]) => {
+    setAnswer((held) =>
+      held?.actions === actions && held?.key === key
+        ? { ...held, readAt: undefined }
+        : undefined,
+    );
+    const args = input.request();
+    if (!actions || !key || !args || retry || hasOrder) return;
+    let active = true;
+    void actions.resolve(args).then(
+      (resolution) => {
+        if (active)
+          setAnswer(
+            hasBinding(resolution)
+              ? { actions, key, resolution, readAt: performance.now() }
+              : undefined,
+          );
+      },
+      () => {
+        if (active) setAnswer(undefined);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  });
   const shown = (): ShownResolution | undefined => {
     const request = input.request();
     if (!request) return undefined;
@@ -272,7 +275,7 @@ export function createLegacyResolution(input: {
       const held = answer();
       const at = held?.readAt;
       return at !== undefined &&
-        Date.now() - at < maxAge &&
+        performance.now() - at < maxAge &&
         held?.actions === input.actions() &&
         held?.key === key() &&
         !retried() &&
