@@ -107,14 +107,6 @@
     },
     "DetailsByCode": {
       "description": "The details each v1 code carries (section 2.9); used by ErrorV1 and bye.",
-      "properties": {
-        "details": {
-          "properties": {
-            "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
-            "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" }
-          }
-        }
-      },
       "allOf": [
         {
           "if": { "properties": { "code": { "const": "not_idle" } } },
@@ -1354,7 +1346,11 @@
                   "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
                   "creation_id": { "$ref": "#/$defs/Uuid7" },
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
-                  "client": { "$ref": "#/$defs/AccountClient" }
+                  "client": { "$ref": "#/$defs/AccountClient" },
+                  "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "resets_at": { "$ref": "#/$defs/Timestamp" },
+                  "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
+                  "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" }
                 }
               }
             }
@@ -1375,6 +1371,9 @@
                   "creation_id": { "$ref": "#/$defs/Uuid7" },
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "client": { "$ref": "#/$defs/AccountClient" },
+                  "confirm_full_limit": { "$ref": "#/$defs/FullLimitOffer" },
+                  "confirm_unknown_limit": { "$ref": "#/$defs/UnknownLimitOffer" },
                   "reason": {
                     "enum": [
                       "home_missing",
@@ -1392,13 +1391,14 @@
                       "overflow_maximum_unknown",
                       "vendor_limit_reached",
                       "vendor_limit_unknown",
+                      "restore_limit",
                       "account_held"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
-                  "resets_at": { "$ref": "#/$defs/Timestamp" },
+                  "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
                 }
               }
