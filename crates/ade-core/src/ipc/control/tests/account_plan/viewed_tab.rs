@@ -199,7 +199,13 @@ fn ended(core: &Core, terminal: &Value) -> bool {
         .unwrap_or(false)
 }
 
-async fn returned_worker(client: AccountClient, chunks: &[&[u8]], draft: bool) {
+enum AfterInput {
+    Stops,
+    Waits,
+    ReportPrompt(&'static str),
+}
+
+async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterInput) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("team");
@@ -258,10 +264,19 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], draft: bool) {
         )
         .await;
     assert_eq!(ok(&queued)["queued_dispatch"]["reason"], "author_running");
+    if let AfterInput::ReportPrompt(text) = after {
+        hook(
+            worker.hook.as_mut().unwrap(),
+            &terminal,
+            "UserPromptSubmit",
+            json!({"hook_event_name":"UserPromptSubmit","session_id":worker.launch.session,"prompt":text}),
+        )
+        .await;
+    }
     worker.end_turn(&mut owner, client, &core).await;
 
     let launches = launches.as_ref().unwrap_or(&core.launches);
-    if draft {
+    if matches!(after, AfterInput::Waits) {
         assert_eq!(
             adapter(&core, &terminal).unwrap()["binding"]["state"],
             "waiting_input"
@@ -307,17 +322,17 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], draft: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_viewed_claude_tab_does_not_hold_the_workers_stop() {
-    returned_worker(AccountClient::ClaudeCode, MOUSE, false).await;
+    returned_worker(AccountClient::ClaudeCode, MOUSE, AfterInput::Stops).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_viewed_codex_tab_does_not_hold_the_workers_stop() {
-    returned_worker(AccountClient::Codex, MOUSE, false).await;
+    returned_worker(AccountClient::Codex, MOUSE, AfterInput::Stops).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_viewed_qwen_tab_does_not_hold_the_workers_stop() {
-    returned_worker(AccountClient::QwenCode, MOUSE, false).await;
+    returned_worker(AccountClient::QwenCode, MOUSE, AfterInput::Stops).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -327,7 +342,7 @@ async fn a_tab_without_input_does_not_hold_the_workers_stop() {
         AccountClient::Codex,
         AccountClient::QwenCode,
     ] {
-        returned_worker(client, &[], false).await;
+        returned_worker(client, &[], AfterInput::Stops).await;
     }
 }
 
@@ -336,17 +351,22 @@ async fn focus_and_terminal_replies_do_not_hold_the_workers_stop() {
     // The page filters focus and suppresses its device replies. These bytes exercise
     // the core's receiving boundary using the focus and reply shapes in the terminal.
     let reports: &[&[u8]] = &[b"\x1b[I", b"\x1b[O", b"\x1b[1;1R", b"\x1b[?1;2c"];
-    returned_worker(AccountClient::ClaudeCode, reports, false).await;
+    returned_worker(AccountClient::ClaudeCode, reports, AfterInput::Stops).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mouse_report_split_between_chunks_does_not_hold_the_workers_stop() {
-    returned_worker(AccountClient::ClaudeCode, &[b"\x1b[<64;", b"2;2M"], false).await;
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"\x1b[<64;", b"2;2M"],
+        AfterInput::Stops,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_letter_in_the_tab_holds_the_workers_stop() {
-    returned_worker(AccountClient::ClaudeCode, &[b"x"], true).await;
+    returned_worker(AccountClient::ClaudeCode, &[b"x"], AfterInput::Waits).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -354,22 +374,90 @@ async fn pasted_input_holds_the_workers_stop() {
     returned_worker(
         AccountClient::ClaudeCode,
         &[b"\x1b[200~draft text\x1b[201~"],
-        true,
+        AfterInput::Waits,
     )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_arrow_in_a_draft_holds_the_workers_stop() {
-    returned_worker(AccountClient::ClaudeCode, &[b"draft", b"\x1b[D"], true).await;
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"draft", b"\x1b[D"],
+        AfterInput::Waits,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_line_sent_without_a_client_report_holds_the_workers_stop() {
-    returned_worker(AccountClient::ClaudeCode, &[b"next turn\r"], true).await;
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"next turn\r"],
+        AfterInput::Waits,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_report_and_key_in_one_chunk_hold_the_workers_stop() {
-    returned_worker(AccountClient::ClaudeCode, &[b"\x1b[<64;2;2Mx"], true).await;
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"\x1b[<64;2;2Mx"],
+        AfterInput::Waits,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_reply_does_not_undo_claudes_idle_report() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let (role, launch) = core
+        .launch(&mut owner, &project, &account, "worker", "worker")
+        .await;
+    let terminal = &role["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    hook(
+        &mut peer,
+        terminal,
+        "Stop",
+        json!({"hook_event_name":"Stop","session_id":launch.session}),
+    )
+    .await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    let rest = json!({"watch":[{"terminal_id":terminal["id"],"generation":terminal["generation"]}],
+        "until":["at_rest"],"wait_ms":0});
+    let before = owner.req("terminal.wait", rest.clone()).await;
+    assert_eq!(ok(&before)["tabs"][0]["at_rest"], true, "{before}");
+    visit_tab(&core, terminal, &[b"\x1b[1;1R"]).await;
+    let after = owner.req("terminal.wait", rest).await;
+    assert_eq!(
+        ok(&after)["tabs"][0]["at_rest"],
+        true,
+        "a terminal reply must leave the idle report in force: {after}",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_between_a_submission_and_its_hook_keeps_the_prompt_proof() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"Follow up\r", WHEEL],
+        AfterInput::ReportPrompt("Follow up"),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_modified_function_key_that_looks_like_a_cursor_reply_holds_the_stop() {
+    // The pinned xterm emits this sequence for Shift+F3 as well as for a cursor at row 1, column 2.
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"\x1b[1;2R"],
+        AfterInput::Waits,
+    )
+    .await;
 }
