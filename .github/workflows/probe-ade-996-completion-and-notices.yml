@@ -1,4 +1,4 @@
-name: ADE-996 completion, notices and crash recovery
+name: ADE-996 crash recovery comparison
 on:
   push:
     branches: ["DXVSI/probe-ade-996-completion-and-notices"]
@@ -14,169 +14,173 @@ env:
   NO_COLOR: "1"
 
 jobs:
-  crash-arms:
-    name: Crash recovery with and without prompt IDs, and on main
+  compile-with-id:
+    name: Clippy without running cases (delivery with IDs)
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
-      - name: Verify the joined delivery tree
+      - name: Verify the delivery tree
         run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows' ':!.github/probes'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bash .github/probes/ade-996/crash-arms.sh
-      - name: Upload the three arms' traces
+      - name: Check arm test types with Clippy
+        run: bash .github/probes/ade-996/crash-arms.sh compile with-id
+      - name: Upload the compile log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-996-crash-arms
+          name: ade-996-compile-with-id
           path: artifacts/ade-996-crash/
           if-no-files-found: ignore
           retention-days: 7
-  native:
-    name: Clippy and whole core groups on ${{ matrix.os }}
+
+  compile-without-id:
+    name: Clippy without running cases (delivery without IDs)
     if: github.repository == 'ade-hq/ade'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 125
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
-      - if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
-      - name: Verify the joined delivery tree
+      - name: Verify the delivery tree
         run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows' ':!.github/probes'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Install locked dependencies and build the web UI
-        run: |
-          node scripts/check-public.mjs
-          bun install --frozen-lockfile
-          bun run build
-      - name: Clippy with warnings denied
-        id: clippy
-        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
-      - name: Put the files of the Windows tests on drive D
-        if: runner.os == 'Windows'
-        run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run the old and new wait, completion and recovery cases by name
-        run: |
-          mkdir -p artifacts/ade-996
-          failed=0
-          for case_name in \
-            ipc::control::tests::waits::a_single_agent_tells_its_answer_and_a_limit_claude_does_not_leave_itself \
-            ipc::control::tests::waits::a_limit_is_told_once_when_a_turn_the_client_began_fails_at_it_again \
-            ipc::control::tests::waits::a_pm_at_an_undated_limit_is_told_once_and_its_row_goes_when_it_goes_on \
-            ipc::control::tests::waits::a_lead_under_a_pm_shows_its_undated_limit_and_tells_the_person_at_once \
-            ipc::control::tests::waits::a_pm_and_a_lead_at_an_undated_limit_share_one_notice_and_keep_two_waits \
-            ipc::control::tests::waits::an_ordinary_developer_at_an_undated_limit_waits_for_the_account_handoff \
-            ipc::control::tests::waits::an_undated_account_notice_counts_only_the_two_developers_after_telling_the_pm \
-            ipc::control::tests::waits::a_single_agent_already_told_of_its_undated_limit_needs_no_account_notice \
-            ipc::control::tests::account_plan::team_dialogue::a_limit_in_dialogue_waits_at_once_and_is_told_once \
-            ipc::control::tests::account_plan::team_dialogue::a_dialogue_worker_under_a_pm_tells_the_person_at_its_undated_limit \
-            ipc::control::tests::stop_reasons::raised::a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_notification \
-            ipc::control::tests::account_plan::standing::goes_on::a_restart_brings_back_no_agent_that_waited_at_a_bound \
-            ipc::control::tests::account_plan::dispatch_wake::codex_keeps_its_unread_task_at_its_own_limit_on_resume \
-            agents::codex_binding::tests::only_a_done_turn_ends_well_and_the_next_turn_does_not_hide_it \
-            agents::turn_end::tests::claude_does_not_count_a_stop_from_a_turn_cut_by_the_limit \
-            agents::turn_end::tests::claude_records_the_end_of_a_turn_without_a_prompt_id_while_its_limit_is_held \
-            agents::turn_end::tests::claude_records_background_work_named_by_a_stop_after_a_cut \
-            agents::turn_end::tests::antigravity_does_not_count_a_stop_from_a_turn_cut_by_the_limit \
-            agents::turn_end::tests::payment_sign_in_and_personal_interruptions_cannot_prove_completion; do
-            scene=${case_name##*::}
-            log="artifacts/ade-996/$scene.log"
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --show-output > "$log" 2>&1 || failed=1
-            grep -aF "test $case_name ... ok" "$log" || failed=1
-            grep -aE '^test result: ok\. 1 passed; 0 failed;' "$log" || failed=1
-            grep -aE 'FAILED|panicked at|^error' "$log" || true
-          done
-          log=artifacts/ade-996/waits-whole.log
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::waits:: -- --show-output > "$log" 2>&1 || failed=1
-          grep -aE '^running [1-9][0-9]* tests?$' "$log" || failed=1
-          grep -aE '^test result:|FAILED|panicked at|^error' "$log" || true
-          test "$failed" = 0
-      - name: Check the two notice counts without recording the immediate claim
-        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
-        run: |
-          mkdir -p artifacts/ade-996
-          file=crates/ade-core/src/store/undated_limits.rs
-          trap 'git restore --source=HEAD -- "$file"' EXIT
-          node --input-type=module - "$file" <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const [file] = process.argv.slice(2);
-          const source = readFileSync(file, "utf8");
-          const before = "self.write_undated_limit_wait(account, &wait)?;\n        Ok(send)";
-          const after = "Ok(send)";
-          if (source.split(before).length !== 2) throw new Error("Expected one immediate claim write");
-          writeFileSync(file, source.replace(before, after));
-          JS
-          control() {
-            local case_name="ipc::control::tests::waits::$1" expected="$2"
-            local log="artifacts/ade-996/without-$1.log"
-            local status=0
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --show-output > "$log" 2>&1 || status=$?
-            tail -n 40 "$log"
-            test "$status" != 0 || return 1
-            grep -aF "test $case_name ... FAILED" "$log" || return 1
-            grep -aE '^test result: FAILED\. 0 passed; 1 failed;' "$log" || return 1
-            grep -aF -- "$expected" "$log"
-          }
-          failed=0
-          control an_undated_account_notice_counts_only_the_two_developers_after_telling_the_pm \
-            'left: "Agents waiting: 3"' || failed=1
-          control a_single_agent_already_told_of_its_undated_limit_needs_no_account_notice \
-            'a single agent already told of this stop needs no half-hour notice' || failed=1
-          test "$failed" = 0
-      - name: Whole standing, dispatch and native core groups
-        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
-        run: |
-          mkdir -p artifacts/ade-996
-          failed=0
-          suite() {
-            local name="$1"
-            shift
-            local log="artifacts/ade-996/$name.log"
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$@" --show-output > "$log" 2>&1 || failed=1
-            grep -aE '^running [1-9][0-9]* tests?$' "$log" || failed=1
-            grep -aE '^test result:|FAILED|panicked at|^error|quota probing is unavailable' "$log" || true
-          }
-          for part in library library-control library-standing loopback-library loopback-tasks loopback-standing; do
-            log="artifacts/ade-996/$part.log"
-            node scripts/ci/rust-tests.mjs "$part" > "$log" 2>&1 || failed=1
-            grep -aE '^running [1-9][0-9]* tests?$' "$log" || failed=1
-            grep -aE '^test result:|FAILED|panicked at|^error|quota probing is unavailable' "$log" || true
-          done
-          suite dispatch ipc::control::tests::account_plan::dispatch_wake::
-          test "$failed" = 0
-      - name: Upload native results
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Check arm test types with Clippy
+        run: bash .github/probes/ade-996/crash-arms.sh compile without-id
+      - name: Upload the compile log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-996-immediate-notice-${{ matrix.os }}
-          path: artifacts/ade-996/
+          name: ade-996-compile-without-id
+          path: artifacts/ade-996-crash/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  compile-main:
+    name: Clippy without running cases (group 2aef9a158 with IDs)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the delivery tree
+        run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows' ':!.github/probes'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Check arm test types with Clippy
+        run: bash .github/probes/ade-996/crash-arms.sh compile main
+      - name: Upload the compile log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-compile-main
+          path: artifacts/ade-996-crash/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  rounds-with-id:
+    name: Crash recovery, ten rounds (delivery with IDs)
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-with-id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the delivery tree
+        run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows' ':!.github/probes'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Run and record every round
+        run: bash .github/probes/ade-996/crash-arms.sh rounds with-id
+      - name: Upload the round traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-rounds-with-id
+          path: artifacts/ade-996-crash/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  rounds-without-id:
+    name: Crash recovery, ten rounds (delivery without IDs)
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-without-id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the delivery tree
+        run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows' ':!.github/probes'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Run and record every round
+        run: bash .github/probes/ade-996/crash-arms.sh rounds without-id
+      - name: Upload the round traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-rounds-without-id
+          path: artifacts/ade-996-crash/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  rounds-main:
+    name: Crash recovery, ten rounds (group 2aef9a158 with IDs)
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the delivery tree
+        run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows' ':!.github/probes'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Run and record every round
+        run: bash .github/probes/ade-996/crash-arms.sh rounds main
+      - name: Upload the round traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-rounds-main
+          path: artifacts/ade-996-crash/
           if-no-files-found: ignore
           retention-days: 7

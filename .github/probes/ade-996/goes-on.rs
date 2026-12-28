@@ -49,7 +49,7 @@ async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
             (self.0)();
         }
     }
-    let role_id = role.id.clone();
+    let role_id = role.id.as_str().expect("the role id").to_owned();
     let record = ExitRecord(|| {
         println!(
             "post-exit duty passes = {}, standing looks = {}, quota questions = {}",
@@ -71,7 +71,7 @@ async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
 
         let db = core.db();
         for (label, id, sql) in [
-            ("policy", ROLE_ID,
+            ("policy", role_id.as_str(),
              "SELECT json_array(authority, on_crash, on_reset, armed_at, revision)
               FROM role_recovery WHERE role_id = ?1"),
             ("generation", terminal.as_str(),
@@ -82,11 +82,11 @@ async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
             ("mark", terminal.as_str(),
              "SELECT json_array(generation, stop_reason, at_limit, resets_at, recorded_at)
               FROM recovery_marks WHERE terminal_id = ?1 ORDER BY generation"),
-            ("episode", ROLE_ID,
+            ("episode", role_id.as_str(),
              "SELECT json_array(generation, current_generation, cause, state, attempts,
                      wait_reason, due_at, checked_at, target_generation, reason, opened_at, closed_at)
               FROM recovery_episodes WHERE role_id = ?1 ORDER BY opened_at"),
-            ("history", ROLE_ID,
+            ("history", role_id.as_str(),
              "SELECT json_array(at, kind, cause, from_generation, to_generation, reason, due_at)
               FROM recovery_history WHERE role_id = ?1 ORDER BY seq"),
             ("first reading", pair.first.id.as_str(),
