@@ -109,25 +109,26 @@ fn kept(core: &Core, terminal: &Value) -> Vec<Value> {
 
 /// Every end that the block has comes now, together with what `change` writes. The core reads both
 /// under its own lock of the store.
+#[track_caller]
 fn ends(core: &Core, terminal: &Value, change: impl FnOnce()) {
-    let store = store(core);
-    let _held = store.lock().unwrap();
-    change();
-    let mut skipped = kept(core, terminal);
-    for skip in &mut skipped {
-        if skip["until"].is_string() {
-            skip["until"] = json!(timestamp(now() - 1));
+    under_lock(core, || {
+        change();
+        let mut skipped = kept(core, terminal);
+        for skip in &mut skipped {
+            if skip["until"].is_string() {
+                skip["until"] = json!(timestamp(now() - 1));
+            }
         }
-    }
-    let changed = core
-        .db()
-        .execute(
-            "UPDATE account_move_blocks SET skipped = ?2
-             WHERE terminal_id = ?1 AND cleared_at IS NULL",
-            params![terminal["id"].as_str(), json!(skipped).to_string()],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
+        let changed = core
+            .db()
+            .execute(
+                "UPDATE account_move_blocks SET skipped = ?2
+                 WHERE terminal_id = ?1 AND cleared_at IS NULL",
+                params![terminal["id"].as_str(), json!(skipped).to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    })
 }
 
 /// An agent on the first account, idle in a verified session that the second one can carry on.
@@ -583,32 +584,33 @@ const SILENT: &str = "notifications.sign_in_unanswered";
 
 /// The core first found the accounts unread `since` minutes ago, and its next look at them was due
 /// `due` minutes after that. `change` is written with it. Returns the time of that first look.
+#[track_caller]
 fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl FnOnce()) -> i64 {
-    let store = store(core);
-    let _held = store.lock().unwrap();
-    change();
-    let first = now() - since * MINUTE;
-    let mut skipped = kept(core, terminal);
-    let mut unread = 0;
-    for skip in &mut skipped {
-        if skip["unread_since"].is_string() {
-            assert!(skip["until"].is_string(), "the core still looks: {skip}");
-            skip["unread_since"] = json!(timestamp(first));
-            skip["until"] = json!(timestamp(first + due * MINUTE));
-            unread += 1;
+    under_lock(core, || {
+        change();
+        let first = now() - since * MINUTE;
+        let mut skipped = kept(core, terminal);
+        let mut unread = 0;
+        for skip in &mut skipped {
+            if skip["unread_since"].is_string() {
+                assert!(skip["until"].is_string(), "the core still looks: {skip}");
+                skip["unread_since"] = json!(timestamp(first));
+                skip["until"] = json!(timestamp(first + due * MINUTE));
+                unread += 1;
+            }
         }
-    }
-    assert!(unread > 0, "{skipped:?}");
-    let changed = core
-        .db()
-        .execute(
-            "UPDATE account_move_blocks SET skipped = ?2
-             WHERE terminal_id = ?1 AND cleared_at IS NULL",
-            params![terminal["id"].as_str(), json!(skipped).to_string()],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
-    first
+        assert!(unread > 0, "{skipped:?}");
+        let changed = core
+            .db()
+            .execute(
+                "UPDATE account_move_blocks SET skipped = ?2
+                 WHERE terminal_id = ?1 AND cleared_at IS NULL",
+                params![terminal["id"].as_str(), json!(skipped).to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        first
+    })
 }
 
 /// What the standing block says of this account, once it is like this.

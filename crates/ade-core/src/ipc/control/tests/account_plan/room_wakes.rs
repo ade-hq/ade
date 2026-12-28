@@ -27,11 +27,10 @@ fn core(tick: u32) -> Core {
 }
 
 /// Writes under the store's lock, later than every look made before the call.
+#[track_caller]
 fn later<T>(core: &Core, write: impl FnOnce() -> T) -> T {
     std::thread::sleep(Duration::from_millis(2));
-    let store = store(core);
-    let _held = store.lock().unwrap();
-    write()
+    under_lock(core, write)
 }
 
 fn read(core: &Core, account: &Account, percent: u8) {

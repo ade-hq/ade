@@ -56,7 +56,11 @@ mod window_close;
 use std::{
     cell::Cell,
     collections::HashMap,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    panic::Location,
+    sync::{
+        TryLockError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -121,10 +125,12 @@ impl Account {
         }
     }
 
+    #[track_caller]
     fn reading(&self, core: &Core, percent: u8, reset: i64) {
         self.reading_at(core, percent, reset, now());
     }
 
+    #[track_caller]
     fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
         under_lock(core, || self.write_reading(core, percent, reset, at));
     }
@@ -172,9 +178,13 @@ impl Account {
     }
 }
 
+const STORE_BOUND: Duration = Duration::from_secs(20);
+
 /// Changes the store under the core's own lock. The core reads a generation, an account or a
 /// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
-/// One inside another belongs to the outer hold.
+/// One inside another belongs to the outer hold. A caller that has locked the store in another way
+/// would wait for itself, so the wait is bounded and names it.
+#[track_caller]
 fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
     thread_local!(static HELD: Cell<bool> = const { Cell::new(false) });
     struct Release;
@@ -187,7 +197,17 @@ fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
         return write();
     }
     let store = core.service().store_handle().unwrap();
-    let _held = store.lock().unwrap();
+    let (caller, bound) = (Location::caller(), Instant::now() + STORE_BOUND);
+    let _held = loop {
+        match store.try_lock() {
+            Ok(held) => break held,
+            Err(TryLockError::WouldBlock) => {
+                assert!(Instant::now() < bound, "the store stays locked at {caller}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TryLockError::Poisoned(_)) => panic!("store poisoned at {caller}"),
+        }
+    };
     HELD.set(true);
     let _release = Release;
     write()
