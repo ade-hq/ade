@@ -1132,7 +1132,11 @@ impl Manager {
                     None
                 }
                 Said::Another(signed_in, why) => {
-                    signed_out = why.map(|why| (why, signed_in.clone()));
+                    // Another payer alone says nothing of the sign-in: what the client has said of
+                    // the same one still holds.
+                    let known = question.signed_out.clone();
+                    let known = known.filter(|(_, about)| *about == signed_in);
+                    signed_out = why.map(|why| (why, signed_in.clone())).or(known);
                     question.about = Some(signed_in);
                     None
                 }
