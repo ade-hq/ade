@@ -1,0 +1,124 @@
+name: 89b WebKit Show stack
+on:
+  push:
+    branches: ["DXVSI/probe-ade-89b-show-stack"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  types:
+    name: Types (${{ matrix.arm.name }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        arm:
+          - name: main
+            revision: 8e2a835c2a4bc7f2ccfca09fe42a48b3c62e2de5
+          - name: page
+            revision: effdf045379756d4787049763594e97b30194ef6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.arm.revision }}
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &dependencies
+        run: bun install --frozen-lockfile
+      - &trace
+        name: Record uncaught errors with the case name
+        run: |
+          cat >> ui/e2e/start-account.spec.ts <<'TRACE'
+
+          test.beforeEach(({ page }, info) => {
+            page.on("pageerror", (error) => {
+              console.error(
+                "[pageerror]",
+                info.title,
+                info.repeatEachIndex,
+                page.url(),
+                error.stack ?? error.message,
+              );
+            });
+          });
+          TRACE
+      - run: bun run types
+
+  browser:
+    name: WebKit account quota (${{ matrix.arm.name }})
+    needs: types
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        arm:
+          - name: main
+            revision: 8e2a835c2a4bc7f2ccfca09fe42a48b3c62e2de5
+          - name: page
+            revision: effdf045379756d4787049763594e97b30194ef6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *dependencies
+      - *trace
+      - name: Build the page with source maps
+        run: bun run build --sourcemap
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the account quota cases
+        run: |
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project=webkit \
+            --grep ADE-1055 --repeat-each=10 --retries=0 --workers=2 --reporter=list | tee browser.log
+          grep -Eq '^[[:space:]]*[1-9][0-9]* passed' browser.log
+      - name: Map uncaught errors to source
+        if: always()
+        run: |
+          test -f browser.log
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { SourceMap } from "node:module";
+          let trace = false;
+          let errors = 0;
+          for (const line of readFileSync("browser.log", "utf8").split("\n")) {
+            if (line.startsWith("[pageerror]")) {
+              trace = true;
+              errors += 1;
+              console.log(line);
+            } else if (trace && /^\s+at /.test(line)) {
+              console.log(line);
+              const match = line.match(/\/assets\/([^/:]+\.js):(\d+):(\d+)/);
+              if (!match) continue;
+              const [, asset, row, column] = match;
+              const map = new SourceMap(JSON.parse(readFileSync("ui/dist/assets/" + asset + ".map", "utf8")));
+              console.log(map.findEntry(Number(row) - 1, Number(column) - 1));
+            } else {
+              trace = false;
+            }
+          }
+          console.log("Uncaught page errors:", errors);
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: show-stack-${{ matrix.arm.name }}
+          path: browser.log
+          retention-days: 3
