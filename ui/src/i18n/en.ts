@@ -6506,8 +6506,8 @@ export const en = {
   accounts: {
     keys: {
       add: "Add API key",
-      stepOne: "Step 1 of 3",
-      stepTwo: "Step 2 of 3",
+      stepOne: "Step 1 of 2",
+      stepTwo: "Step 2 of 2",
       key: "Key",
       consoleHint: (vendor: string) =>
         `You create the key in the ${vendor} console.`,

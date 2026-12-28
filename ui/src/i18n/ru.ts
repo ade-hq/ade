@@ -6555,8 +6555,8 @@ export const ru: typeof en = {
   accounts: {
     keys: {
       add: "Добавить ключ API",
-      stepOne: "Шаг 1 из 3",
-      stepTwo: "Шаг 2 из 3",
+      stepOne: "Шаг 1 из 2",
+      stepTwo: "Шаг 2 из 2",
       key: "Ключ",
       consoleHint: (vendor) => `Ключ создают в консоли ${vendor}.`,
       openKeys: "Открыть страницу ключей",
