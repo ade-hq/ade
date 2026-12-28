@@ -1,4 +1,4 @@
-name: ADE-982 model files on Windows
+name: ADE-982 Windows integration programs
 on:
   push:
     branches: [DXVSI/probe-ade-982-not-on-disk]
@@ -14,10 +14,12 @@ defaults:
 jobs:
   core:
     if: github.repository == 'ade-hq/ade'
-    name: Ported model files case (Windows)
+    name: Every ade-core integration test program (Windows)
     runs-on: windows-2025
-    timeout-minutes: 24
+    timeout-minutes: 76
     steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -43,8 +45,31 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run the ported model files case
+      - name: List every ade-core integration test program
         run: |
-          name=local_models::engines::tests::a_row_names_only_the_models_on_the_disk_that_a_start_would_take
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact 2>&1 | tee "$RUNNER_TEMP/model-files.log"
-          grep -F "test $name ... ok" "$RUNNER_TEMP/model-files.log"
+          mkdir -p artifacts
+          cargo metadata --locked --no-deps --format-version 1 > artifacts/cargo-metadata.json
+          node --input-type=commonjs -e '
+            const { packages } = require("./artifacts/cargo-metadata.json");
+            const core = packages.find(({ name }) => name === "ade-core");
+            for (const target of core.targets) {
+              if (target.kind.includes("test")) console.log("--test=" + target.name);
+            }
+          ' > artifacts/targets.txt
+          test -s artifacts/targets.txt
+          cat artifacts/targets.txt
+      - name: Run all integration programs through failures
+        run: |
+          mapfile -t targets < artifacts/targets.txt
+          printf 'ADE-982 integration programs (%s)\n' "${#targets[@]}"
+          cargo test --locked --no-fail-fast -p ade-core --features test-loopback,sandbox "${targets[@]}" 2>&1 | tee artifacts/core.log
+      - name: Upload the integration log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-982-windows-core-programs
+          path: |
+            artifacts/targets.txt
+            artifacts/core.log
+          if-no-files-found: ignore
+          retention-days: 7
