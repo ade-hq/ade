@@ -720,9 +720,9 @@ impl Screen {
 
     pub(super) fn claude_ownership_dialog(&self) -> Option<super::claude_ownership::Dialog> {
         let screen = self.parser.screen();
-        let (rows, cols) = screen.size();
-        let keep = rows.get().saturating_sub(24) as usize;
-        let visible = screen.rows(0, cols.get()).skip(keep).collect::<Vec<_>>();
+        // Claude can draw the question at row one with blank rows below it.
+        let (_, cols) = screen.size();
+        let visible = screen.rows(0, cols.get()).collect::<Vec<_>>();
         super::claude_ownership::read(&visible)
     }
 
@@ -1231,6 +1231,36 @@ mod tests {
     use super::*;
 
     const SIZE: Size = Size { cols: 80, rows: 24 };
+
+    #[test]
+    fn claude_ownership_reads_both_questions_above_blank_rows() {
+        use crate::pty::claude_ownership::Dialog;
+
+        let size = Size {
+            cols: 100,
+            rows: 30,
+        };
+        let mut screen = Screen::new(size, 0);
+        let choose = "\x1b[2J\x1b[HThis session belongs to another account\r\n\
+            Started as before@example.invalid\r\nLogged in as after@example.invalid\r\n\
+            Exit Claude Code\r\nChange login\r\n❯ Copy to after@example.invalid and continue\r\n\
+            enter to confirm · esc to exit\r\n";
+        let confirm = "\x1b[2J\x1b[HCopy this session to after@example.invalid?\r\n\
+            Continuing this conversation in a new account shares its history,\r\n\
+            including the files that Claude read, with that account.\r\n\
+            ❯ Continue\r\nGo Back\r\nenter to confirm · esc to cancel\r\n";
+        screen.render(0, choose.len() as u64, choose.as_bytes(), size);
+        assert!(matches!(
+            screen.claude_ownership_dialog(),
+            Some(Dialog::Choose { login, focused: 2 }) if login == "after@example.invalid"
+        ));
+        let head = screen.scan() + confirm.len() as u64;
+        screen.render(0, head, confirm.as_bytes(), size);
+        assert!(matches!(
+            screen.claude_ownership_dialog(),
+            Some(Dialog::Confirm { login, focused: 0 }) if login == "after@example.invalid"
+        ));
+    }
 
     /// What the program reads back after each write of its output.
     fn replies(screen: &mut Screen, output: &[u8]) -> Vec<u8> {
