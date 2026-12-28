@@ -333,6 +333,103 @@ async fn the_path_catalogue_does_not_prove_a_different_codex_with_the_same_name(
     assert_eq!(chosen["models"], json!([]), "{chosen}");
 }
 
+fn codex_behind_a_path_wrapper(
+    core: &Core,
+) -> (PathBuf, mpsc::Receiver<Launch>, mpsc::Receiver<Launch>) {
+    use crate::homes::codex_process::{Shape, platform_package, shape};
+
+    let launches = fake_codex(core);
+    let wrapper = core.root.path().join("bin/codex");
+    let (platform, triple) = platform_package().expect("Codex's platform package");
+    let package = core.root.path().join("node_modules/@openai/codex");
+    let launcher = package.join("bin/codex.js");
+    core.machine.move_program(&wrapper, &launcher);
+    fs::write(&launcher, "#!/usr/bin/env node\n").unwrap();
+    fs::write(package.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
+    let native = package
+        .join("node_modules")
+        .join(platform)
+        .join("vendor")
+        .join(triple)
+        .join("bin")
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    fs::create_dir_all(native.parent().unwrap()).unwrap();
+    fs::write(&native, "fixture native Codex executable").unwrap();
+    assert!(matches!(shape(&launcher), Shape::NpmLauncher(_)));
+
+    // The fake process table supplies the answers. The files give each launcher its real shape.
+    let wrapper_launches = fake_codex_at_version(core, "0.176.0", |_, _| {}, |_, _| {});
+    fs::write(&wrapper, "#!/bin/sh\n").unwrap();
+    ade_platform::fake::set_unix_mode(&wrapper, 0o755);
+    assert_eq!(shape(&wrapper), Shape::Unresolved);
+    (launcher, launches, wrapper_launches)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_picks_codex_from_the_selected_npm_launchers_catalogue() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launcher, launches, wrapper_launches) = codex_behind_a_path_wrapper(&core);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
+    let project = core.project("team");
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let service = core.service();
+    let env = service.platform.shells.base_environment(false).unwrap().env;
+    let on_path =
+        crate::clients::start::find(&service.platform, AccountClient::Codex, &env).unwrap();
+    assert_eq!(on_path, core.root.path().join("bin/codex"));
+    service
+        .ui_preference("codex_launcher", None, Some(json!(launcher)))
+        .unwrap();
+    assert_eq!(service.preferred_codex_launcher(), Some(launcher));
+
+    let response = planned_start(&mut owner, &project).await;
+    assert_eq!(
+        response["ok"], true,
+        "the plan did not pick the account from the selected Codex launcher's catalogue: {response}"
+    );
+    assert_account(ok(&response), &account);
+    let launch = launches
+        .recv_timeout(BOUND)
+        .expect("the selected npm launcher did not start Codex");
+    assert_model(&launch, MODEL);
+    assert!(
+        wrapper_launches.try_recv().is_err(),
+        "the PATH wrapper started"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_selected_codex_does_not_accept_a_cache_of_the_path_wrappers_version() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launcher, launches, wrapper_launches) = codex_behind_a_path_wrapper(&core);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
+    let cache = account.home.join("models_cache.json");
+    let mut document: Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    document["client_version"] = json!("0.176.0");
+    fs::write(&cache, document.to_string()).unwrap();
+    core.service()
+        .ui_preference("codex_launcher", None, Some(json!(launcher)))
+        .unwrap();
+
+    let (mut picker, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let answer = picker
+        .req(
+            "account.model_options",
+            json!({"client":"codex","account_id":account.id}),
+        )
+        .await;
+    let options = ok(&answer);
+    assert_eq!(options["catalog"]["error"], "unsupported", "{options}");
+    assert_eq!(options["models"], json!([]), "{options}");
+    assert!(launches.try_recv().is_err());
+    assert!(wrapper_launches.try_recv().is_err());
+}
+
 async fn stopped_session(
     core: &Core,
     owner: &mut Client,
