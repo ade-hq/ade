@@ -1,7 +1,7 @@
-name: ADE-1092 stopped controls follow-up
+name: ADE-1092 stopped Start blur and WebKit trace
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-stopped-followup"]
+    branches: ["DXVSI/probe-ade-1092-blur"]
 defaults:
   run:
     shell: bash
@@ -11,7 +11,11 @@ permissions:
 
 jobs:
   types:
-    name: Page types
+    name: Page types · ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [blur-red, original]
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -34,158 +38,53 @@ jobs:
       - &dependencies
         name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Check the product arm
-        run: bun run types
-      - name: Check the instrumented arm
+      - name: Check types against the selected tree
+        env:
+          ARM: ${{ matrix.arm }}
         run: |
-          bash scripts/ci/probe-ade-1092-stopped-card.sh setup trace
+          bash scripts/ci/probe-ade-1092-blur.sh setup "$ARM"
           bun run types
 
-  named:
-    name: WebKit · named cases and press trace
+  browser:
+    name: ${{ matrix.engine }} · ${{ matrix.arm }}
     needs: types
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: chromium, arm: blur-red}
+          - {engine: webkit, arm: blur-red}
+          - {engine: chromium, arm: wide}
+          - {engine: webkit, arm: wide}
+          - {engine: webkit, arm: original}
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
-      ENGINE: webkit
+      ENGINE: ${{ matrix.engine }}
+      ARM: ${{ matrix.arm }}
     steps:
       - *checkout
       - *node
       - *bun
       - *dependencies
       - name: Prepare the selected tree
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh setup trace
-      - &build
-        name: Build the page
+        run: bash scripts/ci/probe-ade-1092-blur.sh setup "$ARM"
+      - name: Build the page
         run: bun run build
-      - &image
-        name: Pull pinned Playwright image
+      - name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run six named cases and the five pointer rounds
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh trace
+      - name: Run the selected cases
+        run: bash scripts/ci/probe-ade-1092-blur.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: webkit-press-trace
+          name: stopped-start-${{ matrix.engine }}-${{ matrix.arm }}
           path: |
-            webkit-named.log
-            webkit-press.log
+            blur.json
+            wide.log
+            original-set.log
+            original-repeats.log
             artifacts/browser/
-          retention-days: 3
-
-  whole:
-    name: ${{ matrix.engine }} · ${{ matrix.part }}
-    needs: types
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-        part:
-          [
-            role-tab-1,
-            role-tab-2,
-            start-account-1,
-            start-account-2,
-            start-account-3,
-            roster-start,
-            dialogue,
-            refusal-in-view,
-            local-role-tab,
-            terminal-focus,
-          ]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
-      PART: ${{ matrix.part }}
-    steps:
-      - *checkout
-      - *node
-      - *bun
-      - *dependencies
-      - *build
-      - *image
-      - name: Run the file part
-        run: |
-          case "$PART" in
-            role-tab-*) file=role-tab; shard="${PART##*-}/2" ;;
-            start-account-*) file=start-account; shard="${PART##*-}/3" ;;
-            *) file="$PART"; shard="1/1" ;;
-          esac
-          bash scripts/browser-e2e.sh "ui/e2e/$file.spec.ts" --project="$ENGINE" \
-            --shard="$shard" --grep-invert 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
-
-  frames:
-    name: Dimmed Start and card-width frames
-    needs: types
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-    steps:
-      - *checkout
-      - *node
-      - *bun
-      - *dependencies
-      - *build
-      - *image
-      - name: Capture the checking button and the wide window's stopped card
-        run: >-
-          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project=chromium
-          --grep "ADE-1092 frame ru (390 checking|1200 (checking|cost-known|payer-unknown))$"
-          --workers=2 --retries=0 --reporter=list
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
-        if: always()
-        with:
-          name: ADE-1092-frames
-          path: artifacts/ade-1092/
-          retention-days: 3
-
-  phone:
-    name: ${{ matrix.engine }} · Phone single-agent (real core)
-    needs: types
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 23
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
-    steps:
-      - *checkout
-      - *node
-      - *bun
-      - *dependencies
-      - *build
-      - *image
-      - name: Run the real-core phone single-agent file
-        run: |
-          export TMPDIR="$PWD/.tmp"
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          mkdir -p "$TMPDIR"
-          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$(git rev-parse HEAD)" \
-            cargo build --locked -p ade-core --features test-loopback --bin ade-core
-          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
-          core="$CARGO_TARGET_DIR/debug/ade-core"
-          fixture="$CARGO_TARGET_DIR/debug/examples/phone-core"
-          version="$("$core" --version)"
-          build=${version#ade-core }
-          bash scripts/build-phone.sh "$build"
-          node ui/e2e-phone/run.mjs "$fixture" "$ENGINE" "$build" "$core" single-agent | tee phone-single-agent.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
-        if: always()
-        with:
-          name: ${{ matrix.engine }}-phone-single-agent
-          path: |
-            phone-single-agent.log
-            artifacts/phone/
           retention-days: 3
