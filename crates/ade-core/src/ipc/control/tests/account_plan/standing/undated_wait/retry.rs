@@ -446,7 +446,7 @@ fn assert_source_ended(scene: &Retry) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_next_undated_cut_look_survives_a_core_restart() {
-    let (mut scene, owner) = Retry::new(false).await;
+    let (mut scene, mut owner) = Retry::new(false).await;
     set_reset_recovery(&mut owner, &scene.stopped[0], false, true).await;
     scene.first_refusal(Some("reading_full")).await;
     let shown = scene.core.service().notifications.test_shown().len();
