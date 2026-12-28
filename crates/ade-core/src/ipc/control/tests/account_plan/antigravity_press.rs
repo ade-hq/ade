@@ -86,3 +86,52 @@ async fn a_persons_antigravity_press_asks_again_when_extra_credits_were_enabled(
 async fn a_persons_antigravity_press_asks_again_when_the_subscription_became_a_key() {
     costlier_antigravity_terms(Changed::Key).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_without_an_account_or_terms_cannot_start_on_google_cloud() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, launches) = failed_answers::agy(&core, &mut owner).await;
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id": account.id}))
+        .await);
+    let config = core.service().platform.paths.home().join(".gemini/config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.json"),
+        r#"{"userSettings":{"enableAdc":true}}"#,
+    )
+    .unwrap();
+    let resolved = owner
+        .req(
+            "account.resolve",
+            json!({"project_id": project, "client": "antigravity"}),
+        )
+        .await;
+    let resolution = ok(&resolved);
+    assert_eq!(
+        resolution["binding"]["account_id"], account.id,
+        "{resolved}"
+    );
+    assert_eq!(
+        resolution["account"]["antigravity_google_cloud"], true,
+        "{resolved}"
+    );
+
+    // The old window or console can press without a resolved account and sends no payment terms.
+    let request = json!({
+        "project_id": project,
+        "client": "antigravity",
+        "role": {"key": "worker", "title": "Worker"},
+        "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let reply = owner.mutation("agent.start", request, Uuid::now_v7()).await;
+    assert_eq!(
+        reply["ok"], false,
+        "the account chosen by the core needs payment confirmation before launching: {reply}"
+    );
+    assert_eq!(reply["error"]["admitted"], false, "{reply}");
+    assert!(launches.try_recv().is_err(), "the vendor launched: {reply}");
+}

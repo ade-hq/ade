@@ -24,10 +24,10 @@ jobs:
           persist-credentials: false
       - name: Check the scenario commit and absence of quick
         run: |
-          test "$(git rev-parse HEAD^)" = 38ba5e8dea360240957629ae96184cf2faf18dc4
+          test "$(git rev-parse HEAD^)" = 55755cee107cfa8870dca508d3333eae08290063
           test ! -e .github/workflows/quick.yml
           git diff --exit-code HEAD^ -- . ':(exclude).github/workflows/*' \
-            ':(exclude)crates/ade-core/src/pty/lifecycle/managed_plan.rs'
+            ':(exclude)crates/ade-core/src/ipc/control/tests/account_plan/antigravity_press.rs'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
@@ -42,18 +42,24 @@ jobs:
         run: |
           result=0
           prefix=ipc::control::tests::account_plan::antigravity_press
-          for suffix in google_cloud_was_enabled extra_credits_were_enabled the_subscription_became_a_key; do
-            case_name="$prefix::a_persons_antigravity_press_asks_again_when_$suffix"
+          check_before() {
+            local name="$1" line="$2" message="$3" log="$1.log"
+            local case_name="$prefix::$name"
             if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-              -- "$case_name" --exact --nocapture > "$suffix.log" 2>&1; then
-              cat "$suffix.log"
-              result=1
-              continue
+              -- "$case_name" --exact --nocapture > "$log" 2>&1; then
+              cat "$log"
+              return 1
             fi
-            cat "$suffix.log"
-            grep -Fx "test $case_name ... FAILED" "$suffix.log" || result=1
-            grep -F 'antigravity_press.rs:67:' "$suffix.log" || result=1
-            grep -F 'the changed terms need a new confirmation before launching:' "$suffix.log" || result=1
-            grep -E '^ *left: Bool\(true\)' "$suffix.log" || result=1
+            cat "$log"
+            grep -Fx "test $case_name ... FAILED" "$log" &&
+              grep -F "antigravity_press.rs:$line:" "$log" &&
+              grep -F "$message" "$log" &&
+              grep -E '^ *left: Bool\(true\)' "$log"
+          }
+          for suffix in google_cloud_was_enabled extra_credits_were_enabled the_subscription_became_a_key; do
+            check_before "a_persons_antigravity_press_asks_again_when_$suffix" 67 \
+              'the changed terms need a new confirmation before launching:' || result=1
           done
+          check_before a_press_without_an_account_or_terms_cannot_start_on_google_cloud 131 \
+            'the account chosen by the core needs payment confirmation before launching:' || result=1
           exit "$result"
