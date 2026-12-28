@@ -20,7 +20,7 @@ use crate::{
     accounts::{
         billing_route,
         gate::Gates,
-        moves::{BillingCheck, Payers, TargetRequest, no_plan_pays, skipped},
+        moves::{BillingCheck, Payers, PaysNow, TargetRequest, no_plan_pays, skipped},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -325,6 +325,18 @@ pub(in crate::pty) fn check_own_account_pays(
         codex_openai_thread: false,
     };
     service.check_own_payer(row, cwd, billing)
+}
+
+/// Who pays for the next turn of an agent of Claude Code on its own account. Its client is asked now,
+/// so this is called with no store lock held. It refuses no account for what it may charge extra, as
+/// `check_own_account_pays` does before a start.
+pub(in crate::pty) fn pays_now(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> PaysNow {
+    billing_environment(service, row.account.client)
+        .map_or(PaysNow::Untold, |env| service.pays_now(row, cwd, &env))
 }
 
 /// What adehq itself reads of who pays in place of the plan for the session that is open on the

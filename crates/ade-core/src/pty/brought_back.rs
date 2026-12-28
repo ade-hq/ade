@@ -16,14 +16,14 @@ use serde_json::json;
 
 use super::{
     Manager, Result, Running, Session, enter, input,
-    lifecycle::{SharedStore, check_own_account_pays, paid_elsewhere, payers},
+    lifecycle::{SharedStore, paid_elsewhere, payers, pays_now},
     standing::SignedIn,
     store_failure, terminal,
 };
 use crate::{
     accounts::{
         claude_usage::PROOF_MS,
-        moves::{Payers, no_answer},
+        moves::{Payers, PaysNow},
     },
     claude::Generation,
     ipc::{error, internal},
@@ -567,7 +567,10 @@ struct Question {
 /// What the client said, each with the sign-in that it was asked about.
 enum Said {
     Plan(SignedIn),
+    /// Another payer, and it has a name.
     Another(SignedIn),
+    /// It did not answer, could not be asked, or nobody is signed in. The tab says that it is not
+    /// known who pays.
     Nothing(SignedIn),
 }
 
@@ -1043,17 +1046,17 @@ impl Manager {
             return None;
         }
         let before = service.sign_in_mark(&row);
-        match check_own_account_pays(service, &row, "", tab.cwd_canonical.as_path()) {
-            Ok(()) => Some(Said::Plan(SignedIn::answered(service, &row, before))),
-            Err(cause) if no_answer(&cause) => {
+        Some(match pays_now(service, &row, tab.cwd_canonical.as_path()) {
+            PaysNow::Plan => Said::Plan(SignedIn::answered(service, &row, before)),
+            PaysNow::Untold => {
                 service.trace("changed_payer.unanswered");
-                Some(Said::Nothing(SignedIn::before(&row, before)))
+                Said::Nothing(SignedIn::before(&row, before))
             }
-            Err(_) => {
+            PaysNow::Another => {
                 service.trace("changed_payer.unpaid");
-                Some(Said::Another(SignedIn::before(&row, before)))
+                Said::Another(SignedIn::before(&row, before))
             }
-        }
+        })
     }
 
     /// The tabs say whether a client is silent.

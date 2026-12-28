@@ -26,7 +26,7 @@ pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
 pub(crate) use moves::paid_elsewhere;
-pub(super) use moves::{check_own_account_pays, has_another_payer, payers};
+pub(super) use moves::{check_own_account_pays, has_another_payer, payers, pays_now};
 
 use std::{
     collections::HashSet,

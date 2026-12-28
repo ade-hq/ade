@@ -112,6 +112,16 @@ impl Payers {
     }
 }
 
+/// Who pays for the next turn of an agent that goes on where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaysNow {
+    Plan,
+    /// Something else, and it has a name: `Service::payers` gives it.
+    Another,
+    /// Nobody has said who does.
+    Untold,
+}
+
 #[derive(Clone)]
 pub(crate) enum RouteFailure {
     Wait(&'static str),
@@ -1079,6 +1089,18 @@ impl Service {
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
         self.route_stands(row, cwd, env, whose, codex)?;
+        self.plan_signed_in(row, cwd, env, start, whose)
+    }
+
+    /// The part of `route_for` that asks the client.
+    fn plan_signed_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        start: Start,
+        whose: Whose,
+    ) -> std::result::Result<(), RouteFailure> {
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
@@ -1094,6 +1116,38 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    /// Who pays for the next turn of an agent of Claude Code on the account that it works on (accounts.md
+    /// 1.7). That is asked only to tell a change since the agent was started. So an account that can
+    /// charge extra is asked like any other, since the agent was started under exactly that, and a
+    /// stored word that nobody is signed in does not stand in for the client. Only a payer with a name
+    /// is another one. Whatever else keeps the plan from being confirmed, a folder that is gone, no
+    /// program or nobody signed in, names none.
+    pub(crate) fn pays_now(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> PaysNow {
+        let whose = Whose::AgentsOwn;
+        let shown = self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose);
+        if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_))) {
+            return PaysNow::Another;
+        }
+        if shown.is_err()
+            || self.require_account_home(row).is_err()
+            || self.account_view(row.clone()).home.state != HomeState::Ok
+        {
+            return PaysNow::Untold;
+        }
+        let start = Start::Unpressed {
+            renew_charges: false,
+        };
+        match self.plan_signed_in(row, cwd, env, start, whose) {
+            Ok(()) => PaysNow::Plan,
+            // A client that says nothing leaves open what it named before.
+            Err(RouteFailure::Wait(_)) => PaysNow::Untold,
+            Err(RouteFailure::GiveUp(_)) if self.payers(row, cwd, env).is_empty() => {
+                PaysNow::Untold
+            }
+            Err(RouteFailure::GiveUp(_)) => PaysNow::Another,
+        }
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
