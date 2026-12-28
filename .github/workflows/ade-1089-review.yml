@@ -1,0 +1,61 @@
+name: ADE-1089 Codex linked-key completions and subscription controls
+on:
+  push:
+    branches: [DXVSI/probe-ade-1089-long-turn]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Type-check the red carrier
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and core build dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Type-check the fixture and compile the Rust test targets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+
+      - name: Codex linked-key completions and subscription controls
+        run: |
+          prefix=ipc::control::tests::account_plan::key_sign_in::codex_check::balance
+          check() {
+            local mode="$1" name="$2" line="$3" output="$RUNNER_TEMP/$2.log" result=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- "$prefix::$name" --exact --nocapture 2>&1 | tee "$output" || result=${PIPESTATUS[0]}
+            if [[ "$mode" == red ]]; then
+              test "$result" = 101
+              grep -F 'test result: FAILED. 0 passed; 1 failed;' "$output"
+              grep -F "codex_check/balance.rs:$line:" "$output"
+            else
+              test "$result" = 0
+              grep -F 'test result: ok. 1 passed; 0 failed;' "$output"
+            fi
+          }
+          suite() {
+            check "$1" a_long_codex_turn_keeps_the_linked_key_refusal_after_its_start_leaves_the_tail 79
+            check "$1" a_late_quota_failure_on_the_previous_key_never_sets_a_subscription_limit 110
+            check "$1" continuing_a_codex_key_wait_does_not_expose_a_subscription_limit_prompt 128
+            check "$1" replacing_a_codex_key_clears_the_wait_for_the_previous_keys_balance 128
+          }
+          suite green
+          check green a_codex_subscription_quota_failure_stays_at_its_subscription_limit 0
+          git fetch --depth=1 origin a78ad2005b521bde2dfa3b10047407c33e8b53b6
+          git restore --source=a78ad2005b521bde2dfa3b10047407c33e8b53b6 -- crates/ade-core/src/agents/codex_binding.rs
+          suite red
