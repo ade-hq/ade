@@ -15,7 +15,7 @@ use crate::{
     claude::Generation,
     git::GitRunner,
     store::HandoverSide,
-    supervisor::recovery_reason::FreshAfterBilling,
+    supervisor::recovery_reason::{FreshAfterBilling, RecoveryLaunch},
     wire::agents::{
         AdapterAgentMode, AdapterHandoverDetailedPart as Detailed,
         AdapterHandoverInstructionsDetail, AdapterHandoverOwnerNoteDetail,
@@ -589,13 +589,16 @@ pub(crate) fn successor_prompt(
     from: &HandoverSide,
     id: Uuid,
     has_note: bool,
-    replacement: Option<FreshAfterBilling>,
+    replacement: Option<RecoveryLaunch>,
 ) -> String {
     let dynamic = |text: &str| bounded(&filter(text).replace(['\r', '\n', '\0'], " "), 192).0;
     let title = dynamic(title);
     let model = dynamic(from.model.as_deref().unwrap_or("default"));
     let client = wire_name(from.client);
-    let without_context = matches!(replacement, Some(FreshAfterBilling::WithoutContext));
+    let without_context = matches!(
+        replacement.and_then(RecoveryLaunch::billing),
+        Some(FreshAfterBilling::WithoutContext)
+    );
     let context = if without_context {
         "and "
     } else if has_note {
@@ -603,7 +606,9 @@ pub(crate) fn successor_prompt(
     } else {
         "the end of the previous conversation and "
     };
-    let outcome = replacement.map_or_else(String::new, |result| format!(" {}", result.english()));
+    let outcome = replacement
+        .and_then(RecoveryLaunch::fresh_words)
+        .map_or_else(String::new, |words| format!(" {words}"));
     let introduction = if without_context {
         "The handover summary is in"
     } else {

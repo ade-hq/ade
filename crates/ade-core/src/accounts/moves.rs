@@ -361,7 +361,12 @@ impl Service {
         };
         let provider =
             super::billing_route::resume_codex_provider(self, &home, cwd, env, (id, store));
-        matches!(provider, Ok(Some(false)) | Err(_)).then(PaidElsewhere::unnamed)
+        match (store, provider) {
+            (_, Ok(Some(false)) | Err(_)) | (CodexResumeStore::Adopted, Ok(None)) => {
+                Some(PaidElsewhere::unnamed())
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn prepare_plan_billing(
@@ -386,23 +391,11 @@ impl Service {
         Ok(CodexBilling::Resume { id, store })
     }
 
-    pub(crate) fn codex_recovery_billing<'a>(
-        &self,
-        row: &AccountRecord,
-        id: &'a str,
-    ) -> Result<CodexBilling<'a>> {
-        let store = match self.codex_resume_store(row, true)? {
-            CodexResumeStore::Plain => CodexResumeStore::Adopted,
-            store => store,
-        };
-        Ok(CodexBilling::Resume { id, store })
-    }
-
     fn codex_resume_store(&self, row: &AccountRecord, own: bool) -> Result<CodexResumeStore> {
         let store = if self.codex_store_assigned(row)? {
             CodexResumeStore::Assigned
         } else if own && super::plain_home(&row.account) {
-            CodexResumeStore::Plain
+            CodexResumeStore::Adopted
         } else {
             CodexResumeStore::Legacy
         };

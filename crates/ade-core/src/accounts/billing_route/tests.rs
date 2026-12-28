@@ -423,3 +423,134 @@ fn a_payer_written_between_two_looks_is_no_token() {
         assert_eq!(written.reads.load(Ordering::SeqCst), 1, "{first}");
     }
 }
+
+const ADOPTED_THREAD: &str = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
+
+struct AdoptedHistory {
+    service: Service,
+    home: PathBuf,
+    _root: tempfile::TempDir,
+}
+
+impl AdoptedHistory {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let projects = platform.paths.canonicalize(root.path()).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            crate::pty::Manager::new(8192, 32, Duration::from_secs(1)),
+        )
+        .unwrap();
+        let home = root.path().join("added");
+        fs::create_dir(&home).unwrap();
+        Self {
+            service,
+            home,
+            _root: root,
+        }
+    }
+
+    fn provider(&self) -> Result<Option<bool>, NoPlan> {
+        resume_codex_provider(
+            &self.service,
+            &self.home,
+            &self.home,
+            &Environment::new(),
+            (ADOPTED_THREAD, CodexResumeStore::Adopted),
+        )
+    }
+
+    fn rollout(home: &Path) -> PathBuf {
+        let sessions = home.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        sessions.join(format!(
+            "rollout-2026-12-18T00-00-00-{ADOPTED_THREAD}.jsonl"
+        ))
+    }
+
+    fn write_rollout(home: &Path) -> PathBuf {
+        let path = Self::rollout(home);
+        let header = json!({
+            "type": "session_meta",
+            "payload": { "id": ADOPTED_THREAD, "model_provider": "openai" },
+        });
+        fs::write(&path, format!("{header}\n")).unwrap();
+        path
+    }
+
+    fn write_database(database: &Path, provider: &str) {
+        fs::create_dir_all(database.parent().unwrap()).unwrap();
+        let db = Connection::open(database).unwrap();
+        db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO threads (id, model_provider) VALUES (?1, ?2)",
+            [ADOPTED_THREAD, provider],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn an_adopted_thread_missing_at_home_does_not_use_the_shared_rollout() {
+    let history = AdoptedHistory::new();
+    let shared = history.service.ensure_codex_store().unwrap();
+    AdoptedHistory::write_rollout(&shared);
+    assert!(codex_saved_openai(&history.service, ADOPTED_THREAD));
+    assert_eq!(history.provider(), Ok(None));
+}
+
+#[test]
+fn an_unreadable_adopted_rollout_cannot_prove_the_payer() {
+    let history = AdoptedHistory::new();
+    fs::write(AdoptedHistory::rollout(&history.home), [0xff, b'\n']).unwrap();
+    assert_eq!(history.provider(), Ok(None));
+}
+
+#[test]
+fn an_adopted_rollout_link_cannot_supply_the_payer() {
+    let history = AdoptedHistory::new();
+    let shared = history.service.ensure_codex_store().unwrap();
+    let outside = AdoptedHistory::write_rollout(&shared);
+    let inside = AdoptedHistory::rollout(&history.home);
+    if ade_platform::fake::fixture_file_symlink(&outside, &inside).unwrap() {
+        assert_eq!(history.provider(), Ok(None));
+    }
+}
+
+#[test]
+fn an_adopted_state_database_link_cannot_supply_the_payer() {
+    let history = AdoptedHistory::new();
+    AdoptedHistory::write_rollout(&history.home);
+    assert_eq!(history.provider(), Ok(Some(true)));
+    let shared = history.service.ensure_codex_store().unwrap();
+    let outside = shared.join("sqlite").join(CODEX_STATE_DB);
+    AdoptedHistory::write_database(&outside, "openai");
+    let inside = history.home.join(CODEX_STATE_DB);
+    if ade_platform::fake::fixture_file_symlink(&outside, &inside).unwrap() {
+        assert_eq!(history.provider(), Ok(None));
+    }
+}
+
+#[test]
+fn an_explicit_adopted_sqlite_home_supplies_the_payer() {
+    let history = AdoptedHistory::new();
+    AdoptedHistory::write_rollout(&history.home);
+    AdoptedHistory::write_database(&history.home.join(CODEX_STATE_DB), "openai");
+    AdoptedHistory::write_database(
+        &history.home.join("configured").join(CODEX_STATE_DB),
+        "local-ollama",
+    );
+    assert_eq!(history.provider(), Ok(Some(true)));
+    fs::write(
+        history.home.join("config.toml"),
+        "sqlite_home = 'configured'\n",
+    )
+    .unwrap();
+    assert_eq!(history.provider(), Ok(Some(false)));
+}

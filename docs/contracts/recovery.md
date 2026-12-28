@@ -292,6 +292,10 @@ The second row is a promise, so it stands only where the core's next try can suc
 
 The list of projects has room for a few words: it shows the first two rows as "starting" and "adehq will start it again", and the bare state for the rest.
 
+- The launch is recorded with its attempt. The outcome of a successful recovery is written after the watch confirms that attempt's generation.
+- `recovery.last` and the `recovered` entry in `role.recovery.history` carry optional `fresh_session` when recovery verified a separate conversation after a successful handover. The previous conversation was read from its own record and supplied as context. `fresh_session.switched_to` names the new program, or is null when the same program could not resume. Older entries can omit the field. The PM letter claims an exact resume only after proof of the same session, and uses a generic recovered line when no launch outcome is known.
+- When an unattended handover cannot read the old conversation and the recovery would otherwise end with a generic resume refusal, the failed outcome names `handover_transcript_unavailable`. The stopped tab, history and PM letter say that the conversation could not be read and direct the reader to start a new session. Money, sign-in and limit outcomes keep their own reasons. The unreadable record is left in place.
+
 ## One recovery authority during cutover
 
 The core persists one owner-assigned recovery lease per registered role, using the role ID and its vendor client and session ID. These are the existing role and binding identities (`crates/ade-core/src/wire/agents.rs:124-136,175-187`). The lease controls who can initiate unattended recovery. The vendor session lease in the launch path still controls which process may hold the session.

@@ -1,6 +1,6 @@
 //! The codes written when an unattended recovery closes.
 
-use crate::wire::agents::{RecoveryChargeGroup, RecoverySuccessorCharges};
+use crate::wire::agents::{RecoveryChargeGroup, RecoveryFreshSession, RecoverySuccessorCharges};
 
 const SUCCESSOR_CHARGES: &str = "successor_charges";
 
@@ -66,6 +66,7 @@ reasons! {
         BindingChanged => "binding_changed",
         NotResumable => "not_resumable",
         UnsupportedResume => "unsupported_resume",
+        HandoverTranscriptUnavailable => "handover_transcript_unavailable",
         NoAccount => "no_account",
         AccountPolicy => "account_policy",
         AccountRemoved => "account_removed",
@@ -166,5 +167,85 @@ impl FreshAfterBilling {
                 "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started without the context. The previous one is kept."
             }
         }
+    }
+}
+
+/// What the attempted launch does with the old conversation. Published as
+/// an outcome only after the replacement generation proves its session.
+#[derive(Clone, Copy)]
+pub(crate) enum RecoveryLaunch {
+    Resume,
+    Fresh(RecoveryFreshSession),
+    FreshAfterBilling(FreshAfterBilling),
+}
+
+impl RecoveryLaunch {
+    const RESUME: &'static str = "resumed_session";
+    const FRESH: &'static str = "fresh_session";
+
+    pub(crate) fn stored_reason(self) -> String {
+        match self {
+            Self::Resume => Self::RESUME.into(),
+            Self::Fresh(fresh) => format!(
+                "{}:{}",
+                Self::FRESH,
+                serde_json::to_string(&fresh).expect("serialize fresh recovery")
+            ),
+            Self::FreshAfterBilling(fresh) => fresh.code().into(),
+        }
+    }
+
+    pub(crate) fn from_stored_reason(reason: Option<&str>) -> Option<Self> {
+        let reason = reason?;
+        if reason == Self::RESUME {
+            return Some(Self::Resume);
+        }
+        if let Some(fresh) = FreshAfterBilling::from_reason(Some(reason)) {
+            return Some(Self::FreshAfterBilling(fresh));
+        }
+        let (code, data) = reason.split_once(':')?;
+        if code != Self::FRESH {
+            return None;
+        }
+        serde_json::from_str(data).ok().map(Self::Fresh)
+    }
+
+    pub(crate) fn fresh_session(self) -> Option<RecoveryFreshSession> {
+        match self {
+            Self::Fresh(fresh) => Some(fresh),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn billing(self) -> Option<FreshAfterBilling> {
+        match self {
+            Self::FreshAfterBilling(fresh) => Some(fresh),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fresh_words(self) -> Option<String> {
+        match self {
+            Self::Resume => None,
+            Self::Fresh(fresh) => Some(fresh.english()),
+            Self::FreshAfterBilling(fresh) => Some(fresh.english().into()),
+        }
+    }
+}
+
+impl RecoveryFreshSession {
+    fn english(self) -> String {
+        let first = self.switched_to.map_or_else(
+            || "The previous conversation could not be continued.".into(),
+            |program| {
+                let name = crate::notifications::client_name(program);
+                format!(
+                    "The previous conversation was not continued when the agent switched to {name}."
+                )
+            },
+        );
+        format!(
+            "{first} A new session was started and given the context. The previous one is kept."
+        )
     }
 }

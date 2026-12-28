@@ -666,10 +666,19 @@ pub struct RecoveryLast {
     /// Accounts ruled out only by their extra charges after a refused subscription resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub successor_charges: Option<RecoverySuccessorCharges>,
+    /// A separate verified conversation began with context from the readable old one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_session: Option<RecoveryFreshSession>,
     /// The new generation where recovery started a separate conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_generation: Option<u64>,
     pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryFreshSession {
+    /// The new program, or null when the same program could not resume.
+    pub switched_to: Option<AccountClient>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,6 +739,8 @@ pub struct RecoveryHistoryEntry {
     pub to_generation: Option<u64>,
     pub account_id: Option<Uuid7>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_session: Option<RecoveryFreshSession>,
     pub due_at: Option<Timestamp>,
     pub op_id: Option<Uuid7>,
 }
