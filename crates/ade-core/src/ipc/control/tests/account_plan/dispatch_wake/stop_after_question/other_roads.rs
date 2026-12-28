@@ -37,7 +37,7 @@ impl Guest {
 
 impl Scene {
     /// Another agent of the account came back without a letter and has done nothing since.
-    async fn beside_an_idle_agent(failure: Failure) -> (Self, Value) {
+    pub(super) async fn beside_an_idle_agent(failure: Failure) -> (Self, Value) {
         let (core, program, launches, mut team) = Self::ready(failure).await;
         let (account, worker, first) = team.codex(&core, &launches).await;
         let project = team.project.clone();

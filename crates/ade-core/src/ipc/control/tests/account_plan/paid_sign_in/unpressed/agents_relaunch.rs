@@ -20,7 +20,15 @@ enum Limit {
 }
 
 async fn a_refused_start_leaves_the_worker_as_it_is(asks: Asks, limit: Limit) {
+    refuses(asks, limit, true).await;
+}
+
+/// `planned`: the project has a plan of accounts.
+async fn refuses(asks: Asks, limit: Limit, planned: bool) {
     let (mut case, mut pm, worker) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+    if !planned {
+        leave_the_plan(&mut case, Road::InNoPlanResumed).await;
+    }
     let create = json!({"project_id":case.project, "kind":"routine",
         "title":"Coordinate the next task"});
     let created = pm.mutation("task.create", create, Uuid::now_v7()).await;
@@ -64,7 +72,7 @@ async fn a_refused_start_leaves_the_worker_as_it_is(asks: Asks, limit: Limit) {
     request["op_id"] = json!(op_id);
     pm.send(&request).await;
     let refused = pm.read().await;
-    println!("ADE1108 {asks:?} by an agent, {limit:?}: {refused}");
+    println!("ADE1108 {asks:?} by an agent, {limit:?}, a plan {planned}: {refused}");
     let learned = asked_limits(&case.own) > questions;
     assert_eq!(learned, limit == Limit::UsedUpSince, "{limit:?}");
 
@@ -75,7 +83,12 @@ async fn a_refused_start_leaves_the_worker_as_it_is(asks: Asks, limit: Limit) {
         terminal_generation(&case.core, worker.terminal(), 1).is_some(),
         "the old agent is gone, {asks:?}, {limit:?}: {refused}"
     );
-    assert_eq!(refused["error"]["details"]["reason"], reason, "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], reason, "{refused}");
+    assert_eq!(details["account_id"], case.own.id, "{refused}");
+    if limit != Limit::Unknown {
+        assert!(details["resets_at"].is_string(), "{refused}");
+    }
     let list = json!({"project_id":case.project});
     let roles = case.owner.req("role.list", list).await;
     let roles = ok(&roles)["roles"].as_array().unwrap();
@@ -103,6 +116,14 @@ async fn a_refused_start_leaves_the_worker_as_it_is(asks: Asks, limit: Limit) {
     assert!(press["error"]["details"][question].is_object(), "{press}");
     case.nobody_launched();
     assert!(terminal_generation(&case.core, worker.terminal(), 1).is_some());
+
+    // An answer with room ends the refusal by itself.
+    *case.answer.lock().unwrap() = Some("claude.ai");
+    case.own.reading(&case.core, 20, now() + HOUR);
+    let named = json!({"session":"resume", "client":"claude_code", "account_id":case.own.id});
+    let again = worker.relaunch(&mut pm, 1, named).await;
+    ok(&again);
+    assert_resume(&case.launched(), &case.own, &worker.launch);
 }
 
 const ASKS: [Asks; 2] = [Asks::Promotion, Asks::Relaunch];
@@ -145,4 +166,23 @@ async fn a_relaunch_that_learns_of_the_used_up_limit_leaves_the_worker_as_it_is(
         return;
     }
     a_refused_start_leaves_the_worker_as_it_is(Asks::Relaunch, Limit::UsedUpSince).await;
+}
+
+/// The same in a project without a plan of accounts. An answer with room ends the refusal by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_plan_a_used_up_limit_holds_a_start_of_an_agent_too() {
+    for asks in ASKS {
+        refuses(asks, Limit::UsedUp, false).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_plan_a_relaunch_that_learns_of_the_used_up_limit_leaves_the_worker_too() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody asks for the limits there.
+        return;
+    }
+    for asks in ASKS {
+        refuses(asks, Limit::UsedUpSince, false).await;
+    }
 }
