@@ -3992,7 +3992,7 @@ export function RoleTabHeader(props: {
               class="ov-button"
               aria-describedby={copyTime}
               disabled={props.controls.busy()}
-              onKeyDown={dropRepeatedEnter}
+              ref={requireFreshEnter}
               onClick={() => {
                 const { copy, request } = found();
                 if (request !== copyRole() || props.controls.busy()) return;
