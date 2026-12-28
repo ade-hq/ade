@@ -1,6 +1,7 @@
 import {
   For,
   Show,
+  createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
@@ -63,20 +64,15 @@ export function ExtraChargesDialog(props: {
     (account.extra_charges?.codex_top_up === "dont_know"
       ? text.unchecked
       : null);
-  const listed = () =>
-    accounts().filter(
+  const singleAccount = createMemo(() => {
+    const listed = accounts().filter(
       (account) =>
         manualChargeQuestion(account) ||
         account.extra_charges?.ask_codex_top_up ||
         programLine(account),
     );
-  const title = () => {
-    const rows = listed();
-    const first = rows[0];
-    return rows.length === 1 && first
-      ? text.titleForAccount(first.label)
-      : text.title;
-  };
+    return listed.length === 1 ? listed[0] : undefined;
+  });
   const of = (client: (typeof chargedClients)[number]) =>
     manual().filter((account) => account.client === client);
   /** Until the person answers here, the saved answer stands, also one from another window. */
@@ -136,7 +132,11 @@ export function ExtraChargesDialog(props: {
       aria-labelledby={id}
       onClose={() => props.onClose()}
     >
-      <h2 id={id}>{title()}</h2>
+      <h2 id={id}>
+        <Show when={singleAccount()} fallback={text.title}>
+          {(account) => text.titleForAccount(account().label)}
+        </Show>
+      </h2>
       <Show when={reading()}>
         <p role="status" class="muted">
           {strings.core.launchAccount.checkingCharges}
@@ -202,7 +202,7 @@ export function ExtraChargesDialog(props: {
         </For>
         <Show when={manual().length > 0}>
           <p class="muted">
-            {text.lead}
+            {singleAccount() ? text.leadForOne : text.lead}
             <Show when={manual().some((account) => !payerUnseen(account))}>
               {" "}
               {text.promise}

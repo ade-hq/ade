@@ -6547,6 +6547,8 @@ export const ru: typeof en = {
         plan_changed: (account: string) =>
           `Тариф «${account}» сменился, прежний ответ о доплате не действует.`,
       },
+      leadForOne:
+        "Проверить не удалось, ответьте сами. Загляните в настройки аккаунта.",
       lead: "Проверить не удалось, ответьте сами. Загляните в настройки каждого аккаунта.",
       noAutoMove: "Сам adehq сюда не перейдёт.",
       /** Not for a program that never shows who pays. */

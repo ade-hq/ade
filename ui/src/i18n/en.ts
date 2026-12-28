@@ -6497,6 +6497,8 @@ export const en = {
         plan_changed: (account: string) =>
           `The plan of “${account}” has changed, so the earlier answer about extra charges no longer applies.`,
       },
+      leadForOne:
+        "It could not be checked, please answer yourself. Look in the account’s settings.",
       lead: "It could not be checked, please answer yourself. Look in the settings of each account.",
       noAutoMove: "adehq will not move here by itself.",
       /** Not for a program that never shows who pays. */
