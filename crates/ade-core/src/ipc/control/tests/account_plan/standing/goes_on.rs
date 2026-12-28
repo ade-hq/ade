@@ -12,6 +12,8 @@ mod signed_in_since;
 #[derive(Clone, Copy)]
 enum Told {
     Ago(i64),
+    /// Fresh numbers with explicit confirmation that extra usage is off.
+    ExtraUsageOff,
     /// The client does not say it.
     Undated,
     /// Nobody is signed in with a plan.
@@ -129,7 +131,7 @@ impl Stays {
         }
         let ago = match self.told {
             Told::Ago(ago) => ago,
-            Told::Undated => 0,
+            Told::Undated | Told::ExtraUsageOff => 0,
             Told::Nobody => return claude_answers::nobody(ctx),
         };
         let Some(request) = claude_answers::request(ctx) else {
@@ -146,7 +148,11 @@ impl Stays {
             five_hour: self.five_hour,
             seven_day: None,
         };
-        let (good, mut kept) = limits.told();
+        let (good, mut kept) = if matches!(self.told, Told::ExtraUsageOff) {
+            super::super::extra_usage::recorded_claude_reply(limits, json!(false))
+        } else {
+            limits.told()
+        };
         if matches!(self.told, Told::Undated) {
             kept.as_object_mut().unwrap().remove("fetchedAtMs");
         }
@@ -717,19 +723,24 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
     assert_eq!(recovery(&core, &role, "wait_due_at"), Some(next_reset));
     client.leaves(&core);
 
-    let client = Stays::install(&mut core, (vendor_used, next_reset), Told::Ago(0));
+    let client = Stays::install(&mut core, (vendor_used, next_reset), Told::ExtraUsageOff);
     let service = core.service();
     // The old reader's in-memory proof would make Claude reuse the synthetic reading.
     // Age that proof without ageing the separately stored answer about extra charges.
     service.accounts.proofs.age(2 * MINUTE);
+    let handle = store(&core);
+    let account = handle
+        .lock()
+        .unwrap()
+        .account(&pair.first.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !service.extra_charges_need_reading(&account),
+        "the client must have a fresh answer about extra charges before recovery"
+    );
     {
-        let handle = store(&core);
-        let locked = handle.lock().unwrap();
-        let account = locked.account(&pair.first.id).unwrap().unwrap();
-        assert!(
-            !service.extra_charges_need_reading(&account),
-            "the client must have a fresh answer about extra charges before recovery"
-        );
+        let _locked = handle.lock().unwrap();
         let db = core.db();
         // Move the stop and its reset into the past without changing their order.
         // Only the time of the quota question differs between the two cases.
@@ -804,11 +815,19 @@ async fn dated_recovery_after_reset(room_after_reset: bool, vendor_used: u64) {
         two_looks(&core).await;
         assert_no_launch(&core);
     }
-    assert_eq!(
-        client.asked.load(Ordering::SeqCst),
-        usize::from(!room_after_reset),
-        "one new limits question for pre-stop room, none for room read after reset"
-    );
+    let asked = client.asked.load(Ordering::SeqCst);
+    if room_after_reset {
+        assert_eq!(
+            asked,
+            usize::from(crate::accounts::recovery_payer::scoped()),
+            "room read after reset needs only the scoped recovery payer question, where required"
+        );
+    } else {
+        assert_eq!(
+            asked, 1,
+            "pre-stop room needs one new recovery quota question"
+        );
+    }
     client.leaves(&core);
 }
 
