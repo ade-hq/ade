@@ -64,6 +64,21 @@
   font-weight: 600;
 }
 
+.stopped-role-actions {
+  display: contents;
+}
+
+@media (width < 30rem) {
+  .stopped-role-actions {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    min-inline-size: 0;
+  }
+}
+
 /* ADE-1092: the notes take a full row after both controls. Their unseen
    sizing text keeps the card and an open transcript in place during lookup. */
 .stopped-role:has(.stopped-role-notes [data-kept]) {

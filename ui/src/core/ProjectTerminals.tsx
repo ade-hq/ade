@@ -141,24 +141,26 @@ function StoppedCard(props: {
           </p>
         )}
       </Show>
-      <div ref={(element) => props.startRef(element)} />
-      <button
-        type="button"
-        class="quiet"
-        ref={(element) => props.buttonRef(element)}
-        aria-expanded={props.expanded ? "true" : "false"}
-        aria-controls={props.transcript}
-        disabled={props.disabled}
-        onClick={() => props.onToggle()}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || !props.expanded) return;
-          event.preventDefault();
-          event.stopPropagation();
-          props.onToggle();
-        }}
-      >
-        {props.expanded ? text.transcript.hide : text.transcript.show}
-      </button>
+      <div class="stopped-role-actions">
+        <div ref={(element) => props.startRef(element)} />
+        <button
+          type="button"
+          class="quiet"
+          ref={(element) => props.buttonRef(element)}
+          aria-expanded={props.expanded ? "true" : "false"}
+          aria-controls={props.transcript}
+          disabled={props.disabled}
+          onClick={() => props.onToggle()}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !props.expanded) return;
+            event.preventDefault();
+            event.stopPropagation();
+            props.onToggle();
+          }}
+        >
+          {props.expanded ? text.transcript.hide : text.transcript.show}
+        </button>
+      </div>
       <div class="stopped-role-notes" ref={props.notesRef} />
     </div>
   );
