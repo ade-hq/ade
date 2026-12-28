@@ -182,6 +182,10 @@ impl Core {
     }
 
     /// Keeps the terminal readable even when the relaunch has not settled.
+    #[allow(
+        dead_code,
+        reason = "Only the Claude recording captures screens during a write"
+    )]
     pub fn begin_write(&self, op: &'static str, args: Value) -> thread::JoinHandle<Value> {
         let ipc = self.platform.ipc.clone();
         thread::spawn(move || {
