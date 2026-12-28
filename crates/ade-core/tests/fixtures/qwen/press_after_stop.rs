@@ -3,23 +3,35 @@
 
 use super::*;
 
+const NEXT: &str = "00000000-0000-4000-8000-000000000003########1";
+
 /// `cleared`: another agent's turn on the account ended well since, which takes away the reading that
 /// the 402 left (accounts.md 4.1). The stopped agent still stands at its limit.
-fn press(overage: &str, resume: bool, cleared: bool) -> (Setup, Value) {
+fn stopped(overage: &str, cleared: bool) -> Setup {
     let mut setup = at_limit(false, false);
     let terms = json!({"account_id":setup.source, "overage":overage});
     ok(setup.fixture.read("account.update", terms));
     if cleared {
-        let forget = "DELETE FROM account_readings WHERE account_id = ?1";
-        let id = setup.source.as_str().unwrap();
-        assert_eq!(setup.fixture.db().execute(forget, [id]).unwrap(), 1);
+        clear(&setup);
     }
+    setup
+}
+
+fn clear(setup: &Setup) {
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    let id = setup.source.as_str().unwrap();
+    assert_eq!(setup.fixture.db().execute(forget, [id]).unwrap(), 1);
+}
+
+fn press(overage: &str, resume: bool, cleared: bool) -> (Setup, Value) {
+    let mut setup = stopped(overage, cleared);
     let answer = if resume {
         let args = resume_of(&setup, setup.generation());
         setup.fixture.write("agent.relaunch", args)
     } else {
-        let mode = json!({"project_id":setup.fixture.project, "mode":"team"});
-        ok(setup.fixture.read("project.set_agent_mode", mode));
+        let team = "UPDATE projects SET agent_mode = 'team' WHERE id = ?1";
+        let project = [setup.fixture.project.as_str()];
+        assert_eq!(setup.fixture.db().execute(team, project).unwrap(), 1);
         let mut args = setup.fixture.start_args();
         args["client"] = json!("qwen_code");
         args["account_id"] = setup.source.clone();
@@ -35,20 +47,74 @@ fn resume_of(setup: &Setup, generation: u64) -> Value {
         "expect_generation":generation, "grace_ms":0})
 }
 
+/// The question that the press puts, and nothing has started.
+fn asks<'a>(setup: &Setup, answer: &'a Value, cleared: bool, launches: usize) -> &'a Value {
+    assert_eq!(answer["ok"], false, "started without a question: {answer}");
+    assert_eq!(setup.launches.lock().unwrap().len(), launches, "{answer}");
+    let field = if cleared {
+        "confirm_unknown_limit"
+    } else {
+        "confirm_full_limit"
+    };
+    let offer = &answer["error"]["details"][field];
+    assert_eq!(offer["may_charge_extra"], true, "{answer}");
+    offer
+}
+
+/// The person says yes to this question, and the session goes on in the second generation.
+fn says_yes(setup: &mut Setup, asked: &Value, cleared: bool) {
+    let offer = asks(setup, asked, cleared, 1);
+    let (field, mut yes) = if cleared {
+        (
+            "confirm_unknown_limit",
+            json!({"offer_id":offer["offer_id"]}),
+        )
+    } else {
+        ("confirm_full_limit", json!({"read_at":offer["read_at"]}))
+    };
+    yes["confirm_extra_charge"] = json!(true);
+    let first = setup.generation();
+    let mut args = resume_of(setup, first);
+    args[field] = yes;
+    args["expect_account_id"] = setup.source.clone();
+    let answer = setup.fixture.write("agent.relaunch", args);
+    assert_eq!(answer["ok"], true, "a fair yes was refused: {answer}");
+    let (tab, record) = (setup.tab(), setup.record());
+    setup.fixture.qw_wait_generation(&tab, first + 1);
+    setup.resumed(first + 1, &record);
+    poll("the resumed session", || {
+        let listed = setup.fixture.qw_tab(&tab);
+        (listed["agent"]["session"]["verification"] == "verified").then_some(())
+    });
+}
+
+/// One turn of the resumed session: its record, then its hooks, until the agent stands in `state`.
+fn turn(setup: &mut Setup, answered: &str, end: Value, state: &str) {
+    let (tab, record, id) = (setup.tab(), setup.record(), setup.id.clone());
+    let generation = setup.generation() + 1;
+    let before = fs::read_to_string(&record).unwrap();
+    fs::write(&record, format!("{}\n{answered}\n", before.trim_end())).unwrap();
+    let since = setup.fixture.qw_tab(&tab)["agent"]["state_since"].clone();
+    assert!(since.is_string());
+    let name = end["hook_event_name"].as_str().unwrap().to_owned();
+    let begins = json!({"hook_event_name":"UserPromptSubmit"});
+    for (event, mut payload) in [("UserPromptSubmit", begins), (name.as_str(), end)] {
+        payload["session_id"] = json!(id);
+        payload["prompt_id"] = json!(NEXT);
+        setup.fixture.qw_report(&tab, generation, event, payload);
+    }
+    poll("the end of the turn", || {
+        let agent = &setup.fixture.qw_tab(&tab)["agent"];
+        (agent["state"] == state && agent["state_since"] != since).then_some(())
+    });
+}
+
 #[test]
 fn a_press_after_a_402_puts_the_question_where_work_may_cost_money() {
     for resume in [true, false] {
         for cleared in [false, true] {
             let (setup, answer) = press("unknown", resume, cleared);
-            assert_eq!(answer["ok"], false, "started without a question: {answer}");
-            assert_eq!(setup.launches.lock().unwrap().len(), 1, "{answer}");
-            let field = if cleared {
-                "confirm_unknown_limit"
-            } else {
-                "confirm_full_limit"
-            };
-            let offer = &answer["error"]["details"][field];
-            assert_eq!(offer["may_charge_extra"], true, "{answer}");
+            asks(&setup, &answer, cleared, 1);
         }
     }
 }
@@ -65,60 +131,72 @@ fn a_press_after_a_402_starts_where_work_is_known_to_cost_nothing() {
     }
 }
 
+/// The end of the stopped agent does not end its stop.
+#[test]
+fn a_press_after_a_402_asks_also_once_the_stopped_agent_has_ended() {
+    for cleared in [false, true] {
+        let mut setup = stopped("unknown", cleared);
+        let args = json!({"role_id":setup.first["role"]["id"],
+            "expect_generation":setup.generation(), "grace_ms":0});
+        ok(setup.fixture.write("agent.stop", args));
+        let tab = setup.tab();
+        poll("the end of the agent", || {
+            (setup.fixture.qw_tab(&tab)["state"] == "exited").then_some(())
+        });
+        let args = resume_of(&setup, setup.generation());
+        let answer = setup.fixture.write("agent.relaunch", args);
+        println!("ADE1105 after the end of the agent, cleared {cleared}: {answer}");
+        asks(&setup, &answer, cleared, 1);
+    }
+}
+
 /// The stop ends with a good turn of the agent that came to it: one yes, that turn, and the next
 /// press asks nobody.
 #[test]
 fn a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody() {
-    const NEXT: &str = "00000000-0000-4000-8000-000000000003########1";
     for cleared in [false, true] {
         let (mut setup, asked) = press("unknown", true, cleared);
-        let details = &asked["error"]["details"];
-        let (field, mut yes) = if cleared {
-            let field = "confirm_unknown_limit";
-            (field, json!({"offer_id":details[field]["offer_id"]}))
-        } else {
-            let field = "confirm_full_limit";
-            (field, json!({"read_at":details[field]["read_at"]}))
-        };
-        assert!(
-            details[field].is_object(),
-            "started without a question: {asked}"
-        );
-        yes["confirm_extra_charge"] = json!(true);
-        let first = setup.generation();
-        let mut args = resume_of(&setup, first);
-        args[field] = yes;
-        args["expect_account_id"] = setup.source.clone();
-        ok(setup.fixture.write("agent.relaunch", args));
-        let (tab, record, id) = (setup.tab(), setup.record(), setup.id.clone());
-        setup.fixture.qw_wait_generation(&tab, first + 1);
-        setup.resumed(first + 1, &record);
-        poll("the resumed session", || {
-            let listed = setup.fixture.qw_tab(&tab);
-            (listed["agent"]["session"]["verification"] == "verified").then_some(())
-        });
-
-        // The good turn, with the answer of the subscription in the session's record.
-        let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":id,
+        says_yes(&mut setup, &asked, cleared);
+        // The answer of the subscription in the session's record.
+        let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":setup.id,
             "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
                 "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
-        let before = fs::read_to_string(&record).unwrap();
-        fs::write(&record, format!("{}\n{answered}\n", before.trim_end())).unwrap();
-        for event in ["UserPromptSubmit", "Stop"] {
-            let payload = json!({"hook_event_name":event, "session_id":id, "prompt_id":NEXT});
-            setup.fixture.qw_report(&tab, first + 1, event, payload);
-        }
-        poll("the good turn", || {
-            let listed = setup.fixture.qw_tab(&tab);
-            (listed["agent"]["state"] == "waiting_input").then_some(())
-        });
+        let end = json!({"hook_event_name":"Stop"});
+        turn(&mut setup, &answered.to_string(), end, "waiting_input");
 
-        let args = resume_of(&setup, first + 1);
+        let args = resume_of(&setup, setup.generation() + 1);
         let answer = setup.fixture.write("agent.relaunch", args);
         println!("ADE1105 after a good turn of Qwen Code, cleared {cleared}: {answer}");
         assert_eq!(answer["ok"], true, "a good turn did not end the stop");
         poll("the start", || {
             (setup.launches.lock().unwrap().len() == 3).then_some(())
         });
+    }
+}
+
+/// One yes is for one stop: a new 402 of the same agent puts a new question.
+#[test]
+fn a_press_after_a_yes_and_a_new_402_asks_again() {
+    for cleared in [false, true] {
+        let (mut setup, asked) = press("unknown", true, cleared);
+        says_yes(&mut setup, &asked, cleared);
+        let end = json!({"hook_event_name":"StopFailure", "error":"billing_error",
+            "error_details":"402 quota exhausted"});
+        turn(&mut setup, &RECORD.replace(PROMPT, NEXT), end, "at_limit");
+        if cleared {
+            clear(&setup);
+        }
+
+        let args = resume_of(&setup, setup.generation() + 1);
+        let answer = setup.fixture.write("agent.relaunch", args);
+        println!("ADE1105 after a new 402, cleared {cleared}: {answer}");
+        let offer = asks(&setup, &answer, cleared, 2);
+        let field = if cleared { "offer_id" } else { "read_at" };
+        let first = if cleared {
+            &asked["error"]["details"]["confirm_unknown_limit"]
+        } else {
+            &asked["error"]["details"]["confirm_full_limit"]
+        };
+        assert_ne!(offer[field], first[field], "{answer}");
     }
 }
