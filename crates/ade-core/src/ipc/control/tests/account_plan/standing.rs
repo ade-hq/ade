@@ -17,6 +17,7 @@ mod model_list;
 mod restart;
 mod resumed;
 mod stopped_work;
+mod undated_wait;
 mod went_on;
 
 const PROVED: &str = "recovery.limit_reset_proved";
@@ -38,6 +39,8 @@ struct Vendor {
     seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
     undated: AtomicBool,
+    /// The answer is current, but the used-up window has no reset date.
+    without_window_end: AtomicBool,
     /// The client stays after its answer until its input is closed, as the real one does.
     stays: AtomicBool,
     /// How often a client that stayed was given a second line.
@@ -135,6 +138,23 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     };
                     if double.undated.load(Ordering::SeqCst) {
                         claude_answers::reply(&ctx, &request, limits.told().0);
+                        return;
+                    }
+                    if double.without_window_end.load(Ordering::SeqCst) {
+                        let (mut reply, mut kept) = limits.told();
+                        for windows in [
+                            &mut reply["response"]["response"]["rate_limits"],
+                            &mut kept["utilization"],
+                        ] {
+                            windows["five_hour"]["resets_at"] = Value::Null;
+                            for row in windows["limits"].as_array_mut().unwrap() {
+                                if row["group"] == "session" {
+                                    row["resets_at"] = Value::Null;
+                                }
+                            }
+                        }
+                        claude_answers::keep(&ctx, kept);
+                        claude_answers::reply(&ctx, &request, reply);
                         return;
                     }
                     claude_answers::answer_to(&ctx, &request, limits);
