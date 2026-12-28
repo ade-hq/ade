@@ -380,6 +380,62 @@ async fn waiting_to_recover() -> (Core, Client, Pair, Worker) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
+    use crate::ipc::control::tests::account_plan::failed_answers::agy_without_version_reply;
+
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let (successor, _, launches) = agy_without_version_reply(&core, &mut owner).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&successor, None)],
+        &[],
+        true,
+    );
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let shared = store(&core);
+    let proof_wait = wait("the open proof wait on the Antigravity successor", || {
+        let episode = shared.lock().unwrap().open_episode(role).unwrap()?;
+        (episode.state == crate::store::EpisodeState::Waiting
+            && episode.wait_reason.as_deref() == Some(crate::pty::ANTIGRAVITY_PROOF)
+            && episode.account_id.as_deref() == Some(successor.id.as_str())
+            && episode.wait_due_at.is_none()
+            && episode.attempts == 0)
+            .then_some(episode.id)
+    })
+    .await;
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(
+        tab["limit_goes_on"].is_null(),
+        "the successor still needs proof: {tab}"
+    );
+    assert!(launches.try_recv().is_err());
+
+    let overage = json!({"account_id": successor.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait(
+        "the proof wait ends when the successor can cost extra",
+        || {
+            let episode = shared.lock().unwrap().last_episode(role).unwrap()?;
+            (episode.id == proof_wait
+                && episode.state == crate::store::EpisodeState::Failed
+                && episode.reason.as_deref() == Some("metered")
+                && episode.attempts == 0)
+                .then_some(())
+        },
+    )
+    .await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(
+        tab["limit_goes_on"], false,
+        "the last successor can cost extra: {tab}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_stays_stopped_without_a_model_on_its_only_antigravity_successor() {
     use crate::ipc::control::tests::account_plan::failed_answers::agy;
 
     let (core, mut owner, pair, worker) = waiting_to_recover().await;
@@ -393,21 +449,23 @@ async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
     );
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let shared = store(&core);
+    wait("recovery ends without a usable Antigravity model", || {
+        let episode = shared.lock().unwrap().last_episode(role).unwrap()?;
+        (episode.state == crate::store::EpisodeState::Failed
+            && episode.reason.as_deref() == Some("metered")
+            && episode.attempts == 0)
+            .then_some(())
+    })
+    .await;
     let mut window = window_with_limit_answer(&core).await;
-    let tab = tab_after_limit(&mut window, &pair, &worker).await;
-    assert!(
-        tab["limit_goes_on"].is_null(),
-        "the successor still needs proof: {tab}"
-    );
-    assert!(launches.try_recv().is_err());
-
-    let overage = json!({"account_id": successor.id, "overage": "possible"});
-    ok(&owner.req("account.update", overage).await);
     let tab = tab_after_limit(&mut window, &pair, &worker).await;
     assert_eq!(
         tab["limit_goes_on"], false,
-        "the last successor can cost extra: {tab}"
+        "the only successor has no usable model: {tab}"
     );
+    assert!(launches.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
