@@ -1114,6 +1114,51 @@ const google: Common_Account = {
 const googleCloud = { ...google, antigravity_google_cloud: true };
 
 test(
+  "ADE-1096 a failed plan read keeps the single-agent default's Google Cloud warning",
+  engines,
+  async ({ page }) => {
+    await setup(page, {
+      accounts: [googleCloud],
+      roles: [{ ...roles[2]!, state: "ended", terminal_id: null }],
+      terminals: [],
+      planPreviews: {},
+    });
+    await refuseFromLoad(page, ["account.plan.get"]);
+    await page.goto(`/?project=${singleId}&tab=overview`);
+    const resolvedCloud = resolution(googleCloud);
+    await answerWith(page, "account.resolve", {
+      ...resolvedCloud,
+      binding: { ...resolvedCloud.binding, resolved_by: "client_default" },
+    } satisfies Result<"account.resolve">);
+    await page
+      .getByRole("button", { name: ru.projectRun.startAgent, exact: true })
+      .click();
+    const form = page.locator(".single-agent-start:visible");
+    await form
+      .getByRole("combobox", { name: ru.terminal.single.client })
+      .click();
+    await page
+      .getByRole("option", { name: "Antigravity", exact: true })
+      .click();
+    await expect(
+      form.getByRole("combobox", { name: ru.terminal.single.account }),
+    ).toHaveText(ru.terminal.single.launchOrderAccount(googleCloud.label));
+    const start = form.locator('button[type="submit"]');
+    await expect(start).toBeEnabled();
+    const planReads = await sentTimes(page, "account.plan.get");
+    await start.click();
+    await expect
+      .poll(() => sentTimes(page, "account.plan.get"))
+      .toBeGreaterThan(planReads);
+    await expectNoRequest(page, "agent.start");
+    await expect(
+      form.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+      "The named Google Cloud account keeps its warning after the plan read fails",
+    ).toBeVisible();
+  },
+);
+
+test(
   "ADE-1096 single-agent adoption requires its own pointer-down",
   engines,
   async ({ page }) => {

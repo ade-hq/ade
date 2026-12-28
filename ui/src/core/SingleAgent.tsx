@@ -1404,13 +1404,9 @@ export function StartForm(props: {
         chargesToCheck()?.client ||
         client(),
   );
+  const needsDefault = () => !local() && !past.selected() && !account();
   const legacyRequest = () =>
-    props.open &&
-    !props.collapsed &&
-    !local() &&
-    !past.selected() &&
-    !account() &&
-    planMode() === "none"
+    props.open && !props.collapsed && needsDefault() && planMode() === "none"
       ? { client: startClient(), project_id: props.controls.projectId() }
       : undefined;
   const launchCheck = createStartAccountCheck(
@@ -1429,7 +1425,8 @@ export function StartForm(props: {
       .find((row) => row.id === start.accountId);
     return { id: start.accountId, label: start.label, account };
   });
-  const shownDefault = () => (legacyRequest() ? namedDefault() : undefined);
+  const shownDefault = () =>
+    needsDefault() && !planned() ? namedDefault() : undefined;
   const checkingLaunchAccount = () => !shownDefault() && launchCheck.waiting();
   const chooseLaunchAccount = () => !shownDefault() && launchCheck.choose();
   // ADE-550: what «Как у клиента» means for the start that a press would make.
@@ -1539,6 +1536,7 @@ export function StartForm(props: {
       expected,
       terms: [
         props.controls.projectId(),
+        Boolean(legacyRequest()),
         resume,
         destinationId,
         id,
@@ -1632,7 +1630,9 @@ export function StartForm(props: {
           const effort = String(values.get("effort") ?? "");
           const folder = String(values.get("folder") ?? "");
           const selected = startClient();
-          const expected = shownPlanned() ?? shownDefault()?.id;
+          const expected =
+            shownPlanned() ??
+            (legacyRequest() ? shownDefault()?.id : undefined);
           if (legacyRequest() && !expected) {
             if (!chooseLaunchAccount()) launchCheck.check();
             return;
