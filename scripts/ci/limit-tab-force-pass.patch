@@ -1,0 +1,40 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+index 21e56d9b3..1c848a954 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+@@ -10,9 +10,13 @@ const HOUR: i64 = 60 * MINUTE;
+
+ /// A core that looks at its recoveries twenty times a second, and a worker with its turn over.
+ async fn team() -> (Core, Client, Pair, Worker) {
++    team_with_recovery(RECOVERY).await
++}
++
++async fn team_with_recovery(config: &str) -> (Core, Client, Pair, Worker) {
+     let core = Core::start_fixture(
+         FakeContainment::Cgroup,
+-        RECOVERY,
++        config,
+         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+     );
+     let mut owner = core.owner().await;
+@@ -584,15 +588,18 @@ async fn the_limit_tab_follows_changed_terms_and_ignores_the_same_reading() {
+
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
+-    let (core, mut owner, pair, worker) = team().await;
++    // The probe, rather than a background pass, decides when the writer looks.
++    let config = RECOVERY.replace("recovery_tick_ms = 50\n", "recovery_tick_ms = 600000\n");
++    let (core, mut owner, pair, worker) = team_with_recovery(&config).await;
+     recovers(&core, &mut owner, &worker, true).await;
+     pair.second.reading(&core, 100, now() + 2 * HOUR);
+     pair.first.reading(&core, 100, now() + 3 * HOUR);
+     check_gates(&core, &pair.project);
+-    waits_for(&core, "limit").await;
++    looks_until_it_waits_for(&core, "limit").await;
+
+     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+     ok(&owner.req("account.update", overage).await);
++    crate::supervisor::duty::tick(&core.service());
+     let mut window = limit_tab_events(&core).await;
+     window.keep_events();
+     let tab = tab_after_limit(&mut window, &pair, &worker).await;
