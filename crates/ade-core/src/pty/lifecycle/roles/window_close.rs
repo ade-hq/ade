@@ -381,12 +381,25 @@ impl Manager {
         }
     }
 
-    /// `None` when the successor for which the agent was stopped has come after all.
+    /// `None` when the successor for which the agent was stopped has come after all. The flag says
+    /// that the agent waits for a reset which another agent's stop on the account has named.
     pub(crate) fn restore_role_from_close(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         entry: &RestoreRole,
+    ) -> Result<Option<(RestoreOutcome, bool)>> {
+        let mut by_another = false;
+        let outcome = self.restore_role(service, store, entry, &mut by_another)?;
+        Ok(outcome.map(|outcome| (outcome, by_another)))
+    }
+
+    fn restore_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        entry: &RestoreRole,
+        by_another: &mut bool,
     ) -> Result<Option<RestoreOutcome>> {
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
@@ -462,7 +475,29 @@ impl Manager {
         let turn = repository_turn(service, store, &entry.project_id)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let mut launch = plan_role(
+        // Nothing tries again after this, so the start is left to the person.
+        let mut waits = |cause: Failure| {
+            if !super::super::queued_dispatch::held_by_limit(&cause) {
+                return Err(cause);
+            }
+            let own = waiting_limit(service, &store.lock().expect("store poisoned"), entry)?;
+            if let Some(resets_at) = own {
+                return Ok(Some(RestoreOutcome::WaitingLimit { resets_at }));
+            }
+            let detail = |key| cause.details.get(key).and_then(Value::as_str);
+            let named = detail("resets_at").map(str::to_owned);
+            *by_another = named.is_some();
+            Ok(Some(
+                if named.is_none()
+                    && detail("reason") == Some(crate::accounts::gate::VENDOR_UNKNOWN)
+                {
+                    RestoreOutcome::LimitUnknown
+                } else {
+                    RestoreOutcome::WaitingLimit { resets_at: named }
+                },
+            ))
+        };
+        let planned = plan_role(
             service,
             role,
             row,
@@ -477,17 +512,24 @@ impl Manager {
                 gated: true,
                 gates_judged: false,
                 limit_check: None,
-                gates: Gates::Strict,
+                gates: Gates::StrictRestore,
                 codex_rights: None,
             },
-        )?;
+        );
+        let mut launch = match planned {
+            Ok(launch) => launch,
+            Err(cause) => return waits(cause),
+        };
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
         // The person closed the window with this agent in it and has opened it again.
         launch.by_person = true;
         // Nobody has asked this agent for anything yet.
         launch.plan.generation.brought_back = true;
-        self.launch_role(service, store, None, &session, (launch, turn), false)?;
+        if let Err(cause) = self.launch_role(service, store, None, &session, (launch, turn), false)
+        {
+            return waits(cause);
+        }
         Ok(Some(if resume.is_none() {
             RestoreOutcome::StartedNew
         } else if entry.stopped == Some(StopState::AtRest) {

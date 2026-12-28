@@ -56,6 +56,10 @@ pub(crate) struct NewestStop {
 }
 
 impl NewestStop {
+    pub(crate) fn is_of(self, terminal: &str) -> bool {
+        Uuid::parse_str(terminal).is_ok_and(|terminal| terminal == self.terminal)
+    }
+
     /// Whether this is the stop that was `shown`, whatever has become of its client since.
     pub(crate) fn same_as(self, shown: Self) -> bool {
         self.terminal == shown.terminal

@@ -719,7 +719,12 @@ impl Service {
         if asks == Asks::Nothing {
             self.plan_start_gates(id, request.project)?;
         } else {
-            self.check_start_gates(id, request.project, Gates::Strict)?;
+            let gates = if request.by_hand {
+                Gates::StrictHandover
+            } else {
+                Gates::Strict
+            };
+            self.check_start_gates(id, request.project, gates)?;
         }
         let row = get(&handle.lock().expect("store poisoned"), id)?;
         if !non_metered(&row) {

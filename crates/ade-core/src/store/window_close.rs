@@ -98,10 +98,24 @@ impl Store {
             .map_err(Into::into)
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_restore(&self, summary: &[RestoreEntry]) -> Result<(), StoreError> {
+        self.save_restored(summary, &[], None)
+    }
+
+    /// What has become of the agents so far. `by_another`: the tabs that wait for a reset which
+    /// another agent's stop has named. They hold no evidence of their own, so the person's press
+    /// asks as at any stop. `left`: the agents that the core has yet to bring back.
+    pub(crate) fn save_restored(
+        &self,
+        summary: &[RestoreEntry],
+        by_another: &[Uuid7],
+        left: Option<&RestoreList>,
+    ) -> Result<(), StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         for entry in summary {
             if let crate::wire::session::RestoreOutcome::WaitingLimit { resets_at } = &entry.outcome
+                && !by_another.contains(&entry.terminal_id)
             {
                 transaction.execute(
                     "INSERT INTO window_restore_limits (terminal_id, generation, resets_at)
@@ -112,8 +126,11 @@ impl Store {
             }
         }
         transaction.execute(
-            "UPDATE window_close SET restore_list = NULL, restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
-            [(!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?],
+            "UPDATE window_close SET restore_list = ?2, restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
+            params![
+                (!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?,
+                left.map(serde_json::to_string).transpose()?,
+            ],
         )?;
         transaction.commit()?;
         Ok(())

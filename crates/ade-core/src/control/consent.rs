@@ -85,6 +85,16 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
     )
 }
 
+/// Whether the project's consent to work past the plan of this account counts now.
+pub(crate) fn in_force(
+    store: &Store,
+    project: &str,
+    account: &str,
+) -> Result<bool, crate::store::StoreError> {
+    let consents = store.control_consents(project)?;
+    Ok((consents.iter()).any(|consent| consent.account_id == account && consent.in_force))
+}
+
 /// The current account kind, its client's last answer and policy decide whether the owner must be
 /// asked. ADE does not know the cost of a client that the plan may not choose by itself or what is
 /// left, whatever kind its account was stored with.
@@ -103,12 +113,7 @@ pub(crate) fn launch_reasons(
     }
     let mut reasons = Vec::new();
     if account.account.overage != AccountOverage::None {
-        let allowed = store
-            .control_consents(project)
-            .map_err(|_| internal())?
-            .iter()
-            .any(|consent| consent.account_id == account.account.id && consent.in_force);
-        if !allowed {
+        if !in_force(store, project, &account.account.id).map_err(|_| internal())? {
             reasons.push(ControlApprovalReason::OverageAccount);
         }
     }

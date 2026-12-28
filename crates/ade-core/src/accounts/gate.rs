@@ -20,7 +20,7 @@ use crate::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
             AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
-            LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
+            CodexTopUp, LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
         },
         common::{Error, ErrorCode, Principal, PrincipalKind},
         projects::ProjectOrigin,
@@ -48,14 +48,21 @@ pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
 pub(crate) enum Gates {
     Skipped,
     Strict,
-    /// A handover without a named account keeps the strict gates and checks full windows.
+    /// The strict gates, and full windows and stops: a person's handover without a named account,
+    /// their move of a running session, and what adehq starts by itself where it tries again later
+    /// or leaves the start to the person.
     StrictHandover,
+    /// The window brings an agent back. The strict gates, and a stop where work past the plan may
+    /// cost money. The account has been asked before (`Service::ask_before_restore`).
+    StrictRestore,
     /// An agent asked for this start (`asked_checks`).
     Asked,
     /// The same without a name of an account, on the one that this agent works on itself.
     AskedOnOwn,
     /// A person did.
     Pressed,
+    /// The same where no question about an unknown limit can follow.
+    PressedWithoutUnknown,
     /// A direct launch that can ask the person about an unknown subscription limit.
     PressedWithUnknown,
     /// The person chose the plan's route, where only an unknown limit can be confirmed.
@@ -99,6 +106,7 @@ impl Gates {
             Self::Asked
                 | Self::AskedOnOwn
                 | Self::Pressed
+                | Self::PressedWithoutUnknown
                 | Self::PressedWithUnknown
                 | Self::PressedByPlan
                 | Self::PressedWithoutFull
@@ -110,6 +118,7 @@ impl Gates {
     pub(crate) fn without_full_confirmation(self) -> Self {
         match self {
             Self::Pressed
+            | Self::PressedWithoutUnknown
             | Self::PressedWithUnknown
             | Self::PressedByPlan
             | Self::PressedAtFull(_)
@@ -118,10 +127,19 @@ impl Gates {
         }
     }
 
+    pub(crate) fn without_unknown_confirmation(self) -> Self {
+        if self == Self::Pressed {
+            Self::PressedWithoutUnknown
+        } else {
+            self
+        }
+    }
+
     pub(crate) fn offers_full_confirmation(self) -> bool {
         matches!(
             self,
             Self::Pressed
+                | Self::PressedWithoutUnknown
                 | Self::PressedWithUnknown
                 | Self::PressedAtFull(_)
                 | Self::PressedAtUnknown(_)
@@ -148,8 +166,36 @@ impl Gates {
         self.asked() && !matches!(self, Self::Asked | Self::AskedOnOwn)
     }
 
+    /// A person pressed where no question about an unknown limit can follow. A stop refuses such a
+    /// press and says until when it holds.
+    fn refuses_at_a_stop(self) -> bool {
+        matches!(
+            self,
+            Self::StrictHandover | Self::PressedWithoutUnknown | Self::PressedWithoutFull
+        )
+    }
+
+    /// An agent asked. Its word is no yes to work past the plan.
+    fn by_an_agent(self) -> bool {
+        matches!(self, Self::Asked | Self::AskedOnOwn)
+    }
+
+    /// Nobody is there who could say yes to extra charges, so an unanswered stop holds the start
+    /// only where there may be some.
+    fn goes_by_charges(self) -> bool {
+        self.by_an_agent() || self == Self::StrictRestore
+    }
+
+    /// Judged by `asked_checks`, once more right before the spawn too.
+    pub(crate) fn sees_stops(self) -> bool {
+        self.asked() || matches!(self, Self::StrictHandover | Self::StrictRestore)
+    }
+
     pub(crate) fn direct_press(self) -> bool {
-        matches!(self, Self::Pressed | Self::PressedWithUnknown)
+        matches!(
+            self,
+            Self::Pressed | Self::PressedWithoutUnknown | Self::PressedWithUnknown
+        )
     }
 
     pub(crate) fn confirmation_pointer(self) -> Option<&'static str> {
@@ -800,8 +846,10 @@ fn asked_checks(
             return Ok(found);
         }
     }
-    if gates == Gates::StrictHandover {
-        return checks_by(store, row, plan, times, false);
+    if matches!(gates, Gates::StrictHandover | Gates::StrictRestore) {
+        let mut found = checks_by(store, row, plan, times, false)?;
+        judge_by_stop(service, store, row, plan.0, at, gates, &mut found)?;
+        return Ok(found);
     }
     if !duty::cannot_be_asked(row) {
         let mut found = checks_by(store, row, plan, times, unread)?;
@@ -829,7 +877,9 @@ fn asked_checks(
 }
 
 /// A stop that no answer has followed leaves the vendor's limit unknown for a person's press, and
-/// the yes of the person takes that away again.
+/// the yes of the person takes that away again. Where no question can follow, it refuses the press.
+/// A start that an agent asked for is held by that stop and by a window known as used up, with a
+/// plan of accounts as without one, unless the person has allowed paid work there.
 fn judge_by_stop(
     service: &Service,
     store: &Store,
@@ -839,12 +889,36 @@ fn judge_by_stop(
     gates: Gates,
     found: &mut Vec<Check>,
 ) -> std::result::Result<(), StoreError> {
-    if unanswered_stop(service, store, row, at, gates)?.is_some() && !in_sandbox(store, project)? {
+    if allows_paid_work(service, store, row, project, gates)? {
+        return Ok(());
+    }
+    let full = (gates.by_an_agent() && row.account.kind == AccountKind::Subscription)
+        .then(|| full_window_for_press(service, row, at))
+        .flatten();
+    let held = match full {
+        Some(full) => Some(full),
+        None => unanswered_stop(service, store, row, at, gates)?.map(|stop| {
+            // A person is asked whatever the stop says. A refusal says until when it holds.
+            let refuses = gates.goes_by_charges() || gates.refuses_at_a_stop();
+            let reset = stop.stop.resets_at.filter(|_| refuses);
+            AccountLimitGate {
+                resets_at: reset.map(timestamp),
+                ..gate(if reset.is_some() {
+                    LimitGateState::At
+                } else {
+                    LimitGateState::Unknown
+                })
+            }
+        }),
+    };
+    if let Some(gate) = held
+        && !in_sandbox(store, project)?
+    {
         found.retain(|check| check.kind != GateKind::VendorLimit);
         found.push(Check {
             kind: GateKind::VendorLimit,
             limit: 100,
-            gate: gate(LimitGateState::Unknown),
+            gate,
         });
     }
     if let Gates::PressedAtUnknown(press) = gates
@@ -855,6 +929,24 @@ fn judge_by_stop(
         found.retain(|check| check.reason() != Some(VENDOR_UNKNOWN));
     }
     Ok(())
+}
+
+/// The person has allowed paid work after the limit on this account in this project (control.md 5.4),
+/// and such work is possible, so no limit of the vendor holds a start that an agent asked for. A plan
+/// of accounts keeps its limits.
+pub(crate) fn allows_paid_work(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    gates: Gates,
+) -> std::result::Result<bool, StoreError> {
+    let Some(project) = project.filter(|_| gates.by_an_agent()) else {
+        return Ok(false);
+    };
+    Ok(may_cost_without_a_yes(service, row)
+        && crate::control::consent::in_force(store, project, &row.account.id)?
+        && project_plan(store, store.project(project)?.as_ref(), None)?.is_none())
 }
 
 /// What a person is asked about after a stop: the stop and the last answer that has numbers.
@@ -870,6 +962,11 @@ impl UnansweredStop {
         self.stop.since
     }
 
+    /// Whether an agent of this tab stopped there.
+    pub(crate) fn is_of(self, terminal: &str) -> bool {
+        self.stop.is_of(terminal)
+    }
+
     /// Whether a yes to `shown` still answers this. A later question that brought no numbers
     /// changes nothing.
     fn holds(self, shown: Self) -> bool {
@@ -882,6 +979,9 @@ impl UnansweredStop {
 /// asked for before it say nothing of the room now, so a person's press asks once more and then,
 /// without an answer, the person decides. A window known as used up has its own question.
 /// Where nobody can ask, the person decides at once if work past the plan may cost money.
+/// A start that an agent asked for is held by it where such work may cost money. Without extra
+/// charges the agent would only stop again, so there it is held until a named reset alone, and only
+/// where no question can bring an answer.
 pub(crate) fn unanswered_stop(
     service: &Service,
     store: &Store,
@@ -889,10 +989,74 @@ pub(crate) fn unanswered_stop(
     at: i64,
     gates: Gates,
 ) -> std::result::Result<Option<UnansweredStop>, StoreError> {
-    if !gates.offers_unknown_confirmation()
-        || row.account.kind != AccountKind::Subscription
-        || !(row.reads_undated_limits()
-            || row.keeps_undated_limit() && full_limit_may_charge(service, row))
+    if !(gates.goes_by_charges()
+        || gates.offers_unknown_confirmation()
+        || gates.refuses_at_a_stop())
+    {
+        return Ok(None);
+    }
+    let agent = gates.by_an_agent();
+    let charges = if gates == Gates::StrictRestore {
+        may_cost_at_restore(service, row, at)
+    } else if gates.goes_by_charges() {
+        may_cost_without_a_yes(service, row)
+    } else {
+        full_limit_may_charge(service, row)
+    };
+    let counts = if gates == Gates::StrictRestore {
+        row.keeps_undated_limit() && charges
+    } else if agent {
+        row.keeps_undated_limit() && (charges || !row.reads_undated_limits())
+    } else {
+        row.reads_undated_limits() || row.keeps_undated_limit() && charges
+    };
+    if !counts {
+        return Ok(None);
+    }
+    Ok(standing_stop(service, store, row, at)?
+        .filter(|stop| !agent || charges || stop.stop.resets_at.is_some()))
+}
+
+/// The stop after which the account is asked once. A start without a person waits for the answer also
+/// where work past the plan costs nothing: used up refuses it, and silence lets it go.
+fn stop_to_ask_about(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+    if gates.goes_by_charges() && row.reads_undated_limits() {
+        return standing_stop(service, store, row, at);
+    }
+    unanswered_stop(service, store, row, at, gates)
+}
+
+/// Codex without credits still charges where it tops them up by itself, and only the person can say
+/// that it does not.
+fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
+    full_limit_may_charge(service, row)
+        || row.account.client == AccountClient::Codex
+            && row.charges.codex_top_up != Some(CodexTopUp::Off)
+}
+
+/// The same once the account has been asked for the agents of a window. What the vendor said right
+/// before that question counts as it was then, and nothing stands in for it.
+fn may_cost_at_restore(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    match service.word_still_holds(row, at) {
+        Some(holds) => !holds,
+        None => may_cost_without_a_yes(service, row),
+    }
+}
+
+/// The newest stop on the account that still stands, with no window known as used up.
+fn standing_stop(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    at: i64,
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
+    if row.account.kind != AccountKind::Subscription
         || full_limit_key(service, row)
         || full_window_for_press(service, row, at).is_some()
     {
@@ -1519,6 +1683,7 @@ impl Service {
             Payer::Token => matches!(
                 gates,
                 Gates::Pressed
+                    | Gates::PressedWithoutUnknown
                     | Gates::PressedWithUnknown
                     | Gates::PressedByPlan
                     | Gates::PressedWithoutFull
@@ -1535,6 +1700,31 @@ impl Service {
             && !full
             && !store.has_given_numbers(&row.account.id)?
             && !store.limit_told_by_an_agent(&row.account.id, at)?)
+    }
+
+    /// The stop about which an account is asked before the window brings its agents back: one has
+    /// stopped at the limit there since the last answer.
+    pub(crate) fn question_before_restore(&self, store: &Store, id: &str) -> Result<Option<i64>> {
+        let row = get(store, id)?;
+        Ok(
+            stop_to_ask_about(self, store, &row, now(), Gates::StrictRestore)
+                .map_err(store_error)?
+                .filter(|_| can_ask_limits(&row))
+                .map(UnansweredStop::since),
+        )
+    }
+
+    /// Asks that question once, for at most the five seconds of a press. What comes of it is in the
+    /// store.
+    pub(crate) fn ask_before_restore(&self, id: &str, since: i64) {
+        let row = self.store_handle().and_then(|handle| {
+            let store = handle.lock().expect("store poisoned");
+            get(&store, id).ok()
+        });
+        if let Some(row) = row {
+            self.keep_word_on_charges(row, now());
+        }
+        let _ = self.read_limits_for_press_after(id, Some(since), None);
     }
 
     /// Refuse a start on an account whose ceiling or project share is reached
@@ -1564,10 +1754,12 @@ impl Service {
         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
         // The yes of a person answers for what the client did not say.
-        let mut asked_after_stop = matches!(gates, Gates::PressedAtUnknown(_));
+        let mut asked_after_stop =
+            matches!(gates, Gates::PressedAtUnknown(_) | Gates::StrictRestore);
         let ask = || match gates {
             Gates::StrictHandover
             | Gates::Pressed
+            | Gates::PressedWithoutUnknown
             | Gates::PressedWithUnknown
             | Gates::PressedByPlan
             | Gates::PressedWithoutFull
@@ -1588,16 +1780,30 @@ impl Service {
                 if let Some(refusal) = full_press_refusal(self, &row, at, gates) {
                     return Err(refusal);
                 }
-                if first && gates.checks_full_window() && refresh_full_before_press(self, &row, at)
+                let allowed =
+                    allows_paid_work(self, &store, &row, project, gates).map_err(store_error)?;
+                if first
+                    && (gates.checks_full_window() || gates.by_an_agent() && !allowed)
+                    && refresh_full_before_press(self, &row, at)
                 {
                     drop(store);
                     first = false;
                     fresh_read_at = ask();
                     continue;
                 }
+                // At a stop the account was asked before, once for all its agents.
+                if gates == Gates::StrictRestore
+                    && first
+                    && stop_to_ask_about(self, &store, &row, at, gates)
+                        .map_err(store_error)?
+                        .is_some()
+                {
+                    first = false;
+                }
                 if !asked_after_stop
+                    && !allowed
                     && let Some(stop) =
-                        unanswered_stop(self, &store, &row, at, gates).map_err(store_error)?
+                        stop_to_ask_about(self, &store, &row, at, gates).map_err(store_error)?
                 {
                     first = false;
                     asked_after_stop = true;
@@ -1608,7 +1814,7 @@ impl Service {
                         continue;
                     }
                 }
-                let checks = if gates.asked() || gates == Gates::StrictHandover {
+                let checks = if gates.sees_stops() {
                     // The client is asked once before its silence counts for nothing.
                     let unread = !first
                         && self

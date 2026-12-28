@@ -227,12 +227,14 @@ async fn claude_asks_anew(dialogue: bool, order: Order) {
             .unwrap()
     };
     let before = row();
+    let begun = starts(&core, 0).len();
     let no_launch = || {
         let mut all = std::iter::once(&core.launches).chain(&in_dialogue);
         all.all(|launches| launches.try_recv().is_err())
     };
     let asks = |answer: &Value, settled: Settled| {
         assert!(no_launch(), "started: {answer}");
+        began_nothing(&core, begun, answer);
         assert_eq!(row(), before, "the agent did not stay as it was: {answer}");
         question(answer, &account, "claude-stopped", settled)
     };
@@ -267,6 +269,7 @@ async fn claude_asks_anew(dialogue: bool, order: Order) {
     let launch = launches.recv_timeout(BOUND);
     assert!(launch.is_ok(), "the yes launched nothing: {answer}");
     assert!(no_launch(), "one yes starts once: {answer}");
+    began_once(&core, begun, &answer);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

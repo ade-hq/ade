@@ -48,6 +48,11 @@ export function nameAccounts(lookup: (id: string) => string | undefined) {
   accountLabel = lookup;
 }
 
+/** The name of an account, for a sentence about it. */
+export const accountNamed = (id: unknown): string =>
+  (typeof id === "string" ? accountLabel(id) : undefined) ??
+  strings.accounts.start.unknownAccount;
+
 /** Nothing for an account that is not in the list here. */
 function waitedAccount(recovery: Common_RoleRecovery): string | undefined {
   const id = recovery.waiting_account_id;
@@ -144,6 +149,15 @@ export function comesBack(
     calledOff.has(last.reason)
     ? { kind: "off", reason: last.reason }
     : undefined;
+}
+
+/** Whether adehq itself has the agent, so that nobody is asked to press Start. */
+export function adehqReturns(
+  terminal: Common_Terminal | undefined,
+  recovery: Common_RoleRecovery | undefined,
+): boolean {
+  const kind = terminal && comesBack(terminal, recovery)?.kind;
+  return kind === "waiting" || kind === "starting";
 }
 
 /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */

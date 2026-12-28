@@ -1021,6 +1021,19 @@ impl Manager {
                     continue;
                 }
             }
+            // The agent runs well where it is. Another one may have stopped at the limit there since
+            // the room was read, so the account is asked before this one is sent back.
+            if let ManagedBoundary::Failback { checked_return, .. } = &boundary
+                && let Err(cause) = service.check_start_gates(
+                    candidate,
+                    Some(&role.project_id),
+                    Gates::StrictHandover,
+                )
+            {
+                let here = (generation, source.account_id.as_str());
+                self.return_later(service, store, &session, here, checked_return, &cause)?;
+                return Ok(false);
+            }
             let admitted = can_resume_on(binding, client).then(|| {
                 service.admit_managed_move_target(&TargetRequest {
                     role_key: &role.id,

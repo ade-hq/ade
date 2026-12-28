@@ -7,12 +7,12 @@ use super::{
     store_failure,
 };
 use crate::{
-    accounts::gate::Gates,
+    accounts::gate::{Gates, VENDOR_UNKNOWN, allows_paid_work, asked_refusal, can_ask_limits},
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
     pty::brought_back::waits_for_a_person,
     store::{
-        Change, GenerationState, TerminalRecord,
+        AccountRecord, Change, GenerationState, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
     },
     strictness,
@@ -44,10 +44,16 @@ const ASKED_AT_MOST: u32 = 10;
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
 
-/// A queued task whose client gave no answer.
+/// The same between two tries of a letter that waits for room: one minute, five, then each fifteen.
+const ROOM_AGAIN_AFTER: [i64; 3] = [6, 30, 90];
+
+/// A queued task whose client gave no answer, or whose account has no known room.
 #[derive(Clone, Copy)]
 pub(in crate::pty) struct Unanswered {
     times: u32,
+    /// How often in a row the account's limit held it.
+    at_limit: usize,
+    tried_at: Instant,
     again_at: Instant,
 }
 
@@ -133,11 +139,39 @@ impl Manager {
         seen.retain(|id, _| ids.contains(id));
         for id in ids {
             let asked = unanswered.get(&id).copied();
-            if asked.is_some_and(|asked: Unanswered| Instant::now() < asked.again_at) {
+            let early = asked.filter(|asked: &Unanswered| Instant::now() < asked.again_at);
+            if early.is_some_and(|asked| asked.at_limit == 0) {
                 continue;
             }
+            let retry = |times: i64| {
+                let pause = service.recovery.retry_ms.saturating_mul(times);
+                Duration::from_millis(pause.unsigned_abs())
+            };
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
+            if entry.view.error.is_some() {
+                match self.follow(service, &shared, &entry) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        unanswered.remove(&id);
+                        seen.remove(&id);
+                        continue;
+                    }
+                    Err(error) => {
+                        let mut store = shared.lock().expect("store poisoned");
+                        if settle(service, &mut store, &entry, error).is_err() {
+                            service.trace("dispatch_queue.settlement_failed");
+                        }
+                        continue;
+                    }
+                }
+            }
+            if let Some(asked) = early
+                && (asked.tried_at.elapsed() < retry(1)
+                    || !limit_has_ended(service, &shared, &entry))
+            {
+                continue;
+            }
             // A stop or a removal since the first pass wins over the next one. Not so while the task
             // waits for the person's approval, which is the later word, or for this agent's own end,
             // which the stop brings: such a pass keeps no first reading.
@@ -153,6 +187,25 @@ impl Manager {
                     self.pass_choice();
                     continue;
                 }
+                if held_by_limit(&error) {
+                    let at_limit = asked.map_or(1, |asked| asked.at_limit + 1);
+                    let step = at_limit.min(ROOM_AGAIN_AFTER.len()) - 1;
+                    let tried_at = Instant::now();
+                    unanswered.insert(
+                        id,
+                        Unanswered {
+                            times: 0,
+                            at_limit,
+                            tried_at,
+                            again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
+                        },
+                    );
+                    let mut store = shared.lock().expect("store poisoned");
+                    if wait_for_room(service, &mut store, &entry, error).is_err() {
+                        service.trace("dispatch_queue.settlement_failed");
+                    }
+                    continue;
+                }
                 let times = asked.map_or(1, |asked| asked.times + 1);
                 let silent = codex_rights::unanswered(&error)
                     || super::managed_plan::is_payer_unanswered(&error)
@@ -162,10 +215,16 @@ impl Manager {
                                 .reason(),
                         );
                 if silent && times < ASKED_AT_MOST {
-                    let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
-                    let pause = Duration::from_millis(pause.unsigned_abs());
-                    let again_at = Instant::now() + pause;
-                    unanswered.insert(id, Unanswered { times, again_at });
+                    let tried_at = Instant::now();
+                    unanswered.insert(
+                        id,
+                        Unanswered {
+                            times,
+                            at_limit: 0,
+                            tried_at,
+                            again_at: tried_at + retry(ASK_AGAIN_AFTER),
+                        },
+                    );
                     #[cfg(test)]
                     self.pass_choice();
                     continue;
@@ -327,74 +386,33 @@ impl Manager {
         };
         drop(turn);
         drop(order);
-        let args = TaskAssignArgs {
-            task_id: entry.args.task_id.clone(),
-            purpose: entry.args.purpose,
-            note: entry.args.note.clone(),
-            continues: entry.args.continues.clone(),
-            same_maker: entry.args.same_maker.clone(),
-        };
         // After the approval's state: a stop does not refuse a task that still waits for it.
         first.holds(&before).map_err(ended_since)?;
-        let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
-            let subject = if let Some(head) = &task.summary.head {
-                let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
-                returns::check_tip(head, &checkout.tip(service)?)?;
-                Some(TaskSubject::Commit {
-                    base: checkout.base(service, head)?,
-                    head: head.to_owned(),
-                })
-            } else {
-                returns::report_subject(&shared.lock().expect("store poisoned"), &task)?
-            };
-            let authors = {
-                let store = shared.lock().expect("store poisoned");
-                let list = chain::assignments(&store, &task)?;
-                let policy = reviews::policy(&store, &task)?;
-                (reviews::ReviewDispatch {
-                    to: &entry.args.to,
-                    role: Some(&role),
-                    same_maker: args.same_maker.as_ref(),
-                    pool: None,
-                })
-                .needs_pool(&policy, &list)
-                .then(|| Authors::new(&list).vendors)
-            };
-            let pool = authors
-                .map(|authors| Pool::read(service, &entry.principal, &task, &authors))
-                .transpose()?;
-            (subject, pool)
-        } else {
-            (None, None)
-        };
-        let checks = strictness::checks_of_task(service, shared, &args.task_id);
-        let prompt = {
-            let store = shared.lock().expect("store poisoned");
-            roles::task_dispatch_for_start(
-                &store,
-                &caller,
-                &args,
-                &mut task.clone(),
-                &role,
-                &row,
-                subject.clone(),
-                review_pool.as_ref(),
-                checks,
+        let start = task_start(
+            service,
+            shared,
+            entry,
+            (caller, &task),
+            checkout,
+            (&role, &row),
+        )?;
+        let brief = if entry.idle_input.is_some() {
+            with_mail(
+                &shared.lock().expect("store poisoned"),
+                &role.id,
+                &start.prompt,
             )?
-            .prompt
+        } else {
+            start.prompt.clone()
         };
-        let mut brief = prompt.clone();
-        if entry.idle_input.is_some() {
+        let gates = {
             let store = shared.lock().expect("store poisoned");
-            let count = store
-                .role_queued_mail(&role.id)
+            let row = (account.as_deref().map(|id| store.account(id)))
+                .transpose()
                 .map_err(store_failure)?
-                .len() as u64;
-            if count != 0 {
-                brief.push_str("\n\n");
-                brief.push_str(&crate::agents::open_wait::read_mail(count));
-            }
-        }
+                .flatten();
+            letter_gates(service, &store, entry, row.as_ref(), &project.id)?
+        };
         let source = row.clone();
         let mut launch = roles::plan_start(
             service,
@@ -411,25 +429,13 @@ impl Manager {
                 gated: true,
                 gates_judged: false,
                 limit_check: antigravity.as_ref().map(AntigravityPreflight::launch_read),
-                gates: if entry.idle_input.is_some() {
-                    Gates::of(&entry.principal).without_full_confirmation()
-                } else {
-                    Gates::Strict
-                },
+                gates,
                 codex_rights: None,
             },
             None,
-            Some(&args),
+            Some(&start.args),
         )?;
-        launch.task_start = Some(TaskStart {
-            caller,
-            args,
-            subject,
-            prompt: prompt.clone(),
-            review_pool,
-            checks,
-            queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
-        });
+        launch.task_start = Some(start);
         let payer = match antigravity {
             Some(preflight) => preflight.payer(
                 service,
@@ -526,6 +532,146 @@ impl Manager {
         Ok(())
     }
 
+    /// The letter that waits for room for this agent goes in with a start that somebody has pressed.
+    /// A letter that cannot be given any more holds up no press, and the queue settles it.
+    pub(super) fn waiting_letter(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        (row, role): (&TerminalRecord, &AdapterRole),
+    ) -> Result<Option<(TaskStart, String)>> {
+        let found = {
+            let store = shared.lock().expect("store poisoned");
+            let mut found = None;
+            for id in store.queued_dispatch_ids().map_err(store_failure)? {
+                let entry = store.queued_dispatch(&id).map_err(store_failure)?;
+                found = entry.filter(|entry| {
+                    entry.view.error.is_some()
+                        && entry.view.target_role_id == role.id
+                        && entry.target_generation == row.generation
+                });
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some(entry) = found else { return Ok(None) };
+            let Ok((caller, task)) = authority(&store, &entry, &role.project_id) else {
+                return Ok(None);
+            };
+            let checkout = returns::Checkout::load(&store, &task, None)?;
+            (entry, caller, task, checkout)
+        };
+        let (entry, caller, task, checkout) = found;
+        let Ok(mut start) = task_start(
+            service,
+            shared,
+            &entry,
+            (caller, &task),
+            checkout,
+            (role, row),
+        ) else {
+            return Ok(None);
+        };
+        let store = shared.lock().expect("store poisoned");
+        let brief = with_mail(&store, &role.id, &start.prompt)?;
+        start.carried = true;
+        Ok(Some((start, brief)))
+    }
+
+    /// The agent of a letter that waits for room has begun anew without it. The letter goes on to
+    /// that generation as a new one would: into its queue where it stands idle, else as mail.
+    fn follow(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        entry: &QueuedDispatch,
+    ) -> Result<bool> {
+        let changed = || chain::conflict("changed");
+        let (role, row, caller, mut task, checkout) = {
+            let mut store = shared.lock().expect("store poisoned");
+            let role = roles::live_role(&store, &entry.view.target_role_id)?;
+            let row = roles::role_terminal(&store, &role)?;
+            if row.generation == entry.target_generation {
+                return Ok(false);
+            }
+            if !matches!(row.state, State::Starting | State::Running) {
+                return Err(changed());
+            }
+            let (caller, task) = authority(&store, entry, &role.project_id)?;
+            let idle = self
+                .dispatch_idle(
+                    service,
+                    &store,
+                    &entry.principal,
+                    &row,
+                    &role,
+                    &entry.view.task_id,
+                )?
+                .idle();
+            if let Some(idle) = idle {
+                let mut current = store
+                    .queued_dispatch(&entry.view.op_id)
+                    .map_err(store_failure)?
+                    .ok_or_else(changed)?;
+                current.target_generation = row.generation;
+                current.idle_input = Some(idle.position);
+                let mutation = crate::store::tasks::TaskMutation {
+                    writes: vec![crate::store::tasks::TaskWrite::ReassignDispatch(Box::new(
+                        current,
+                    ))],
+                    ..Default::default()
+                };
+                store
+                    .apply(&[Change::MutateTask(&task, &mutation)])
+                    .map_err(store_failure)?;
+                return Ok(true);
+            }
+            let checkout = returns::Checkout::load(&store, &task, None)?;
+            (role, row, caller, task, checkout)
+        };
+        let start = task_start(
+            service,
+            shared,
+            entry,
+            (caller, &task),
+            checkout,
+            (&role, &row),
+        )?;
+        let mut store = shared.lock().expect("store poisoned");
+        let mut current = store
+            .queued_dispatch(&entry.view.op_id)
+            .map_err(store_failure)?
+            .filter(|current| current.approval_revision == entry.approval_revision)
+            .ok_or_else(changed)?;
+        let mut plan = chain::dispatch(
+            &store,
+            &mut task,
+            chain::Dispatch {
+                caller: &start.caller,
+                op: "task.dispatch",
+                args: &start.args,
+                to: entry.args.to.clone(),
+                role: Some(&role),
+                launch: None,
+                subject: start.subject,
+                review_pool: start.review_pool.as_ref(),
+                checks: start.checks,
+                at: now(),
+            },
+        )?;
+        current.view.state = TaskDispatchQueueState::Admitted;
+        current.view.error = None;
+        current.view.assignment_id = Some(plan.id.clone());
+        dispatch_queue::update(&mut task, &mut plan.mutation, current.view, now());
+        let since = store.task_max_event().map_err(store_failure)?;
+        store
+            .apply(&[Change::MutateTask(&task, &plan.mutation)])
+            .map_err(store_failure)?;
+        tasks::publish(service, &store, since);
+        tasks::mail::flush(service, &store);
+        Ok(true)
+    }
+
     /// Run under the lifecycle and store locks, so the queue and its input proof still match.
     fn fence_dispatch_stop(
         &self,
@@ -568,6 +714,209 @@ impl Manager {
     }
 }
 
+/// Who gave the letter and its task, while both still stand.
+fn authority(
+    store: &Store,
+    entry: &QueuedDispatch,
+    project: &str,
+) -> Result<(Caller, crate::store::tasks::TaskRecord)> {
+    let caller = dispatch_queue::caller(store, entry, project)?;
+    let task = chain::find(store, &caller, "task.dispatch", &entry.view.task_id)?;
+    record::require_open(&task)?;
+    Ok((caller, task))
+}
+
+/// The task of a queued letter as its agent begins with it.
+fn task_start(
+    service: &Arc<Service>,
+    shared: &SharedStore,
+    entry: &QueuedDispatch,
+    (caller, task): (Caller, &crate::store::tasks::TaskRecord),
+    checkout: Option<returns::Checkout>,
+    (role, row): (&AdapterRole, &TerminalRecord),
+) -> Result<TaskStart> {
+    let args = TaskAssignArgs {
+        task_id: entry.args.task_id.clone(),
+        purpose: entry.args.purpose,
+        note: entry.args.note.clone(),
+        continues: entry.args.continues.clone(),
+        same_maker: entry.args.same_maker.clone(),
+    };
+    let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
+        let subject = if let Some(head) = &task.summary.head {
+            let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
+            returns::check_tip(head, &checkout.tip(service)?)?;
+            Some(TaskSubject::Commit {
+                base: checkout.base(service, head)?,
+                head: head.to_owned(),
+            })
+        } else {
+            returns::report_subject(&shared.lock().expect("store poisoned"), task)?
+        };
+        let authors = {
+            let store = shared.lock().expect("store poisoned");
+            let list = chain::assignments(&store, task)?;
+            let policy = reviews::policy(&store, task)?;
+            (reviews::ReviewDispatch {
+                to: &entry.args.to,
+                role: Some(role),
+                same_maker: args.same_maker.as_ref(),
+                pool: None,
+            })
+            .needs_pool(&policy, &list)
+            .then(|| Authors::new(&list).vendors)
+        };
+        let pool = authors
+            .map(|authors| Pool::read(service, &entry.principal, task, &authors))
+            .transpose()?;
+        (subject, pool)
+    } else {
+        (None, None)
+    };
+    let checks = strictness::checks_of_task(service, shared, &args.task_id);
+    let prompt = {
+        let store = shared.lock().expect("store poisoned");
+        roles::task_dispatch_for_start(
+            &store,
+            &caller,
+            &args,
+            &mut task.clone(),
+            role,
+            row,
+            subject.clone(),
+            review_pool.as_ref(),
+            checks,
+        )?
+        .prompt
+    };
+    Ok(TaskStart {
+        caller,
+        args,
+        subject,
+        prompt,
+        review_pool,
+        checks,
+        queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
+        carried: false,
+    })
+}
+
+/// The task, and that other letters wait beside it.
+fn with_mail(store: &Store, role: &str, prompt: &str) -> Result<String> {
+    let count = store.role_queued_mail(role).map_err(store_failure)?.len() as u64;
+    Ok(if count == 0 {
+        prompt.to_owned()
+    } else {
+        format!("{prompt}\n\n{}", crate::agents::open_wait::read_mail(count))
+    })
+}
+
+/// The vendor's limit refused it, and neither a gate of the person nor a payer.
+pub(super) fn held_by_limit(error: &tasks::TaskFault) -> bool {
+    error.code == ErrorCode::AccountUnusable
+        && error
+            .details
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_some_and(|reason| reason == VENDOR_UNKNOWN || reason == "vendor_limit_reached")
+}
+
+/// A letter for an idle agent passes as a start by whoever gave it. One for an agent that has
+/// stopped after its hand-in keeps the strict gates, and a stop at the limit holds it as well,
+/// unless an agent gave it where the person has allowed paid work after the limit.
+fn letter_gates(
+    service: &Service,
+    store: &Store,
+    entry: &QueuedDispatch,
+    account: Option<&AccountRecord>,
+    project: &str,
+) -> Result<Gates> {
+    let asked = Gates::of(&entry.principal).without_full_confirmation();
+    if entry.idle_input.is_some() {
+        return Ok(asked);
+    }
+    let allowed = account
+        .map(|row| allows_paid_work(service, store, row, Some(project), asked))
+        .transpose()
+        .map_err(store_failure)?
+        .unwrap_or(false);
+    Ok(if allowed {
+        Gates::Strict
+    } else {
+        Gates::StrictHandover
+    })
+}
+
+/// Whether what is stored of the account lets the letter go now. Nobody is asked.
+fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispatch) -> bool {
+    let store = shared.lock().expect("store poisoned");
+    let account = (entry.view.error.as_ref())
+        .and_then(|error| error.details.get("account_id"))
+        .and_then(Value::as_str)
+        .and_then(|id| store.account(id).ok().flatten());
+    let role = store.role(&entry.view.target_role_id).ok().flatten();
+    let Some((account, role)) = account.zip(role) else {
+        return false;
+    };
+    let Ok(gates) = letter_gates(service, &store, entry, Some(&account), &role.project_id) else {
+        return false;
+    };
+    let project = Some(role.project_id.as_str());
+    matches!(
+        asked_refusal(service, &store, &account, project, now(), gates),
+        Ok(None)
+    )
+}
+
+/// The letter stays in the queue, which says for what: the refusal of the start, with the account
+/// and the reset where one is known.
+fn wait_for_room(
+    service: &Service,
+    store: &mut Store,
+    entry: &QueuedDispatch,
+    mut error: tasks::TaskFault,
+) -> Result<()> {
+    let Some(mut current) = store
+        .queued_dispatch(&entry.view.op_id)
+        .map_err(store_failure)?
+        .filter(|current| current.approval_revision == entry.approval_revision)
+    else {
+        return Ok(());
+    };
+    let account = (error.details.get("account_id").and_then(Value::as_str))
+        .map(|id| store.account(id))
+        .transpose()
+        .map_err(store_failure)?
+        .flatten();
+    if account.is_some_and(|row| !can_ask_limits(&row)) {
+        error.details.insert("unaskable".into(), json!(true));
+    }
+    let same = |old: &tasks::TaskFault| {
+        ["reason", "account_id", "resets_at", "unaskable"]
+            .iter()
+            .all(|key| old.details.get(*key) == error.details.get(*key))
+    };
+    if current.view.error.as_ref().is_some_and(same) {
+        return Ok(());
+    }
+    current.view.reason = None;
+    current.view.error = Some(error);
+    let mut task = chain::find(
+        store,
+        &Caller::Owner,
+        "task.dispatch",
+        &current.view.task_id,
+    )?;
+    let mut mutation = crate::store::tasks::TaskMutation::default();
+    dispatch_queue::update(&mut task, &mut mutation, current.view, now());
+    let since = store.task_max_event().map_err(store_failure)?;
+    store
+        .apply(&[Change::MutateTask(&task, &mutation)])
+        .map_err(store_failure)?;
+    tasks::publish(service, store, since);
+    Ok(())
+}
+
 fn settle(
     service: &Service,
     store: &mut Store,
@@ -606,6 +955,7 @@ fn settle(
             return Ok(());
         }
         current.view.reason = Some(TaskDispatchQueueReason::ApprovalPending);
+        current.view.error = None;
     } else if error.code == ErrorCode::ApprovalInvalid && reason == Some("terms_changed") {
         // New terms require a fresh approval identity.
         current.approval_revision = Uuid::now_v7().to_string();

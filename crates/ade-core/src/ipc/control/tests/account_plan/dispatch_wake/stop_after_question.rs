@@ -6,7 +6,11 @@ use super::{
 use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 
 mod at_work;
+mod by_agents;
+mod by_itself;
 mod late_yes;
+mod other_roads;
+mod waiting_letter;
 
 const OFFER: &str = "confirm_unknown_limit";
 
@@ -81,6 +85,36 @@ fn question(answer: &Value, account: &Account, name: &str, settled: Settled) -> 
     offer["offer_id"].clone()
 }
 
+/// Each start of an agent after the first `before`, as terminal and generation. The core's trace has
+/// it before the program is made, so also where the client has not reported itself yet.
+fn starts(core: &Core, before: usize) -> Vec<String> {
+    let trace = core.trace.0.lock().unwrap();
+    let begun = (trace.iter()).filter(|event| event.stage == ade_platform::Stage::SpawnBegin);
+    let agents = begun.filter(|event| {
+        (event.tag.rsplit_once(':'))
+            .is_some_and(|(id, n)| Uuid::parse_str(id).is_ok() && n.parse::<u64>().is_ok())
+    });
+    agents.skip(before).map(|event| event.tag.clone()).collect()
+}
+
+/// The answer's agent began, and it began once.
+fn began_once(core: &Core, before: usize, answer: &Value) {
+    let terminal = &ok(answer)["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let agent = format!("{id}:{}", terminal["generation"]);
+    assert_eq!(
+        starts(core, before),
+        [agent],
+        "one yes, one start: {answer}"
+    );
+}
+
+/// No agent began.
+fn began_nothing(core: &Core, before: usize, answer: &Value) {
+    let begun = starts(core, before);
+    assert!(begun.is_empty(), "began without a yes, {begun:?}: {answer}");
+}
+
 struct Scene {
     core: Core,
     program: Program,
@@ -89,6 +123,8 @@ struct Scene {
     account: Account,
     worker: Value,
     first: Launch,
+    /// How many agents had begun before the newest press.
+    begun: usize,
 }
 
 impl Scene {
@@ -99,20 +135,62 @@ impl Scene {
     /// The account showed room. Then its agent stopped at the limit, and a letter waits for it.
     /// `another` agent of the account can have started before that, and works on.
     async fn with_another(failure: Failure, another: bool) -> (Self, Option<(Value, Launch)>) {
-        let core = Core::start_fixture(
-            FakeContainment::Cgroup,
-            "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\nvendor_command_timeout_ms = 12000\n",
-            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-        );
-        core.service().pty.test_queue_turn_gates();
-        let (program, launches) = Program::start(&core, failure);
-        let mut team = Team::start(&core).await;
+        let (core, program, launches, mut team) = Self::ready(failure).await;
         let (account, worker, first) = team.codex(&core, &launches).await;
         let another = if another {
             Some(start_another_codex(&core, &mut team.owner, &account, &launches).await)
         } else {
             None
         };
+        let scene = Self::stopped(core, (program, launches), team, (account, worker, first)).await;
+        (scene, another)
+    }
+
+    async fn ready(failure: Failure) -> (Core, Program, mpsc::Receiver<Launch>, Team) {
+        Self::ready_with(failure, "reading_min_interval_ms = 30000\n").await
+    }
+
+    async fn ready_with(
+        failure: Failure,
+        settings: &str,
+    ) -> (Core, Program, mpsc::Receiver<Launch>, Team) {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n{settings}"),
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        core.service().pty.test_queue_turn_gates();
+        let (program, launches) = Program::start(&core, failure);
+        let team = Team::start(&core).await;
+        (core, program, launches, team)
+    }
+
+    /// Another agent of the account came back without a letter and has done nothing since.
+    async fn beside_an_idle_agent(failure: Failure) -> (Self, Value) {
+        Self::beside_an_idle_agent_with(failure, "reading_min_interval_ms = 30000\n").await
+    }
+
+    async fn beside_an_idle_agent_with(failure: Failure, settings: &str) -> (Self, Value) {
+        let (core, program, launches, mut team) = Self::ready_with(failure, settings).await;
+        let (account, worker, first) = team.codex(&core, &launches).await;
+        let project = team.project.clone();
+        let role = start_codex(&mut team.owner, &project, &account, "idle").await;
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, &role["terminal"], &launch, false).await;
+        can_go_on(&core, &role).await;
+        let (idle, _) = team.resume(&role, &launches).await;
+        let scene = Self::stopped(core, (program, launches), team, (account, worker, first)).await;
+        (scene, idle)
+    }
+
+    /// Everybody who works on the account is there. It shows room, and then this agent stops.
+    async fn stopped(
+        core: Core,
+        (program, launches): (Program, mpsc::Receiver<Launch>),
+        mut team: Team,
+        (account, worker, first): (Account, Value, Launch),
+    ) -> Self {
         let asked_at = now();
         answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
         after(asked_at).await;
@@ -123,7 +201,8 @@ impl Scene {
         let given = dispatch(&mut team.owner, args).await;
         assert!(ok(&given)["assignment_id"].is_string(), "{given}");
         assert!(launches.try_recv().is_err());
-        let scene = Self {
+        let begun = starts(&core, 0).len();
+        Self {
             core,
             program,
             launches,
@@ -131,8 +210,8 @@ impl Scene {
             account,
             worker,
             first,
-        };
-        (scene, another)
+            begun,
+        }
     }
 
     /// The stop has a named reset. Codex's record gives none, so its binding holds no limit yet.
@@ -241,6 +320,7 @@ impl Scene {
     }
 
     async fn press(&mut self, (op, args): &(&str, Value)) -> Value {
+        self.begun = starts(&self.core, 0).len();
         let owner = &mut self.team.owner;
         owner.mutation(op, args.clone(), Uuid::now_v7()).await
     }
@@ -251,11 +331,17 @@ impl Scene {
             "started without a question"
         );
         assert_eq!(answer["ok"], false, "started without a question: {answer}");
+        began_nothing(&self.core, self.begun, answer);
     }
 
     /// The question that says that the limits are unknown.
     fn unknown(&self, answer: &Value) -> Value {
         self.unknown_from(answer, Settled::Account)
+    }
+
+    /// The same for a press that is not the newest one of the scene.
+    fn unknown_beside(&self, answer: &Value) -> Value {
+        question(answer, &self.account, "codex-one", Settled::Account)
     }
 
     fn unknown_from(&self, answer: &Value, settled: Settled) -> Value {
@@ -311,8 +397,16 @@ impl Scene {
         ok(answer);
         let launch = self.launches.recv_timeout(BOUND).unwrap();
         assert!(self.launches.try_recv().is_err(), "one press starts once");
+        began_once(&self.core, self.begun, answer);
         launch
     }
+}
+
+async fn can_go_on(core: &Core, role: &Value) {
+    wait("the Codex rollout is resumable", || {
+        (adapter(core, &role["terminal"])?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -766,15 +860,8 @@ async fn a_start_that_no_person_pressed_keeps_its_gates_after_the_stop() {
     let service = scene.core.service();
     let (id, project) = (scene.account.id.clone(), scene.team.project.clone());
     std::thread::spawn(move || {
-        for gates in [
-            Gates::Strict,
-            Gates::StrictHandover,
-            Gates::Asked,
-            Gates::AskedOnOwn,
-        ] {
-            let passed = service.check_start_gates(&id, Some(&project), gates);
-            assert!(passed.is_ok(), "{gates:?}: {passed:?}");
-        }
+        let passed = service.check_start_gates(&id, Some(&project), Gates::Strict);
+        assert!(passed.is_ok(), "{passed:?}");
     })
     .join()
     .unwrap();
@@ -811,7 +898,10 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
                 ("agent.start", args)
             };
             let owner = &mut team.owner;
+            let begun = || starts(&core, 0).len();
+            let before = begun();
             let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
+            began_nothing(&core, before, &asked);
             println!("ADE1105 used up {used_up}, resume {resume}: {asked}");
             assert_eq!(asked["ok"], false, "started without a question: {asked}");
             assert!(
@@ -830,12 +920,15 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             args[field] = yes;
             args["expect_account_id"] = json!(account.id);
             let started = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
-            let started = ok(&started).clone();
             core.launches.recv_timeout(BOUND).unwrap();
+            began_once(&core, before, &started);
+            let started = ok(&started).clone();
+            let before = begun();
             if used_up {
                 let again = owner.mutation(op, args, Uuid::now_v7()).await;
                 assert_eq!(again["ok"], false, "one yes starts once: {again}");
                 assert!(core.launches.try_recv().is_err(), "one yes starts once");
+                began_nothing(&core, before, &again);
                 continue;
             }
             // The old yes for the agent that runs now, and then a new question about that press.
@@ -866,12 +959,15 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
                 "started without a question"
             );
             let fresh = asks(&asked);
+            began_nothing(&core, before, &asked);
             next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
             next["by_plan"] = json!(false);
             next["expect_account_id"] = json!(account.id);
-            ok(&owner.mutation(op, next, Uuid::now_v7()).await);
+            let answer = owner.mutation(op, next, Uuid::now_v7()).await;
+            ok(&answer);
             core.launches.recv_timeout(BOUND).unwrap();
             assert!(core.launches.try_recv().is_err(), "one yes starts once");
+            began_once(&core, before, &answer);
             println!("ADE1105 used up {used_up}, resume {resume}: one more start by its own yes");
         }
     }

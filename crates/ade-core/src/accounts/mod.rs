@@ -36,6 +36,7 @@ pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
 pub(crate) mod recovery_payer;
+mod restore_proof;
 pub mod scan;
 use home_binding::HomeBindingError;
 use probe::vendor_output;
@@ -94,6 +95,7 @@ pub(crate) struct Registry {
     // The folders in which Claude Code runs now for a reading or a check (accounts.md 1.5).
     pub(crate) folders: Arc<whole_run::Folders>,
     pub(crate) proofs: claude_question::Proofs,
+    restore_proofs: restore_proof::RestoreProofs,
     pub(crate) answers: claude_question::Answers,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
@@ -155,6 +157,7 @@ impl Default for Registry {
             installs: install::Installs::default(),
             folders: Arc::default(),
             proofs: claude_question::Proofs::default(),
+            restore_proofs: restore_proof::RestoreProofs::default(),
             answers: claude_question::Answers::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),

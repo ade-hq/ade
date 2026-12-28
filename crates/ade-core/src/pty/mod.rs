@@ -1294,6 +1294,20 @@ impl Manager {
                     by_room: false,
                 });
             }
+            // A letter for this agent waits for room that nobody can ask about.
+            if (terminal.waits.as_ref()).is_none_or(|wait| wait.reason == WaitReason::Unread)
+                && let Some((letter, since)) =
+                    store.letter_left_to_a_person(&adapter.binding.role_id, terminal.generation)?
+            {
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: format!("limit_letter:{letter}"),
+                    reason: WaitReason::Limit,
+                    since: crate::supervisor::timestamp(since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;
@@ -2060,6 +2074,26 @@ impl Manager {
         crate::tasks::status::terminal_changed(service, store, &row);
         self.wait_changed.notify_waiters();
         Ok(())
+    }
+
+    /// A letter in the queue of an agent began to wait, waits for something else, or is settled.
+    pub(crate) fn letter_changed(
+        &self,
+        service: &Service,
+        store: &Store,
+        letter: &crate::wire::tasks::TaskQueuedDispatch,
+    ) {
+        use crate::wire::tasks::TaskDispatchQueueState::{Admitted, Queued};
+        // Only one with a refusal shows in the tab, and an admitted one brings the tab itself.
+        if letter.error.is_none() && matches!(letter.state, Queued | Admitted) {
+            return;
+        }
+        let row = (store.role(&letter.target_role_id).ok().flatten())
+            .and_then(|role| role.terminal_id)
+            .and_then(|id| store.terminal(&id).ok().flatten());
+        if let Some(row) = row {
+            let _ = self.publish_updated(service, store, row);
+        }
     }
 
     fn render(&self, service: &Service, session: &Session, streams: &mut Streams) {

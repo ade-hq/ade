@@ -329,11 +329,44 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   >([]);
   const [worktreeSandbox, setWorktreeSandbox] =
     createSignal<NonNullable<Session_status_result["sandbox"]>["worktree"]>();
-  function updateCloseStatus(status: Session_status_result) {
-    setWorktreeSandbox(status.sandbox?.worktree);
-    setCloseBehavior(status.close_behavior);
-    setRestoreSummary(status.restore_summary ?? []);
-    if (status.restore_summary) setRestoredRoles(status.restore_summary);
+  /** Counts the reads of `core.status` in the order in which they are asked. */
+  let closeReads = 0;
+  let closeShown = 0;
+  /** Whether the summary still lacks agents; undefined before the first answer of a connection. */
+  let restorePending: boolean | undefined;
+  /** Taken as the read is asked: an answer that a later read has overtaken changes nothing. */
+  function closeStatusRead() {
+    const read = ++closeReads;
+    return (status: Session_status_result) => {
+      if (read < closeShown) return;
+      closeShown = read;
+      restorePending = status.restore_pending ?? false;
+      setWorktreeSandbox(status.sandbox?.worktree);
+      setCloseBehavior(status.close_behavior);
+      setRestoreSummary(status.restore_summary ?? []);
+      if (status.restore_summary) setRestoredRoles(status.restore_summary);
+    };
+  }
+  /** The person has put the summary away, so no read from before that brings it back. */
+  function clearRestoreSummary() {
+    closeShown = ++closeReads;
+    setRestoreSummary([]);
+  }
+  /**
+   * The core is ready before it knows of every agent of the last window: it
+   * still asks some accounts for their limits (core-ipc.md 4.10).
+   */
+  async function readRestored(connected: CoreClient) {
+    const keep = closeStatusRead();
+    try {
+      const status = await connected.request("core.status", {}, undefined, {
+        background: true,
+        read: true,
+      });
+      if (client === connected) keep(status);
+    } catch {
+      // The connection has ended, or the next event reads it again.
+    }
   }
   const projectsRoot = () => store.core()?.projects_root ?? root();
   const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);
@@ -433,6 +466,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     | {
         client: CoreClient;
         status: Promise<Session_status_result>;
+        keep: ReturnType<typeof closeStatusRead>;
         subscription: ReturnType<typeof store.connect>;
         /** Whether the subscription was accepted. */
         accepted: Promise<boolean>;
@@ -444,12 +478,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     const accepted = new Promise<boolean>((resolve) => {
       settle = resolve;
     });
+    const keep = closeStatusRead();
     const status = connected.request("core.status", {});
     // It is read once the connection stands, if it ever does.
     status.catch(() => undefined);
     ahead = {
       client: connected,
       status,
+      keep,
       subscription: store.connect(connected),
       accepted,
       settle,
@@ -505,17 +541,19 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     if (stopped || client !== connected) throw new CoreNotReady("disconnected");
   }
 
-  async function readStartup(
-    connected: CoreClient,
-  ): Promise<Session_status_result> {
+  async function readStartup(connected: CoreClient): Promise<{
+    status: Session_status_result;
+    keepCloseStatus: ReturnType<typeof closeStatusRead>;
+  }> {
     const deadline = Date.now() + READY_BOUND_MS;
-    let asked = ahead?.status;
+    let asked = ahead;
     for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
       requireCurrent(connected);
+      const keepCloseStatus = asked?.keep ?? closeStatusRead();
       const status = await answered(
         "core.status",
         STATUS_BOUND_MS,
-        asked ?? connected.request("core.status", {}),
+        asked?.status ?? connected.request("core.status", {}),
       );
       asked = undefined;
       requireCurrent(connected);
@@ -531,7 +569,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         clearTimeout(replacement.timer);
       }
       if (status.core.state === "ready" || status.core.state === "degraded")
-        return status;
+        return { status, keepCloseStatus };
       if (status.core.state !== "starting" || Date.now() > deadline)
         throw new CoreNotReady(status.core.state);
       await wait(pause, wake.promise);
@@ -587,18 +625,29 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           connected.welcome.core.instance_id
         )
           show(undefined);
+        restorePending = undefined;
+        // The core says so when the summary is whole.
+        if (current.welcome.features.includes("restore_limit_unknown"))
+          current.onEvent((event) => {
+            if (
+              event.name === "core.updated" &&
+              event.data.core.state === "ready" &&
+              restorePending !== false
+            )
+              void readRestored(current);
+          });
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         setRoleControl(offersControl(connected));
         if (!ahead && isKnown(connected.welcome)) askAhead(connected);
-        const status = await readStartup(connected);
+        const { status, keepCloseStatus } = await readStartup(connected);
         requireCurrent(connected);
         // A degraded replacement can serve its startup status. Project topics
         // and live actions have to wait for a ready core.
         if (status.core.state !== "degraded") {
           setRoot(status.projects_root);
           setControlOffer(status.control ?? null);
-          updateCloseStatus(status);
+          keepCloseStatus(status);
           // The snapshot can defer the UI's signal updates while views reload.
           const subscription = await answered(
             "events.subscribe",
@@ -620,6 +669,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           setConnection({ state: "live" });
           ahead?.settle(true);
           ahead = undefined;
+          // The event can have gone out between the status and the subscription.
+          if (restorePending) void readRestored(connected);
           // A later healthy connection can supersede a completed restart's failure.
           if (
             !replacement &&
@@ -1160,12 +1211,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       setCloseBehavior(result.behavior);
     },
     async readCloseStatus(background = false, signal) {
+      const keep = closeStatusRead();
       const status = await live().request("core.status", {}, undefined, {
         background,
         read: true,
         signal,
       });
-      if (!signal?.aborted) updateCloseStatus(status);
+      if (!signal?.aborted) keep(status);
     },
     runningRoleCount: () =>
       store
@@ -1178,7 +1230,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async prepareWindowClose() {
       const operation = prepareOperation("core.prepare_window_close", {});
       const result = await operation.attempt(live());
-      setRestoreSummary([]);
+      clearRestoreSummary();
       setRestoredRoles([]);
       return result;
     },
@@ -1190,7 +1242,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     restoredRoles,
     async dismissRestoreSummary() {
       await live().request("core.dismiss_restore_summary", {});
-      setRestoreSummary([]);
+      clearRestoreSummary();
     },
     async setProjectsRoot(path) {
       const { projects_root } = await live().request("core.set_projects_root", {

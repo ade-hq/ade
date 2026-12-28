@@ -497,8 +497,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let english = format!(
         "One: session resumed\n\
          Two: interrupted mid-turn; continue when ready\n\
-         Three: waiting for the account limit to reset (Work) at {day} Jan {time}\n\
-         Four: waiting for the account limit to reset\n\
+         Three: waiting for the account limit to reset (Work) at {day} Jan {time}. After the reset, press Start\n\
+         Four: waiting for the account limit to reset. After the reset, press Start\n\
          Five: started a new session: adehq cannot resume sessions with this version of Codex\n\
          Six: role or project removed\n\
          Seven: could not restore the session"
@@ -506,8 +506,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let russian = format!(
         "One: сессия возобновлена\n\
          Two: остановлен посреди работы, продолжите, когда нужно\n\
-         Three: ждёт сброса лимита (Work), {day} янв., {time}\n\
-         Four: ждёт сброса лимита\n\
+         Three: ждёт сброса лимита (Work), {day} янв., {time}. После сброса нажмите «Запустить»\n\
+         Four: ждёт сброса лимита. После сброса нажмите «Запустить»\n\
          Five: начата новая сессия, adehq не поддерживает возобновление с этой версией Codex\n\
          Six: роль или проект удалены\n\
          Seven: не удалось восстановить сессию"
@@ -528,6 +528,51 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
             ],
         ],
         |service| service.notifications.window_restored(service, &entries),
+    );
+}
+
+/// Nobody knows the limit of these accounts, so adehq has not started their agents.
+#[test]
+fn an_agent_whose_limit_is_unknown_is_not_counted_as_restored() {
+    let core = Core::start(|_| {});
+    let entries = [
+        back("One", None, RestoreOutcome::Continued),
+        back("Two", Some("Work"), RestoreOutcome::LimitUnknown),
+        back("Three", None, RestoreOutcome::LimitUnknown),
+    ];
+    core.says(
+        [
+            [
+                "Restored 1 agent: 1 resumed, 2 not started: limit unknown",
+                "One: session resumed\n\
+                 Two: could not check the limit (Work). Press Start to try again\n\
+                 Three: could not check the limit. Press Start to try again",
+                "Open terminal",
+            ],
+            [
+                "Восстановлен 1 агент: 1 продолжает, 2 не запущены: лимит неизвестен",
+                "One: сессия возобновлена\n\
+                 Two: не удалось узнать лимит (Work). Нажмите «Запустить», чтобы попробовать ещё раз\n\
+                 Three: не удалось узнать лимит. Нажмите «Запустить», чтобы попробовать ещё раз",
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries),
+    );
+    core.says(
+        [
+            [
+                "Restored 0 agents: 1 not started: limit unknown",
+                "Two: could not check the limit (Work). Press Start to try again",
+                "Open terminal",
+            ],
+            [
+                "Восстановлено 0 агентов: 1 не запущен: лимит неизвестен",
+                "Two: не удалось узнать лимит (Work). Нажмите «Запустить», чтобы попробовать ещё раз",
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries[1..2]),
     );
 }
 

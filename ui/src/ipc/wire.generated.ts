@@ -1730,6 +1730,7 @@ export type Session_status_result = {
   sandbox?: Session_SandboxAvailability;
   close_behavior?: Session_CloseBehavior;
   restore_summary?: Session_RestoreEntry[];
+  restore_pending?: boolean;
   control?: Common_ControlAvailability;
 };
 
@@ -4367,6 +4368,7 @@ export type Session_RestoreEntry = {
     | "continued"
     | "interrupted"
     | "waiting_limit"
+    | "limit_unknown"
     | "started_new"
     | "removed"
     | "unavailable";

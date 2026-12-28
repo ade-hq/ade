@@ -1,6 +1,10 @@
 //! Persist the deliberate stop before touching a live role.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
+    time::Duration,
+};
 
 use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
@@ -11,11 +15,12 @@ use crate::{
     pty::window_close::{active_limit, capture},
     store::{
         Change, Completion, OperationProgress, Store, StoreError,
-        window_close::{RestoreRole, StopState},
+        window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
         JsonObject,
         common::{CoreState, Error, ErrorCode, Principal},
+        events::SubscriptionData,
         session::{
             CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
             WindowCloseRole,
@@ -26,6 +31,34 @@ use crate::{
 use super::{Service, now};
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
+
+/// The questions that a restore puts to accounts about their limits, by account: the stop after
+/// which each is asked, and whether it has been.
+type Questions = HashMap<String, (i64, OnceLock<()>)>;
+
+type Shared = Arc<Mutex<Store>>;
+
+/// An agent of the list, with its place there.
+type Listed<'a> = (usize, &'a RestoreRole);
+
+/// What became of an agent of the list.
+struct Restored {
+    place: usize,
+    line: RestoreEntry,
+    /// It waits for a reset that another agent's stop has named.
+    by_another: bool,
+}
+
+/// The agents of a window whose accounts have to be asked first. The core is ready without them.
+pub(super) struct AskedRestore {
+    /// No other window close begins before these agents are settled.
+    _step: OwnedMutexGuard<()>,
+    list: RestoreList,
+    /// The places in the list of the agents that are still to come back.
+    left: Vec<usize>,
+    restored: Vec<Restored>,
+    questions: Questions,
+}
 
 /// How long a window close lets the requests under way end by themselves.
 const REQUESTS_END: Duration = Duration::from_secs(2);
@@ -237,7 +270,7 @@ impl Service {
             .lock()
             .expect("window close state poisoned")
             .take();
-        if pending.is_some() && self.restore_window_close(&store, true).is_err() {
+        if pending.is_some() && self.restore_cancelled_close(&store).is_err() {
             *self
                 .window_close_pending
                 .lock()
@@ -313,125 +346,297 @@ impl Service {
         Ok(stopped)
     }
 
-    pub(super) fn restore_window_close(
-        self: &std::sync::Arc<Self>,
-        store: &std::sync::Arc<std::sync::Mutex<Store>>,
-        cancel: bool,
+    /// The person keeps the window open after all.
+    fn restore_cancelled_close(
+        self: &Arc<Self>,
+        store: &Shared,
     ) -> std::result::Result<(), StoreError> {
         let Some(list) = store.lock().expect("store poisoned").restore_list()? else {
             return Ok(());
         };
-        let mut summary = Vec::new();
-        if cancel || list.committed {
-            let mut projects: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
-            for role in list.roles.iter().enumerate() {
-                match projects
-                    .iter_mut()
-                    .find(|roles| roles[0].1.project_id == role.1.project_id)
-                {
-                    Some(roles) => roles.push(role),
-                    None => projects.push(vec![role]),
-                }
-            }
-            // A request that still waits for a client can hold its project's agents. The agents of
-            // the other projects do not wait for it.
-            let runtime = &tokio::runtime::Handle::current();
-            let mut restored = std::thread::scope(|scope| {
-                let projects: Vec<_> = projects
-                    .iter()
-                    .map(|roles| {
-                        scope.spawn(move || {
-                            let _entered = runtime.enter();
-                            let mut restored = Vec::new();
-                            for (place, entry) in roles {
-                                if let Some(line) = self.restore_from_close(store, entry, cancel)? {
-                                    restored.push((*place, line));
-                                }
-                            }
-                            Ok::<_, StoreError>(restored)
-                        })
-                    })
-                    .collect();
-                let mut restored = Vec::new();
-                for project in projects {
-                    restored.extend(project.join().expect("window restore panicked")?);
-                }
-                Ok::<_, StoreError>(restored)
-            })?;
-            restored.sort_by_key(|(place, _)| *place);
-            summary.extend(restored.into_iter().map(|(_, line)| line));
+        let (questions, asked, at_once) = self.questions_of(store, &list, true)?;
+        let mut restored = self
+            .restore_agents(store, &at_once, true, &Questions::new())?
+            .0;
+        let back = self.restore_agents(store, &asked, true, &questions);
+        self.drop_words_on_charges();
+        restored.extend(back?.0);
+        let lines = self.settle_restored(store, restored, true)?;
+        self.tell_restored(&lines);
+        Ok(())
+    }
+
+    /// Brings the agents of a closed window back. Those whose account has to be asked first are left
+    /// for `restore_asked`, so that neither the window nor another agent waits for the answers. The
+    /// lines are those of a list that is done: the caller tells the person (`window_restored`).
+    pub(super) fn restore_window_close(
+        self: &Arc<Self>,
+        store: &Shared,
+    ) -> std::result::Result<(Option<AskedRestore>, Vec<RestoreEntry>), StoreError> {
+        let Some(list) = store.lock().expect("store poisoned").restore_list()? else {
+            return Ok((None, Vec::new()));
+        };
+        if !list.committed {
+            return Ok((None, self.settle_restored(store, Vec::new(), false)?));
         }
-        {
-            let store = store.lock().expect("store poisoned");
-            store.finish_restore(&summary)?;
-            if cancel {
-                for entry in &summary {
-                    if matches!(entry.outcome, RestoreOutcome::WaitingLimit { .. })
-                        && let Some(row) = store.terminal(&entry.terminal_id)?
-                        && self.pty.publish_updated(self, &store, row).is_err()
-                    {
-                        self.trace("window_close.limit_update_failed");
+        let step = self.window_close_step.clone().blocking_lock_owned();
+        let (questions, asked, at_once) = self.questions_of(store, &list, false)?;
+        let restored = self
+            .restore_agents(store, &at_once, false, &Questions::new())?
+            .0;
+        if asked.is_empty() {
+            return Ok((None, self.settle_restored(store, restored, false)?));
+        }
+        let left: Vec<_> = asked.iter().map(|(place, _)| *place).collect();
+        save_restored(store, &restored, Some((&list, &left)))?;
+        let asked = AskedRestore {
+            _step: step,
+            list,
+            left,
+            restored,
+            questions,
+        };
+        Ok((Some(asked), Vec::new()))
+    }
+
+    /// Whether the summary still lacks agents whose accounts are being asked.
+    pub(crate) fn restore_pending(&self) -> bool {
+        self.restore_pending.load(Ordering::Acquire)
+    }
+
+    pub(super) fn restore_asked(
+        self: &Arc<Self>,
+        asked: AskedRestore,
+    ) -> std::result::Result<(), StoreError> {
+        let settled = self.bring_asked_back(asked);
+        if !matches!(settled, Ok(false)) {
+            // First the summary, then this, then the event: a page that sees none of them is done.
+            self.restore_pending.store(false, Ordering::Release);
+            self.hub
+                .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
+        }
+        settled.map(|_| ())
+    }
+
+    /// The accounts are asked beside one another, each once, and an agent comes back as soon as its
+    /// own account has answered. `false`: the core stops, and the next start goes on with the rest.
+    fn bring_asked_back(
+        self: &Arc<Self>,
+        asked: AskedRestore,
+    ) -> std::result::Result<bool, StoreError> {
+        let AskedRestore {
+            _step,
+            list,
+            left,
+            mut restored,
+            questions,
+        } = asked;
+        let Some(store) = self.store_handle() else {
+            return Ok(false);
+        };
+        let agents: Vec<_> = left
+            .iter()
+            .map(|place| (*place, &list.roles[*place]))
+            .collect();
+        let back = self.restore_agents(&store, &agents, false, &questions);
+        self.drop_words_on_charges();
+        let (back, left) = back?;
+        restored.extend(back);
+        if !left.is_empty() {
+            save_restored(&store, &restored, Some((&list, &left)))?;
+            return Ok(false);
+        }
+        let lines = self.settle_restored(&store, restored, true)?;
+        self.tell_restored(&lines);
+        Ok(true)
+    }
+
+    /// The questions to put before these agents come back, the agents that wait for one, and those
+    /// that do not.
+    #[allow(clippy::type_complexity)]
+    fn questions_of<'a>(
+        &self,
+        store: &Shared,
+        list: &'a RestoreList,
+        cancel: bool,
+    ) -> std::result::Result<(Questions, Vec<Listed<'a>>, Vec<Listed<'a>>), StoreError> {
+        let store = store.lock().expect("store poisoned");
+        let mut questions = Questions::new();
+        let mut free = HashSet::new();
+        let (mut asked, mut at_once) = (Vec::new(), Vec::new());
+        for listed in list.roles.iter().enumerate() {
+            let entry = listed.1;
+            let Some(id) = entry.account_id.as_ref().filter(|id| !free.contains(*id)) else {
+                at_once.push(listed);
+                continue;
+            };
+            // The task queue brings a returned agent back, and one that still runs needs no start.
+            if store
+                .return_stop(&entry.terminal_id, entry.generation)?
+                .is_some()
+                || left_running(&store, entry, cancel)?
+            {
+                at_once.push(listed);
+                continue;
+            }
+            if !questions.contains_key(id) {
+                match self.question_before_restore(&store, id) {
+                    Ok(Some(since)) => {
+                        questions.insert(id.clone(), (since, OnceLock::new()));
+                    }
+                    answer => {
+                        if answer.is_err() {
+                            self.trace("window_close.limit_question_failed");
+                        }
+                        free.insert(id.clone());
+                        at_once.push(listed);
+                        continue;
                     }
                 }
             }
+            asked.push(listed);
         }
-        if !summary.is_empty() {
-            self.notifications.window_restored(self, &summary);
+        Ok((questions, asked, at_once))
+    }
+
+    /// Brings these agents back, and names the places of those it left because the core stops. A
+    /// request that still waits for a client can hold its project's agents, and an account can take
+    /// its time to answer. The agents of other projects and other accounts wait for neither.
+    fn restore_agents(
+        self: &Arc<Self>,
+        store: &Shared,
+        agents: &[Listed<'_>],
+        cancel: bool,
+        questions: &Questions,
+    ) -> std::result::Result<(Vec<Restored>, Vec<usize>), StoreError> {
+        let mut groups: Vec<Vec<Listed<'_>>> = Vec::new();
+        for agent in agents {
+            let together = |other: &RestoreRole| {
+                other.project_id == agent.1.project_id
+                    && (questions.is_empty() || other.account_id == agent.1.account_id)
+            };
+            match groups.iter_mut().find(|group| together(group[0].1)) {
+                Some(group) => group.push(*agent),
+                None => groups.push(vec![*agent]),
+            }
         }
-        Ok(())
+        let runtime = &tokio::runtime::Handle::current();
+        std::thread::scope(|scope| {
+            let groups: Vec<_> = groups
+                .iter()
+                .map(|group| {
+                    scope.spawn(move || {
+                        let _entered = runtime.enter();
+                        let (mut restored, mut left) = (Vec::new(), Vec::new());
+                        for (place, entry) in group {
+                            let question = (entry.account_id.as_ref())
+                                .and_then(|id| Some((id, questions.get(id)?)));
+                            if let Some((id, (since, once))) = question {
+                                once.get_or_init(|| self.ask_before_restore(id, *since));
+                                if self.pty.check_stopping().is_err() {
+                                    left.push(*place);
+                                    continue;
+                                }
+                            }
+                            if let Some((line, by_another)) =
+                                self.restore_from_close(store, entry, cancel)?
+                            {
+                                // The stop has cut this start off, which says nothing of the agent.
+                                if question.is_some()
+                                    && line.outcome == RestoreOutcome::Unavailable
+                                    && self.pty.check_stopping().is_err()
+                                {
+                                    left.push(*place);
+                                    continue;
+                                }
+                                restored.push(Restored {
+                                    place: *place,
+                                    line,
+                                    by_another,
+                                });
+                            }
+                        }
+                        Ok::<_, StoreError>((restored, left))
+                    })
+                })
+                .collect();
+            let (mut restored, mut left) = (Vec::new(), Vec::new());
+            for group in groups {
+                let (back, stays) = group.join().expect("window restore panicked")?;
+                restored.extend(back);
+                left.extend(stays);
+            }
+            Ok((restored, left))
+        })
+    }
+
+    /// Tells the person what became of the agents of a list that is done.
+    pub(super) fn tell_restored(self: &Arc<Self>, lines: &[RestoreEntry]) {
+        if !lines.is_empty() {
+            self.notifications.window_restored(self, lines);
+        }
+    }
+
+    /// The list is done: keep the summary, and give its lines for the notice. `shown`: a page may
+    /// be open, which has the tabs as they were.
+    fn settle_restored(
+        self: &Arc<Self>,
+        store: &Shared,
+        mut restored: Vec<Restored>,
+        shown: bool,
+    ) -> std::result::Result<Vec<RestoreEntry>, StoreError> {
+        restored.sort_by_key(|agent| agent.place);
+        save_restored(store, &restored, None)?;
+        if shown {
+            let store = store.lock().expect("store poisoned");
+            for Restored { line, .. } in &restored {
+                if matches!(line.outcome, RestoreOutcome::WaitingLimit { .. })
+                    && let Some(row) = store.terminal(&line.terminal_id)?
+                    && self.pty.publish_updated(self, &store, row).is_err()
+                {
+                    self.trace("window_close.limit_update_failed");
+                }
+            }
+        }
+        Ok(restored.into_iter().map(|agent| agent.line).collect())
     }
 
     /// The agent's line in the summary, or `None` when the close has changed nothing for it.
     fn restore_from_close(
-        self: &std::sync::Arc<Self>,
-        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        self: &Arc<Self>,
+        store: &Shared,
         entry: &RestoreRole,
         cancel: bool,
-    ) -> std::result::Result<Option<RestoreEntry>, StoreError> {
-        // The task queue owns the next launch for a returned generation.
-        if store
-            .lock()
-            .expect("store poisoned")
-            .return_stop(&entry.terminal_id, entry.generation)?
-            .is_some()
-        {
-            return Ok(None);
-        }
-        let left_running = cancel
-            && !matches!(
-                entry.stopped,
-                Some(StopState::AtRest | StopState::Interrupted)
-            )
-            && !store
-                .lock()
-                .expect("store poisoned")
-                .generation(&entry.terminal_id, entry.generation)?
-                .is_some_and(|generation| {
-                    generation.ended_at.is_some()
-                        && generation.survivors == crate::wire::terminals::Survivors::None
-                });
-        if left_running && !entry.escape_sent {
-            return Ok(None);
-        }
-        let account_label = if let Some(id) = &entry.account_id {
-            store
-                .lock()
-                .expect("store poisoned")
-                .account(id)?
-                .map(|row| row.account.label)
-        } else {
-            None
+    ) -> std::result::Result<Option<(RestoreEntry, bool)>, StoreError> {
+        let (left_running, account_label) = {
+            let store = store.lock().expect("store poisoned");
+            // The task queue owns the next launch for a returned generation.
+            if store
+                .return_stop(&entry.terminal_id, entry.generation)?
+                .is_some()
+            {
+                return Ok(None);
+            }
+            let left_running = left_running(&store, entry, cancel)?;
+            if left_running && !entry.escape_sent {
+                return Ok(None);
+            }
+            let account = match &entry.account_id {
+                Some(id) => store.account(id)?,
+                None => None,
+            };
+            (left_running, account.map(|row| row.account.label))
         };
-        let outcome = if left_running {
-            RestoreOutcome::Interrupted
+        let (outcome, by_another) = if left_running {
+            (RestoreOutcome::Interrupted, false)
         } else {
             match self.pty.restore_role_from_close(self, store, entry) {
-                Ok(Some(outcome)) => outcome,
+                Ok(Some(restored)) => restored,
                 Ok(None) => return Ok(None),
-                Err(_) => RestoreOutcome::Unavailable,
+                Err(_) => (RestoreOutcome::Unavailable, false),
             }
         };
-        Ok(Some(RestoreEntry {
+        let line = RestoreEntry {
             role_id: entry.role_id.clone(),
             project_id: entry.project_id.clone(),
             terminal_id: entry.terminal_id.clone(),
@@ -440,6 +645,50 @@ impl Service {
             client: entry.client,
             account_label,
             outcome,
-        }))
+        };
+        Ok(Some((line, by_another)))
     }
+}
+
+/// The agent whose stop did not take effect before the person kept the window open.
+fn left_running(
+    store: &Store,
+    entry: &RestoreRole,
+    cancel: bool,
+) -> std::result::Result<bool, StoreError> {
+    Ok(cancel
+        && !matches!(
+            entry.stopped,
+            Some(StopState::AtRest | StopState::Interrupted)
+        )
+        && !store
+            .generation(&entry.terminal_id, entry.generation)?
+            .is_some_and(|generation| {
+                generation.ended_at.is_some()
+                    && generation.survivors == crate::wire::terminals::Survivors::None
+            }))
+}
+
+/// `left`: the list and the places in it of the agents that are still to come back.
+fn save_restored(
+    store: &Shared,
+    restored: &[Restored],
+    left: Option<(&RestoreList, &[usize])>,
+) -> std::result::Result<(), StoreError> {
+    let mut restored: Vec<_> = restored.iter().collect();
+    restored.sort_by_key(|agent| agent.place);
+    let summary: Vec<_> = restored.iter().map(|agent| agent.line.clone()).collect();
+    let by_another: Vec<_> = (restored.iter())
+        .filter(|agent| agent.by_another)
+        .map(|agent| agent.line.terminal_id.clone())
+        .collect();
+    let left = left.map(|(list, places)| RestoreList {
+        tabs: list.tabs.clone(),
+        roles: (places.iter().map(|place| list.roles[*place].clone())).collect(),
+        committed: true,
+    });
+    store
+        .lock()
+        .expect("store poisoned")
+        .save_restored(&summary, &by_another, left.as_ref())
 }

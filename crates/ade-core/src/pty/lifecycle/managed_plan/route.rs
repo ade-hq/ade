@@ -480,11 +480,14 @@ impl Press {
         }
         press.asker = match gates {
             // A press that passes as a move takes no account without a number.
-            Gates::Strict | Gates::StrictHandover | Gates::Skipped => Asker::Core,
+            Gates::Strict | Gates::StrictHandover | Gates::StrictRestore | Gates::Skipped => {
+                Asker::Core
+            }
             Gates::Asked
             | Gates::AskedOnOwn
             | Gates::Pressed
             | Gates::PressedWithoutFull
+            | Gates::PressedWithoutUnknown
             | Gates::PressedWithUnknown
             | Gates::PressedByPlan
             | Gates::PressedAtUnknown(_)

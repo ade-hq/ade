@@ -1102,6 +1102,8 @@ impl Service {
             | Request::MeetingDelete(_)
             | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
+                // Read before the summary: what settles in between is in the summary already.
+                restore_pending: call.features.restore_limit_unknown && self.restore_pending(),
                 close_behavior: call
                     .features
                     .window_close
@@ -1111,7 +1113,16 @@ impl Service {
                     .features
                     .window_close
                     .then(|| self.restore_summary())
-                    .flatten(),
+                    .flatten()
+                    .map(|lines| {
+                        if call.features.restore_limit_unknown {
+                            return lines;
+                        }
+                        lines
+                            .into_iter()
+                            .map(crate::wire::session::RestoreEntry::before_limit_unknown)
+                            .collect()
+                    }),
                 state,
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),

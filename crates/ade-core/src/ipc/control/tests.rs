@@ -141,6 +141,16 @@ struct Core {
     owner_pid: u32,
 }
 
+fn with_codex_processes(
+    processes: Option<Arc<dyn Procs + Send + Sync>>,
+) -> impl FnOnce(&Arc<Service>) + Send + 'static {
+    move |service| {
+        if let Some(processes) = processes {
+            service.set_test_codex_processes(processes);
+        }
+    }
+}
+
 impl Core {
     fn start(containment: FakeContainment) -> Self {
         Self::start_with_config(containment, "")
@@ -336,11 +346,23 @@ impl Core {
     }
 
     fn serve(
-        mut platform: Platform,
+        platform: Platform,
         bin: &Path,
         program_files: Option<&Path>,
         without_program_files: bool,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
+    ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
+        let prepare = with_codex_processes(codex_processes);
+        Self::serve_with(platform, bin, program_files, without_program_files, prepare)
+    }
+
+    /// `prepare` changes the core before it opens its store.
+    fn serve_with(
+        mut platform: Platform,
+        bin: &Path,
+        program_files: Option<&Path>,
+        without_program_files: bool,
+        prepare: impl FnOnce(&Arc<Service>) + Send + 'static,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
@@ -362,9 +384,7 @@ impl Core {
                 ipc::default_limits(),
                 Some(vec![Ipv4Addr::LOCALHOST]),
                 move |service| {
-                    if let Some(processes) = codex_processes {
-                        service.set_test_codex_processes(processes);
-                    }
+                    prepare(service);
                     // The fixture must not retain the service's instance guard during stop.
                     send.send(Arc::downgrade(service)).unwrap();
                 },
@@ -386,6 +406,10 @@ impl Core {
         &mut self,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) {
+        self.restart_with(with_codex_processes(codex_processes));
+    }
+
+    fn restart_with(&mut self, prepare: impl FnOnce(&Arc<Service>) + Send + 'static) {
         let stopped = self.lifetime.stop(BOUND).unwrap();
         assert_eq!(stopped, Stopped::Graceful, "{}", self.stop_steps());
         self.thread.take().unwrap().join().unwrap().unwrap();
@@ -394,12 +418,12 @@ impl Core {
         if self.roomy_disk {
             platform.machine_load = Arc::new(RoomyDisk(platform.machine_load));
         }
-        let (service, thread) = Self::serve(
+        let (service, thread) = Self::serve_with(
             platform,
             &bin,
             self.program_files.as_deref(),
             self.without_program_files,
-            codex_processes,
+            prepare,
         );
         self.service = service;
         self.thread = Some(thread);

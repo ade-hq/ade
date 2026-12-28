@@ -361,6 +361,7 @@ export const ru: typeof en = {
       waiting_limit,
       started_new,
       skipped,
+      limit_unknown = 0,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const form = plural.select(total);
@@ -376,16 +377,25 @@ export const ru: typeof en = {
         started_new &&
           `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
         skipped && `пропущено ${numbers.format(skipped)}`,
+        limit_unknown &&
+          `${numbers.format(limit_unknown)} ${plural.select(limit_unknown) === "one" ? "не запущен" : "не запущены"}: лимит неизвестен`,
       ].filter(Boolean);
       return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
     continued: "Сессия продолжена",
     interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
     resetUnknown: "Аккаунт исчерпан, время сброса неизвестно",
-    waiting: (account: string | null, reset: string | null) =>
+    waiting: (
+      account: string | null,
+      reset: string | null,
+      personStarts = false,
+    ) =>
       [account, reset ? `Лимит сбросится ${reset}` : "Ждёт сброса лимита"]
         .filter(Boolean)
-        .join(" · "),
+        .join(" · ") +
+      (personStarts ? ". После сброса нажмите «Запустить»" : ""),
+    limitUnknown: (account: string | null) =>
+      `Не удалось узнать лимит${account ? ` (${account})` : ""}. Нажмите «Запустить», чтобы попробовать ещё раз`,
     startedNew: (client: string) =>
       `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",
@@ -1134,6 +1144,13 @@ export const ru: typeof en = {
         `Агент продолжил на модели ${model}, выбранной в adehq. До перезапуска работала ${before}.`,
       wentOnSet: (model: string, before: string) =>
         `Агент продолжил на модели ${model} из настроек OpenCode. До перезапуска работала ${before}.`,
+    },
+    limitAdvice: {
+      reached: (reset) =>
+        reset
+          ? `Выберите другой аккаунт или дождитесь сброса: ${moment(reset)}.`
+          : "Выберите другой аккаунт или дождитесь сброса.",
+      unknown: "Выберите другой аккаунт или попробуйте позже.",
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
@@ -2929,6 +2946,16 @@ export const ru: typeof en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    letter: {
+      unknown: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» мог кончиться. adehq проверяет сам и доставит, когда появится место.`,
+      unaskable: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» мог кончиться, а проверить это adehq не может. Запустите агента сами.`,
+      until: (account, reset) =>
+        `Письмо ждёт: лимит аккаунта «${account}» кончился, сброс ${moment(reset)}.`,
+      undated: (account) =>
+        `Письмо ждёт: лимит аккаунта «${account}» кончился, время сброса неизвестно. adehq проверяет сам.`,
+    },
     undatedLimit: {
       lettersWaiting: "Письма ждут.",
       many: (count: number) => `Агенты ждут: ${count}`,

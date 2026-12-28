@@ -355,6 +355,7 @@ export const en = {
       waiting_limit,
       started_new,
       skipped,
+      limit_unknown = 0,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const parts = [
@@ -364,6 +365,8 @@ export const en = {
           `${numbers.format(waiting_limit)} waiting for a limit reset`,
         started_new && `${numbers.format(started_new)} started anew`,
         skipped && `${numbers.format(skipped)} skipped`,
+        limit_unknown &&
+          `${numbers.format(limit_unknown)} not started: limit unknown`,
       ].filter(Boolean);
       return `Restored ${numbers.format(total)} ${total === 1 ? "agent" : "agents"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
@@ -371,7 +374,11 @@ export const en = {
     interrupted: "Stopped mid-turn. Continue when you’re ready.",
     resetUnknown:
       "The account has reached its limit. The reset time is unknown.",
-    waiting: (account: string | null, reset: string | null) =>
+    waiting: (
+      account: string | null,
+      reset: string | null,
+      personStarts = false,
+    ) =>
       [
         account,
         reset
@@ -379,7 +386,9 @@ export const en = {
           : "Waiting for the limit to reset",
       ]
         .filter(Boolean)
-        .join(" · "),
+        .join(" · ") + (personStarts ? ". After the reset, press Start" : ""),
+    limitUnknown: (account: string | null) =>
+      `Could not check the limit${account ? ` (${account})` : ""}. Press Start to try again`,
     startedNew: (client: string) =>
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
@@ -1135,6 +1144,14 @@ export const en = {
         `The agent went on with ${model}, picked in adehq. Before the restart it ran on ${before}.`,
       wentOnSet: (model: string, before: string) =>
         `The agent went on with ${model} from OpenCode's settings. Before the restart it ran on ${before}.`,
+    },
+    /** What to do about an account at its limit, behind the reason below. */
+    limitAdvice: {
+      reached: (reset?: string) =>
+        reset
+          ? `Choose another account or wait for the reset: ${moment(reset)}.`
+          : "Choose another account or wait for the reset.",
+      unknown: "Choose another account or try again later.",
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
@@ -2943,6 +2960,17 @@ export const en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    /** A dispatch that waits for room on its agent's account. */
+    letter: {
+      unknown: (account: string) =>
+        `The letter is waiting: the account “${account}” may be at its limit. adehq keeps checking and delivers it once there is room.`,
+      unaskable: (account: string) =>
+        `The letter is waiting: the account “${account}” may be at its limit and adehq cannot check it. Start the agent yourself.`,
+      until: (account: string, reset: string) =>
+        `The letter is waiting: the account “${account}” is at its limit until ${moment(reset)}.`,
+      undated: (account: string) =>
+        `The letter is waiting: the account “${account}” is at its limit, and the reset time is unknown. adehq keeps checking.`,
+    },
     undatedLimit: {
       lettersWaiting: "Letters are waiting.",
       many: (count: number) => `Agents waiting: ${count}`,

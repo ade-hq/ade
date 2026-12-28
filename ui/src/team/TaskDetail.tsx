@@ -56,6 +56,7 @@ import {
   outcomeLabel,
   type MessageAsk,
 } from "./TaskParts";
+import { waitingLetter } from "./waiting-letter";
 import {
   isClosed,
   type CheckItem,
@@ -489,9 +490,10 @@ function TaskParts(props: {
                     ]
                       .filter(Boolean)
                       .join(". ")
-                  : dispatch.reason === "approval_pending"
-                    ? detail.dispatchApprovalPending
-                    : detail.dispatchAuthorRunning}
+                  : (waitingLetter(dispatch) ??
+                    (dispatch.reason === "approval_pending"
+                      ? detail.dispatchApprovalPending
+                      : detail.dispatchAuthorRunning))}
               </p>
             )}
           </For>

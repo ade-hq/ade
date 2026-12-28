@@ -399,6 +399,7 @@ struct Features {
     not_done: bool,
     strictness: bool,
     window_close: bool,
+    restore_limit_unknown: bool,
     project_run: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
@@ -435,6 +436,7 @@ impl Features {
             not_done: has(crate::wire::tasks::NOT_DONE_FEATURE),
             strictness: has(crate::wire::strictness::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
+            restore_limit_unknown: has(crate::wire::session::RESTORE_LIMIT_UNKNOWN_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
@@ -474,6 +476,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         strictness,
         control,
         window_close,
+        restore_limit_unknown: _,
         project_run,
         owner_pages,
         worktree_cleanup,
@@ -622,6 +625,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let not_done = tasks && requested.not_done;
     let strictness = tasks && requested.strictness;
     let window_close = requested.window_close && owner;
+    let restore_limit_unknown = window_close && requested.restore_limit_unknown;
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
     let worktree_changes = requested.worktree_changes && extension_caller;
@@ -712,6 +716,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .chain(
+                restore_limit_unknown
+                    .then(|| crate::wire::session::RESTORE_LIMIT_UNKNOWN_FEATURE.to_owned()),
+            )
+            .chain(
                 late_waits
                     .limit_goes_on
                     .then(|| crate::wire::terminals::LIMIT_GOES_ON_FEATURE.to_owned()),
@@ -740,6 +748,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 strictness,
                 control,
                 window_close,
+                restore_limit_unknown,
                 project_run,
                 owner_pages,
                 worktree_cleanup,

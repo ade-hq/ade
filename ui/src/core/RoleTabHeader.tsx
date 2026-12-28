@@ -106,6 +106,8 @@ import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
   heldDispatchWait,
+  letterLine,
+  letterWait,
   undatedTabLine,
   refusedAgain,
   restartObstacle,
@@ -196,6 +198,7 @@ import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
 import {
+  adehqReturns,
   comesBack,
   comesBackLabel,
   comesBackNote,
@@ -1260,6 +1263,7 @@ export function RoleTabHeader(props: {
     return strings.windowClose.waiting(
       currentAccountLabel(),
       restoreResetTime(reset),
+      !adehqReturns(props.terminal, recovery()),
     );
   };
   // The role's handover (handover.md 4.4); while it is unfinished the core
@@ -1447,6 +1451,13 @@ export function RoleTabHeader(props: {
         describes: false,
       };
     }
+    if (letterWait(wait))
+      return {
+        line: letterLine(props.terminal),
+        restore: false,
+        limit: false,
+        describes: false,
+      };
     // ADE-483: once the limit has reset, the line names what still bars the
     // start, which the button only describes.
     if (restoreLimit())

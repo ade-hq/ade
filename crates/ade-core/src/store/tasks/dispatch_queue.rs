@@ -127,6 +127,27 @@ impl Store {
         query.query([id])?.next()?.map(queued).transpose()
     }
 
+    /// The first letter for this generation that waits for room where adehq cannot ask for it and
+    /// no reset is known, so only a person ends the wait: its id and its time.
+    pub(crate) fn letter_left_to_a_person(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<(String, Millis)>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT op_id, created_at FROM task_dispatch_queue
+                 WHERE target_role_id = ?1 AND target_generation = ?2 AND state = 'queued'
+                     AND reason IS NULL AND json_extract(error, '$.details.unaskable') = 1
+                     AND json_extract(error, '$.details.resets_at') IS NULL
+                 ORDER BY created_at, op_id LIMIT 1",
+                params![role, integer(generation)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn queued_dispatch_ids(&self) -> Result<Vec<String>, StoreError> {
         let mut query = self.connection.prepare(
             "SELECT op_id FROM task_dispatch_queue WHERE state = 'queued' ORDER BY created_at, op_id",
@@ -198,13 +219,15 @@ pub(super) fn reassign(
     dispatch: &QueuedDispatch,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE task_dispatch_queue SET dispatcher = ?2, principal = ?3, approval_revision = ?4
-         WHERE op_id = ?1 AND state = 'queued'",
+        "UPDATE task_dispatch_queue SET dispatcher = ?2, principal = ?3, approval_revision = ?4,
+         target_generation = ?5, idle_input = ?6 WHERE op_id = ?1 AND state = 'queued'",
         params![
             dispatch.view.op_id,
             to_json(&dispatch.view.dispatcher)?,
             to_json(&dispatch.principal)?,
-            dispatch.approval_revision
+            dispatch.approval_revision,
+            integer(dispatch.target_generation)?,
+            dispatch.idle_input.map(integer).transpose()?
         ],
     )?;
     Ok(())
@@ -225,6 +248,7 @@ pub(super) fn withdraw_removed(
     for (mut dispatch, project, key) in matching {
         dispatch.state = TaskDispatchQueueState::Withdrawn;
         dispatch.reason = None;
+        dispatch.error = None;
         update(connection, &dispatch)?;
         connection.execute(
             "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
