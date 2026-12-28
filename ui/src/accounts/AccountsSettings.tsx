@@ -1283,7 +1283,7 @@ function AccountItem(props: {
           <div>
             <dt>{text.facts.billing}</dt>
             <dd>
-              {billingText(account())}
+              <span>{billingText(account())}</span>
               <Show
                 when={
                   canCheckCharges() &&
