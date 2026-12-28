@@ -678,7 +678,8 @@ impl Service {
                         &call.args,
                     )
                 };
-                if send.args.expected_task.is_some() {
+                // Keep a reply's resolved sender check under the same store lock as admission.
+                if send.args.expected_task.is_some() || mail::is_direct_reply(caller, &send.args) {
                     check_scope(&store)?;
                 }
                 let outgoing = mail::prepare_send(self, &store, caller, principal, &send.args)?;

@@ -539,6 +539,8 @@ Who may write to whom, beyond the sets (`permission_denied`, `details.reason: "o
 | set `pm` | every live role and session of the project, and the owner |
 | the owner | every live role and session of the project |
 
+Besides the rows above, a worker or reviewer can send a reply note or answer without a task by supplying `reply_to` and addressing the stored sender of that letter. The letter must be in the same project and addressed to the caller. The sender must be a live role or session. A role key resolves to the original sender's role ID, so a replacement under the same key cannot receive the reply. The core checks the address again under the store lock before it admits the reply.
+
 A session has the row of its set. Only the PM writes to the owner, because the PM is who the owner talks to. A question that nobody answered reaches the owner through the core (3.6). Event: five workers each put a question on the overview that their lead could have answered.
 
 A core that does not know the event of a stored notice, because a newer one wrote it, gives the letter with its kind and its text and with `notice` null, and the letters beside it as ever. Event: a new build turned out bad, and somebody installed the one before it.
