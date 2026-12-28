@@ -1,0 +1,107 @@
+name: 89b spending consent visit
+on:
+  push:
+    branches: ["DXVSI/probe-ade-89b-consent-visit"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Consent visit (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      CASE: ADE-1073 B1
+      EXPECTED_FAILURE: spending question must be dismissed when revisiting the page
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install and build
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Expose the stale question on ff4610e83
+        id: red
+        run: |
+          set +e
+          node node_modules/@playwright/test/cli.js test ui/e2e/start-account.spec.ts --config=ui/playwright.config.ts --project="$ENGINE" --grep "$CASE" --reporter=json > consent-red.json
+          status=$?
+          set -e
+          if [ "$status" -ne 1 ]; then cat consent-red.json; exit 1; fi
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("consent-red.json").read_text())
+          def tests(suite):
+              for spec in suite.get("specs", []):
+                  for case in spec["tests"]:
+                      yield spec["title"], case["results"]
+              for child in suite.get("suites", []):
+                  yield from tests(child)
+
+          cases = list(tests(report))
+          errors = report["errors"]
+          targets = set()
+          controls = set()
+          for name, results in cases:
+              assert len(results) == 1, (name, results)
+              result = results[0]
+              print(result["status"], name, flush=True)
+              if "Stop question" in name and result["status"] == "passed":
+                  controls.add(name)
+              elif result["status"] == "failed" and any(
+                  os.environ["EXPECTED_FAILURE"] in error.get("message", "")
+                  for error in result["errors"]
+              ):
+                  targets.add(name)
+              else:
+                  errors.append({"case": name, "result": result})
+          print(f"Named red assertions: {len(targets)}/12; Stop controls: {len(controls)}/2")
+          assert not errors, errors
+          assert len(cases) == 14 and len(targets) == 12 and len(controls) == 2
+          PY
+      - name: Build with the one-line visit guard
+        id: fixed
+        if: ${{ !cancelled() && (steps.red.outcome == 'success' || steps.red.outcome == 'failure') }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("ui/src/core/RoleTabHeader.tsx")
+          old = "const here = cost ? consentRoute() : undefined;"
+          new = "const here = cost || resolve || accountId ? consentRoute() : undefined;"
+          source = path.read_text()
+          assert source.count(old) == 1
+          path.write_text(source.replace(old, new), newline="\n")
+          PY
+          git diff --check
+          git diff -- ui/src/core/RoleTabHeader.tsx
+          bun run build
+      - name: Check the visit guard and the Stop control
+        if: ${{ !cancelled() && steps.fixed.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          node node_modules/@playwright/test/cli.js test ui/e2e/start-account.spec.ts --config=ui/playwright.config.ts --project="$ENGINE" --grep "$CASE" --reporter=list | tee consent-fixed.log
+          grep -q '14 passed' consent-fixed.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: consent-${{ matrix.engine }}
+          path: |
+            consent-red.json
+            consent-fixed.log
+          retention-days: 3
