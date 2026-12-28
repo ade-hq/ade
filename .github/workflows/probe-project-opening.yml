@@ -1,0 +1,197 @@
+name: Project opening checks
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1120-check]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compile:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - &keep-line-endings
+        name: Keep line endings
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-packages
+        name: Install Linux build and test prerequisites
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - &cargo-cache
+        name: Restore locked Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - &worktree-change
+        name: Exercise the merge check on the independent IPC path
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "crates/ade-core/src/ipc/dispatch.rs";
+          const source = readFileSync(path, "utf8");
+          const record = "                | Request::MergeRecord(_)\n";
+          if (source.split(record).length !== 2) throw new Error("Unexpected dispatch entry");
+          writeFileSync(path, source.replace(record, "                | Request::MergeCheck(_)\n" + record));
+          JS
+      - name: Compile and lint native and loopback tests
+        run: |
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests -- -D warnings
+          cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+
+  ui:
+    name: UI tests and stale-read control
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *node
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &bun-cache
+        name: Restore locked Bun downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - &dependencies
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check page types and formatting
+        id: types
+        run: |
+          bun run types
+          node node_modules/prettier/bin/prettier.cjs --check ui/src/data/core-source.ts ui/src/data/core-source.test.ts ui/src/ipc/store.ts
+      - name: Run the entire UI suite
+        run: bun run test:ui
+      - name: Prove that sharing without the stamp serves a stale reply
+        if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+        run: |
+          mkdir -p out
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/src/data/core-source.ts";
+          const source = readFileSync(path, "utf8");
+          const start = source.indexOf("      if (pending.stamp === stamp) return pending.answer;");
+          const end = source.indexOf("\n    }\n    const currentReads = reads;", start);
+          if (start < 0 || end < 0) throw new Error("Unexpected pending read code");
+          writeFileSync(path, source.slice(0, start) + "      return pending.answer;" + source.slice(end));
+          JS
+          if bun run test:ui ui/src/data/core-source.test.ts -t 'shares one fresh account read after events in the same turn' 2>&1 | tee out/staleread.log; then
+            echo "The control accepted the stale reply"
+            exit 1
+          fi
+          grep -F 'shares one fresh account read after events in the same turn' out/staleread.log
+          grep -F 'to have a length of 2 but got 1' out/staleread.log
+
+  measure:
+    name: Project opening with 1,000 worktrees
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - *checkout
+      - *node
+      - *linux-packages
+      - *cargo-cache
+      - *worktree-change
+      - &linux-temp
+        name: Keep Linux test files in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Measure the same account burst with Git held
+        run: |
+          mkdir -p out ui/dist
+          touch ui/dist/index.html
+          cargo test --locked -p ade-core --lib tasks::tests::merge::opening::opening_account_reads_can_finish_while_merge_git_is_held -- --exact --ignored --nocapture 2>&1 | tee out/measurement.log
+          grep -F '1 passed; 0 failed' out/measurement.log
+      - name: Keep the complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: project-opening-measurement
+          path: out/
+          retention-days: 3
+
+  core:
+    name: Core (${{ matrix.os }}, ${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        mode: [native, loopback]
+    steps:
+      - *keep-line-endings
+      - *checkout
+      - *node
+      - *linux-packages
+      - *cargo-cache
+      - *worktree-change
+      - *bun
+      - *bun-cache
+      - *dependencies
+      - name: Build the page assets
+        run: bun run build
+      - *linux-temp
+      - name: Put Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the named case and every core test program
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          mkdir -p out
+          features=()
+          if [[ $MODE == loopback ]]; then features=(--features 'test-loopback,sandbox'); fi
+          focused=0
+          cargo test --locked -p ade-core "${features[@]}" --lib tasks::tests::merge::opening::opening_reads_and_attach_pass_a_merge_check_that_keeps_changing -- --exact --nocapture 2>&1 | tee out/opening.log || focused=$?
+          cargo test --locked -p ade-core "${features[@]}" --no-fail-fast 2>&1 | tee out/core.log
+          test "$focused" -eq 0
+          grep -F '1 passed; 0 failed' out/opening.log
+      - name: Keep the complete logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: project-opening-${{ matrix.os }}-${{ matrix.mode }}
+          path: out/
+          retention-days: 3

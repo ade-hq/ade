@@ -66,8 +66,9 @@ export function createCoreStore(
   /**
    * Add the `accounts` topic on a connection whose core negotiated it, and
    * the `control` and `roles` topics on one that negotiated `control`.
+   * `usage` tracks changes to the ledger behind project account shares.
    */
-  options: { accounts?: boolean; control?: boolean } = {},
+  options: { accounts?: boolean; control?: boolean; usage?: boolean } = {},
 ) {
   const [core, setCore] = createSignal<Snapshot["core"]>();
   const [machineLoad, setMachineLoad] =
@@ -144,9 +145,12 @@ export function createCoreStore(
   let synced = false;
   // Counts the times an account's copied files changed state (homes.md 1.8).
   const [projectionChanges, setProjectionChanges] = createSignal(0);
+  // A read can start in the event's turn, before Solid commits its signals.
+  let accountReadRevision = 0;
+  let projectAccountRevisions = new Map<string, number>();
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
-  >(new Map());
+  >(projectAccountRevisions);
   // The move of each role that ended last. That end writes the person's choice of account, and one
   // that goes back changes nothing else in the role's tab.
   const [moveEnds, setMoveEnds] = createSignal<ReadonlyMap<string, string>>(
@@ -165,6 +169,8 @@ export function createCoreStore(
   let current: Subscription | undefined;
 
   function load(snapshot: Snapshot) {
+    accountReadRevision += 1;
+    projectAccountRevisions = new Map();
     setCore(snapshot.core);
     setMachineLoad(snapshot.machine_load);
     setProjects(snapshot.projects ?? []);
@@ -178,7 +184,7 @@ export function createCoreStore(
     setSessions([]);
     setRolesReady(false);
     setRoles([]);
-    setProjectAccountChanges(new Map());
+    setProjectAccountChanges(projectAccountRevisions);
     setMoveEnds(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
@@ -258,9 +264,11 @@ export function createCoreStore(
         break;
       case "account.added":
       case "account.updated":
+        accountReadRevision += 1;
         setAccounts((items) => upsert(items, event.data.account, id));
         break;
       case "account.removed":
+        accountReadRevision += 1;
         setAccounts((items) =>
           items.filter(({ id }) => id !== event.data.account_id),
         );
@@ -280,6 +288,7 @@ export function createCoreStore(
         break;
       case "account.projection.updated": {
         const { account_id, projection } = event.data;
+        accountReadRevision += 1;
         setAccounts((items) =>
           items.map((item) =>
             item.id === account_id
@@ -291,9 +300,15 @@ export function createCoreStore(
         break;
       }
       case "account.project.updated":
-        setProjectAccountChanges((changes) =>
-          new Map(changes).set(event.data.settings.project_id, event.ev),
+        projectAccountRevisions = new Map(projectAccountRevisions).set(
+          event.data.settings.project_id,
+          event.ev,
         );
+        setProjectAccountChanges(projectAccountRevisions);
+        break;
+      case "usage.changed":
+        // Usage on another project can change this project's share of an account.
+        accountReadRevision += 1;
         break;
       case "account.move.updated": {
         const { role_id, move_id, state } = event.data.move;
@@ -431,6 +446,9 @@ export function createCoreStore(
         ...topics,
         ...(withAccounts ? (["accounts"] as const) : []),
         ...(withControl ? (["control", "roles"] as const) : []),
+        ...(options.usage && client.welcome.features.includes("usage")
+          ? (["usage"] as const)
+          : []),
       ],
       ...(projectId === undefined ? {} : { project_id: projectId }),
     };
@@ -608,6 +626,9 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    projectAccountReadStamp(projectId: string): string {
+      return `${accountReadRevision}.${projectAccountRevisions.get(projectId) ?? 0}`;
+    },
     moveEnds,
     projectionChanges,
     lastExit,

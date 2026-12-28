@@ -289,7 +289,7 @@ function delay(ms: number, cancel: Promise<void>): Promise<void> {
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const store = createCoreStore(
     { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
-    { accounts: true, control: true },
+    { accounts: true, control: true, usage: true },
   );
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
@@ -726,6 +726,45 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return live().request(op, args);
   }
 
+  type ProjectAccountRead = {
+    stamp: string;
+    answer: Promise<Result<"account.project.get">>;
+    next?: Promise<Result<"account.project.get">>;
+  };
+  const projectAccountReads = new WeakMap<
+    CoreClient,
+    Map<string, ProjectAccountRead>
+  >();
+
+  async function getProjectAccounts(
+    projectId: string,
+  ): Promise<Result<"account.project.get">> {
+    const connected = live();
+    let reads = projectAccountReads.get(connected);
+    if (!reads) {
+      reads = new Map();
+      projectAccountReads.set(connected, reads);
+    }
+    const stamp = store.projectAccountReadStamp(projectId);
+    const pending = reads.get(projectId);
+    if (pending) {
+      if (pending.stamp === stamp) return pending.answer;
+      // Finish the old read first. Each later caller joins one new request,
+      // which reads the latest revision when it is sent, even after a refusal.
+      const refresh = () => {
+        requireCurrent(connected);
+        return getProjectAccounts(projectId);
+      };
+      return (pending.next ??= pending.answer.then(refresh, refresh));
+    }
+    const currentReads = reads;
+    const answer = connected
+      .request("account.project.get", { project_id: projectId })
+      .finally(() => currentReads.delete(projectId));
+    reads.set(projectId, { stamp, answer });
+    return answer;
+  }
+
   async function perform<K extends Mutation>(
     op: K,
     args: Args<K>,
@@ -933,8 +972,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
-    getProject: (projectId) =>
-      ask("account.project.get", { project_id: projectId }),
+    getProject: getProjectAccounts,
     async setProject(args) {
       return (await live().request("account.project.set", args)).settings;
     },
