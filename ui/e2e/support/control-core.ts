@@ -1726,6 +1726,21 @@ function controlBridge(setup: BridgeSetup) {
       case "terminal.list":
         return reply(id, { terminals: setup.terminals });
       case "agent.go_on": {
+        const terminal = setup.terminals.find(
+          (item) => item.id === args.terminal_id,
+        );
+        if (setup.keyBalanceWait && terminal?.waits?.reason === "key_balance") {
+          requests.push({ op, args });
+          if (terminal.state !== "running" || terminal.waits.id !== args.id)
+            return refuse(id, "conflict", { reason: "changed" });
+          const {
+            key_balance_refusal: _balance,
+            waits: _wait,
+            ...rest
+          } = terminal;
+          publishTab(rest);
+          return reply(id, {});
+        }
         if (!setup.lettersHeld) break;
         requests.push({ op, args });
         if (setup.lettersHeld === "refuses")

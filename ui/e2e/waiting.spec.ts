@@ -443,6 +443,44 @@ for (const { kind: refusalKind, title } of [
     );
   });
 
+test("the English project card names the linked key's balance or limit", async ({
+  page,
+}) => {
+  const setup = nothingWaits();
+  const worker = setup.waiting.terminals.find(
+    ({ id }) => id === workerTerminal,
+  )!;
+  const account = accounts.find(({ id }) => id === keyAccount)!;
+  const linked = {
+    ...account,
+    key: {
+      state: "stored",
+      added_at: account.created_at,
+      checked_at: account.created_at,
+    },
+  } as const;
+  worker.accounts = [
+    { account_id: linked.id, client: "codex", resolved_by: "explicit" },
+  ];
+  worker.agent = { ...worker.agent!, client: "codex", state: "waiting_input" };
+  worker.key_balance_refusal = { account_id: linked.id, kind: "balance" };
+  worker.waits = {
+    id: "key_balance:1:1798000000000",
+    reason: "key_balance",
+    since: worker.agent.state_since,
+  };
+  const linkedSetup = {
+    ...setup,
+    keyBalanceWait: true as const,
+    accounts: accounts.map((row) => (row.id === linked.id ? linked : row)),
+  };
+  await open(page, linkedSetup, { url: "/", language: "en" });
+  const card = page.locator(
+    `.rail [data-project-id="${teamId}"] .project-item-state`,
+  );
+  await expect(card).toContainText("key balance or limit used up");
+});
+
 test("a replaced Codex key leaves the idle worker's unread row in the Overview", async ({
   page,
 }) => {

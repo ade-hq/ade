@@ -445,47 +445,57 @@ const linkedBalanceCopy = [
   },
 ] as const;
 
+async function openBalance(
+  page: Page,
+  client: "codex" | "claude_code",
+  language: "ru" | "en",
+) {
+  const accountId = client === "codex" ? keyAccount : mainAccount;
+  const fixture = accounts.find(({ id }) => id === accountId)!;
+  const linked: Common_Account = {
+    ...fixture,
+    kind: "api_key",
+    key: {
+      state: "stored",
+      added_at: fixture.created_at,
+      checked_at: fixture.updated_at,
+    },
+  };
+  const source = terminals[0]!;
+  const tab = {
+    ...source,
+    id: id(96),
+    accounts: [{ account_id: accountId, client, resolved_by: "explicit" }],
+    agent: {
+      ...source.agent!,
+      client,
+      role_id: id(97),
+      state: "waiting_input",
+    },
+  } satisfies Common_Terminal;
+  await open(
+    page,
+    [tab],
+    {
+      accounts: accounts.map((account) =>
+        account.id === linked.id ? linked : account,
+      ),
+      keyBalanceWait: true,
+    },
+    "agents",
+    language,
+  );
+  await opener(page, tab).click();
+
+  return { tab, accountId };
+}
+
 for (const language of ["ru", "en"] as const) {
   for (const { name, client, refusal, ...words } of linkedBalanceCopy) {
     test(`${name} has its own billing words in ${language}`, async ({
       page,
     }) => {
-      const accountId = client === "codex" ? keyAccount : mainAccount;
-      const fixture = accounts.find(({ id }) => id === accountId)!;
-      const linked: Common_Account = {
-        ...fixture,
-        kind: "api_key",
-        key: {
-          state: "stored",
-          added_at: fixture.created_at,
-          checked_at: fixture.updated_at,
-        },
-      };
-      const source = terminals[0]!;
-      const tab = {
-        ...source,
-        id: id(96),
-        accounts: [{ account_id: accountId, client, resolved_by: "explicit" }],
-        agent: {
-          ...source.agent!,
-          client,
-          role_id: id(97),
-          state: "waiting_input",
-        },
-      } satisfies Common_Terminal;
-      await open(
-        page,
-        [tab],
-        {
-          accounts: accounts.map((account) =>
-            account.id === linked.id ? linked : account,
-          ),
-          keyBalanceWait: true,
-        },
-        "agents",
-        language,
-      );
-      await opener(page, tab).click();
+      const { tab, accountId } = await openBalance(page, client, language);
       const refused = {
         ...tab,
         key_balance_refusal: { account_id: accountId, ...refusal },
@@ -512,6 +522,37 @@ for (const language of ["ru", "en"] as const) {
       );
     });
   }
+
+  test(`Continue releases a balance wait without letters_held in ${language}`, async ({
+    page,
+  }) => {
+    const { tab, accountId } = await openBalance(page, "codex", language);
+    const wait = {
+      id: "key_balance:1:1798000000000",
+      reason: "key_balance",
+      since: tab.agent.state_since,
+    } as const;
+    await publishTerminal(page, {
+      ...tab,
+      waits: wait,
+      key_balance_refusal: { account_id: accountId, kind: "balance" },
+    });
+    const line = page.locator(
+      ".role-tab-header:visible [data-key-balance-refusal]",
+    );
+    const button = line.getByRole("button", {
+      name: language === "ru" ? "Продолжить агента" : "Continue agent",
+      exact: true,
+    });
+    await expect(button).toBeVisible();
+    await button.click();
+    await expect(line).toHaveCount(0);
+    expect(
+      (await controlRequests(page)).filter(({ op }) => op === "agent.go_on"),
+    ).toEqual([
+      { op: "agent.go_on", args: { terminal_id: tab.id, id: wait.id } },
+    ]);
+  });
 
   test(`only an undated Claude 429 on a linked key gets the spending hint in ${language}`, async ({
     page,
