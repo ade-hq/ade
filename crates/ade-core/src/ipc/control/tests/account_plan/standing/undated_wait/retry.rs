@@ -160,6 +160,14 @@ impl Retry {
     }
 
     async fn first_refusal(&self, reason: Option<&str>) {
+        self.first_refusal_with_explanation(reason, None).await;
+    }
+
+    async fn first_refusal_with_explanation(
+        &self,
+        reason: Option<&str>,
+        explanation: Option<&str>,
+    ) {
         look(&self.core, self.first_look).await;
         for row in &self.stopped {
             let skip = wait("the target refusal at minute thirty", || {
@@ -186,6 +194,9 @@ impl Retry {
                 assert_eq!(skip["reason"], reason, "the refusal at minute thirty");
             } else {
                 assert!(skip["reason"].is_string());
+            }
+            if let Some(explanation) = explanation {
+                assert_eq!(skip["explanation"]["reason"], explanation);
             }
         }
         self.no_start();
@@ -542,7 +553,10 @@ async fn removing_the_local_paid_route_reopens_the_undated_cut() {
     };
     fs::write(&route, "forced_login_method = 'api'\n").unwrap();
     let questions = scene.target_questions();
-    scene.first_refusal(Some("billing_route_unknown")).await;
+    // The settings force API login without naming a key. The explanation drives the row.
+    scene
+        .first_refusal_with_explanation(Some("unavailable"), Some("billing_route_unknown"))
+        .await;
     assert_eq!(scene.target_questions(), questions);
     let next = scene.first_look + HALF_HOUR;
     scene.no_question_before(next).await;
@@ -563,9 +577,40 @@ async fn a_silent_target_keeps_the_half_hour_beside_a_later_named_reset() {
     scene.target_quota(100, Some(late));
     let silent = Account::create_codex(&mut owner, "silent-successor").await;
     silent.catalogue(&["gpt-6.2-sol"]);
-    store_program_no(&scene.core, &silent, now());
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":silent.id,"overage":"unknown","codex_top_up":"off"}),
+        )
+        .await);
+    let first_answer = silent.home.join(CODEX_LIMIT_ANSWER);
+    fs::write(
+        &first_answer,
+        json!({"rateLimits":{
+            "limitId":"codex",
+            "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600},
+            "credits":{"hasCredits":false,"unlimited":false,"balance":"0"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let read = owner
+        .req("account.read_limits", json!({"account_id":silent.id}))
+        .await;
+    assert_eq!(ok(&read)["reading"]["verdict"], "room");
+    {
+        let service = scene.core.service();
+        let store = service.store_handle().unwrap();
+        let account = store.lock().unwrap().account(&silent.id).unwrap().unwrap();
+        assert_eq!(
+            account.account.overage,
+            crate::wire::accounts::AccountOverage::None
+        );
+        assert!(!service.extra_charges_need_reading(&account));
+    }
     let no_quota = silent.home.join(TELLS_NO_LIMITS);
     fs::write(&no_quota, "").unwrap();
+    fs::remove_file(first_answer).unwrap();
     under_lock(&scene.core, || {
         scene
             .core
