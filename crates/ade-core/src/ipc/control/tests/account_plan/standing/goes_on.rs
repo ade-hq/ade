@@ -927,9 +927,17 @@ async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
     assert_eq!(mark("at_limit"), Some(0));
 
     five_hour(&core, &pair.first, (30, reset), now());
-    role.reports("UserPromptSubmit", json!({"prompt": "Check the build"}))
-        .await;
-    role.reports("Stop", json!({"background_tasks": []})).await;
+    let prompt_id = "check-the-build";
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt": "Check the build", "prompt_id": prompt_id}),
+    )
+    .await;
+    role.reports(
+        "Stop",
+        json!({"background_tasks": [], "prompt_id": prompt_id}),
+    )
+    .await;
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     assert_ne!(role.state(&core), "at_limit");
     core.service().pty.test_type(&terminal, b"exit\r");
