@@ -9,7 +9,7 @@ mod same_maker;
 pub(crate) mod text;
 mod told;
 
-pub(crate) use changed::{Heard, before};
+pub(crate) use changed::{Heard, before, presets_upgraded};
 pub(crate) use chosen::{
     Proposal, accepted, asks_for_checks, get, propose, proposed, save, set, shown, usual,
 };
