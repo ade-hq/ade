@@ -394,6 +394,94 @@ async fn the_old_prompts_late_stop_leaves_the_new_turn_running() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_for_the_running_turn_is_recorded_after_another_prompt_is_submitted() {
+    let (core, _vendor, mut owner, pair) = with_pair(quiet_core()).await;
+    core.service().pty.test_queue_turn_gates();
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    let cut = "original-limited-prompt";
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": cut, "prompt": "Build"}),
+    )
+    .await;
+    role.reports(
+        "StopFailure",
+        json!({"prompt_id": cut, "error": "rate_limit"}),
+    )
+    .await;
+    wait("the original prompt reaches the limit", || {
+        (role.state(&core) == "at_limit").then_some(())
+    })
+    .await;
+    let since = limited_since(&core, &role);
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": PROMPT, "prompt": "Check the build"}),
+    )
+    .await;
+    wait("the first prompt after the limit is running", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+
+    let later = "message-while-the-build-check-runs";
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": later, "prompt": "Check the logs too"}),
+    )
+    .await;
+    wait(
+        "Claude reports the second prompt while the first runs",
+        || {
+            let state = adapter(&core, &role.terminal)?;
+            (state["binding"]["state"] == "running" && state["turn_after_limit"]["prompt"] == later)
+                .then_some(())
+        },
+    )
+    .await;
+
+    role.reports("Stop", json!({"prompt_id": PROMPT})).await;
+    wait(
+        "the Stop naming the first prompt after the limit ends its turn",
+        || (role.state(&core) == "waiting_input").then_some(()),
+    )
+    .await;
+    assert!(adapter(&core, &role.terminal).unwrap()["binding"]["limit"].is_object());
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .undated_limit(terminal, 1)
+            .unwrap()
+            .is_none()
+    );
+    service
+        .pty
+        .test_look_at_undated_limits(&service, since + 30 * MINUTE);
+    assert!(waits(&mut owner, &pair.project, &role).await.is_null());
+    assert_eq!(traced(&core, NOTICE), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn matching_stop_ids_dated_limits_and_key_accounts_keep_their_existing_paths() {
     if !has_a_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
