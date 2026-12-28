@@ -15,6 +15,15 @@ struct HeldDispatch {
 
 impl HeldDispatch {
     async fn at_balance(core: &Core, team: &mut Team, launches: &mpsc::Receiver<Launch>) -> Self {
+        Self::queue_at_balance(core, team, launches, None).await
+    }
+
+    async fn queue_at_balance(
+        core: &Core,
+        team: &mut Team,
+        launches: &mpsc::Receiver<Launch>,
+        lead: Option<&mut Client>,
+    ) -> Self {
         let (account, first, _) = team.codex(core, launches).await;
         let (worker, launch) = team.resume(&first, launches).await;
         let terminal = &worker["terminal"];
@@ -25,7 +34,7 @@ impl HeldDispatch {
 
         // The dispatch may journal the work, but its stop and resume must wait for the role fence.
         let (release, fence) = hold_attempt(core, &team.project).await;
-        let response = dispatch(&mut team.owner, args).await;
+        let response = dispatch(lead.unwrap_or(&mut team.owner), args).await;
         let queued = ok(&response)["queued_dispatch"]["op_id"].clone();
         assert!(
             queued.is_string(),
@@ -287,7 +296,8 @@ async fn balance_mail_needs_no_resume_binding_and_retires_the_pending_launch_car
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
     let mut team = team_seeing_balance(&core).await;
-    let held = HeldDispatch::at_balance(&core, &mut team, &launches).await;
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let held = HeldDispatch::queue_at_balance(&core, &mut team, &launches, Some(&mut lead)).await;
     let card = {
         let service = core.service();
         let handle = service.store_handle().unwrap();
