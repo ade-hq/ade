@@ -946,14 +946,14 @@ export function createProjectTerminals(
     replaceDraft,
     moveRefusal,
     /**
-     * The same for the page, which shows no refusal that an open form shows. The page's buttons
-     * work beside the move window, and their refusals stand on the page.
+     * The same for the page, which shows no refusal that an open form shows: the move window shows
+     * the move's alone, and the replacement form any other.
      */
-    pageError: () =>
-      pressedForm()?.form === "replace" ||
-      (pressedForm()?.form === "move" && moveRefusal())
-        ? null
-        : operationError(),
+    pageError() {
+      const form = pressedForm()?.form;
+      const moveSaid = Boolean(moveRefusal());
+      return form && (form === "move") === moveSaid ? null : operationError();
+    },
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     /** Why the last start of the role was refused, until another operation ends. */

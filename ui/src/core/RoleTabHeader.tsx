@@ -1677,6 +1677,8 @@ export function RoleTabHeader(props: {
       closeOptions();
       return;
     }
+    // A window that gives its place to another takes its question with it.
+    if (panel()) setPending(undefined);
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
     if (kind === "replace") replaceDraft.open(replaceForm());
@@ -2537,17 +2539,20 @@ export function RoleTabHeader(props: {
       pressedForm() && launch !== undefined && launch.state !== "preparing"
     );
   };
+  /** The page keeps the refusal of an earlier move, which a pack's own refusal does not replace. */
+  const replaceError = () =>
+    props.controls.moveRefusal() ? null : props.controls.operationError();
   /** ADE-643: why the open form's last press started nothing. */
   const formRefusal = () => (
     <Show
       when={
         managedInForm() ||
-        (pressedForm() && (props.controls.operationError() || handoverError()))
+        (pressedForm() && (replaceError() || handoverError()))
       }
     >
       <div class="handover-refusal">
         <Show when={managedInForm()}>{versionNote()}</Show>
-        <Show when={props.controls.operationError()}>
+        <Show when={replaceError()}>
           {(error) => (
             <StartError
               controls={props.controls}
