@@ -222,13 +222,10 @@ impl Setup {
         let welcome = self.fixture.core.read(&mut *connection);
         assert_eq!(welcome["features"], greeting["features"]);
         self.fixture.connection = connection;
-        let db = self.fixture.db();
-        let team = "UPDATE projects SET agent_mode = 'team' WHERE id = ?1";
-        let changed = db.execute(team, [self.fixture.project.as_str()]);
-        assert_eq!(changed.unwrap(), 1);
-        let seat = "UPDATE roles SET seat = 'worker' WHERE id = ?1";
-        let changed = db.execute(seat, [self.first["role"]["id"].as_str()]);
-        assert_eq!(changed.unwrap(), 1);
+        let team = json!({"project_id":self.fixture.project, "mode":"team"});
+        ok(self.fixture.read("project.set_agent_mode", team));
+        let worker = json!({"role_id":self.first["role"]["id"], "set":"worker"});
+        ok(self.fixture.read("role.set_control", worker));
     }
 
     /// A task for the agent, which comes to it as a letter.
