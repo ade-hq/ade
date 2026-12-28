@@ -170,6 +170,13 @@ async function expectChargeDisclosure(
   const page = button.page();
   const before = await sentTimes(page, operation);
   await expect(button).toBeEnabled();
+  await button.scrollIntoViewIfNeeded();
+  await rendered(page);
+  const buttonBox = await button.boundingBox();
+  expect(
+    buttonBox,
+    "Start has a visible box before charges change",
+  ).not.toBeNull();
   for (const overage of ["unknown", "possible"] as const)
     await expect(wording(scope, account.label, overage)).toHaveCount(0);
 
@@ -195,6 +202,10 @@ async function expectChargeDisclosure(
         )
         .toBeVisible();
       await expect(wording(scope, account.label, previous)).toHaveCount(0);
+      expect(
+        await button.boundingBox(),
+        "the cost line leaves Start in its original position",
+      ).toEqual(buttonBox);
     });
   }
 
@@ -209,7 +220,19 @@ async function expectChargeDisclosure(
   expect(await sentTimes(page, operation)).toBe(before + 1);
 }
 
-test.describe("ADE-1121 cost disclosure", () => {
+test.describe(
+  "ADE-1121 cost disclosure",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The pointer press, keyboard repeat and position of Start must agree in both browser engines.",
+    },
+  },
+  costDisclosure,
+);
+
+function costDisclosure() {
   test("Past Sessions Continue discloses changed charges", async ({ page }) => {
     const title = "Первый разговор";
     await setup(page);
@@ -535,4 +558,4 @@ test.describe("ADE-1121 cost disclosure", () => {
       "agent.start",
     );
   });
-});
+}

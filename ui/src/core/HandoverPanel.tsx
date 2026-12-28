@@ -46,6 +46,7 @@ import { createPointerPress, createPress } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  accountCostHint,
   antigravityCloudWarning,
   accountName,
   launchChargeTerms,
@@ -68,6 +69,7 @@ import {
   usesAccountLaunchOrder,
   type LaunchPreview,
 } from "./launch-account";
+import { LaunchCostLine } from "./LaunchCostLine";
 import {
   createEarlyChargeCheck,
   previewChargeAccounts,
@@ -856,6 +858,17 @@ export function HandoverPanel(props: {
   });
   const accountHintId = createUniqueId();
   const cloudWarningId = createUniqueId();
+  const costId = createUniqueId();
+  const planCostAccount = press.hold(() => {
+    if (local() || !planned() || legacyWords()?.cost || cloudWarning())
+      return undefined;
+    const plan = planAccount();
+    const id = plan.account_id ?? plan.expect_account_id;
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+  });
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
@@ -1454,6 +1467,9 @@ export function HandoverPanel(props: {
             [
               !submitWhy() && legacyWords() ? accountHintId : undefined,
               cloudWarning() ? cloudWarningId : undefined,
+              accountCostHint(planCostAccount(), "narrow-card")
+                ? costId
+                : undefined,
               submitLine() ? ids.submitWhy : undefined,
             ]
               .filter(Boolean)
@@ -1488,6 +1504,7 @@ export function HandoverPanel(props: {
         >
           {submitLine() ?? text.estimating}
         </small>
+        <LaunchCostLine account={planCostAccount()} id={costId} />
       </div>
     </form>
   );

@@ -242,6 +242,7 @@ type LiveRoleFormProps = {
   submitDisabled?: boolean;
   /** The line that says why the button is off. */
   submitDescribedBy?: string;
+  submitNote?: JSX.Element;
   submitPress?: {
     onPointerDown: (event: PointerEvent) => void;
     onKeyDown: (event: KeyboardEvent) => void;
@@ -342,6 +343,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
           {props.submitLabel ?? strings.team.roster.live.startShort}
         </button>
       </div>
+      {props.submitNote}
     </form>
   );
 }

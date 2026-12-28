@@ -15,7 +15,10 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
-import { ChargeNoticeScope } from "../accounts/ChargeNoticeScope";
+import {
+  ChargeNoticeScope,
+  useChargeNotice,
+} from "../accounts/ChargeNoticeScope";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -62,6 +65,7 @@ import { UnreadMail } from "./UnreadMail";
 import { useControlActions } from "./ApprovalRows";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { hookStatus } from "./hook-status";
+import { accountCostHint, launchCostAccount } from "./launch-account";
 import { createAnswerView, ErrorMessage, PressNote, Progress } from "./parts";
 import { moveErrorText } from "./moves";
 import { plainModel, roleModel, rosterModel } from "./roster-model";
@@ -548,12 +552,25 @@ function WaitingRow(props: {
 }) {
   const nameId = createUniqueId();
   const launchAccountId = createUniqueId();
+  const costId = createUniqueId();
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
   const title = () => shownRoleTitle(props.role);
   const { launch } = props;
   const { naming } = launch;
+  const planCostAccount = props.hold(() =>
+    !props.asks && launch.planned()
+      ? launchCostAccount(
+          launch.preview(),
+          props.role,
+          props.controls.accounts()?.list(),
+        )
+      : undefined,
+  );
+  const planCost = useChargeNotice(costId, planCostAccount, () =>
+    accountCostHint(planCostAccount(), "narrow-card"),
+  );
   const terms = () => launch.terms();
   const startPress = createPointerPress(
     terms,
@@ -661,7 +678,8 @@ function WaitingRow(props: {
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
               aria-describedby={
-                launch.resolved() || until() ? launchAccountId : undefined
+                planCost.descriptionId() ??
+                (launch.resolved() || until() ? launchAccountId : undefined)
               }
               onPointerDown={startPress.begin}
               onKeyDown={startPress.key}
@@ -687,6 +705,13 @@ function WaitingRow(props: {
             {live.removeShort}
           </button>
         </span>
+        <Show when={planCost.visible()}>
+          {(line) => (
+            <small class="role-launch-cost" id={costId}>
+              {line()}
+            </small>
+          )}
+        </Show>
         <Show when={props.asks}>
           <SavedRoleStart
             controls={props.controls}

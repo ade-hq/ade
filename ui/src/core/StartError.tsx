@@ -1,7 +1,13 @@
 // The error of a start. When the account the person chose cannot start, or it changed since the form
 // showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+  Show,
+} from "solid-js";
 import { accountErrorText } from "../accounts/errors";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { moveChargeCheck } from "../accounts/extra-charges";
@@ -21,6 +27,7 @@ import {
   slowedText,
 } from "./holds";
 import {
+  accountCostHint,
   accountName,
   askedClient,
   changedAccount,
@@ -107,6 +114,16 @@ function LaunchRefusal(props: {
   const press = createPress();
   const choice = press.hold(() => planned.preview()?.next);
   const next = press.hold(() => moved() ?? choice()?.account_id);
+  const costId = createUniqueId();
+  const cost = press.hold(() =>
+    accountCostHint(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === next()),
+      "narrow-card",
+    ),
+  );
   const terms = () => {
     const attempted = props.attempted;
     return {
@@ -172,6 +189,7 @@ function LaunchRefusal(props: {
               type="button"
               class="primary"
               disabled={props.controls.busy()}
+              aria-describedby={cost() ? costId : undefined}
               onPointerDown={(event) => {
                 retryPress.begin(event);
                 press.begin(event);
@@ -187,6 +205,13 @@ function LaunchRefusal(props: {
             >
               {text.startByPlan(name(account()))}
             </button>
+            <Show when={cost()}>
+              {(line) => (
+                <p id={costId} class="role-launch-cost">
+                  {line()}
+                </p>
+              )}
+            </Show>
             <p class="muted">{text.startByPlanNote}</p>
           </>
         )}

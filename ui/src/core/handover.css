@@ -383,6 +383,10 @@
   background: var(--surface);
 }
 
+.handover-actions > .launch-cost-slot {
+  flex: 0 0 100%;
+}
+
 /* A press that begins on a button that is off goes to the form, so the button does not come on under
    the finger and take it. */
 .handover-panel > .handover-actions > button:disabled {

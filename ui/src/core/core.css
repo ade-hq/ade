@@ -1422,6 +1422,28 @@
   color: var(--warn);
 }
 
+.launch-cost-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.launch-cost-slot > span,
+.launch-cost-slot::before,
+.launch-cost-slot::after {
+  grid-area: 1 / 1;
+}
+
+.launch-cost-slot::before {
+  content: attr(data-unknown);
+  visibility: hidden;
+}
+
+.launch-cost-slot::after {
+  content: attr(data-possible);
+  visibility: hidden;
+}
+
 /* The longest line of this opening, unseen, holds the row's height, so the
    actions below never move while a reason comes and goes (B9). */
 .role-tab-menu .role-action-reason > span,

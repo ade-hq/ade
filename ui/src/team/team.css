@@ -2791,6 +2791,12 @@ textarea.role-input {
   background: var(--surface);
 }
 
+.agent-row-waiting > .role-launch-cost {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .agent-row-standalone .agent-row-identity {
   justify-self: start;
   max-inline-size: 100%;

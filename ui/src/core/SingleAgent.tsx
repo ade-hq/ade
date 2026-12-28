@@ -105,6 +105,7 @@ import {
   useControlActions,
 } from "./ApprovalRows";
 import {
+  accountCostHint,
   antigravityCloudWarning,
   accountName,
   launchChargeTerms,
@@ -674,13 +675,19 @@ function HandAgent(props: {
   createEffect(offered, (now) => draft.offer(now));
   const pending = () => draft.pending(offered());
   const press = createPress();
+  const adoptionCostId = createUniqueId();
+  const adoptionAccount = () =>
+    props.controls
+      .accounts()
+      ?.list()
+      .find((account) => account.id === pending()?.account_id);
   const adoptionWarning = press.hold(() =>
-    antigravityCloudWarning(
-      props.controls
-        .accounts()
-        ?.list()
-        .find((account) => account.id === pending()?.account_id),
-    ),
+    antigravityCloudWarning(adoptionAccount()),
+  );
+  const adoptionCost = press.hold(() =>
+    adoptionWarning()
+      ? undefined
+      : accountCostHint(adoptionAccount(), "narrow-card"),
   );
   const adoptionTerms = () => [
     props.controls.projectId(),
@@ -810,6 +817,9 @@ function HandAgent(props: {
                     type="submit"
                     class="primary"
                     disabled={props.controls.busy()}
+                    aria-describedby={
+                      adoptionCost() ? adoptionCostId : undefined
+                    }
                     {...adoptionPress.submit}
                   >
                     {text.adopt}
@@ -825,6 +835,13 @@ function HandAgent(props: {
                     {strings.terminal.role.cancel}
                   </button>
                 </div>
+                <Show when={adoptionCost()}>
+                  {(line) => (
+                    <p id={adoptionCostId} class="role-launch-cost">
+                      {line()}
+                    </p>
+                  )}
+                </Show>
               </form>
             )}
           </Show>
@@ -1487,6 +1504,16 @@ export function StartForm(props: {
         .find((row) => row.id === id),
     );
   });
+  const costId = createUniqueId();
+  const startCost = press.hold(() => {
+    if (local() || past.resume() || launchWarning()) return undefined;
+    const id = account() || shownPlanned();
+    const row = props.controls
+      .accounts()
+      ?.list()
+      .find((entry) => entry.id === id);
+    return accountCostHint(row, "narrow-card");
+  });
   const shownNextModel = press.hold(() => selection()?.preview?.next?.model);
   const startTerms = () => {
     const resume = local() ? undefined : past.resume();
@@ -1943,7 +1970,14 @@ export function StartForm(props: {
               (!local() && past.loading()) || naming() ? "true" : undefined
             }
             aria-describedby={
-              blocked() || unnamedWhy() || serverWhy() ? ids.reason : undefined
+              [
+                blocked() || unnamedWhy() || serverWhy()
+                  ? ids.reason
+                  : undefined,
+                startCost() ? costId : undefined,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
             }
           >
             <ClientMark client={startClient()} />
@@ -1958,6 +1992,13 @@ export function StartForm(props: {
                     : text.startClient(strings.accounts.clients[startClient()])}
           </button>
         </div>
+        <Show when={startCost()}>
+          {(line) => (
+            <p id={costId} class="role-launch-cost">
+              {line()}
+            </p>
+          )}
+        </Show>
         <Show when={chargeHint()}>
           {(line) => <p class="muted">{line()}</p>}
         </Show>

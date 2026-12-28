@@ -59,6 +59,7 @@ import {
 import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  accountCostHint,
   antigravityCloudWarning,
   accountName,
   launchChargeTerms,
@@ -172,6 +173,7 @@ export function CoreRoleForm(props: {
   const pausedAccountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
+  const costId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
   const [picked, setPicked] = createClientPick(
     () =>
@@ -481,6 +483,15 @@ export function CoreRoleForm(props: {
       .find((row) => row.id === id);
     return antigravityCloudWarning(account);
   });
+  const startCost = press.hold(() => {
+    if (local() || resume() || googleCloudWarning()) return undefined;
+    const id = selectedAccount(shownAccounts()) || shownPlanAccount();
+    const account = props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+    return accountCostHint(account, "narrow-card");
+  });
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -667,7 +678,23 @@ export function CoreRoleForm(props: {
           (introduces() && roleControl() && !roles())
         }
         submitPress={startPress.submit}
-        submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
+        submitDescribedBy={
+          [
+            modelAsked()?.empty ? modelWhyId : undefined,
+            startCost() ? costId : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
+        submitNote={
+          <Show when={startCost()}>
+            {(line) => (
+              <p id={costId} class="role-launch-cost">
+                {line()}
+              </p>
+            )}
+          </Show>
+        }
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {

@@ -18,7 +18,8 @@ import type {
 import { createPointerPress, createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { agents, type AgentProgram } from "../terminal/agents";
-import { launchChargeTerms } from "./launch-account";
+import { accountCostHint, launchChargeTerms } from "./launch-account";
+import { LaunchCostLine } from "./LaunchCostLine";
 import { plainHome } from "./moves";
 import { ErrorMessage, createAnswerView } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -382,6 +383,7 @@ export function TerminalSessionDialog(props: {
   close: () => void;
 }) {
   const heading = createUniqueId();
+  const costId = createUniqueId();
   const client = () => agents[props.program].client;
   const press = createPress();
   const picker = createPastSessions(props.controls, client, press.hold);
@@ -443,6 +445,16 @@ export function TerminalSessionDialog(props: {
       gateError() ||
       (gate() && gate() !== checked()?.request),
     );
+  const costAccount = press.hold(() => {
+    const resume = picker.resume();
+    // A saved Codex session needs the core's answer about its payer.
+    if (resume?.client === "codex") return undefined;
+    const id = picker.destination() ?? resume?.account_id;
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+  });
   const terms = () => {
     const resume = picker.resume();
     const destination = picker.destination();
@@ -529,6 +541,9 @@ export function TerminalSessionDialog(props: {
             type="submit"
             class="primary"
             disabled={blocked()}
+            aria-describedby={
+              accountCostHint(costAccount(), "narrow-card") ? costId : undefined
+            }
             {...startPress.submit}
           >
             {picker.selected() || picker.lost()
@@ -539,6 +554,7 @@ export function TerminalSessionDialog(props: {
             {strings.terminal.role.cancel}
           </button>
         </div>
+        <LaunchCostLine account={costAccount()} id={costId} />
         <Show when={refused() && !shownError()}>
           <div class="press-answer" ref={answer.place}>
             {props.operationError()}

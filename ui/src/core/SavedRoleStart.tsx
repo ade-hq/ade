@@ -36,6 +36,7 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import {
+  accountCostHint,
   accountName,
   antigravityCloudWarning,
   chargeCheckHint,
@@ -465,18 +466,6 @@ export function SavedRoleStart(props: {
       legacy()?.resolution,
       model().trim() || props.role.model,
     );
-  const costId = createUniqueId();
-  const cost = useChargeNotice(
-    costId,
-    legacyCostAccount,
-    () => legacyWords()?.cost,
-  );
-  const legacyCost = cost.visible;
-  const legacyCheck = () => {
-    if (!legacyCost()) return undefined;
-    const account = legacyCostAccount();
-    return account && canCheckUnknownCharges(account) ? account.id : undefined;
-  };
   const cloudWarning = props.hold(() => {
     if (legacyWords()?.cost) return;
     const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
@@ -487,6 +476,30 @@ export function SavedRoleStart(props: {
         .find((account) => account.id === id),
     );
   });
+  const plannedCostAccount = props.hold(() => {
+    if (!launch.planned() || props.role.local) return undefined;
+    const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
+    return controls
+      .accounts()
+      ?.list()
+      .find((account) => account.id === id);
+  });
+  const plannedCost = () =>
+    cloudWarning()
+      ? undefined
+      : accountCostHint(plannedCostAccount(), "narrow-card");
+  const costId = createUniqueId();
+  const cost = useChargeNotice(
+    costId,
+    () => legacyCostAccount() ?? plannedCostAccount(),
+    () => legacyWords()?.cost ?? plannedCost(),
+  );
+  const legacyCost = cost.visible;
+  const legacyCheck = () => {
+    if (!legacyCost()) return undefined;
+    const account = legacyCostAccount();
+    return account && canCheckUnknownCharges(account) ? account.id : undefined;
+  };
   const startTerms = () => ({
     launch: launch.terms(
       charged()?.start?.id ?? accountChoice(),
@@ -790,7 +803,7 @@ export function SavedRoleStart(props: {
                   chargeHint() && !chargeProgress.active() && !legacyWords()
                     ? accountHintId
                     : undefined,
-                  cost.descriptionId() !== costId
+                  launch.planned() || cost.descriptionId() !== costId
                     ? cost.descriptionId()
                     : undefined,
                   empty() ? whyId : undefined,
@@ -814,6 +827,13 @@ export function SavedRoleStart(props: {
                 ? strings.core.launchAccount.checkingCharges
                 : strings.team.roster.live.startShort}
             </button>
+            <Show when={launch.planned() && cost.visible()}>
+              {(line) => (
+                <p id={costId} class="role-launch-cost">
+                  {line()}
+                </p>
+              )}
+            </Show>
             <Show when={!chargeProgress.active() && chargeHint()}>
               <p id={accountHintId} class="muted">
                 {chargeHint()}
