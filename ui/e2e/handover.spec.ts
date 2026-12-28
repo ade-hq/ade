@@ -2,7 +2,13 @@
 // header (handover.md 5.1 to 5.4). The fake core answers the preview from the
 // target the page asks about, records the relaunch and confirmation requests,
 // and keeps the handover in `sessionStorage`, so a reload reads the same step.
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -12,6 +18,7 @@ import type {
   Common_AdapterHandoverPart,
   Common_Project,
   Common_Terminal,
+  Common_account_plan_preview_result,
   Session_SandboxAvailability,
 } from "../src/ipc/wire.generated";
 
@@ -358,6 +365,7 @@ type Setup = FixtureBuild & {
   worktreeSandbox?: WorktreeSandbox;
   liveCatalog?: boolean;
   managedClaude?: boolean;
+  secondAccountId: string;
   passiveCodexCatalog?: boolean;
   legacyClaudeCatalog?: boolean;
 };
@@ -377,6 +385,7 @@ function handoverBridge({
   worktreeSandbox,
   liveCatalog,
   managedClaude,
+  secondAccountId,
   passiveCodexCatalog,
   legacyClaudeCatalog,
   build,
@@ -838,6 +847,8 @@ function handoverBridge({
                 break;
               case "account.plan.preview":
                 reply(frame.id, {
+                  outcome: null,
+                  active: null,
                   choice: null,
                   next: {
                     account_id: secondAccountId,
@@ -850,8 +861,12 @@ function handoverBridge({
                     transition:
                       frame.args.session === "new" ? "start" : "resume",
                   },
+                  reason: null,
+                  retry_at: null,
                   limits: [],
-                });
+                  auto_move: false,
+                  skipped: [],
+                } satisfies Common_account_plan_preview_result);
                 break;
               case "account.model_options": {
                 if (passiveCodexCatalog && frame.args.client === "codex") {
@@ -1275,6 +1290,7 @@ async function start(
     worktreeSandbox: options.worktreeSandbox,
     liveCatalog: options.liveCatalog,
     managedClaude: options.managedClaude,
+    secondAccountId,
     passiveCodexCatalog: options.passiveCodexCatalog,
     legacyClaudeCatalog: options.legacyClaudeCatalog,
   });
@@ -1311,9 +1327,31 @@ async function choose(form: Locator, field: string, option: RegExp) {
   await expect(form.getByRole("listbox", { name: field })).toHaveCount(0);
 }
 
-test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({ page }, info) => {
+async function openManagedReplace(page: Page, info: TestInfo) {
+  page.on("pageerror", (error) => {
+    console.log("Browser page error:", error.stack ?? error.message);
+  });
   await start(page, 1440, { managedClaude: true, terminals: [idle] });
-  const form = await openPanel(await singleAgent(page));
+  try {
+    return await openPanel(await singleAgent(page));
+  } catch (error) {
+    await page
+      .screenshot({
+        path: info.outputPath("replace-setup-failed.png"),
+        animations: "disabled",
+        timeout: 5000,
+      })
+      .catch((failure: unknown) => {
+        console.log("Setup screenshot failed:", failure);
+      });
+    throw error;
+  }
+}
+
+test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({
+  page,
+}, info) => {
+  const form = await openManagedReplace(page, info);
   await expect(
     form.getByRole("radio", { name: "Продолжить эту сессию" }),
   ).toBeChecked();
@@ -1323,7 +1361,10 @@ test("@chromium Replace shows the plan model for a continuation without a saved 
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
   console.log(`Replace model row: ${JSON.stringify(label)}`);
-  await page.screenshot({ path: info.outputPath("replace-model.png"), animations: "disabled" });
+  await shot(page, {
+    path: info.outputPath("replace-model.png"),
+    animations: "disabled",
+  });
   await submit.click();
   await expect
     .poll(async () => (await requests(page)).at(-1))
@@ -1338,9 +1379,10 @@ test("@chromium Replace shows the plan model for a continuation without a saved 
   expect(label).toContain("Claude Opus 5.5");
 });
 
-test("@chromium Replace switches the model row to the fresh handover plan and sends the selected effort", async ({ page }, info) => {
-  await start(page, 1440, { managedClaude: true, terminals: [idle] });
-  const form = await openPanel(await singleAgent(page));
+test("@chromium Replace switches the model row to the fresh handover plan and sends the selected effort", async ({
+  page,
+}, info) => {
+  const form = await openManagedReplace(page, info);
   await expect(
     form.getByRole("radio", { name: "Продолжить эту сессию" }),
   ).toBeChecked();
@@ -1360,7 +1402,10 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
   console.log(`Replace model row: ${JSON.stringify(label)}`);
-  await page.screenshot({ path: info.outputPath("replace-model.png"), animations: "disabled" });
+  await shot(page, {
+    path: info.outputPath("replace-model.png"),
+    animations: "disabled",
+  });
   await submit.click();
   await expect
     .poll(async () => (await requests(page)).at(-1))

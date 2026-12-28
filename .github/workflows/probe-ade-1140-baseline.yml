@@ -47,6 +47,7 @@ jobs:
           path: |
             probe-artifacts/chromium.log
             artifacts/browser/**/*.png
+            artifacts/browser/**/error-context.md
           retention-days: 7
 
   native:
