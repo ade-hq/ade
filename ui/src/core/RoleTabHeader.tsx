@@ -1456,10 +1456,17 @@ export function RoleTabHeader(props: {
     createEffect(
       () => stopped() && readingPayer(session),
       (reading) => {
+        console.info("ADE1092 wait", session, reading, Date.now());
         setExpired(false);
         if (!reading) return;
-        const timer = setTimeout(() => setExpired(true), 5_000);
-        return () => clearTimeout(timer);
+        const timer = setTimeout(() => {
+          console.info("ADE1092 expired", session, Date.now());
+          setExpired(true);
+        }, 5_000);
+        return () => {
+          console.info("ADE1092 clear", session, Date.now());
+          clearTimeout(timer);
+        };
       },
     );
     return expired;
@@ -2388,8 +2395,12 @@ export function RoleTabHeader(props: {
               .join(" ") || undefined
       }
       showReason={props.startOnly}
-      onPointerDown={press.begin}
+      onPointerDown={(event) => {
+        console.info("ADE1092 Start pointerdown", event.clientX, event.clientY, Date.now());
+        press.begin(event);
+      }}
       run={closeThen(() => {
+        console.info("ADE1092 Start click", planStartAccount() === shownPlanStartAccount(), startCostLine() === heldStartCostLine(), Date.now());
         if (
           planStartAccount() !== shownPlanStartAccount() ||
           startCostLine() !== heldStartCostLine()
@@ -2856,6 +2867,7 @@ export function RoleTabHeader(props: {
           props.onDialog?.();
           return Boolean(props.onDialog);
         case "role.start": {
+          console.info("ADE1092 palette", startSession(), startReason(), naming(startSession()), Boolean(managedFallback()), Date.now());
           const fallback = managedFallback();
           if (fallback) {
             fallback();

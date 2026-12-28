@@ -1,7 +1,7 @@
-name: ADE-1092 stopped controls proof
+name: ADE-1092 stopped payer diagnosis
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-stopped-card-proof"]
+    branches: ["DXVSI/probe-ade-1092-stopped-diagnosis"]
 defaults:
   run:
     shell: bash
@@ -34,115 +34,36 @@ jobs:
       - &dependencies
         name: Install dependencies
         run: bun install --frozen-lockfile
-      - name: Check the product arm
-        run: bun run types
-      - name: Check the baseline arm
-        run: |
-          bash scripts/ci/probe-ade-1092-stopped-card.sh baseline
-          bun run types
+      - run: bun run types
 
-  named:
-    name: ${{ matrix.engine }} · ${{ matrix.arm }} · named cases
-    needs: types
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-        arm: [fixed, baseline]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
-      ARM: ${{ matrix.arm }}
-    steps:
-      - *checkout
-      - *node
-      - *bun
-      - *dependencies
-      - name: Make the baseline tree
-        if: matrix.arm == 'baseline'
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh baseline
-      - &build
-        name: Build the page
-        run: bun run build
-      - &image
-        name: Pull pinned Playwright image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run every named case and check the asserted result
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
-        if: always()
-        with:
-          name: ${{ matrix.engine }}-${{ matrix.arm }}-named
-          path: |
-            named.json
-            artifacts/browser/
-          retention-days: 3
-
-  whole:
-    name: ${{ matrix.engine }} · ${{ matrix.part }}
-    needs: named
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-        part:
-          [
-            role-tab-1,
-            role-tab-2,
-            start-account-1,
-            start-account-2,
-            start-account-3,
-            roster-start,
-          ]
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
-      PART: ${{ matrix.part }}
-    steps:
-      - *checkout
-      - *node
-      - *bun
-      - *dependencies
-      - *build
-      - *image
-      - name: Run the file part
-        run: |
-          case "$PART" in
-            role-tab-*) file=role-tab; shard="${PART##*-}/2" ;;
-            start-account-*) file=start-account; shard="${PART##*-}/3" ;;
-            roster-start) file=roster-start; shard="1/1" ;;
-          esac
-          bash scripts/browser-e2e.sh "ui/e2e/$file.spec.ts" --project="$ENGINE" \
-            --shard="$shard" --grep-invert 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
-
-  frames:
-    name: Stopped card frames
+  trace:
+    name: ${{ matrix.engine }} · diagnose payer
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
     steps:
       - *checkout
       - *node
       - *bun
       - *dependencies
-      - *build
-      - *image
-      - name: Capture every payer state
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Trace all four cases
         run: >-
-          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project=chromium
-          --grep 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
+          bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project="$ENGINE"
+          --grep 'ADE-1092 (the palette cannot|a late plan|a different saved Codex payer|a plan cost change)'
+          --workers=2 --retries=0 --reporter=list
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: ADE-1092-frames
-          path: artifacts/ade-1092/
+          name: ${{ matrix.engine }}-payer-trace
+          path: artifacts/browser/
           retention-days: 3

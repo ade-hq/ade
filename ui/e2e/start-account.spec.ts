@@ -6995,6 +6995,17 @@ test(
   "ADE-1092 the palette cannot start a stopped agent before the payer answer",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    page.on("console", (message) => {
+      if (message.text().includes("ADE1092")) console.log(message.text());
+    });
+    await page.addInitScript(() => {
+      for (const name of ["pointerdown", "pointerup", "pointercancel", "click", "blur"]) {
+        window.addEventListener(name, (event) => {
+          const target = event.target;
+          console.info("ADE1092 DOM", name, target instanceof HTMLElement ? target.closest("button")?.textContent ?? target.tagName : "window", Date.now());
+        }, true);
+      }
+    });
     const account: Common_Account = { ...legacyIncluded, overage: "possible" };
     const view = await stoppedCardWithAccount(page, 390, account, true);
     await page.keyboard.press("Control+K");
@@ -7006,6 +7017,8 @@ test(
       await view.relaunches(),
       "The palette sends no Start before the payer answer",
     ).toEqual([]);
+    await settled(page);
+    console.log("ADE1092 palette before reply", await view.changed(), await sentTimes(page, "agent.relaunch"));
     if (await palette.isVisible()) await page.keyboard.press("Escape");
     await answerWith(
       page,
@@ -7101,6 +7114,17 @@ test(
   "ADE-1092 a late plan and its silent preview share one five-second wait",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    page.on("console", (message) => {
+      if (message.text().includes("ADE1092")) console.log(message.text());
+    });
+    await page.addInitScript(() => {
+      for (const name of ["pointerdown", "pointerup", "pointercancel", "click", "blur"]) {
+        window.addEventListener(name, (event) => {
+          const target = event.target;
+          console.info("ADE1092 DOM", name, target instanceof HTMLElement ? target.closest("button")?.textContent ?? target.tagName : "window", Date.now());
+        }, true);
+      }
+    });
     await page.clock.install();
     await addLateAnswers(page, "account.plan.get");
     const account = legacyIncluded;
@@ -7137,7 +7161,9 @@ test(
     await start.dispatchEvent("click");
     expect(await view.relaunches()).toEqual([]);
 
+    console.log("ADE1092 check before", await page.evaluate(() => Date.now()));
     await page.clock.runFor(2_000);
+    console.log("ADE1092 check after", await page.evaluate(() => Date.now()));
     await expect(
       cost,
       "The fallback uses the first wait's deadline",
@@ -7225,6 +7251,17 @@ test(
   "ADE-1092 a different saved Codex payer arriving during Start requires a new press",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    page.on("console", (message) => {
+      if (message.text().includes("ADE1092")) console.log(message.text());
+    });
+    await page.addInitScript(() => {
+      for (const name of ["pointerdown", "pointerup", "pointercancel", "click", "blur"]) {
+        window.addEventListener(name, (event) => {
+          const target = event.target;
+          console.info("ADE1092 DOM", name, target instanceof HTMLElement ? target.closest("button")?.textContent ?? target.tagName : "window", Date.now());
+        }, true);
+      }
+    });
     await addLateAnswers(page);
     const account = legacyIncluded;
     const terminal = legacyStopped(true);
@@ -7250,6 +7287,7 @@ test(
     await expect(start).toBeEnabled();
     await expect(cost).toHaveCount(0);
     const box = await stoppedButtonBox(start);
+    console.log("ADE1092 pointer target", box, await page.evaluate(({x, y}) => document.elementFromPoint(x, y)?.closest("button")?.textContent, box));
     await page.mouse.move(box.x, box.y);
     await page.mouse.down();
     try {
@@ -7272,6 +7310,7 @@ test(
     } finally {
       await page.mouse.up();
     }
+    console.log("ADE1092 after pointerup", await view.changed(), await sentTimes(page, "agent.relaunch"));
     expect(
       await view.relaunches(),
       "The old payer cannot authorize Resume",
@@ -7288,6 +7327,17 @@ test(
   "ADE-1092 a plan cost change during the press requires a new Start press",
   { annotation: stoppedCardChargeCoverage },
   async ({ page }) => {
+    page.on("console", (message) => {
+      if (message.text().includes("ADE1092")) console.log(message.text());
+    });
+    await page.addInitScript(() => {
+      for (const name of ["pointerdown", "pointerup", "pointercancel", "click", "blur"]) {
+        window.addEventListener(name, (event) => {
+          const target = event.target;
+          console.info("ADE1092 DOM", name, target instanceof HTMLElement ? target.closest("button")?.textContent ?? target.tagName : "window", Date.now());
+        }, true);
+      }
+    });
     await addLateAnswers(page);
     const account = legacyIncluded;
     const terminal = legacyStopped(false);
