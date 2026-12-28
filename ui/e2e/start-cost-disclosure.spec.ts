@@ -442,6 +442,119 @@ function costDisclosure() {
     });
   });
 
+  for (const width of [390, 1440]) {
+    test(`Enable Dialogue and Start each show their own refusal at ${width}`, async ({
+      page,
+    }) => {
+      const terminal = resumableWorker();
+      const roleId = terminal.agent!.role_id;
+      const initial = { ...subscription, overage: "unknown" as const };
+      const paid = { ...spare, overage: "possible" as const };
+      const next = plan(initial);
+      await setup(page, {
+        accounts: [initial, paid],
+        roles: [confirmedWorker(terminal.generation)],
+        terminals: [terminal],
+        dialogueTurn: null,
+        dialogueItems: [],
+        planPreviews: {
+          [roleId]: { ...next, next: { ...next.next!, transition: "resume" } },
+        },
+        launches: [{ changedTo: paid.id }, "no_account"],
+      });
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+      await page.goto(
+        `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
+      );
+      if (width === 390)
+        await page.locator(".terminal-head .role-tab-dialog").click();
+      const terminalsPanel = page.locator(".project-terminals");
+      const dialogue = terminalsPanel.locator(".role-view-dialogue:visible");
+      const enable = dialogue.getByRole("button", {
+        name: ru.terminal.dialogue.composer.enable,
+        exact: true,
+      });
+      const start =
+        width === 390
+          ? headerStart(page)
+          : terminalsPanel.locator(
+              ".stopped-role .role-tab-action button.primary",
+            );
+      const firstCost = words.overageUnknown(initial.label);
+      const nextCost = words.overagePossible(paid.label);
+      const changed = words.changed(initial.label, paid.label);
+      await expect(
+        visibleDialogueCost(dialogue, initial.label, "unknown"),
+      ).toBeVisible();
+      await holdAnswers(page, "account.plan.preview");
+      await enable.click();
+      await expect(
+        dialogue.getByRole("alert").getByText(changed, { exact: true }),
+        "the Enable Dialogue refusal belongs to the dialogue panel",
+      ).toBeVisible();
+      const alert = dialogue.getByRole("alert");
+      await expect(terminalsPanel.getByRole("alert")).toHaveCount(1);
+      const cost = dialogue.getByText(nextCost, { exact: true });
+      await expect(enable).toHaveAccessibleDescription(nextCost);
+      await expect(start).toHaveAccessibleDescription(firstCost);
+      await expect
+        .poll(
+          async () => {
+            const boxes = await Promise.all(
+              [enable, alert, cost].map((part) => part.boundingBox()),
+            );
+            const [button, refusal, disclosure] = boxes;
+            return Boolean(
+              button &&
+              refusal &&
+              disclosure &&
+              button.y + button.height <= refusal.y &&
+              refusal.y + refusal.height <= disclosure.y,
+            );
+          },
+          {
+            message: "the refusal stands between Enable Dialogue and its cost",
+          },
+        )
+        .toBe(true);
+
+      if (width === 390) {
+        const startCost = dialogue
+          .locator(".dialogue-stopped-notes")
+          .getByText(firstCost, { exact: true });
+        const top = () =>
+          page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+        const before = await top();
+        // Use the page's right gutter so the wheel reaches the document.
+        await page.mouse.move(width - 2, 800);
+        await page.mouse.wheel(0, 844);
+        await expect.poll(top).toBeGreaterThan(before);
+        await expect(
+          startCost,
+          "Start's cost is reachable by scrolling down",
+        ).toBeInViewport({ ratio: 1 });
+      }
+
+      await start.click();
+      await expect(dialogue.getByRole("alert")).toHaveCount(0);
+      const startAnswer =
+        width === 390
+          ? terminalsPanel
+          : terminalsPanel.locator(".role-view-terminal");
+      await expect(startAnswer.getByRole("alert")).toBeVisible();
+      await expect(terminalsPanel.getByRole("alert")).toHaveCount(1);
+      await expect(page.getByText(changed, { exact: true })).toHaveCount(0);
+      expect(
+        (await controlRequests(page))
+          .filter(({ op }) => op === "agent.relaunch")
+          .map(({ args }) => args),
+      ).toMatchObject([
+        { expect_account_id: initial.id, managed: true, session: "resume" },
+        { expect_account_id: initial.id, session: "resume" },
+      ]);
+    });
+  }
+
   for (const [planned, width] of [
     [true, 390],
     [true, 1440],
