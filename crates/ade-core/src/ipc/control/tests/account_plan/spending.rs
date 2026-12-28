@@ -206,10 +206,35 @@ async fn only_the_owner_can_enable_or_raise_spending_with_current_consent() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacing_the_key_switches_spending_off_with_the_new_binding() {
+    check_consent_after_key_change(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_and_adding_the_key_again_needs_fresh_spending_consent() {
+    check_consent_after_key_change(true).await;
+}
+
+async fn check_consent_after_key_change(remove_first: bool) {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
+    let project = core.project("key-change");
     let (account, vendor) = linked_claude_with_vendor(&core, &mut owner).await;
     turn_spending_on(&mut owner, &account, 2000, 0).await;
+    let revision = if remove_first {
+        let removed = owner
+            .mutation(
+                "account.key_remove",
+                json!({"account_id":account.id}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let view = &ok(&removed)["account"];
+        assert_eq!(view["key"]["state"], "missing", "{view}");
+        assert_eq!(view["spending"]["on"], false, "{view}");
+        3
+    } else {
+        2
+    };
     let synthetic = format!("stand-in-replacement-{}", Uuid::now_v7());
     let id = Uuid::now_v7();
     let replacement = owner.mutation(
@@ -224,14 +249,35 @@ async fn replacing_the_key_switches_spending_off_with_the_new_binding() {
     .expect("replacement reaches the synthetic vendor");
     let replacing = &ok(&response)["account"]["spending"];
     assert_eq!(replacing["on"], false, "{replacing}");
-    assert_eq!(replacing["revision"], 2);
+    assert_eq!(replacing["revision"], revision);
+    assert_eq!(replacing["replaced"], true);
     assert_eq!(replacing["limit"]["amount_minor"], 2000);
 
     core.restart();
     let mut owner = core.owner().await;
-    let restored = spending(&mut owner, &account).await;
-    assert_eq!(restored["on"], false, "{restored}");
-    assert_eq!(restored["revision"], 2);
+    let after_restart = spending(&mut owner, &account).await;
+    assert_eq!(after_restart["on"], false, "{after_restart}");
+    assert_eq!(after_restart["revision"], revision);
+    assert_eq!(after_restart["replaced"], true);
+    let lower_without_consent = owner
+        .mutation(
+            "account.spending_set",
+            json!({
+                "account_id":account.id, "expected_revision":revision, "on":true,
+                "limit":{"amount_minor":1500, "currency":"USD", "period":"month"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        lower_without_consent["error"]["details"]["reason"], "spending_consent_required",
+        "{lower_without_consent}"
+    );
+    let start = start_line(&mut owner, &project, &account, "after-key-change").await;
+    assert_eq!(
+        start["error"]["details"]["reason"], "key_spending_replaced",
+        "{start}"
+    );
     let old_consent = owner
         .mutation(
             "account.spending_set",
@@ -246,8 +292,41 @@ async fn replacing_the_key_switches_spending_off_with_the_new_binding() {
         old_consent["error"]["details"]["reason"], "stale_revision",
         "{old_consent}"
     );
-    turn_spending_on(&mut owner, &account, 2000, 2).await;
+    turn_spending_on(&mut owner, &account, 2000, revision).await;
     assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_for_an_old_entry_does_not_authorize_a_lower_limit_on_the_new_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let account = linked_claude(&core, &mut owner).await;
+    turn_spending_on(&mut owner, &account, 2000, 0).await;
+    // Isolate the admission check by giving the enabled policy a stale entry
+    // reference without going through the replacement that would disable it.
+    core.db()
+        .execute(
+            "UPDATE account_spending SET key_slot = ?2 WHERE account_id = ?1",
+            params![account.id, Uuid::now_v7().to_string()],
+        )
+        .unwrap();
+    let attempt = owner
+        .mutation(
+            "account.spending_set",
+            json!({
+                "account_id":account.id, "expected_revision":1, "on":true,
+                "limit":{"amount_minor":1500, "currency":"USD", "period":"month"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        attempt["error"]["details"]["reason"], "spending_consent_required",
+        "{attempt}"
+    );
+    let policy = spending(&mut owner, &account).await;
+    assert_eq!(policy["revision"], 1);
+    assert_eq!(policy["limit"]["amount_minor"], 2000);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
