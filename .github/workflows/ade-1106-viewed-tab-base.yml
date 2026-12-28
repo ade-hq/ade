@@ -1,0 +1,137 @@
+name: ADE-1106 baseline
+on:
+  push:
+    branches: [DXVSI/probe-ade-1106-viewed-tab-base]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  compile:
+    name: Clippy with tests (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+
+  cases:
+    name: Baseline cases (${{ matrix.os }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Build the library test binary
+        run: cargo test --locked -p ade-core --lib --features test-loopback,sandbox --no-run
+      - name: Run each new case ten times
+        run: |
+          mkdir -p baseline-logs
+          red=(
+            a_viewed_claude_tab_does_not_hold_the_workers_stop
+            a_viewed_codex_tab_does_not_hold_the_workers_stop
+            a_viewed_qwen_tab_does_not_hold_the_workers_stop
+            focus_and_terminal_replies_do_not_hold_the_workers_stop
+            a_mouse_report_split_between_chunks_does_not_hold_the_workers_stop
+          )
+          green=(
+            a_tab_without_input_does_not_hold_the_workers_stop
+            a_letter_in_the_tab_holds_the_workers_stop
+            pasted_input_holds_the_workers_stop
+            an_arrow_in_a_draft_holds_the_workers_stop
+            a_line_sent_without_a_client_report_holds_the_workers_stop
+            a_report_and_key_in_one_chunk_hold_the_workers_stop
+          )
+          failed=0
+          run_case() {
+            local expected="$1" case_name="$2" round="$3" status=0
+            local log="baseline-logs/$round-$case_name.log"
+            cargo test --locked -p ade-core --lib --features test-loopback,sandbox \
+              "viewed_tab::$case_name" -- --nocapture >"$log" 2>&1 || status=$?
+            printf '\nRound %s: %s (%s expected)\n' "$round" "$case_name" "$expected"
+            grep -E '^test result:| panicked at |^the idle worker must stop|^error:' "$log" || true
+            if [[ "$expected" == red ]]; then
+              if [[ "$status" -eq 0 ]] ||
+                ! grep -Fq 'the idle worker must stop after the hand-in: pending=true' "$log" ||
+                ! grep -Fq '0 passed; 1 failed;' "$log"; then
+                failed=1
+                cat "$log"
+              fi
+            elif [[ "$status" -ne 0 ]] || ! grep -Fq '1 passed; 0 failed;' "$log"; then
+              failed=1
+              cat "$log"
+            fi
+          }
+          for round in {1..10}; do
+            for case_name in "${red[@]}"; do
+              run_case red "$case_name" "$round"
+            done
+            for case_name in "${green[@]}"; do
+              run_case green "$case_name" "$round"
+            done
+          done
+          exit "$failed"
+      - name: Keep full case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1106-baseline-${{ matrix.os }}
+          path: baseline-logs/
+          if-no-files-found: ignore
