@@ -1,4 +1,4 @@
-name: ADE-1069 A2 and B executable revisions
+name: ADE-1069 A2 and B joined core
 
 on:
   push:
@@ -71,7 +71,7 @@ jobs:
           cargo clippy --locked -p ade-core --lib --tests --features "$features" -- -D warnings
   cases:
     needs: compile
-    name: ${{ matrix.platform }} claude_adapter and revision cases (${{ matrix.mode }})
+    name: ${{ matrix.platform }} core (${{ matrix.mode }})
     if: github.repository == 'ade-hq/ade'
     timeout-minutes: 76
     runs-on: ${{ matrix.os }}
@@ -119,46 +119,30 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run all claude_adapter integration cases
+      - name: Run every target of this core build
         env:
           PROBE_MODE: ${{ matrix.mode }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           features=sandbox
           if [[ "$PROBE_MODE" == loopback ]]; then features=test-loopback,sandbox; fi
-          cargo metadata --locked --no-deps --format-version 1 > ade-1069-targets.json
-          log=ade-1069-claude-adapter.log
-          if cargo test --locked -p ade-core --features "$features" --test claude_adapter \
-            --no-fail-fast 2>&1 | tee "$log"; then
+          cargo metadata --locked --no-deps --format-version 1 > ade-1069-targets.json || exit "$?"
+          log="ade-1069-core-$PROBE_MODE.log"
+          if cargo test --locked -p ade-core --no-fail-fast --features "$features" 2>&1 | tee "$log"; then
             status=0
           else
             pipeline=("${PIPESTATUS[@]}")
             status=${pipeline[0]}
             if [[ ${pipeline[1]} != 0 ]]; then exit "${pipeline[1]}"; fi
           fi
-          node scripts/ci/ade-1069-core-results.mjs "$log" "$status" "$features" claude_adapter
-      - name: Check missing, appearing and replaced executable revisions
-        env:
-          PROBE_MODE: ${{ matrix.mode }}
-        run: |
-          set -euo pipefail
-          features=sandbox
-          if [[ "$PROBE_MODE" == loopback ]]; then features=test-loopback,sandbox; fi
-          prefix=ipc::control::tests::account_plan::codex_rights
-          for name in \
-            a_codex_version_without_a_readable_file_revision_can_start \
-            a_codex_file_that_appears_during_the_version_read_is_asked_again \
-            a_codex_replaced_during_version_read_is_asked_again_before_launch; do
-            log="ade-1069-$name.log"
-            cargo test --locked -p ade-core --features "$features" --lib \
-              "$prefix::$name" -- --exact 2>&1 | tee "$log"
-            grep -F "test result: ok. 1 passed; 0 failed;" "$log"
-          done
+          node scripts/ci/ade-1069-core-results.mjs "$log" "$status" "$features"
       - name: Upload proof logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1069-joined-revisions-${{ matrix.platform }}-${{ matrix.mode }}
-          path: ade-1069-*.log
+          name: ade-1069-joined-${{ matrix.platform }}-${{ matrix.mode }}
+          path: |
+            ade-1069-*.log
+            ade-1069-targets.json
           if-no-files-found: ignore
           retention-days: 7
