@@ -13,9 +13,10 @@ leave. Anna edits on her existing board. Ben's copy is read-only.
 Use one registered repository project, including a single-agent project,
 and one guest. The trial uses a link alone. Neither person needs an adehq
 login or verified email. The guest needs neither Git nor a model account.
-Joining creates a view in Projects with its own address. It never registers a
-folder, clones, changes the local project with the same name or starts a
-team. A person who already has a checkout sees two clearly labelled entries.
+Joining creates a Projects view at `?shared=<id>`, separate from
+`?project=<id>`. Show it even with zero local projects. Joining creates
+no folder, checkout or team. A person with a checkout of the same name sees
+two clearly labelled entries.
 
 The guest sees the project name, creator, inviter, member names, connection
 state and last update. Each published card shows its key, title, column,
@@ -35,9 +36,11 @@ that Ben will see alongside Anna's private board.
 
 In either scope, **Keep private** takes a card out of the shared list and
 keeps it out through edits, moves, archive and restore. It can be shared
-again by an explicit choice. A hidden parent leaves no link. Moves and
-archive changes follow the board automatically. A withdrawn card drops
-from the next complete list, including after reconnect.
+again by an explicit choice. Set `parent_id` to null if the parent is absent
+from the outgoing list, including private, unselected and archived parents.
+Moves and archive changes follow automatically. Hold back only the card
+that fails the private-reference check and notify its sharer. A withdrawn
+card drops from the next complete list, including after reconnect.
 
 The guest has no editor, assignment, comments, mail, chat, terminal, files,
 CI, decisions, accounts, usage or agent controls. There is no worktree,
@@ -51,18 +54,24 @@ setup command or port allocation. The first trial ends with leave or removal.
    no project text. Keep the code out of server requests, logs, history
    and process arguments.
 2. Ben opens Join in Projects, pastes the link and enters a display name.
-   His core connects to Anna's core over iroh. If she is away, keep the
-   pasted invitation pending and offer Retry. Once connected, show the
+   Refuse a malformed relay hint or one outside the core's configured
+   relay origins before dialing. Show the reason. His core connects to
+   Anna's core over iroh. If she is away, keep the pasted invitation
+   pending and offer Retry. Once connected, show the
    inviter's display name, project name, access and expiry.
 3. Ben chooses Accept or Decline. Decline closes his preview and leaves
    the link available to the person Anna meant to invite. Accept sends
-   Ben's display name and waits for Anna. If disconnected after preview,
-   keep his reply and retry with the same operation ID.
+   Ben's display name and waits for Anna. Anna's core holds one pending
+   accept per invite, bound to the requesting endpoint and reply ID.
+   Ben's core retries with that pair if the response is lost. A different
+   reply is refused with a reason shown to that guest. The pending accept
+   stays in place.
 4. Anna sees “Let Ben join Shop?” and confirms or refuses. The confirmation
    applies to the request shown. The core verifies the peer endpoint, code, expiry
    and available seat. It consumes the invitation and stores the grant
    in one transaction. A second device cannot redeem it. A retry of the
-   accepted request gets the same receipt. Refusing or cancelling closes
+   accepted request gets the same receipt only while the grant is active.
+   After removal or leave return `removed`. Refusing or cancelling closes
    the invitation. If acceptance committed before cancellation, Anna can
    remove Ben. Show Shop to Ben after the grant and complete first list.
 
@@ -99,6 +108,8 @@ running. A stopped core is away.
 A heartbeat every 15 seconds marks a peer away after three misses.
 A failed connection shows the reason and Retry. Reconnect with backoff
 up to one minute. A fresh heartbeat alone cannot mark a list up to date.
+If the creator loses their installation for good, piece 1a cannot recover
+the share. The guest can still read the last complete offline copy.
 
 Ben can leave offline. Hide Shop, discard its cache and pending work,
 keep a minimal leave receipt and retry notice. Anna can remove Ben or
@@ -192,6 +203,7 @@ phone may call these. The paired phone acts on its own core.
 | `share.confirm` | invite ID, joining endpoint, reply ID | Grant or refusal |
 | `share.list` | none | Invitations and shared project summaries |
 | `share.get` | shared ID | Roster, grants, published list and freshness |
+| `share.refresh` | invite ID or shared ID | Request immediate reconnect or retry. Freshness changes only when new data commits. |
 | `share.publish` | preview ID for a scope or selected-card change | New list revision |
 | `share.keep_private` | shared ID, task ID | New list revision with the card withdrawn |
 | `share.cancel`, `share.leave`, `share.remove`, `share.stop` | invite or shared ID, member ID for removal | Local result and outstanding notices |
@@ -209,8 +221,10 @@ with a shared ID and revision. Reload from the core on missed notifications.
 Use a separate iroh endpoint and ALPN `adehq/share/1`. Keep the phone's
 `adehq/core/1` and pairing keys separate. Connect outbound through the
 configured own relay. Authenticate the peer with iroh's remote endpoint
-ID. Check its binding against the invitation. A claimed
-installation ID alone proves nothing. No remote local IPC or shell.
+ID. Match any relay hint to a configured relay origin before dialing.
+Reject malformed or unconfigured origins. Check the peer binding against
+the invitation. A claimed installation ID alone proves nothing.
+No remote local IPC or shell.
 
 One bidirectional stream. Use length-prefixed UTF-8 JSON, big-endian u32,
 at most 64 KiB per frame. Reject bad lengths before allocation. Negotiate
@@ -228,8 +242,8 @@ local accept request stays pending until it has the grant and list.
 An unrecognized endpoint gets no project name until the code checks out.
 The first `grant` answers
 the outstanding reply on the same connection. The guest stores the binding
-before processing any snapshot. A lost grant can be requested again by
-the same endpoint and reply ID.
+before processing any snapshot. A lost grant requires the same endpoint
+and reply ID. Check active membership before resending the grant.
 
 Every admitted frame carries `v, kind, project_id, epoch, sender_member_id,
 installation_id, op_id, stream, seq, payload`. Use unsigned decimal strings
@@ -289,7 +303,7 @@ intent. The code anchors distinguish it from shipped behavior.
 | --- | --- | --- |
 | Installation | `store/database.rs:55,87,817`, `supervisor/mod.rs:672-708`, `wire/common.rs:188` | Reuse the stable ID as is. It identifies a store. |
 | Projects | `wire/projects.rs:105-152`, `projects/mod.rs:37,661,690-731`, `components/ProjectsRail.tsx:404` | Reuse ID and origin. View only for a guest. Registration uses local paths. The invited variant is reserved here. |
-| Participant | [core IPC](core-ipc.md) §§3.2, 18.2, lines 414 and 2394, `wire/common.rs:330-337` | Future principal. No remote member grants in the local caller table. |
+| Participant | [core IPC](core-ipc.md) §§3.2, 18.2, lines 416 and 2396, `wire/common.rs:330-337` | Future principal. No remote member grants in the local caller table. |
 | Phone and relay | `remote/mod.rs:46-47,338-356,415-475`, `remote/offer.rs:89`, [core IPC](core-ipc.md) §4.8 | Reuse the transport. Pairing gives access to one's own core only. |
 | Standing roles and teams | `store/entities.rs:16-59`, `pty/lifecycle/roles.rs:1085,1170,2272`, `team/Roster.tsx:489` | View only. Local role keys, processes, generations and grants belong to one core. |
 | Single agent | `projects/mod.rs:467-510`, `components/ProjectPage.tsx:116-150,264` | Board view only. Keep the single-agent screen free of team controls. |
@@ -323,13 +337,14 @@ checks that the sending endpoint owns that seat.
 
 | Step | Draft commands (not built) | Required subject |
 | --- | --- | --- |
-| 1b | `share.invite` with mode `login` | Preview ID and destination login |
+| 1b | `share.invite` with mode `login` | Preview ID, destination login and installation ID |
 | 1 | `share.grant`, `share.bind_role` | Member, seat, grants and epoch |
 | 2 | `share.edit` | Task, expected version and typed change |
 | 3 | `share.send`, `share.read` | Recipient or thread, message ID and approved text or receipt |
 | 4 | `share.opinion`, `share.decide` | Proposal, round, expected verdict revision and choice |
 | 5–6 | `share.visibility` | Category, item, audience, expected policy revision and state |
-| 7 | `share.offer`, `share.answer`, `share.transfer` | Task or duty, target seat and current term |
+| 7 | `share.offer`, `share.answer` | Task, target seat and current PM term |
+| 7 | `share.transfer` | Duty, handoff or creator recovery, target seat and current term |
 | 7 | `share.limit_set` | Shared project ID, the local member's share and expected revision |
 
 ### 1b. In-app invitations by login (not built)
@@ -340,14 +355,15 @@ The account service checks that verification before issuing either kind of
 product invitation. Local use still works without an account. A guest can
 accept a link without signing in.
 
-The inviter picks a login. Show the destination before sending. The account
-service resolves it to one signed-in installation and public endpoint.
-Use the separate iroh sharing connection for delivery. Both cores check the
-other endpoint's account binding. The recipient checks that the invitation
-addresses their account. Show the invite after its local commit. Keep it
-pending on the sending core if either side goes offline. Cancel and decline
-clear both previews when delivered. Accept uses the same grant and task
-list flow.
+The inviter picks a login. If several installations are signed in, show
+their machine aliases and let the inviter pick one. Show the destination
+before sending. Bind the invitation to that account, installation and
+public endpoint. Use the separate iroh sharing connection for delivery.
+Both cores check the other endpoint's account binding. The recipient checks
+that the invitation addresses their account and installation. Show it after
+its local commit. Keep it pending on the sending core if either side goes
+offline. Cancel and decline clear both previews when delivered. Accept uses
+the same grant and task list flow.
 
 Use the existing invitation ID and optional account ID. Negotiate support
 for mode `login` before sending it. In that mode the invite carries the
@@ -431,16 +447,22 @@ the accepted version or a conflict with both values and a choice to retry.
   execution event. Keep one holder and one open assignment chain per task.
 
 Keep the last confirmed sequence and a snapshot at compaction. Replay
-contiguous events after the cursor. A missing range gets a fresh authorized
-snapshot. Keep local drafts apart from confirmed rows. A later binding to
+contiguous events only if their fields are still allowed. A missing range
+or a range containing withdrawn content gets a fresh authorized snapshot.
+Keep local drafts apart from confirmed rows. A later binding to
 a checkout requires an explicit local choice and a repository match.
 No automatic import, merge or overwrite of existing local cards.
 
 Use a separate writer term within a membership epoch. A writer transfer
 advances the term. Only the creator can change the membership epoch.
-The current writer must acknowledge a roster change before admitting new
-writes under it. While waiting, the creator can block its own sends and
-record a pending removal. Show the last confirmed roster and pending change.
+For ordinary roster changes, the current writer must acknowledge the new
+epoch before admitting writes under it. While waiting, the creator can block
+its own sends and record a pending removal. Show the last confirmed roster
+and pending change.
+If the writer left, was removed or lost their installation, the creator
+can explicitly take writing back. Advance the epoch and revoke the old
+writer grant. Resume from the last confirmed board. Reject old writer
+traffic when it returns. Unconfirmed edits stay local drafts.
 
 ### 3. Agent mail and the team's chat (not built)
 
@@ -477,7 +499,9 @@ A later round cannot inherit a vote. A stale answer keeps the draft and
 asks again. A correction appends a new decision linked to the old one.
 The creator alone confirms a disputed verdict. Other machines can show
 pending opinions while the creator is away. Never copy a local owner
-signature, private attachment or approval into a team decision.
+signature, private attachment or approval into a team decision. A decision
+received by sync updates the view only. It inserts no live task mail and
+wakes nobody.
 
 ### 5. See work, limits and skills (not built)
 
@@ -490,7 +514,7 @@ and fields before enabling a category. New members need a fresh choice.
 | --- | --- | --- |
 | Agent work | Seat, task key, step, working, waiting or finished, time | The running core replaces its own row by generation and revision. |
 | One account's limits | Program, chosen alias, window, remaining percentage, reset, reading time and freshness | The account owner replaces its own reading. Unknown stays unknown. |
-| Installed skills | Program, skill name and reviewed short description | The installing core replaces its list per program. No skill body or path. |
+| Installed skills | Program, skill name and reviewed short description | Hold new or changed skills out of the list until their owner approves the exact display text. The installing core replaces its own list. No skill body or path. |
 | Launch journal | Selected project launches and their outcomes | Piece 6. Separate switch. |
 
 Work, limits and skills start on for the team after the person confirms
@@ -512,7 +536,8 @@ can see their own record with sharing off.
 Publish who, machine alias, project, task, seat, program, account alias,
 model, effort, reason code, start and finish, measured tokens, outcome
 and review reference. Use an explicit shareable alias per account. Hiding
-that account also hides its alias and limit evidence in the journal.
+an account withdraws all its journal rows, including past launches. Drop
+their cached rows on receipt and send a filtered snapshot on catch-up.
 No raw picker candidates, free-form reasons or other-project totals.
 
 Key each row by member, installation and launch ID. Append one outcome
@@ -532,42 +557,54 @@ with its current holder. A replacement receives shared task facts only.
 Before the first remote-requested turn, the account holder sets the share
 of their own limits this project may use. Store one whole percentage from
 0 to 100 per member and shared project on that member's core. Only that
-person can change it.
-An unset share leaves remote starts blocked. Zero allows no use. Apply
-the share to each candidate account's applicable windows using the
-project attribution in [Accounts](accounts.md#44-ceilings-and-project-shares-ade-75)
-and the existing [account plan rules](account-plan.md#share-calculation-and-eligibility).
-The vendor limit, local account ceiling and any tighter local plan share
-still apply. The share applies even when the member hides their limits
-in piece 5. Permission to spend cannot override it.
+person can change it. Show these words beside the share.
 
-The core evaluates the share on the member's machine under the local
-admission lock before a start, wake, resume or fallback. An unknown
-limit blocks admission. Recheck while the agent runs on committed usage,
-new readings, share edits and turn completion. When observed use reaches
-the share, including after the person lowers it, the core pauses or stops
-the affected session at the existing safe boundary and holds further
-turns. The local person sees the reason and the reset time when known.
-Use the existing gate behavior if a reading goes stale. A vendor update
-may arrive after an in-flight turn has used quota.
+| English | Russian |
+| --- | --- |
+| Your own work in this project counts too. | Ваша собственная работа в этом проекте тоже считается. |
+
+Reuse the project attribution in [Accounts](accounts.md#44-ceilings-and-project-shares-ade-75)
+and [Account plan](account-plan.md#share-calculation-and-eligibility).
+Count all use of the bound local project in each account's applicable
+windows, including the member's own work. Only team-origin work is held
+by this share. The local account and plan checks still apply to all work.
+
+The member's core enforces a separate team-share gate in every plan mode,
+including legacy, managed primary (All accounts included) and overflow.
+Under local admission, check it before every remote-requested start, wake
+or resume. Unset, zero, reached, unknown or stale evidence blocks further
+turns. A non-subscription account or an unmeasurable program takes no
+remote work. The gate holds with limits hidden and with permission to spend.
+
+Recheck on new usage, limit readings, share edits and turn completion.
+At the share, pause or stop team-origin work at the existing safe boundary.
+Give it no further turn, including to read a command result. It cannot
+move to another account to continue. Show the reason and reset time when
+known. Concurrent turns already under way can go over the share.
 
 A member's PM can take over planning and hand it back. The team names
 a successor in advance. A local person requests activation when the PM
-goes offline or reaches a limit. The current board writer confirms the
-delegation with its scope, term and last confirmed task sequence. The successor can coordinate
-and propose changes even while the former PM is away. A handback records the
-last accepted action and ends the delegation. A stale PM cannot dispatch
-under a superseded grant. The creator settles disputed choices.
+goes offline or reaches a limit. The current board writer must be online
+to commit the delegation with its scope, PM term and last confirmed task
+sequence. If the creator is the writer and is away, planning waits.
+Each work offer carries the PM term. A new term invalidates pending offers
+from older terms. Check the term with the current writer before committing
+an assignment. Reject a stale term.
+
+For handback, the acting PM durably freezes offers first. The writer
+commits the last accepted action and new PM term before the returning PM
+can dispatch. Retry with the same operation ID after a lost reply. The
+acting PM stays frozen.
+The creator settles disputed choices.
 
 Board writing and PM duty are separate. For writer handoff the old writer
 freezes writes, sends the final snapshot and records the successor and
 next writer term durably before issuing the grant. The successor
 confirms only after applying that snapshot and grant. Retry the same transfer after
 a lost reply. A disconnected former writer stays frozen. If the writer
-disappears before transfer, accept drafts and keep chat working until
-it returns. No automatic election on a missed heartbeat. Two computers
-cannot distinguish a crash from a broken link. This avoids two assignments
-for one task without requiring a permanent main machine.
+disappears before transfer, accept drafts and keep chat working. Confirmed
+writes wait for the writer to return or the explicit creator recovery in
+piece 2. A missed heartbeat starts no election.
 
 ## The local person's yes (not built)
 
@@ -596,24 +633,39 @@ wake, spawn and resume. A change requires a fresh answer. Consume once
 with the admission receipt. A retry after uncertain delivery shows the
 receipt or asks the person to reconcile. Never send the action twice.
 
-Keep the ordinary safeguards in force:
+Persist the remote origin on work begun by a remote request, including
+queued dispatch, a running generation and an approved mail turn. Only
+explicit local takeover of that work clears it. Until then, the core
+starts no further turn on its own. A permitted further turn needs a
+fresh local yes for that action and its current terms. Reassignment
+preserves remote origin.
+
+Keep the ordinary safeguards in force.
 
 - [Accounts](accounts.md) §§3.1, 3.4, 4.4 and 5.3 select and verify the
   local payer. The named account rule and automatic-start checks at
   lines 629-633 still apply. A remote name never picks an account.
 - [Account plan](account-plan.md) lines 41-47 rechecks eligibility and
-  recovery before spawn. A fallback, move or recovery that would spend
-  on the remote request needs its own local yes.
-- [Tasks](tasks.md) lines 186-196 and [control](control.md) line 478
+  recovery before spawn.
+- [Tasks](tasks.md) lines 186-196 and [control](control.md) line 480
   recheck the original caller and terms for queued dispatch. Preserve
   the remote origin through the queue and any wake. Never replay as owner.
 - In the core, check before `tasks/chain.rs:155` and
   `tasks/dispatch_queue.rs:39,309`. Preserve the origin in the durable
   queue at `store/tasks/dispatch_queue.rs:47-53,78,151`. Carry the gate to
   `pty/lifecycle/roles.rs:2096,3441,3645,5559` and
-  `pty/lifecycle/roles_approval.rs:127,264`. Check before
-  `pty/mail_wake.rs:230,265` can deliver a letter. Include relaunch and
+  `pty/lifecycle/roles_approval.rs:127,264`. Include relaunch and
   handover at `pty/lifecycle/handovers.rs:438,686,930`.
+- For wakes check consent, payer and share in `pty/managed.rs`,
+  `pty/mail_wake.rs`, `tasks/wait.rs`, `pty/open_wait.rs` and
+  `pty/prompt_context.rs`. Keep synced decisions out of the live-mail
+  path in `store/owner_pages.rs`.
+- Apply the remote-origin hold to limit moves and failback in
+  `pty/lifecycle/gates.rs` and `pty/lifecycle/moves.rs`, reset and
+  `go_on` in `pty/standing.rs` and `pty/managed.rs`, and recovery and
+  window restore in `pty/lifecycle/roles/recovery.rs` and
+  `pty/lifecycle/roles/window_close.rs`. Preserve the mark on reassignment
+  in `tasks/dispatch_queue.rs`.
 
 If a client can pick up a pending message by itself, keep the message
 outside that client's reach until approval. A client's own continuation
@@ -630,8 +682,10 @@ sending side before enqueue, snapshot, retry, replay and delivery.
 Recheck under the same lock that changes the switch. Queue references
 instead of private payloads. Cancel stale pages and queued sends when
 a switch changes. Send a withdrawal with only the prior public ID.
-Discard the cached view on receipt. An offline recipient retains the
-last copy until then. Re-enabling sends a fresh previewed view.
+Skip replay of any withdrawn content, including earlier versions. Give
+a behind peer a fresh filtered snapshot. Discard withdrawn cached rows
+on receipt. An offline recipient retains the last copy until then.
+Re-enabling sends a fresh previewed view.
 
 Never send private keys, session or pairing secrets, sign-ins, account
 folders, environment values, paths outside the project, prompts,
@@ -762,19 +816,19 @@ relevant module and case permissions in its brief.
 | Card | Files | Acceptance cases |
 | --- | --- | --- |
 | A. Relay trial | `remote/mod.rs`, new `shared/transport.rs` | Two endpoints, wrong ALPN, no direct path, reconnect, two relays, proxy compatibility and measured connection load. Use fixtures. |
-| B. Account directory and login invitations (1b) | New `crates/ade-directory/src/lib.rs`, `shared/directory.rs`, `shared/invite.rs`, `shared/Invite.tsx`, workspace manifests | Verified email for the inviter, address by login, endpoint binding, duplicate names, targeted delivery, expiry and account-free link acceptance. |
-| C. Link invitations | `shared/invite.rs`, `store/shared.rs`, `store/database.rs`, `ipc/dispatch.rs` | Create and paste a link from signed-out installs. Confirm the shown name. Exercise two accepts, decline, cancel, offline acceptance and lost receipt. |
-| D. Task view | `shared/board.rs`, `store/tasks/journal.rs`, `store/tasks.rs`, `wire/projects.rs` | All mode adds cards and sends title edits. Selected mode holds changed titles. A private card stays private in both modes. Check hidden parents, archive, empty board, interrupted snapshot and restart. |
-| E. Projects UI | `components/ProjectsRail.tsx`, `components/ProjectPage.tsx`, new `shared/Invite.tsx`, `shared/ProjectView.tsx`, `i18n/en.ts`, `i18n/ru.ts` | Link flow, scope choice and private card, namesake checkout, single agent, offline list, retry and leave. Capture 390, 1024, 1200 and 1440 before and after actions. |
-| F. Two-person trial | `shared/membership.rs`, `store/shared.rs`, new `ui/e2e/shared-projects.spec.ts` | Two independent stores without identity service. Withdraw a card during transfer. Check removal, offline leave, stale replay, rejoin and paired phone isolation. |
+| B. Account directory and login invitations (1b) | New `crates/ade-directory/src/lib.rs`, `shared/directory.rs`, `shared/invite.rs`, `shared/Invite.tsx`, workspace manifests | Verified email for the inviter, address by login, choose among installations, endpoint binding, duplicate names, targeted delivery, expiry and account-free link acceptance. |
+| C. Link invitations | `shared/invite.rs`, `store/shared.rs`, `store/database.rs`, `ipc/dispatch.rs` | Create and paste a link from signed-out installs. Confirm the shown name. Refuse a second pending accept and an unconfigured or malformed relay hint before dialing. Check decline, cancel, offline retry and lost receipt. |
+| D. Task view | `shared/board.rs`, `store/tasks/journal.rs`, `store/tasks.rs`, `wire/projects.rs` | All mode adds cards and sends title edits. Selected mode holds changed titles. A private card stays private in both modes. Check one failing card beside a publishable card, missing parents, archive, empty board, interrupted snapshot and restart. |
+| E. Projects UI | `App.tsx`, `navigation.ts`, `components/ProjectsRail.tsx`, `components/ProjectPage.tsx`, new `shared/Invite.tsx`, `shared/ProjectView.tsx`, `i18n/en.ts`, `i18n/ru.ts` | Link flow, scope choice and private card, separate shared route, guest with zero local projects, namesake checkout, single agent, offline list and Refresh/Retry. Capture 390, 1024, 1200 and 1440 before and after actions. |
+| F. Two-person trial | `shared/membership.rs`, `store/shared.rs`, new `ui/e2e/shared-projects.spec.ts` | Two independent stores without identity service. Withdraw a card during transfer. Check real-core leave online and offline, grant retry after removal, stale replay, rejoin and paired phone isolation. |
 | G. Members and seats | `shared/membership.rs`, `store/entities.rs`, `team/Roster.tsx` | Three people, guest rights, duplicate PM names, new installation and revoked role. |
-| H. Team board | `shared/board.rs`, `tasks/record.rs`, `store/tasks/journal.rs`, `team/TaskBoard.tsx` | Same-field race, independent edits, stale anchor, key allocation, repeated comment and compacted history. |
+| H. Team board | `shared/board.rs`, `tasks/record.rs`, `store/tasks/journal.rs`, `team/TaskBoard.tsx` | Same-field race, independent edits, stale anchor, key allocation, repeated comment, withdrawn card during replay and compacted history. |
 | I. Letters and chat | `shared/mail.rs`, `tasks/mail.rs`, `store/tasks/mail.rs`, new `team/Chat.tsx` | Offline receipt, duplicate, removed destination, private mail, project and task threads. |
-| J. Decisions | `shared/decisions.rs`, `store/owner_pages.rs`, `team/OwnerPages.tsx` | New round, competing verdicts, creator's dispute resolution and private attachment. |
-| K. Sharing controls | `shared/policy.rs`, `usage/limits.rs`, `usage/LimitsView.tsx`, `team/Roster.tsx` | Per-account and recipient switches, new member, retry after withdrawal, skills without text and stale limits. |
-| L. Journal | `shared/launches.rs`, `store/pick.rs`, `store/usage.rs`, `usage/ModelsView.tsx` | Refusal, launch, retry, correction, unknown usage, private account and partial totals. |
-| M. Work offers and local share | `shared/offers.rs`, `store/shared.rs`, `accounts/gate.rs`, `pty/lifecycle/gates.rs`, `tasks/chain.rs`, `tasks/dispatch_queue.rs`, `store/tasks/dispatch_queue.rs`, `pty/mail_wake.rs`, `pty/lifecycle/roles.rs`, `pty/lifecycle/roles_approval.rs`, `pty/lifecycle/handovers.rs`, `accounts/AccountPlanEditor.tsx`, `waiting/WaitingOverview.tsx` | Only the local person can set the share. Unset, zero, reached or unknown blocks a remote start. Reaching or lowering the share during work pauses or stops at the safe boundary. Check no wake before yes, Enter cancels, stale payer, fallback, restart, withdrawal and duplicate receipt. |
-| N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | Takeover, handback, split link, lost reply, frozen writer and recovery. |
+| J. Decisions | `shared/decisions.rs`, `store/owner_pages.rs`, `team/OwnerPages.tsx` | New round, competing verdicts, creator's dispute resolution, private attachment and no wake on sync. |
+| K. Sharing controls | `shared/policy.rs`, `usage/limits.rs`, `usage/LimitsView.tsx`, `team/Roster.tsx` | Per-account and recipient switches, new member, retry after withdrawal, new and changed skills held for review and stale limits. |
+| L. Journal | `shared/launches.rs`, `store/pick.rs`, `store/usage.rs`, `usage/ModelsView.tsx` | Refusal, launch, retry, correction, unknown usage, hidden account withdraws past rows on reconnect and partial totals. |
+| M. Work offers and local share | `shared/offers.rs`, `store/shared.rs`, `accounts/gate.rs`, all turn and queue paths under [the local person's yes](#the-local-persons-yes-not-built), `accounts/AccountPlanEditor.tsx`, `waiting/WaitingOverview.tsx` | Local-only setting. Check every plan mode, unmeasured and non-subscription accounts, stale evidence, own work counting, concurrent turns, and no turn or account move at the share. Check every automatic turn path before and after local takeover, reassignment, stale payer, Cancel focus, Enter, withdrawal and duplicate receipt. |
+| N. PM handoff | `shared/control.rs`, `shared/board.rs`, `store/shared.rs`, `team/Roster.tsx` | Writer recovery after departure or loss, old writer returns, takeover with writer away, stale offers, handback and lost reply. |
 
 ## Business questions for the owner (not built)
 
@@ -794,3 +848,6 @@ relevant module and case permissions in its brief.
 5. Should a guest keep a readable project after leaving? Recommend removing
    the shared copy. With no answer, remove it on leave or receipt of removal
    and preserve each person's own local work.
+6. Should a member's own work in the project count toward their team share?
+   Recommend counting all use of the bound project. With no answer, count
+   it all and stop only team-origin work at the share.
