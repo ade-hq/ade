@@ -1,0 +1,57 @@
+name: ADE-1122 introduction browser carrier
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1122-r2]
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_HEAD: a4536617a00701ef2dc373c41872787c818df739
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  ADE_BROWSER_NIGHT: "true"
+
+jobs:
+  browser:
+    name: Introduction cases (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCT_HEAD }}
+          persist-credentials: false
+      - name: Verify the exact product head
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_HEAD"
+          git rev-parse HEAD
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked packages
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
+      - name: Pull the pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the full add-role and team-role files
+        env:
+          ENGINE: ${{ matrix.engine }}
+        shell: bash
+        run: |
+          mkdir -p artifacts/browser
+          bash scripts/browser-e2e.sh '(^|/)(add-role|team-role)\.spec\.ts$' \
+            --project="$ENGINE" --workers="$(nproc)" --reporter=list \
+            2>&1 | tee "artifacts/browser/ade-1122-$ENGINE.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ade-1122-r2-${{ matrix.engine }}
+          path: artifacts/browser/
+          if-no-files-found: ignore
