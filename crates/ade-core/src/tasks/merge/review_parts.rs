@@ -78,6 +78,66 @@ fn declared_parts_join_the_round_at_the_cap_and_cannot_merge_early() {
 }
 
 #[test]
+fn a_split_review_summarizes_all_standing_verdicts() {
+    run(async {
+        for first_requests_changes in [false, true] {
+            let repo = Repo::new().await;
+            repo.no_ci();
+            repo.commit("a.txt", "a", "Implement part A");
+            repo.commit("b.txt", "b", "Implement part B");
+            let head = repo.commit("c.txt", "c", "Implement part C");
+            let (id, _) = repo.task(None);
+            let plan = json!([
+                part("a", "Part A", "a.txt"),
+                part("b", "Part B", "b.txt"),
+                part("c", "Part C", "c.txt"),
+            ]);
+            dispatch(&repo, &id, "a", Some(plan)).unwrap();
+            submit(&repo, &id, &head, "a.txt", first_requests_changes);
+            dispatch(&repo, &id, "b", None).unwrap();
+            submit(&repo, &id, &head, "b.txt", false);
+            let review = &repo.detail(&id)["review"];
+            assert_eq!(review["parts"]["submitted"], 2);
+            let verdict = if first_requests_changes {
+                json!("changes")
+            } else {
+                Value::Null
+            };
+            assert_eq!(review["verdict"], verdict, "while part C is open");
+            assert_eq!(review["covers"], false);
+
+            dispatch(&repo, &id, "c", None).unwrap();
+            submit(&repo, &id, &head, "c.txt", false);
+            let review = &repo.detail(&id)["review"];
+            assert_eq!(review["parts"]["submitted"], 3);
+            assert_eq!(
+                review["verdict"],
+                if first_requests_changes {
+                    "changes"
+                } else {
+                    "approve"
+                },
+                "after every part has answered",
+            );
+            if !first_requests_changes {
+                assert_eq!(review["covers"], true);
+                let changed = repo.commit("a.txt", "changed", "Change reviewed work");
+                repo.call(
+                    &repo.pm,
+                    "task.update",
+                    json!({"task_id":id,"head":changed}),
+                )
+                .unwrap();
+                let review = &repo.detail(&id)["review"];
+                assert_eq!(review["verdict"], "approve");
+                assert_eq!(review["covers"], false);
+                assert!(review["accepted_by"].is_null());
+            }
+        }
+    });
+}
+
+#[test]
 fn fifth_or_unlisted_part_is_refused() {
     run(async {
         let repo = Repo::new().await;
