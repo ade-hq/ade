@@ -1,0 +1,62 @@
+name: ADE-1092 running terminal header frames
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1092-running-facts"]
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Chromium · running at 390px in Russian
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Draw the same running terminal on the proof head and main
+        run: |
+          cp scripts/ci/probe-ade-1092-running-facts.ts "$RUNNER_TEMP/frame.ts"
+          mkdir -p "$RUNNER_TEMP/ade-1092-running-frames"
+          for arm in proof main; do
+            case "$arm" in
+              proof) tree=b9f613e6128272d17dcf864a5cd8d5bc46361c3d ;;
+              main) tree=179fe9c91948140eb70fbabd2bd6403017bae0f7 ;;
+            esac
+            git checkout --detach "$tree"
+            cat "$RUNNER_TEMP/frame.ts" >> ui/e2e/roster-start.spec.ts
+            bun install --frozen-lockfile
+            bun run types
+            bun run build
+            bash scripts/browser-e2e.sh ui/e2e/roster-start.spec.ts --project=chromium \
+              --grep 'ADE-1092 ru 390 frame of the running terminal header' \
+              --workers=1 --retries=0 --reporter=list
+            mv artifacts/ade-1092/running-ru-390.png \
+              "$RUNNER_TEMP/ade-1092-running-frames/$arm-ru-390-running-terminal.png"
+            git restore ui/e2e/roster-start.spec.ts
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ADE-1092-running-terminal-ru-390
+          path: ${{ runner.temp }}/ade-1092-running-frames/
+          retention-days: 3
