@@ -2181,12 +2181,9 @@ async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart()
         codex_reaches_limit(&core, &account, role, launch).await;
         let args = team.assignment(role, "Keep this letter unread").await;
         assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
-        ok(&team
-            .owner
-            .mutation("agent.stop", stop(role), Uuid::now_v7())
-            .await);
         assert_one_letter(&core, role);
     }
+    // Both agents stand at their limits until the core restarts. A person's Stop ends the wait.
     let limits = || {
         let service = core.service();
         let shared = service.store_handle().unwrap();
