@@ -215,3 +215,35 @@ async fn a_sign_in_that_changes_again_is_asked_about_a_minute_later() {
     assert_eq!(dialogue.told(), 1);
     assert_eq!(asked_who(&vendor) - before, 3, "questions in all");
 }
+
+/// Event: the client has named the plan a moment ago, and before the line is written adehq hears that
+/// nobody is signed in any more. The line is not sent. The tab says that the limit is over, also once
+/// somebody has signed in, and the person's button goes on from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_line_goes_out_once_nobody_is_signed_in() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let set = at_its_limit(&core, &vendor, &mut owner, &pair, 0).await;
+    let Some((dialogue, role)) = set else {
+        return;
+    };
+    let line = Parked::line(&core, &role);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    assert!(line.0.parks_within(BOUND), "the look at the line");
+    *vendor.method.lock().unwrap() = Some(NOBODY);
+    let check = json!({"account_id": pair.first.id});
+    let checked = owner.req("account.check_sign_in", check).await;
+    let told = &ok(&checked)["account"]["sign_in"];
+    assert_eq!(told["state"], "signed_out", "the scene: {checked}");
+    drop(line);
+    decided(&core, &role, &["account"]).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 0, "a line without a sign-in: {wait}");
+
+    *vendor.method.lock().unwrap() = None;
+    let check = json!({"account_id": pair.first.id});
+    ok(&owner.req("account.check_sign_in", check).await);
+    two_looks(&core).await;
+    let wait = waits(&mut owner, &pair, &role).await;
+    assert_eq!(wait["reason"], "limit_reset", "it is lost: {wait}");
+}

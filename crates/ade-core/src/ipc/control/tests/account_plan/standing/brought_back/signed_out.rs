@@ -177,19 +177,21 @@ async fn a_word_for_the_silence_is_none_for_nobody() {
         ok(&press(&core, &role, &silent).await);
         ok(&in_time(&mut open, "the letter after the press").await);
 
-        // The client is asked with the next letter, which comes on the person's word.
-        answers(&vendor, Some(method));
-        later(&core, 2 * MINUTE);
+        // The client is asked again, before the next letter or with it. adehq promises neither: a
+        // letter that is there first still comes on the person's word.
         let questions = || asked_who(&vendor) + vendor.asked();
         let before = questions();
-        let mut open = waits(&core, &role, 20_000).await;
-        letter(&core, &pair, &role);
-        ok(&in_time(&mut open, "the letter on the word of the person").await);
-        wait("the question", || (questions() > before).then_some(())).await;
-        some_looks().await;
-
+        answers(&vendor, Some(method));
+        later(&core, 2 * MINUTE);
         let mut open = waits(&core, &role, 60_000).await;
         letter(&core, &pair, &role);
+        wait("the question", || (questions() > before).then_some(())).await;
+        some_looks().await;
+        if !still_open(&core, &role) {
+            ok(&in_time(&mut open, "the letter on the word of the person").await);
+            open = waits(&core, &role, 60_000).await;
+            letter(&core, &pair, &role);
+        }
         let line = line_of(&core, &role).await;
         assert_eq!(
             line["signed_out"], why,
@@ -215,4 +217,72 @@ async fn comes_after_a_sign_in(
     let messages = ok(&answer)["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "{answer}");
     assert_eq!(queued(core, role), 0, "it came and still waits");
+}
+
+/// From where adehq hears that the sign-in is over.
+#[derive(Clone, Copy)]
+enum Hears {
+    /// A question about the limits.
+    Limits,
+    /// The person checks the account.
+    Check,
+}
+
+/// The client names the plan and a letter comes. Within that minute adehq hears that nobody is signed in
+/// any more: the word of the plan is over, and the next letter waits until somebody signs in.
+async fn the_plan_is_over(hears: Hears) {
+    for (method, why) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let long_ago = now() - 20 * MINUTE;
+        five_hour(&core, &pair.first, (60, now() + 300 * MINUTE), long_ago);
+        later(&core, 2 * MINUTE);
+        let mut open = waits(&core, &role, 20_000).await;
+        letter(&core, &pair, &role);
+        ok(&in_time(&mut open, "the letter on the plan").await);
+
+        answers(&vendor, Some(method));
+        match hears {
+            Hears::Limits => {
+                let (service, id) = (core.service(), pair.first.id.clone());
+                let read = move || service.read_limits_beside_session(&id).map(|_| ());
+                let read = tokio::task::spawn_blocking(read).await.unwrap();
+                assert!(read.is_ok(), "{method}: the scene");
+            }
+            Hears::Check => {
+                let check = json!({"account_id": pair.first.id});
+                ok(&owner.req("account.check_sign_in", check).await);
+            }
+        }
+        let state = "SELECT json_extract(sign_in, '$.state') FROM accounts WHERE id = ?1";
+        let state: String = (core.db())
+            .query_row(state, [&pair.first.id], |row| row.get(0))
+            .unwrap();
+        assert_ne!(state, "signed_in", "{method}: the scene");
+
+        let mut open = waits(&core, &role, 60_000).await;
+        letter(&core, &pair, &role);
+        some_looks().await;
+        assert!(
+            still_open(&core, &role),
+            "{method}: a turn began on an older word"
+        );
+        assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+        later(&core, 2 * MINUTE);
+        let line = line_of(&core, &role).await;
+        assert_eq!(line["signed_out"], why, "{method}: {line}");
+        comes_after_a_sign_in((&core, &*vendor, &pair), &role, &mut open).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_waits_once_the_limits_say_that_nobody_is_signed_in() {
+    if has_a_probe() {
+        the_plan_is_over(Hears::Limits).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_waits_once_the_check_says_that_nobody_is_signed_in() {
+    the_plan_is_over(Hears::Check).await;
 }
