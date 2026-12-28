@@ -487,6 +487,8 @@ struct TransportState {
     /// The reset of the window that the client's last word on the limits calls used up. It does
     /// not repeat that word at the next refusal.
     used_up: Option<i64>,
+    model_limit_turn: Option<Uuid>,
+    model_limit_logged: bool,
     /// The refusal of the last turn at that window, until the next look.
     limit: Option<LimitRefusal>,
     /// The person's messages wait until then: the limit refused a turn of this session on this
@@ -1361,7 +1363,27 @@ impl Runtime {
                 }
             }
             Some("rate_limit_event") => {
-                self.transport.used_up = used_up_until(&frame["rate_limit_info"]);
+                let info = &frame["rate_limit_info"];
+                self.transport.used_up = used_up_until(info);
+                let model_only = info["status"] == "rejected"
+                    && info["isUsingOverage"] != true
+                    && matches!(
+                        info["rateLimitType"].as_str(),
+                        Some("seven_day_opus" | "seven_day_sonnet")
+                    )
+                    && ["five_hour", "seven_day"]
+                        .into_iter()
+                        .all(|window| info["unifiedWindows"][window]["status"] != "rejected");
+                self.transport.model_limit_turn =
+                    if model_only && frame["session_id"] == self.session {
+                        self.queue
+                            .0
+                            .iter()
+                            .find(|turn| turn.active())
+                            .map(|turn| turn.view.id)
+                    } else {
+                        None
+                    };
                 if self.transport.used_up.is_none() {
                     self.transport.held_until = None;
                 }
@@ -1393,6 +1415,14 @@ impl Runtime {
                             .is_some_and(|ids| ids.iter().any(|value| value == &id)))
                 {
                     self.transport.approvals.clear();
+                    if self.transport.model_limit_turn.take() == Some(turn.view.id)
+                        && !self.transport.model_limit_logged
+                        && frame["is_error"] == true
+                        && frame["api_error"] == LIMIT_REACHED
+                    {
+                        tracing::info!("Claude Code reported a model-only usage limit");
+                        self.transport.model_limit_logged = true;
+                    }
                     self.transport.limit = (self.transport.used_up)
                         .filter(|_| {
                             frame["is_error"] == true && frame["api_error"] == LIMIT_REACHED

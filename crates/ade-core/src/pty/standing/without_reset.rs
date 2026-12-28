@@ -7,17 +7,17 @@ use std::{
 
 use crate::{
     store::{StoreError, UNDATED_LIMIT_HANDOFF_MS},
-    supervisor::Service,
+    supervisor::{Service, now},
 };
 
-use super::SharedStore;
+use super::{super::lifecycle::undated_move, SharedStore};
 
 pub(super) fn look(
     service: &Arc<Service>,
     store: &SharedStore,
     at: i64,
 ) -> Result<BTreeSet<String>, StoreError> {
-    let (accounts, due) = {
+    let (accounts, due, moves) = {
         let store = store.lock().expect("store poisoned");
         let mut waiting = BTreeMap::<_, Vec<_>>::new();
         for wait in store.undated_limit_waits()? {
@@ -30,16 +30,43 @@ pub(super) fn look(
         }
         let mut accounts = BTreeSet::new();
         let mut due = Vec::new();
+        let mut moves = Vec::new();
         for (account, waits) in waiting {
             let first = &waits[0];
-            if at.saturating_sub(first.since) < UNDATED_LIMIT_HANDOFF_MS {
-                continue;
-            }
             let Some(record) = store.account(&account)? else {
                 continue;
             };
-            accounts.insert(account.clone());
             let reader = record.reads_undated_limits();
+            let claude = record.account.client == crate::wire::accounts::AccountClient::ClaudeCode;
+            let since = claude.then(|| waits.last().expect("account has a waiter").since);
+            if claude {
+                accounts.insert(account.clone());
+            }
+            if at.saturating_sub(first.since) < UNDATED_LIMIT_HANDOFF_MS {
+                if let Some(since) = since.filter(|_| reader) {
+                    // A due slot survives the reader's cooldown, even if the preceding question
+                    // began a little after its own slot.
+                    let cooling = store.limits_asked_at(&account)?.is_some_and(|asked| {
+                        asked > since
+                            && now().saturating_sub(asked) < service.accounts.limits.min_interval_ms
+                    });
+                    if !cooling && store.claim_early_undated_read(&account, first.since, at)? {
+                        due.push((account, None, true, Some(since)));
+                    }
+                }
+                continue;
+            }
+            accounts.insert(account.clone());
+            if claude {
+                for stop in &waits {
+                    if at.saturating_sub(stop.since) >= UNDATED_LIMIT_HANDOFF_MS
+                        && undated_move::may_check(&store, stop)?
+                        && let Some(claim) = store.claim_undated_move(stop, at)?
+                    {
+                        moves.push((stop.clone(), claim));
+                    }
+                }
+            }
             let next = reader.then(|| at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
             let Some(notify) = store.claim_undated_limit_read(&account, at, next)? else {
                 continue;
@@ -73,11 +100,11 @@ pub(super) fn look(
             } else {
                 None
             };
-            due.push((account, notice, reader));
+            due.push((account, notice, reader, since));
         }
-        (accounts, due)
+        (accounts, due, moves)
     };
-    for (account, notice, reader) in due {
+    for (account, notice, reader, since) in due {
         if let Some((client, count, single, terminal, project)) = notice {
             service.notifications.recovery_waiting_for_reset(
                 service,
@@ -92,7 +119,16 @@ pub(super) fn look(
         }
         // This asks for quota only. Any continuation still goes through the usual gates.
         if reader {
-            let _ = service.read_limits_beside_session(&account);
+            if let Some(since) = since {
+                let _ = service.read_limits_after_stop(&account, since);
+            } else {
+                let _ = service.read_limits_beside_session(&account);
+            }
+        }
+    }
+    for (stop, claim) in moves {
+        if undated_move::attempt(service, store, &stop, claim, at).is_err() {
+            service.trace("account.undated_move_check_failed");
         }
     }
     Ok(accounts)

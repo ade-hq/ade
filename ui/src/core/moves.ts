@@ -434,17 +434,13 @@ function blockedText(
   return overloadEnded(terminal) ? text.moveStartAgain(title) : nowhere();
 }
 
-export function cutTurnRefusalReset(terminal: Common_Terminal) {
+export function isCutTurnRefusal(terminal: Common_Terminal) {
   const signal = terminal.account_move_blocked?.evidence?.signal;
-  if (
+  return (
     signal === "claude_cut_turn_handover" ||
     signal === "claude_cut_turn_codex_failed" ||
     signal === "claude_cut_turn_antigravity_failed"
-  ) {
-    return (
-      terminal.agent?.limit?.resets_at ?? terminal.agent?.gate_stop?.resets_at
-    );
-  }
+  );
 }
 
 /** The same with what stopped the agent, for a place that has no other line on it. */
@@ -457,8 +453,9 @@ export function moveBlockedText(terminal: Common_Terminal): string {
       : signal === "claude_cut_turn_antigravity_failed"
         ? strings.accounts.clients.antigravity
         : undefined;
-  const reset = cutTurnRefusalReset(terminal);
-  if (block && reset) {
+  if (block && isCutTurnRefusal(terminal)) {
+    const reset =
+      terminal.agent?.limit?.resets_at ?? terminal.agent?.gate_stop?.resets_at;
     const first = block.skipped[0];
     const skip = (first && displayedMoveSkipText(first)) || text.moveNowhere;
     const startsWithName = [
@@ -473,12 +470,10 @@ export function moveBlockedText(terminal: Common_Terminal): string {
       : startsWithName
         ? skip
         : skip.replace(/^\p{Lu}/u, (letter) => letter.toLocaleLowerCase());
-    return text.moveCutTurn(
-      title,
-      strings.accounts.clients.claude_code,
-      reset,
-      why,
-    );
+    const claude = strings.accounts.clients.claude_code;
+    return reset
+      ? text.moveCutTurn(title, claude, reset, why)
+      : text.moveCutTurnUndated(title, claude, why);
   }
   const stop = stoppedByPlan(terminal);
   const silent = silence(terminal);

@@ -190,6 +190,10 @@ pub(crate) struct RecoveryWait {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UndatedLimitWait {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) early_through: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) moves: BTreeMap<String, UndatedMove>,
     pub(crate) due_at: Option<i64>,
     // An older record was only created by the handoff.
     #[serde(default = "undated_handoff_started")]
@@ -200,6 +204,27 @@ pub(crate) struct UndatedLimitWait {
     /// The terminal and time of the last immediate account notice that was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) immediate_notice: Option<(String, i64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UndatedStop {
+    pub(crate) generation: u64,
+    pub(crate) since: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UndatedMove {
+    pub(crate) stop: UndatedStop,
+    pub(crate) next_at: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) billing: BTreeMap<String, UndatedBilling>,
+}
+
+/// The billing evidence that would have to change before a refusal can be checked again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UndatedBilling {
+    pub(crate) payer: bool,
+    pub(crate) evidence: serde_json::Value,
 }
 
 fn undated_handoff_started() -> bool {

@@ -2137,6 +2137,8 @@ export const en = {
         reason: string,
       ) =>
         `${role} is waiting for ${program}'s limit to reset ${at(until)}. It did not move to another program: ${reason}`,
+      moveCutTurnUndated: (role: string, program: string, reason: string) =>
+        `${role} is waiting for ${program}'s limit to reset. The reset time is unknown, so the agent has not moved to another program. ${capitalized(reason)}`,
       moveCutTurnProgramFailed: (program: string, _feminine: boolean) =>
         `${program} did not begin work.`,
       cutTurnWillContinue: (until: string) =>

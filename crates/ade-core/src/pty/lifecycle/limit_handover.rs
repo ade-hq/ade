@@ -59,7 +59,7 @@ pub(super) fn reset(adapter: &Generation) -> Option<i64> {
 }
 
 pub(crate) fn pending(row: &HandoverRecord) -> bool {
-    row.request.cut_limit.is_some()
+    row.request.cut_turn()
         && !row.request.cut_rollback_settled
         && !matches!(row.phase, Phase::Done | Phase::Cancelled)
 }
@@ -73,7 +73,8 @@ pub(super) fn record_cut(
     process: Option<&Running>,
     mut row: HandoverRecord,
 ) -> Result<HandoverRecord> {
-    if matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
+    if (matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
+        || matches!(args.source, ManagedSource::Undated(_)))
         && row.request.from.client != row.request.to.client
     {
         let checked = (|| {
@@ -82,11 +83,17 @@ pub(super) fn record_cut(
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
             let account = &args.pick.selected.account_id;
-            let reset = reset(source)
-                .filter(|reset| reset.saturating_sub(now()) >= MIN_REMAINING_MS)
-                .ok_or_else(|| {
-                    crate::accounts::moves::skipped(account, MoveSkipReason::ResetSoon)
-                })?;
+            if let ManagedSource::Undated(expected) = args.source {
+                row.request.undated_cut = Some(expected.stop);
+            } else {
+                row.request.cut_limit = Some(
+                    reset(source)
+                        .filter(|reset| reset.saturating_sub(now()) >= MIN_REMAINING_MS)
+                        .ok_or_else(|| {
+                            crate::accounts::moves::skipped(account, MoveSkipReason::ResetSoon)
+                        })?,
+                );
+            }
             if !target(row.request.to.client) {
                 return Err(super::managed_plan::billing_unverified(account));
             }
@@ -95,16 +102,13 @@ pub(super) fn record_cut(
                 .map_err(store_failure)?
                 .ok_or_else(internal)?;
             check_charges(service, &account)?;
-            Ok(reset)
+            Ok(())
         })();
-        match checked {
-            Ok(reset) => row.request.cut_limit = Some(reset),
-            Err(cause) => {
-                if let Some(process) = process {
-                    process.writer.release_handover_hold();
-                }
-                return Err(cause);
+        if let Err(cause) = checked {
+            if let Some(process) = process {
+                process.writer.release_handover_hold();
             }
+            return Err(cause);
         }
     }
     Ok(row)
@@ -227,6 +231,11 @@ pub(crate) fn worked(
     }
     handovers::end(&mut row, Phase::Done);
     store.apply(&[Change::PutHandover(&row)])?;
+    if row.request.undated_cut.is_some()
+        && let Some(account) = row.request.from.account_id.as_deref()
+    {
+        super::undated_move::clear_refusal(store, terminal, account)?;
+    }
     handovers::cleanup(service, &row);
     Ok(true)
 }
@@ -769,7 +778,8 @@ pub(crate) fn waiting_cut(
         .is_some_and(|past| {
             !past.began_turn()
                 && past.carried_limit.as_ref().is_some_and(|limit| {
-                    limit.generation == cut.from_generation && !limit.by_person
+                    limit.generation == cut.request.cut_generation(cut.from_generation)
+                        && !limit.by_person
                 })
         });
     Ok(waiting.then_some(cut))

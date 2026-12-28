@@ -65,6 +65,8 @@ pub struct HandoverRequestRecord {
     pub(crate) account_from: Option<HandoverAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cut_limit: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) undated_cut: Option<crate::accounts::extra_usage::UndatedStop>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cut_rollback_settled: bool,
     /// The exact generation brought back without a prompt after the failed handover.
@@ -87,6 +89,14 @@ pub(crate) enum HandoverAccount {
 }
 
 impl HandoverRequestRecord {
+    pub(crate) fn cut_generation(&self, from: u64) -> u64 {
+        self.undated_cut.map_or(from, |stop| stop.generation)
+    }
+
+    pub(crate) fn cut_turn(&self) -> bool {
+        self.cut_limit.is_some() || self.undated_cut.is_some()
+    }
+
     /// Keep what the request fixed. `confirm` is the request's own value or, when it gave none,
     /// the one the `handover_confirm` setting gives for this target. The owner's words are not
     /// copied: they go to the pack and the handover's state folder only (handover.md 2.2).
@@ -106,6 +116,7 @@ impl HandoverRequestRecord {
             explicit_account: false,
             account_from: None,
             cut_limit: None,
+            undated_cut: None,
             cut_rollback_settled: false,
             cut_restored_generation: None,
             cut_reset_attempted: false,

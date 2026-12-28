@@ -707,14 +707,28 @@ impl Manager {
         let cut = limit_handover::waiting_cut(store, &binding.role_id, terminal, generation)
             .map_err(store_failure)?;
         let allowed = if let Some(cut) = &cut {
+            let by_room = if let Some(stop) = cut.request.undated_cut {
+                let source = store.account(account).map_err(store_failure)?;
+                let reading = source.as_ref().and_then(|row| row.account.limits.as_ref());
+                if let Some(reading) = reading {
+                    let evidence_at = store
+                        .limit_evidence_at(account, reading)
+                        .map_err(store_failure)?;
+                    crate::agents::standing::room_after_stop(reading, evidence_at, stop.since)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             limit_handover::reset_enabled(store, cut, generation).map_err(store_failure)?
                 && cut.request.from.account_id.as_deref() == Some(account)
                 && cut.request.from.session_id == binding.session.id
                 && !service.window_close_pending()
                 && adapter.carried().is_some_and(|limit| {
                     !limit.by_person
-                        && limit.generation == cut.from_generation
-                        && limit.resets_at.is_some_and(|reset| reset <= now())
+                        && limit.generation == cut.request.cut_generation(cut.from_generation)
+                        && (by_room || limit.resets_at.is_some_and(|reset| reset <= now()))
                 })
         } else {
             policy.is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))

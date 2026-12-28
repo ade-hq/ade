@@ -1125,15 +1125,11 @@ impl Manager {
                         false,
                     ))
                 }
-                (_, Some(row)) if row.request.to.account_id.as_deref() == Some(account) => {
-                    row.request.from.account_id.map(|account| {
-                        (
-                            account,
-                            row.from_generation,
-                            row.request.cut_limit.is_some(),
-                        )
-                    })
-                }
+                (_, Some(row)) if row.request.to.account_id.as_deref() == Some(account) => row
+                    .request
+                    .from
+                    .account_id
+                    .map(|account| (account, row.from_generation, row.request.cut_turn())),
                 _ => None,
             };
             let Some((source, generation, cut_turn)) = departed else {

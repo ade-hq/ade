@@ -2022,6 +2022,7 @@ impl Manager {
                     if store.undated_limit(&id, generation)?.is_none()
                         && let Some(row) = store.terminal(&id)?
                     {
+                        lifecycle::undated_move::clear_refusal(store, &id, account)?;
                         let _ = self.publish_updated(service, store, row);
                     }
                 }

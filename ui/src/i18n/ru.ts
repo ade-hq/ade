@@ -2135,6 +2135,8 @@ export const ru: typeof en = {
         reason: string,
       ) =>
         `${role} ждёт сброса лимита ${program} ${at(until)}. Не перешёл на другую программу: ${reason}`,
+      moveCutTurnUndated: (role: string, program: string, reason: string) =>
+        `${role} ждёт сброса лимита ${program}. Когда он будет, неизвестно, поэтому на другую программу агент не перешёл. ${capitalized(reason)}`,
       moveCutTurnProgramFailed: (program: string, feminine: boolean) =>
         `${program} не ${feminine ? "начала" : "начал"} работу.`,
       cutTurnWillContinue: (until: string) =>

@@ -5,13 +5,18 @@ use super::{
     entities::{optional_json, read_many, read_one, to_json, unsigned},
 };
 use crate::{
-    accounts::{claude_usage, extra_usage::UndatedLimitWait as AccountWait, limits},
+    accounts::{
+        claude_usage,
+        extra_usage::{UndatedLimitWait as AccountWait, UndatedMove, UndatedStop},
+        limits,
+    },
     claude::CarriedLimit,
     wire::agents::{AccountClient, AdapterState},
 };
 
 pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
 
+#[derive(Clone)]
 pub(crate) struct UndatedLimitWait {
     pub(crate) account: String,
     pub(crate) terminal: String,
@@ -19,6 +24,15 @@ pub(crate) struct UndatedLimitWait {
     pub(crate) role: String,
     pub(crate) since: Millis,
     pub(crate) generation: u64,
+}
+
+impl UndatedLimitWait {
+    pub(crate) fn stop(&self) -> UndatedStop {
+        UndatedStop {
+            generation: self.generation,
+            since: self.since,
+        }
+    }
 }
 
 impl AccountRecord {
@@ -146,6 +160,71 @@ impl Store {
         }
         self.write_undated_limit_wait(account, &wait)?;
         Ok(send)
+    }
+
+    /// Claim the latest due early slot, even if an earlier slot passed during shutdown.
+    pub(crate) fn claim_early_undated_read(
+        &self,
+        account: &str,
+        stop: Millis,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        let Some(slot) = [15, 5, 1, 0]
+            .into_iter()
+            .map(|minutes| stop.saturating_add(minutes * 60_000))
+            .find(|due| *due <= at)
+        else {
+            return Ok(false);
+        };
+        let mut wait = self
+            .undated_limit_account_wait(account)?
+            .unwrap_or_default();
+        if wait.early_through.is_some_and(|claimed| claimed >= slot) {
+            return Ok(false);
+        }
+        wait.early_through = Some(slot);
+        self.write_undated_limit_wait(account, &wait)?;
+        Ok(true)
+    }
+
+    pub(crate) fn claim_undated_move(
+        &self,
+        stop: &UndatedLimitWait,
+        at: Millis,
+    ) -> Result<Option<UndatedMove>, StoreError> {
+        let mut wait = self
+            .undated_limit_account_wait(&stop.account)?
+            .unwrap_or_default();
+        let prior = wait
+            .moves
+            .get(&stop.terminal)
+            .filter(|one| one.stop == stop.stop());
+        if prior.is_some_and(|one| one.next_at > at) {
+            return Ok(None);
+        }
+        let attempt = UndatedMove {
+            stop: stop.stop(),
+            next_at: at.saturating_add(UNDATED_LIMIT_HANDOFF_MS),
+            billing: prior.map(|one| one.billing.clone()).unwrap_or_default(),
+        };
+        wait.moves.insert(stop.terminal.clone(), attempt.clone());
+        self.write_undated_limit_wait(&stop.account, &wait)?;
+        Ok(Some(attempt))
+    }
+
+    pub(crate) fn settle_undated_move(
+        &self,
+        stop: &UndatedLimitWait,
+        claim: &UndatedMove,
+        next: UndatedMove,
+    ) -> Result<(), StoreError> {
+        if let Some(mut wait) = self.undated_limit_account_wait(&stop.account)?
+            && wait.moves.get(&stop.terminal) == Some(claim)
+        {
+            wait.moves.insert(stop.terminal.clone(), next);
+            self.write_undated_limit_wait(&stop.account, &wait)?;
+        }
+        Ok(())
     }
 
     /// The first account claim also admits its single handoff notice.

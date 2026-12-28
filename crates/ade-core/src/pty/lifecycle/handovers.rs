@@ -137,7 +137,7 @@ fn changed(digest: &str) -> Failure {
     )
 }
 
-fn stale() -> Failure {
+pub(super) fn stale() -> Failure {
     error(
         ErrorCode::Conflict,
         "The role or its checkout changed during the handover",
@@ -331,6 +331,7 @@ pub(super) struct ManagedHandover<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum ManagedSource<'a> {
     Prompt(super::moves::PromptKey),
+    Undated(super::undated_move::Source),
     Idle(Option<i64>, Option<&'a super::gates::Failback>),
     Gate,
     Ended,
@@ -339,7 +340,7 @@ pub(super) enum ManagedSource<'a> {
 impl ManagedSource<'_> {
     /// Whether the agent still stands, and is stopped only for this. A gate has ended it already.
     fn stands(self) -> bool {
-        matches!(self, Self::Prompt(_) | Self::Idle(..))
+        matches!(self, Self::Prompt(_) | Self::Undated(_) | Self::Idle(..))
     }
 }
 
@@ -508,7 +509,10 @@ impl Manager {
                         && adapter.binding.session.verification == AdapterVerification::Verified
                 })
                 .ok_or_else(stale)?;
-            let source_stop = if matches!(args.source, ManagedSource::Prompt(_)) {
+            let source_stop = if matches!(
+                args.source,
+                ManagedSource::Prompt(_) | ManagedSource::Undated(_)
+            ) {
                 let account_id = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
                 let reading = db
                     .account(account_id)
@@ -542,6 +546,16 @@ impl Manager {
                     if process.generation == args.generation
                         && super::moves::managed_idle(self, &session, process, &source, input)
                         && process.writer.check_handover_idle(input, true) => {}
+                (ManagedSource::Undated(expected), process)
+                    if super::undated_move::stands(
+                        &db,
+                        &current,
+                        &source,
+                        process.as_deref(),
+                        expected,
+                    )? && process.as_ref().is_none_or(|process| {
+                        process.writer.check_handover_idle(expected.input, true)
+                    }) => {}
                 (ManagedSource::Gate, None) => {
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
@@ -699,7 +713,8 @@ impl Manager {
             (Gates::Strict, judged, None, None),
         )?;
         pick.pin(service, &account()?, &mut launch.plan)?;
-        if matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
+        if (matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
+            || matches!(args.source, ManagedSource::Undated(_)))
             && row.request.from.client == crate::wire::agents::AccountClient::ClaudeCode
             && super::limit_handover::target(client)
         {
@@ -1351,6 +1366,9 @@ impl Flow<'_> {
                         pick,
                         check,
                     ),
+                    (None, Some(pick)) if self.row.request.undated_cut.is_some() => {
+                        super::undated_move::before_stop(self.service, &db, &self.row, pick)
+                    }
                     // The outgoing agent goes on when the account no longer takes the new one.
                     (None, Some(pick)) if !self.unattended() => {
                         pick.recheck_admitted(self.service, &db, None).map(|_| ())
@@ -1622,6 +1640,21 @@ impl Flow<'_> {
             active(&db, &self.row)?;
             let role = live_role(&db, &self.row.role_id).map_err(|_| stale())?;
             let terminal = role_terminal(&db, &role).map_err(|_| stale())?;
+            if self.row.request.undated_cut.is_some()
+                && (self.service.window_close_pending()
+                    || !db.moves_by_itself(&self.project).map_err(store_failure)?
+                    || db
+                        .recovery_mark(&terminal.id, terminal.generation)
+                        .map_err(store_failure)?
+                        .stop
+                        .is_some()
+                    || db
+                        .return_stop(&terminal.id, terminal.generation)
+                        .map_err(store_failure)?
+                        .is_some())
+            {
+                return Err(stale());
+            }
             if terminal.id != self.row.terminal_id
                 || terminal.generation != self.row.from_generation
                 || terminal.state != State::Exited
@@ -1722,6 +1755,9 @@ impl Flow<'_> {
                 &self.store.lock().expect("store poisoned"),
                 None,
             )?;
+            if self.row.request.undated_cut.is_some() {
+                super::limit_handover::check_charges(self.service, &account)?;
+            }
             if let Some(proof) = self.antigravity_pin.take() {
                 proof
                     .carry(self.service, &account, &mut launch.plan)

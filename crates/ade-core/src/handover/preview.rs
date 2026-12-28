@@ -330,7 +330,7 @@ impl Snapshot {
             from_account,
             to_account,
             previous_pack,
-            cut_turn: fixed.is_some_and(|row| row.request.cut_limit.is_some()),
+            cut_turn: fixed.is_some_and(|row| row.request.cut_turn()),
             generation,
             terminal,
         })

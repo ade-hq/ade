@@ -28,7 +28,7 @@ import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
 import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
-import { cutTurnRefusalReset, moveBlockedText } from "../core/moves";
+import { isCutTurnRefusal, moveBlockedText } from "../core/moves";
 import { agentWait, waitSentence } from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
@@ -290,7 +290,7 @@ export function WaitingCard(props: {
                     <button
                       type="button"
                       class={
-                        cutTurnRefusalReset(terminal)
+                        isCutTurnRefusal(terminal)
                           ? "ov-row ov-waiting-row ov-agent-wait"
                           : "ov-row ov-waiting-row"
                       }

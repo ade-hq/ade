@@ -15,6 +15,7 @@ pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
+pub(super) mod undated_move;
 mod worktree_sandbox;
 pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;

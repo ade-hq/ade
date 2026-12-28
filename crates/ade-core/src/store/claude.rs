@@ -475,7 +475,7 @@ impl Store {
                 .transpose()?
                 .flatten()
                 .filter(|handover| {
-                    handover.request.cut_limit.is_some()
+                    handover.request.cut_turn()
                         && handover.phase != crate::wire::agents::AdapterHandoverPhase::Done
                         && handover.terminal_id == terminal
                         && handover.request.from.client == binding.client
@@ -521,7 +521,7 @@ impl Store {
                 && let Some(carried) = &past.carried_limit
                 && cut.as_ref().is_some_and(|cut| {
                     cut.request.cut_restored_generation == Some(n)
-                        && carried.generation == cut.from_generation
+                        && carried.generation == cut.request.cut_generation(cut.from_generation)
                 })
                 && (past.carried().is_some()
                     || matches!(

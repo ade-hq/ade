@@ -404,7 +404,7 @@ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
     }
 }
 
-fn skip_for(
+pub(super) fn skip_for(
     store: &Store,
     account_id: String,
     error: &Failure,
