@@ -270,15 +270,16 @@ async fn two_codex_agents_on_one_exhausted_key_send_one_account_notice() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enabled() {
-    const SKIP: Stage = Stage::Core("account.test_balance_move_skip");
-    for (auto_move, target_key, target_reports_key, extra_charges, skip) in [
-        (true, false, false, "none", None),
-        (false, false, false, "none", None),
-        // The linked key has no enabled spending limit, a gate mapped to Unavailable.
-        (true, true, false, "none", Some("Unavailable")),
-        (true, false, true, "none", Some("BillingRouteUnknown")),
-        (true, false, false, "possible", Some("Metered")),
-        (true, false, false, "unknown", Some("Metered")),
+    use crate::accounts::moves::{BillingCheck, TargetRequest, no_plan_pays};
+    use crate::wire::common::ErrorCode;
+
+    for (auto_move, target_key, target_reports_key, extra_charges) in [
+        (true, false, false, "none"),
+        (false, false, false, "none"),
+        (true, true, false, "none"),
+        (true, false, true, "none"),
+        (true, false, false, "possible"),
+        (true, false, false, "unknown"),
     ] {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
@@ -331,6 +332,12 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
             "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
             launch.session
         ));
+        let moves = auto_move && !target_key && !target_reports_key && extra_charges == "none";
+        let choice = (auto_move && !moves).then(|| {
+            core.service()
+                .pty
+                .park_left_out_of(terminal["id"].as_str().unwrap())
+        });
         close_turn(
             &core,
             terminal,
@@ -341,7 +348,7 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
         )
         .await;
 
-        if auto_move && skip.is_none() {
+        if moves {
             let moved = wait("the exhausted key moved to the proven subscription", || {
                 terminal_generation(&core, terminal, 2)
             })
@@ -363,6 +370,15 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
             assert!(current["key_balance_refusal"].is_null());
         } else {
             let service = core.service();
+            if let Some(choice) = choice {
+                let held = choice.clone();
+                let parked = tokio::task::spawn_blocking(move || held.parks_within(BOUND)).await;
+                choice.open();
+                assert!(
+                    parked.unwrap(),
+                    "the automatic choice must leave the target out"
+                );
+            }
             let initial = service.pty.limit_looks();
             wait("two standing-account looks completed", || {
                 (service.pty.limit_looks() >= initial + 2).then_some(())
@@ -377,30 +393,53 @@ async fn a_codex_balance_refusal_moves_only_to_a_proven_subscription_when_enable
                 .unwrap();
             assert_eq!(current["waits"]["reason"], BALANCE_WAIT);
             assert_eq!(current["generation"], terminal["generation"]);
+            assert!(current["account_move_blocked"].is_null());
             assert!(launches.try_recv().is_err());
-            if let Some(expected) = skip {
-                let seen = wait("the automatic move names why it skipped the target", || {
-                    let events = core.trace.0.lock().unwrap();
-                    events
-                        .iter()
-                        .find(|event| event.stage == SKIP)
-                        .map(|event| event.tag.clone())
-                })
-                .await;
-                assert_eq!(
-                    seen, expected,
-                    "extra_charges={extra_charges}, linked={target_key}, reports_key={target_reports_key}"
-                );
-            } else {
-                assert!(
-                    !core
-                        .trace
-                        .0
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|event| event.stage == SKIP)
-                );
+            let shared = service.store_handle().unwrap();
+            let (stored, cwd) = {
+                let store = shared.lock().unwrap();
+                let row = store
+                    .terminal(terminal["id"].as_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+                (
+                    store.account(&target.id).unwrap().unwrap(),
+                    row.cwd_canonical,
+                )
+            };
+            assert_eq!(stored.account.key.is_some(), target_key);
+            if !target_key {
+                assert_eq!(json!(stored.account.overage), extra_charges);
+            }
+            if auto_move {
+                // A balance wait writes no move block. Read the admission reason for the same
+                // target from the move gate itself, which also checks the target's hook trust.
+                let env = ade_platform::Environment::new();
+                let refused = service
+                    .admit_managed_move_target(&TargetRequest {
+                        role_key: started["role"]["id"].as_str().unwrap(),
+                        source: &source.id,
+                        target: &target.id,
+                        client: AccountClient::Codex,
+                        cwd: cwd.as_path(),
+                        project: Some(&project),
+                        confirm_spend: false,
+                        billing: Some(BillingCheck {
+                            env: &env,
+                            codex_openai_thread: true,
+                        }),
+                        permission: Default::default(),
+                        by_hand: false,
+                        by_agent: false,
+                    })
+                    .expect_err("the checked target must still be ineligible");
+                if target_key {
+                    assert_eq!(refused.code, ErrorCode::AccountUnusable, "{refused:?}");
+                    assert_eq!(refused.details["reason"], "key_spending_off");
+                } else {
+                    assert_eq!(refused.code, ErrorCode::MeteredTarget, "{refused:?}");
+                    assert_eq!(no_plan_pays(&refused), target_reports_key, "{refused:?}");
+                }
             }
         }
     }
