@@ -102,6 +102,7 @@ test("replacement warns only while a previous key generation is running", async 
 }, testInfo) => {
   const frame = testInfo.project.name === "webkit";
   const language = frame ? "ru" : "en";
+  await page.clock.install();
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
     language,
@@ -145,22 +146,34 @@ test("replacement warns only while a previous key generation is running", async 
   await expect(controls).toBeVisible();
   await expect(message).toHaveCount(0);
 
+  const until = () =>
+    page.evaluate(() => new Date(Date.now() + 60_000).toISOString());
   const previous_key_use = {
-    until: new Date(Date.now() + 60_000).toISOString(),
+    until: await until(),
     terminals: [{ terminal_id: running.id, generation: running.generation }],
   };
   const replaced = { ...account, key: { ...key, previous_key_use } };
+  await updateAccount(page, {
+    ...replaced,
+    key: { ...replaced.key, cleanup_pending: true, cleanup_op_id: cleanupOp },
+  });
+  const cleanup = controls.getByRole("link", {
+    name: frame
+      ? "Отозвать прежний ключ у OpenAI"
+      : "Revoke the previous key at OpenAI",
+  });
+  await expect(cleanup).toBeVisible();
+  await expect(message).toBeVisible();
   await updateAccount(page, replaced);
+  await expect(cleanup).toHaveCount(0);
   await expect(message).toBeVisible();
   await expect(message).toHaveAttribute("role", "status");
-  if (frame) {
-    for (const width of [390, 1024, 1200, 1440]) {
-      await page.setViewportSize({ width, height: 844 });
-      await message.scrollIntoViewIfNeeded();
-      await shot(page, {
-        path: testInfo.outputPath(`key-replacement.ru.${width}.png`),
-      });
-    }
+  for (const width of frame ? [390, 1024, 1200, 1440] : [390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await message.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: testInfo.outputPath(`key-replacement.${language}.${width}.png`),
+    });
   }
   await publishTerminal(page, { ...running, state: "exited" });
   await expect(message).toHaveCount(0);
@@ -174,14 +187,15 @@ test("replacement warns only while a previous key generation is running", async 
     key: {
       ...key,
       previous_key_use: {
-        ...previous_key_use,
-        until: new Date(Date.now() - 1_000).toISOString(),
+        until: await until(),
         terminals: [
           { terminal_id: running.id, generation: running.generation + 1 },
         ],
       },
     },
   });
+  await expect(message).toBeVisible();
+  await page.clock.fastForward(60_001);
   await expect(message).toHaveCount(0);
 });
 
