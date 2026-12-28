@@ -157,6 +157,8 @@ pub(crate) struct Service {
     settings_change: Mutex<()>,
     window_close_pending: Mutex<Option<crate::events::ConnectionId>>,
     window_close_step: Arc<tokio::sync::Mutex<()>>,
+    /// The agents of the last window whose accounts are asked once the core is ready.
+    restore_asks: Mutex<Option<window_close::AskedRestore>>,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
@@ -340,6 +342,7 @@ impl Service {
             settings_change: Mutex::new(()),
             window_close_pending: Default::default(),
             window_close_step: Arc::default(),
+            restore_asks: Default::default(),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
@@ -689,8 +692,11 @@ impl Service {
                 *slot = Some(store.clone());
                 drop(slot);
                 self.open_reader(&store.lock().expect("store poisoned"));
-                if self.restore_window_close(&store, false).is_err() {
-                    self.trace("window_close.restore_failed");
+                match self.restore_window_close(&store) {
+                    Ok(asked) => {
+                        *self.restore_asks.lock().expect("window restore poisoned") = asked;
+                    }
+                    Err(_) => self.trace("window_close.restore_failed"),
                 }
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
@@ -1333,6 +1339,15 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 ready_backup = backup;
                 let settling = service.clone();
                 clients.spawn_blocking(move || settling.settle_homes());
+                let asks = service.restore_asks.lock().expect("window restore poisoned").take();
+                if let Some(asks) = asks {
+                    let restoring = service.clone();
+                    clients.spawn_blocking(move || {
+                        if restoring.restore_asked(asks).is_err() {
+                            restoring.trace("window_close.restore_failed");
+                        }
+                    });
+                }
                 cleanup = Some(tokio::spawn(cleanup::run(
                     Arc::downgrade(&service),
                     service.cleanup.clone(),

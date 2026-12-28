@@ -252,6 +252,11 @@ impl ProgramFile {
             modified: file.modified().ok(),
         })
     }
+
+    /// Whether the same version was there at that time.
+    pub(super) fn unchanged_since(&self, at: i64) -> bool {
+        super::sign_in_mark::before(self.modified, at)
+    }
 }
 
 /// Why the account gets no reading while no session runs on it.

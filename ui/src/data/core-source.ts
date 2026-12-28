@@ -587,6 +587,24 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           connected.welcome.core.instance_id
         )
           show(undefined);
+        // The core is ready before it knows of every agent of the last window: it still asks some
+        // accounts for their limits, and says so when it is done (core-ipc.md 4.10).
+        if (current.welcome.features.includes("restore_limit_unknown"))
+          current.onEvent((event) => {
+            if (
+              event.name === "core.updated" &&
+              event.data.core.state === "ready"
+            )
+              void current
+                .request("core.status", {}, undefined, {
+                  background: true,
+                  read: true,
+                })
+                .then((status) => {
+                  if (client === current) updateCloseStatus(status);
+                })
+                .catch(() => undefined);
+          });
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         setRoleControl(offersControl(connected));

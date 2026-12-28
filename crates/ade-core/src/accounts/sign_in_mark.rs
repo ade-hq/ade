@@ -54,12 +54,26 @@ impl Mark {
         *self != Self::Unreadable && self == now
     }
 
+    /// Whether nothing of it has changed after that time.
+    pub(super) fn unchanged_since(&self, at: i64) -> bool {
+        let Self::Files { files, .. } = self else {
+            return false;
+        };
+        files.values().all(|stamp| before(stamp.changed, at))
+    }
+
     /// The answer was asked for this start. On macOS an unavailable observation can stay
     /// unavailable, but a different observation holds the start.
     pub(crate) fn allows_start(&self, now: &Self) -> bool {
         self.is_still(now)
             || (super::recovery_payer::scoped() && *self == Self::Unreadable && self == now)
     }
+}
+
+/// Whether a file with this time was there as it is at `at`, in milliseconds.
+pub(super) fn before(changed: Option<SystemTime>, at: i64) -> bool {
+    let since = changed.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+    since.is_some_and(|since| i64::try_from(since.as_millis()).is_ok_and(|time| time <= at))
 }
 
 fn look(home: &Path, state: &Path, profiles: &Path) -> io::Result<Mark> {

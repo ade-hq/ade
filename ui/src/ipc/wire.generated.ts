@@ -4367,6 +4367,7 @@ export type Session_RestoreEntry = {
     | "continued"
     | "interrupted"
     | "waiting_limit"
+    | "limit_unknown"
     | "started_new"
     | "removed"
     | "unavailable";

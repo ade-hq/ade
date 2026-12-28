@@ -531,6 +531,51 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     );
 }
 
+/// Nobody knows the limit of these accounts, so adehq has not started their agents.
+#[test]
+fn an_agent_whose_limit_is_unknown_is_not_counted_as_restored() {
+    let core = Core::start(|_| {});
+    let entries = [
+        back("One", None, RestoreOutcome::Continued),
+        back("Two", Some("Work"), RestoreOutcome::LimitUnknown),
+        back("Three", None, RestoreOutcome::LimitUnknown),
+    ];
+    core.says(
+        [
+            [
+                "Restored 1 agent: 1 resumed, 2 not started: limit unknown",
+                "One: session resumed\n\
+                 Two: could not check the limit (Work). Press Start to try again\n\
+                 Three: could not check the limit. Press Start to try again",
+                "Open terminal",
+            ],
+            [
+                "Восстановлен 1 агент: 1 продолжает, 2 не запущены: лимит неизвестен",
+                "One: сессия возобновлена\n\
+                 Two: не удалось узнать лимит (Work). Нажмите «Запустить», чтобы попробовать ещё раз\n\
+                 Three: не удалось узнать лимит. Нажмите «Запустить», чтобы попробовать ещё раз",
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries),
+    );
+    core.says(
+        [
+            [
+                "Restored 0 agents: 1 not started: limit unknown",
+                "Two: could not check the limit (Work). Press Start to try again",
+                "Open terminal",
+            ],
+            [
+                "Восстановлено 0 агентов: 1 не запущен: лимит неизвестен",
+                "Two: не удалось узнать лимит (Work). Нажмите «Запустить», чтобы попробовать ещё раз",
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries[1..2]),
+    );
+}
+
 /// `control.recovery.reasons` in the window's dictionary.
 fn window_reasons(dictionary: &str) -> BTreeMap<&str, &str> {
     let (before, after) = dictionary.split_once("crash_budget:").unwrap();

@@ -361,6 +361,7 @@ export const ru: typeof en = {
       waiting_limit,
       started_new,
       skipped,
+      limit_unknown = 0,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const form = plural.select(total);
@@ -376,6 +377,8 @@ export const ru: typeof en = {
         started_new &&
           `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
         skipped && `пропущено ${numbers.format(skipped)}`,
+        limit_unknown &&
+          `${numbers.format(limit_unknown)} ${plural.select(limit_unknown) === "one" ? "не запущен" : "не запущены"}: лимит неизвестен`,
       ].filter(Boolean);
       return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
@@ -386,6 +389,8 @@ export const ru: typeof en = {
       [account, reset ? `Лимит сбросится ${reset}` : "Ждёт сброса лимита"]
         .filter(Boolean)
         .join(" · "),
+    limitUnknown: (account: string | null) =>
+      `Не удалось узнать лимит${account ? ` (${account})` : ""}. Нажмите «Запустить», чтобы попробовать ещё раз`,
     startedNew: (client: string) =>
       `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",

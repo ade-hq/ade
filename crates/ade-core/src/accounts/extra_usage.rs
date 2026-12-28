@@ -19,6 +19,7 @@ use crate::{
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
 pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+const STOP_LOOK: Duration = Duration::from_millis(100);
 
 /// The seconds that one press of a person may still spend on questions about limits and extra
 /// charges, however many accounts it asks and however often it chooses. Only the waiting counts.
@@ -150,7 +151,7 @@ impl Observation {
         })
     }
 
-    fn fresh(self, at: i64, fresh_ms: i64) -> bool {
+    pub(super) fn fresh(self, at: i64, fresh_ms: i64) -> bool {
         !self.unconfirmed && (0..=fresh_ms).contains(&at.saturating_sub(self.at))
     }
 
@@ -167,7 +168,7 @@ pub(crate) struct SignInScope {
 }
 
 impl SignInScope {
-    fn of(sign_in: &AccountSignIn) -> Option<Self> {
+    pub(super) fn of(sign_in: &AccountSignIn) -> Option<Self> {
         (sign_in.state == SignInState::SignedIn).then(|| Self {
             method: sign_in.method.clone(),
             identity: sign_in.identity.clone(),
@@ -424,10 +425,15 @@ impl Service {
             };
             let _ = done.send(answer);
         });
-        replied
-            .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .ok()
-            .flatten()
+        // Nobody waits for the answer any more once the core stops.
+        while self.pty.check_stopping().is_ok() {
+            let left = until.saturating_duration_since(Instant::now());
+            match replied.recv_timeout(left.min(STOP_LOOK)) {
+                Err(mpsc::RecvTimeoutError::Timeout) if left > STOP_LOOK => {}
+                answer => return answer.ok().flatten(),
+            }
+        }
+        None
     }
 
     /// Reuse the quota read and its per-account interval when the money evidence needs renewal.

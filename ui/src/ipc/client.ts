@@ -407,6 +407,8 @@ export class CoreClient {
         // waiting.md 2: the one try after a reset failed and nobody else heard.
         "try_failed_wait",
         "limit_goes_on",
+        // core-ipc.md 4.10: a returning agent whose account gave no answer.
+        "restore_limit_unknown",
       ],
       ...(auth ? { auth } : {}),
     };

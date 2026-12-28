@@ -155,6 +155,7 @@
             "continued",
             "interrupted",
             "waiting_limit",
+            "limit_unknown",
             "started_new",
             "removed",
             "unavailable"

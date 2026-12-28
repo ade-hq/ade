@@ -9,15 +9,16 @@ const text = strings.windowClose;
 export type RestoreCounts = Record<
   "continued" | "interrupted" | "waiting_limit" | "started_new" | "skipped",
   number
->;
+> & { limit_unknown?: number };
 
 export function countRestores(
   entries: readonly Session_RestoreEntry[],
 ): RestoreCounts {
-  const counts: RestoreCounts = {
+  const counts: Required<RestoreCounts> = {
     continued: 0,
     interrupted: 0,
     waiting_limit: 0,
+    limit_unknown: 0,
     started_new: 0,
     skipped: 0,
   };
@@ -50,6 +51,8 @@ function outcome(entry: Session_RestoreEntry): string {
         entry.account_label,
         restoreResetTime(entry.resets_at),
       );
+    case "limit_unknown":
+      return text.limitUnknown(entry.account_label);
     case "started_new":
       return text.startedNew(clientNames[entry.client]);
     case "removed":

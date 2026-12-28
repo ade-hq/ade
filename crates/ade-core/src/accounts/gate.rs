@@ -19,8 +19,9 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
-            AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
-            CodexTopUp, LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
+            AccountLimitReading, AccountLimitWindow, AccountOverage, AccountPlanGate,
+            AccountProjectShare, CodexTopUp, LimitGateState, LimitVerdict, Payer,
+            parse_limit_timestamp,
         },
         common::{Error, ErrorCode, Principal, PrincipalKind},
         projects::ProjectOrigin,
@@ -996,7 +997,9 @@ pub(crate) fn unanswered_stop(
         return Ok(None);
     }
     let agent = gates.by_an_agent();
-    let charges = if gates.goes_by_charges() {
+    let charges = if gates == Gates::StrictRestore {
+        may_cost_at_restore(service, row, at)
+    } else if gates.goes_by_charges() {
         may_cost_without_a_yes(service, row)
     } else {
         full_limit_may_charge(service, row)
@@ -1036,6 +1039,19 @@ fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
     full_limit_may_charge(service, row)
         || row.account.client == AccountClient::Codex
             && row.charges.codex_top_up != Some(CodexTopUp::Off)
+}
+
+/// The same once the account has been asked for the agents of a window. What the vendor said right
+/// before that question counts as it was then. Where it no longer holds, only the person's own
+/// answer is left, however much of the vendor's word the store still has.
+fn may_cost_at_restore(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    match service.word_still_holds(row, at) {
+        Some(true) => false,
+        Some(false) => {
+            row.charges.contradicted || row.charges.person(&row.account) != AccountOverage::None
+        }
+        None => may_cost_without_a_yes(service, row),
+    }
 }
 
 /// The newest stop on the account that still stands, with no window known as used up.
@@ -1691,22 +1707,27 @@ impl Service {
             && !store.limit_told_by_an_agent(&row.account.id, at)?)
     }
 
-    /// Asks an account once before the window brings its agents back, where one has stopped at the
-    /// limit there since the last answer. What comes of it is in the store.
-    pub(crate) fn ask_before_restore(&self, id: &str) -> Result<()> {
-        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let since = {
-            let store = handle.lock().expect("store poisoned");
-            let row = get(&store, id)?;
-            stop_to_ask_about(self, &store, &row, now(), Gates::StrictRestore)
+    /// The stop about which an account is asked before the window brings its agents back: one has
+    /// stopped at the limit there since the last answer.
+    pub(crate) fn question_before_restore(&self, store: &Store, id: &str) -> Result<Option<i64>> {
+        let row = get(store, id)?;
+        Ok(
+            stop_to_ask_about(self, store, &row, now(), Gates::StrictRestore)
                 .map_err(store_error)?
                 .filter(|_| can_ask_limits(&row))
-                .map(UnansweredStop::since)
-        };
-        if let Some(since) = since {
-            let _ = self.read_limits_for_press_after(id, Some(since), None);
+                .map(UnansweredStop::since),
+        )
+    }
+
+    /// Asks that question once, for at most the five seconds of a press. What comes of it is in the
+    /// store.
+    pub(crate) fn ask_before_restore(&self, id: &str, since: i64) {
+        if let Some(handle) = self.store_handle()
+            && let Ok(row) = get(&handle.lock().expect("store poisoned"), id)
+        {
+            self.keep_word_on_charges(&row, now());
         }
-        Ok(())
+        let _ = self.read_limits_for_press_after(id, Some(since), None);
     }
 
     /// Refuse a start on an account whose ceiling or project share is reached

@@ -355,6 +355,7 @@ export const en = {
       waiting_limit,
       started_new,
       skipped,
+      limit_unknown = 0,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const parts = [
@@ -364,6 +365,8 @@ export const en = {
           `${numbers.format(waiting_limit)} waiting for a limit reset`,
         started_new && `${numbers.format(started_new)} started anew`,
         skipped && `${numbers.format(skipped)} skipped`,
+        limit_unknown &&
+          `${numbers.format(limit_unknown)} not started: limit unknown`,
       ].filter(Boolean);
       return `Restored ${numbers.format(total)} ${total === 1 ? "agent" : "agents"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
@@ -380,6 +383,8 @@ export const en = {
       ]
         .filter(Boolean)
         .join(" · "),
+    limitUnknown: (account: string | null) =>
+      `Could not check the limit${account ? ` (${account})` : ""}. Press Start to try again`,
     startedNew: (client: string) =>
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
