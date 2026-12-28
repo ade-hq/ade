@@ -33,6 +33,7 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
+import { defaultName } from "../clients/model-entry";
 import type { Args } from "../ipc/wire";
 import type {
   Common_AccountClient,
@@ -59,7 +60,7 @@ import {
   previewAccountHint,
   overloadedLine,
   planItem,
-  planModel,
+  planModelName,
   refusedBeforePress,
   shownAccount,
   shownArgs,
@@ -652,12 +653,25 @@ export function HandoverPanel(props: {
       ? unnamedReason(launch.preview(), pickedClient())
       : undefined,
   );
-  /** A new session on the plan's account, with no model named here, gets the plan's own. */
+  /** A planned start or move can get its model from the plan. */
   const planGives = press.hold(() => {
-    const shown = launch.preview();
-    if (!planned() || !fresh() || picked() || model().trim()) return undefined;
-    if (picked() === undefined && shown?.choice?.applies) return undefined;
-    return { line: planModel(shown?.next, modelOptions.options()?.models) };
+    if (model().trim()) return undefined;
+    if (planMode() === "loading" || planMode() === "unknown") return {};
+    const shown = launch.currentPreview();
+    const next = shown?.next;
+    const models = modelOptions.options()?.models;
+    const usesOwn =
+      !planned() ||
+      picked() ||
+      (picked() === undefined && shown?.choice?.applies);
+    if (!usesOwn) {
+      if (!next) return {};
+      if (fresh() || next.account_id !== props.currentAccount())
+        return { name: planModelName(next, models) };
+    }
+    const saved = sameClient() && chosenModel();
+    if (saved) return { name: defaultName(models ?? [], saved) };
+    return fresh() ? undefined : {};
   });
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {

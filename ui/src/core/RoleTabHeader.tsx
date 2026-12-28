@@ -1631,7 +1631,7 @@ export function RoleTabHeader(props: {
     const blocked = shown?.choice?.applies && shown.choice.reason;
     const pair =
       session === "new" && !blocked
-        ? newSessionPair(shown, agent())
+        ? newSessionPair(launchPreviews[session].currentPreview(), agent())
         : undefined;
     return line && pair
       ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`

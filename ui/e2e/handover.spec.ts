@@ -12,6 +12,7 @@ import type {
   Common_AdapterHandoverPart,
   Common_Project,
   Common_Terminal,
+  Common_account_plan_preview_result,
   Session_SandboxAvailability,
 } from "../src/ipc/wire.generated";
 
@@ -358,6 +359,7 @@ type Setup = FixtureBuild & {
   worktreeSandbox?: WorktreeSandbox;
   liveCatalog?: boolean;
   managedClaude?: boolean;
+  secondAccountId: string;
   passiveCodexCatalog?: boolean;
   legacyClaudeCatalog?: boolean;
 };
@@ -377,6 +379,7 @@ function handoverBridge({
   worktreeSandbox,
   liveCatalog,
   managedClaude,
+  secondAccountId,
   passiveCodexCatalog,
   legacyClaudeCatalog,
   build,
@@ -489,12 +492,18 @@ function handoverBridge({
       });
     }
   }
-  function readLiveCatalog() {
+  function readLiveCatalog(accountId?: unknown) {
     const own = accounts.find(
-      (row) => row.client === "claude_code" && row.is_default,
+      (row) =>
+        row.client === "claude_code" &&
+        (managedClaude && accountId !== undefined
+          ? row.id === accountId
+          : row.is_default),
     );
     const model = managedClaude
-      ? "claude-opus-5-6"
+      ? own?.id === secondAccountId
+        ? "claude-opus-5-6"
+        : "claude-opus-5-5"
       : catalogState === "initial"
         ? "claude-opus-5-5"
         : "fixture-new-model";
@@ -503,7 +512,7 @@ function handoverBridge({
       : catalogState === "initial"
         ? ["high"]
         : ["fixture-new-effort"];
-    const valid = catalogState !== "partial";
+    const valid = catalogState !== "partial" && (!managedClaude || !!own);
     return {
       default_model: valid ? model : null,
       models: valid
@@ -677,6 +686,17 @@ function handoverBridge({
     });
   }
 
+  let holdPlan = false;
+  const heldPlans: (() => void)[] = [];
+  if (managedClaude) {
+    Object.assign(window, {
+      ADE_HANDOVER_HOLD_PLAN: (hold: boolean) => {
+        holdPlan = hold;
+        if (!hold) for (const reply of heldPlans.splice(0)) reply();
+      },
+    });
+  }
+
   if (liveCatalog) {
     Object.assign(window, {
       ADE_HANDOVER_SWITCH_CATALOG: switchCatalogDefault,
@@ -836,23 +856,29 @@ function handoverBridge({
                   limits: [],
                 });
                 break;
-              case "account.plan.preview":
-                reply(frame.id, {
+              case "account.plan.preview": {
+                const answer = {
+                  outcome: null,
+                  active: null,
                   choice: null,
                   next: {
                     account_id: secondAccountId,
                     client: "claude_code",
-                    model:
-                      frame.args.session === "new" &&
-                      frame.args.effort !== "medium"
-                        ? "claude-sonnet-5-5"
-                        : "claude-opus-5-5",
+                    model: "claude-opus-5-6",
                     transition:
                       frame.args.session === "new" ? "start" : "resume",
                   },
+                  reason: null,
+                  retry_at: null,
                   limits: [],
-                });
+                  auto_move: false,
+                  skipped: [],
+                } satisfies Common_account_plan_preview_result;
+                const send = () => reply(frame.id, answer);
+                if (holdPlan) heldPlans.push(send);
+                else send();
                 break;
+              }
               case "account.model_options": {
                 if (passiveCodexCatalog && frame.args.client === "codex") {
                   codexCatalogueReads.push(frame.args);
@@ -895,7 +921,7 @@ function handoverBridge({
                   (liveCatalog || managedClaude) &&
                   frame.args.client === "claude_code"
                 ) {
-                  reply(frame.id, readLiveCatalog());
+                  reply(frame.id, readLiveCatalog(frame.args.account_id));
                   break;
                 }
                 const codex = frame.args.client === "codex";
@@ -1275,6 +1301,7 @@ async function start(
     worktreeSandbox: options.worktreeSandbox,
     liveCatalog: options.liveCatalog,
     managedClaude: options.managedClaude,
+    secondAccountId,
     passiveCodexCatalog: options.passiveCodexCatalog,
     legacyClaudeCatalog: options.legacyClaudeCatalog,
   });
@@ -1311,18 +1338,54 @@ async function choose(form: Locator, field: string, option: RegExp) {
   await expect(form.getByRole("listbox", { name: field })).toHaveCount(0);
 }
 
-test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({
-  page,
-}) => {
+async function openManagedReplace(page: Page) {
   await start(page, 1440, { managedClaude: true, terminals: [idle] });
-  const form = await openPanel(await singleAgent(page));
+  return openPanel(await singleAgent(page));
+}
+
+async function holdManagedPlan(page: Page, hold: boolean) {
+  await page.evaluate((hold) => {
+    const setHold = Reflect.get(window, "ADE_HANDOVER_HOLD_PLAN") as (
+      hold: boolean,
+    ) => void;
+    setHold(hold);
+  }, hold);
+}
+
+async function chooseManagedDefault(form: Locator, model: Locator) {
+  await expect(form.getByRole("combobox", { name: "Аккаунт" })).toContainText(
+    "Вторая подписка",
+  );
+  await model.click();
+  const menu = form.getByRole("listbox", { name: "Модель" });
+  await expect(
+    menu.getByRole("option", { name: /^Claude Opus 5\.6/ }),
+  ).toBeVisible();
+  await menu.getByRole("option", { name: /^По умолчанию/ }).click();
+  await expect(menu).toHaveCount(0);
+}
+
+test("Replace shows the plan model for a continuation without a saved account choice", async ({
+  page,
+}, info) => {
+  const form = await openManagedReplace(page);
   await expect(
     form.getByRole("radio", { name: "Продолжить эту сессию" }),
   ).toBeChecked();
   const model = form.getByRole("combobox", { name: "Модель", exact: true });
-  await choose(form, "Модель", /^По умолчанию/);
+  await chooseManagedDefault(form, model);
   const submit = form.getByRole("button", { name: "Заменить", exact: true });
   await expect(submit).toBeEnabled();
+  const viewport = page.viewportSize()!;
+  for (const width of [390, 1024, 1200, 1440]) {
+    await page.setViewportSize({ ...viewport, width });
+    await expect(model).toHaveText("По умолчанию · Claude Opus 5.6");
+    const value = model.locator(".dropdown-value");
+    await expect(value).toHaveCSS("text-overflow", "clip");
+    await expect(value).toHaveCSS("white-space", "normal");
+    await fitsWidth(page, width);
+    await capture(form, info.outputPath(`resume-model-${width}.png`), true);
+  }
   const label = await model.innerText();
   await submit.click();
   await expect
@@ -1335,32 +1398,37 @@ test("@chromium Replace shows the plan model for a continuation without a saved 
         model: null,
       },
     });
-  expect(label).toContain("Claude Opus 5.5");
+  expect(label).toBe("По умолчанию · Claude Opus 5.6");
+  await shot(page, {
+    path: info.outputPath("after-replace.png"),
+    animations: "disabled",
+  });
 });
 
 test("@chromium Replace switches the model row to the fresh handover plan and sends the selected effort", async ({
   page,
-}) => {
-  await start(page, 1440, { managedClaude: true, terminals: [idle] });
-  const form = await openPanel(await singleAgent(page));
+}, info) => {
+  const form = await openManagedReplace(page);
   await expect(
     form.getByRole("radio", { name: "Продолжить эту сессию" }),
   ).toBeChecked();
   const model = form.getByRole("combobox", { name: "Модель", exact: true });
-  await choose(form, "Модель", /^По умолчанию/);
+  await chooseManagedDefault(form, model);
+  await expect(model).toHaveText("По умолчанию · Claude Opus 5.6");
+  await holdManagedPlan(page, true);
   await form
     .getByRole("radio", { name: "Новая сессия с передачей контекста" })
     .check();
-  await expect(
-    form.getByText(/Модель выберет adehq: Claude Sonnet 5.5/),
-  ).toBeVisible();
+  await expect(model).toHaveText("По умолчанию");
+  await holdManagedPlan(page, false);
+  await expect(model).toHaveText("По умолчанию · Claude Opus 5.6");
   await choose(form, "Усилие", /^Среднее$/);
-  await expect(
-    form.getByText(/Модель выберет adehq: Claude Opus 5.5/),
-  ).toBeVisible();
+  await expect(model).toHaveText("По умолчанию · Claude Opus 5.6");
+  await expect(form.getByText(/Модель выберет adehq/)).toHaveCount(0);
   const submit = form.getByRole("button", { name: "Заменить", exact: true });
   await expect(submit).toBeEnabled();
   const label = await model.innerText();
+  await capture(form, info.outputPath("fresh-model-1440.png"), true);
   await submit.click();
   await expect
     .poll(async () => (await requests(page)).at(-1))
@@ -1374,7 +1442,11 @@ test("@chromium Replace switches the model row to the fresh handover plan and se
         handover: expect.any(Object),
       },
     });
-  expect(label).toContain("Claude Opus 5.5");
+  expect(label).toBe("По умолчанию · Claude Opus 5.6");
+  await shot(page, {
+    path: info.outputPath("after-replace.png"),
+    animations: "disabled",
+  });
 });
 
 async function fitsWidth(page: Page, width: number) {

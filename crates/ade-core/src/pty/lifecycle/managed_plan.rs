@@ -26,9 +26,9 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountGateStop, AccountKind, AccountLimitReading,
-            AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip, AccountOverage,
-            AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal,
-            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountModelOption, AccountMoveBlocked, AccountMoveEvidence, AccountMoveSkip,
+            AccountOverage, AccountPlanGate, ExtraChargeSource, LimitGateState, LimitVerdict,
+            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -725,6 +725,7 @@ struct Criteria {
     request: pick::Request,
     inputs: Inputs,
     models: Vec<AccountModels>,
+    claude_catalogues: BTreeMap<String, Vec<AccountModelOption>>,
     excluded: BTreeSet<String>,
     proven: Option<Proven>,
     /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
@@ -815,6 +816,16 @@ pub(super) struct Pick {
 }
 
 impl Criteria {
+    fn decide(&self, policy: &pick::ActivePolicy, snapshot: &Snapshot) -> Decision {
+        pick::evaluate_with_account_check(
+            policy,
+            &self.request,
+            snapshot,
+            &self.claude_catalogues,
+            &|candidate| self.account_blocker(candidate),
+        )
+    }
+
     fn account_blocker(&self, candidate: &Candidate) -> Option<&'static str> {
         let id = candidate.account_id.as_deref()?;
         if self.excluded.contains(id) {
@@ -1112,12 +1123,7 @@ impl Criteria {
     ) -> Result<Decision> {
         let mut snapshot = Snapshot::for_draft(store, inputs, &self.plan).map_err(store_failure)?;
         self.waive(store, &mut snapshot, true)?;
-        Ok(pick::evaluate_with_account_check(
-            policy,
-            &self.request,
-            &snapshot,
-            &|row| self.account_blocker(row),
-        ))
+        Ok(self.decide(policy, &snapshot))
     }
 
     fn evaluate(
@@ -1183,12 +1189,7 @@ impl Criteria {
             // The evaluator already counted room for this start at admission.
             account.starts.remove(index);
         }
-        Ok(pick::evaluate_with_account_check(
-            policy,
-            &self.request,
-            &snapshot,
-            &|candidate| self.account_blocker(candidate),
-        ))
+        Ok(self.decide(policy, &snapshot))
     }
 }
 
@@ -2906,6 +2907,7 @@ fn prepare(
     };
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
+    let mut claude_catalogues = BTreeMap::new();
     let mut billing_verified = BTreeSet::new();
     let works_on = match &scan.asker {
         Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
@@ -2977,6 +2979,27 @@ fn prepare(
         ) else {
             continue;
         };
+        if client == AccountClient::ClaudeCode
+            && let Some(list) = service.managed_claude_catalogue(&row)
+        {
+            for entry in &list {
+                let efforts = entry.efforts.as_ref().map_or_else(
+                    || levels(client),
+                    |names| names.iter().filter_map(|name| effort(name)).collect(),
+                );
+                for id in std::iter::once(&entry.id).chain(entry.resolved_id.iter()) {
+                    if let Some(model) = account_models.iter_mut().find(|model| &model.id == id) {
+                        model.efforts.clone_from(&efforts);
+                    } else {
+                        account_models.push(ModelSupport {
+                            id: id.clone(),
+                            efforts: efforts.clone(),
+                        });
+                    }
+                }
+            }
+            claude_catalogues.insert(row.account.id.clone(), list);
+        }
         keep_own_models(&request, client, &mut account_models);
         let installed = service
             .resolve_account_gated(&args, gate::Gates::Skipped, false)
@@ -3099,6 +3122,7 @@ fn prepare(
         },
         request,
         models,
+        claude_catalogues,
         excluded: scan.excluded,
         proven: None,
         unasked: Vec::new(),

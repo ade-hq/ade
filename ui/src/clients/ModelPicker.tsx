@@ -69,8 +69,8 @@ export function ModelPicker(props: {
   disabled?: boolean;
   /** The plan sets both: they stand locked, and a choice made here comes back after it. */
   planned?: boolean;
-  /** The plan gives the model where none is named here; `line` says which one. */
-  plan?: { line?: string };
+  /** The plan gives the model where none is named here. */
+  plan?: { name?: string };
   modelName?: string;
   effortName?: string;
   describedBy?: string;
@@ -88,7 +88,6 @@ export function ModelPicker(props: {
   const modelId = createUniqueId();
   const customId = createUniqueId();
   const effortId = createUniqueId();
-  const planId = createUniqueId();
   const typedHintId = createUniqueId();
   const catalogHintId = createUniqueId();
   const defaultHintId = createUniqueId();
@@ -279,14 +278,16 @@ export function ModelPicker(props: {
     props.onModel(custom ? "" : value.slice(6));
     if (custom) onSettled(() => input?.focus());
   };
-  // The plan's model is not this client's own one.
+  // The client's default applies only when this press has settled on the account.
   const namedDefault = () =>
-    props.planned || props.plan ? undefined : defaultModel();
+    props.planned || props.plan || props.launchOrder
+      ? undefined
+      : defaultModel();
   const defaultLabel = () => {
     const model = namedDefault();
-    return model
-      ? text.namedDefault(defaultName(models(), model))
-      : text.default;
+    const name =
+      props.plan?.name ?? (model ? defaultName(models(), model) : undefined);
+    return name ? text.namedDefault(name) : text.default;
   };
   const defaultAccountLabel = () => {
     const id = catalog()?.account_id;
@@ -379,7 +380,7 @@ export function ModelPicker(props: {
         <label for={modelId}>{text.model}</label>
         <Dropdown
           class={
-            selection() === "" && namedDefault()
+            selection() === "" && (props.plan?.name || namedDefault())
               ? "model-default-named"
               : undefined
           }
@@ -391,7 +392,6 @@ export function ModelPicker(props: {
           describedBy={
             [
               props.describedBy,
-              props.plan?.line ? planId : undefined,
               defaultHint() ? defaultHintId : undefined,
               showLaunchOrder() ? launchOrderHintId : undefined,
               ...(props.roleLayout && catalogHint()
@@ -499,13 +499,6 @@ export function ModelPicker(props: {
           <small id={launchOrderHintId} class="muted">
             {text.launchOrderDefault}
           </small>
-        </Show>
-        <Show when={props.plan?.line}>
-          {(line) => (
-            <small id={planId} class="handover-why">
-              {line()}
-            </small>
-          )}
         </Show>
         <Show when={editing()}>
           <label for={customId}>{text.custom}</label>

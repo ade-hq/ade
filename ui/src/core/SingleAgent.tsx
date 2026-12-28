@@ -122,6 +122,7 @@ import {
   chargeCheckHint,
   planItem,
   planPick,
+  planModelName,
   type LaunchPair,
   unnamedReason,
   usesAccountLaunchOrder,
@@ -1788,6 +1789,19 @@ export function StartForm(props: {
                       effortName="effort"
                       disabled={busy()}
                       planned={byPlan()}
+                      plan={
+                        byPlan()
+                          ? {
+                              name: planModelName(
+                                selection()?.preview?.next,
+                                options.options()?.models,
+                                plannedAccount(),
+                              ),
+                            }
+                          : past.selected() || naming()
+                            ? {}
+                            : undefined
+                      }
                     />
                   </RoleFieldRow>
                 );
