@@ -2243,7 +2243,9 @@ test.describe("role menu during a state change", () => {
       update(next);
     }, resumable);
     await expect(restart).toBeEnabled();
-    await expect(restart).toHaveAccessibleDescription("");
+    await expect(restart).toHaveAccessibleDescription(
+      "Аккаунт может быть платным.",
+    );
     expect((await actionMenuLayout(menu)).rows).toEqual(rows);
     await restart.click();
     await expect(
@@ -2496,7 +2498,7 @@ test.describe("role menu during a state change", () => {
         if (scenario.outcome === "confirm") {
           await expect(
             confirm.getByRole("button", {
-              name: "Да, перезапустить с новой сессией",
+              name: "Отмена",
             }),
           ).toBeFocused();
         } else {
