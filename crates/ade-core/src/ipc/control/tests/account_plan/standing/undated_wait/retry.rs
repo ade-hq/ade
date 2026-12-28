@@ -758,6 +758,58 @@ async fn a_lost_undated_cut_stays_down_when_reset_recovery_is_off() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_reset_recovery_back_on_keeps_the_saved_undated_cut_look() {
+    let (mut scene, mut owner) = Retry::new(false).await;
+    let role = scene.stopped[0]["role"]["id"].clone();
+    let policy = {
+        let service = scene.core.service();
+        let shared = service.store_handle().unwrap();
+        shared
+            .lock()
+            .unwrap()
+            .recovery_policy(role.as_str().unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    assert!(policy.on_reset);
+    let args = |reset| {
+        json!({"role_id":role, "on_reboot":false, "on_reset":reset,
+            "on_crash":false, "authority":"ade", "expect_revision":policy.revision})
+    };
+    ok(&owner.req("role.recovery.set", args(true)).await);
+    scene.first_refusal(Some("reading_full")).await;
+    drop(owner);
+    scene.core.restart();
+    let mut owner = scene.core.owner().await;
+    assert_source_ended(&scene);
+
+    let id = scene.stopped[0]["terminal"]["id"].as_str().unwrap();
+    let path = format!("$.undated_limit_wait.moves.\"{id}\".next_at");
+    let saved_due = || {
+        scene
+            .core
+            .db()
+            .query_row(
+                "SELECT json_extract(extra_charge_evidence, ?2) FROM accounts WHERE id = ?1",
+                [&scene.pair.first.id, &path],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .unwrap()
+    };
+    let next = scene.first_look + HALF_HOUR;
+    assert_eq!(saved_due(), Some(next));
+
+    ok(&owner.req("role.recovery.set", args(false)).await);
+    scene.target_quota(20, Some(now() + 60 * MINUTE));
+    scene.no_question_before(next - 2).await;
+    assert_eq!(saved_due(), Some(next), "off keeps the saved move slot");
+
+    ok(&owner.req("role.recovery.set", args(true)).await);
+    scene.no_question_before(next - 1).await;
+    scene.start_at(next).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_off_reset_recovery_during_a_lost_cut_starts_neither_program() {
     let (mut scene, mut owner) = Retry::new(false).await;
     let worker = &scene.stopped[0];
