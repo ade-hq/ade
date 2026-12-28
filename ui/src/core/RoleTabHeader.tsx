@@ -1556,7 +1556,7 @@ export function RoleTabHeader(props: {
         client,
         project_id: props.controls.projectId(),
         role_id: agent().role_id,
-        ...(id && { account_id: id }),
+        ...(!needsCloudAccount && id && { account_id: id }),
       },
     };
   };
@@ -1600,11 +1600,15 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
+      const plannedClient = preview?.choice?.applies
+        ? preview.choice.client
+        : preview?.next?.client;
       const client =
-        session === "resume"
+        plannedClient ??
+        (session === "resume"
           ? agent().session.client
           : (props.controls.savedModel(agent().role_id).client ??
-            agent().client);
+            agent().client));
       const accountId = shown.account_id ?? shown.expect_account_id;
       const payerId =
         accountId ?? (session === "resume" ? resumeAccount() : undefined);
@@ -1615,12 +1619,13 @@ export function RoleTabHeader(props: {
             .accounts()
             ?.list()
             .find((row) => row.id === payerId && row.client === client) ??
-          (resolvedPayer?.id === payerId && resolvedPayer?.client === client
+          (resolvedPayer?.client === client &&
+          (payerId === undefined || resolvedPayer.id === payerId)
             ? resolvedPayer
             : undefined));
       const expectedAccount =
         !local() && !props.sandbox && props.terminal.state === "running"
-          ? payerId
+          ? (payerId ?? costAccount?.id)
           : undefined;
       const lookup = local()
         ? undefined
@@ -1661,7 +1666,7 @@ export function RoleTabHeader(props: {
               ? strings.core.launchAccount.maybePaidStart
               : undefined),
           () => Boolean(chargeAccount()),
-          local() ? undefined : payerId,
+          local() ? undefined : (payerId ?? costAccount?.id),
           lookup,
         ),
       );
@@ -1949,9 +1954,9 @@ export function RoleTabHeader(props: {
     if (request.interrupts) {
       const session = request.args.session;
       const accountId =
-        request.args.account_id ??
-        request.args.expect_account_id ??
-        (session === "resume" ? resumeAccount() : undefined);
+        request.args.account_id ?? request.args.expect_account_id;
+      const payerId =
+        accountId ?? (session === "resume" ? resumeAccount() : undefined);
       const client =
         request.args.client ??
         (session === "resume" ? agent().session.client : agent().client);
@@ -1961,7 +1966,7 @@ export function RoleTabHeader(props: {
         props.controls
           .accounts()
           ?.list()
-          .some((row) => row.id === accountId && row.client === client),
+          .some((row) => row.id === payerId && row.client === client),
       );
       const lookup = request.args.local
         ? undefined
@@ -1969,7 +1974,7 @@ export function RoleTabHeader(props: {
       const expectedAccount =
         request.args.local || props.sandbox || request.args.account_id
           ? undefined
-          : accountId;
+          : payerId;
       guarded(
         strings.handover.submit,
         (at, named) => send(at, named, expectedAccount),
@@ -1980,7 +1985,7 @@ export function RoleTabHeader(props: {
             ? strings.core.launchAccount.maybePaidStart
             : undefined),
         undefined,
-        accountId,
+        payerId,
         lookup,
       )();
     } else send(target());
