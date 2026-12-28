@@ -633,6 +633,116 @@ async fn a_codex_resume_warns_about_its_own_payer_before_start() {
     }
 }
 
+async fn codex_payer_at_a_limit(full: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    let (_pm, mut args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1",
+                [&project],
+            )
+            .unwrap(),
+        1
+    );
+    args.as_object_mut().unwrap().remove("by_plan");
+    args["account_id"] = json!(account.id);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"none"}),
+        )
+        .await);
+
+    let database = account.home.join("state_5.sqlite");
+    put_thread(&database, &session, "local-ollama");
+    let mut picker = directory_test_picker(&core).await;
+    let shown = picker
+        .req(
+            "account.resolve",
+            json!({"project_id":project,"role_id":args["role_id"],
+                "client":"codex","account_id":account.id}),
+        )
+        .await;
+    let payer = &ok(&shown)["paid_elsewhere"];
+    assert_eq!(payer, &json!({"kind":"way"}), "{shown}");
+
+    let at = now() - FIVE_HOURS;
+    account.reading_at(&core, 20, at + FIVE_HOURS, at);
+    let mut limits = json!({"rateLimits":{
+        "limitId":"codex", "credits":{"hasCredits":false,"balance":"0","unlimited":false},
+    }});
+    if full {
+        limits["rateLimits"]["rateLimitReachedType"] = json!("primary");
+        limits["rateLimits"]["primary"] = json!({
+            "usedPercent":100,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+        });
+    }
+    fs::write(account.home.join(CODEX_LIMIT_ANSWER), limits.to_string()).unwrap();
+    let read = owner
+        .req("account.read_limits", json!({"account_id":account.id}))
+        .await;
+    let reading = &ok(&read)["reading"];
+    assert_eq!(reading["verdict"], if full { "full" } else { "unknown" });
+    assert_eq!(reading["codex_credits"]["balance"], 0, "{read}");
+    let offer = if full {
+        "confirm_full_limit"
+    } else {
+        "confirm_unknown_limit"
+    };
+
+    let mut answers = Vec::new();
+    for (mode, expected) in [("new", &Value::Null), ("resume", payer)] {
+        args["session"] = json!(mode);
+        let answer = owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        answers.push((answer, expected));
+    }
+    let db = rusqlite::Connection::open(&database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE threads SET model_provider = 'openai' WHERE id = ?1",
+            [&session],
+        )
+            .unwrap(),
+        1
+    );
+    let free_resume = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    answers.push((free_resume, &Value::Null));
+
+    assert!(
+        launches.try_recv().is_err(),
+        "a limit question must not start a process"
+    );
+    for (answer, expected) in answers {
+        let details = &answer["error"]["details"];
+        assert_eq!(answer["error"]["admitted"], false, "{answer}");
+        assert!(details[offer].is_object(), "expected {offer}: {answer}");
+        assert_eq!(details["account_id"], account.id, "{answer}");
+        assert_ne!(details[offer]["may_charge_extra"], true, "{answer}");
+        assert_eq!(
+            &details["paid_elsewhere"], expected,
+            "the limit offer must show the conversation payer: {answer}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_codex_limit_offer_names_the_conversation_payer() {
+    codex_payer_at_a_limit(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
+    codex_payer_at_a_limit(false).await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_continuation_opens_a_database_inside_a_linked_sqlite_directory() {
