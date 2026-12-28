@@ -185,10 +185,16 @@ async fn same_session(without_detail: bool) {
     if without_detail {
         let shared = core.service().store_handle().unwrap();
         let _store = shared.lock().unwrap();
-        assert_eq!(core.db().execute(
-            "UPDATE recovery_episodes SET reason = NULL WHERE role_id = ?1 AND closed_at IS NULL",
-            [worker["role"]["id"].as_str().unwrap()],
-        ).unwrap(), 1);
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE recovery_history SET reason = NULL
+             WHERE role_id = ?1 AND kind = 'attempt' AND to_generation = 2",
+                    [worker["role"]["id"].as_str().unwrap()],
+                )
+                .unwrap(),
+            1
+        );
     }
     let _proof = verified_claude(&core, &current, &next, true).await;
     let mut owner = core.owner().await;

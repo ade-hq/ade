@@ -2551,6 +2551,9 @@ fn write_recovered(
     episode: &mut Episode,
     at: i64,
 ) -> Result<()> {
+    if let Some(reason) = store.recovery_launch_reason(episode)? {
+        episode.reason = Some(reason);
+    }
     episode.state = EpisodeState::Recovered;
     episode.closed_at = Some(at);
     episode.due_at = None;

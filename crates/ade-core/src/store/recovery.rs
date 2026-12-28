@@ -533,6 +533,25 @@ impl Store {
         )
     }
 
+    /// The launch recorded for the generation whose recovery is being confirmed.
+    pub(crate) fn recovery_launch_reason(
+        &self,
+        episode: &Episode,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(target) = episode.target_generation else {
+            return Ok(None);
+        };
+        Ok(read_one(
+            &self.connection,
+            "SELECT reason FROM recovery_history
+             WHERE role_id = ?1 AND episode_id = ?2 AND kind = 'attempt' AND to_generation = ?3
+             ORDER BY seq DESC LIMIT 1",
+            params![episode.role_id, episode.id, sqlite_integer(target)?],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
     /// The launches that an episode has made.
     pub(crate) fn launches_of(&self, episode: &str) -> Result<u32, StoreError> {
         let count: i64 = self.connection.query_row(
@@ -1076,17 +1095,24 @@ fn history_entry(row: &Row<'_>) -> Result<RecoveryHistoryEntry, StoreError> {
     let optional = |column: &str| -> Result<Option<u64>, StoreError> {
         row.get::<_, Option<i64>>(column)?.map(unsigned).transpose()
     };
+    let kind = from_text(row, "kind")?;
+    let mut reason: Option<String> = row.get("reason")?;
+    if kind == RecoveryHistoryKind::Attempt
+        && RecoveryLaunch::from_stored_reason(reason.as_deref()).is_some()
+    {
+        reason = None;
+    }
     Ok(RecoveryHistoryEntry {
         seq: unsigned(row.get("seq")?)?,
         episode_id: row.get("episode_id")?,
         at: timestamp(row.get("at")?),
-        kind: from_text(row, "kind")?,
+        kind,
         source: from_text(row, "source")?,
         cause: optional_text(row, "cause")?,
         from_generation: optional("from_generation")?,
         to_generation: optional("to_generation")?,
         account_id: row.get("account_id")?,
-        reason: row.get("reason")?,
+        reason,
         fresh_session,
         due_at: row.get::<_, Option<i64>>("due_at")?.map(timestamp),
         op_id: row.get("op_id")?,
