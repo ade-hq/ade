@@ -497,8 +497,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let english = format!(
         "One: session resumed\n\
          Two: interrupted mid-turn; continue when ready\n\
-         Three: waiting for the account limit to reset (Work) at {day} Jan {time}\n\
-         Four: waiting for the account limit to reset\n\
+         Three: waiting for the account limit to reset (Work) at {day} Jan {time}. After the reset, press Start\n\
+         Four: waiting for the account limit to reset. After the reset, press Start\n\
          Five: started a new session: adehq cannot resume sessions with this version of Codex\n\
          Six: role or project removed\n\
          Seven: could not restore the session"
@@ -506,8 +506,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let russian = format!(
         "One: сессия возобновлена\n\
          Two: остановлен посреди работы, продолжите, когда нужно\n\
-         Three: ждёт сброса лимита (Work), {day} янв., {time}\n\
-         Four: ждёт сброса лимита\n\
+         Three: ждёт сброса лимита (Work), {day} янв., {time}. После сброса нажмите «Запустить»\n\
+         Four: ждёт сброса лимита. После сброса нажмите «Запустить»\n\
          Five: начата новая сессия, adehq не поддерживает возобновление с этой версией Codex\n\
          Six: роль или проект удалены\n\
          Seven: не удалось восстановить сессию"
