@@ -120,14 +120,14 @@ impl Reviews {
             .filter(|receipt| millis(&receipt.at).is_ok_and(|at| at >= task.opened_at))
     }
 
-    pub(crate) fn independence(
+    pub(crate) fn admitted_independence(
         &self,
         assignment_id: &str,
         current: TaskIndependence,
     ) -> TaskIndependence {
         self.slots
             .iter()
-            .find(|(id, slot)| id == assignment_id && slot.split())
+            .find(|(id, _)| id == assignment_id)
             .map(|(_, slot)| slot.independence)
             .or_else(|| self.review_terms.get(assignment_id).copied())
             .unwrap_or(current)
@@ -179,7 +179,9 @@ impl Store {
                AND json_extract(e.data, '$.allow_review_round.rounds_used') = ?3
                AND json_extract(e.data, '$.allow_review_round.max_rounds') = ?4
                AND NOT EXISTS (SELECT 1 FROM task_assignments a
-                 WHERE a.task_id = e.task_id AND json_extract(a.review_slot, '$.grant') = e.n)
+                 WHERE a.task_id = e.task_id AND json_extract(a.review_slot, '$.grant') = e.n
+                   AND (a.ended_at IS NULL OR EXISTS
+                        (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id)))
              ORDER BY e.n DESC LIMIT 1",
             params![
                 task.summary.id,

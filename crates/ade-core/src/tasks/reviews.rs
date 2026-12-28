@@ -262,7 +262,7 @@ pub(crate) fn submit(
         .iter()
         .find(|(id, _)| id == &assignment.id)
         .map(|(_, slot)| slot.clone());
-    let independence = reviews.independence(&assignment.id, policy.independence);
+    let independence = reviews.admitted_independence(&assignment.id, policy.independence);
     let authors = Authors::new(assignments);
     let vendors = independence::makers(&assignment.generations);
     let reason = authors.reason(independence, &assignment.holder, &vendors);
@@ -1071,7 +1071,12 @@ pub(crate) fn summarize(
     if let Some(plan) = plan
         && let Some(summary) = task.summary.review.as_mut()
     {
-        summary.parts = plan.progress(&reviews.receipts);
+        summary.parts = plan.progress(&reviews.receipts).map(|mut progress| {
+            progress.can_continue = current
+                .as_ref()
+                .is_some_and(|subject| plan.has_free_part(&reviews.slots, subject));
+            progress
+        });
         summary.verdict = plan.summary_verdict(reviews, current.as_ref());
     }
 }

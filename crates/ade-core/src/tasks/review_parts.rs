@@ -170,6 +170,7 @@ impl Slot {
         self.split().then(|| TaskReviewProgress {
             round: self.number,
             declared: self.plan.len() as u64,
+            can_continue: false,
             submitted: receipts
                 .into_iter()
                 .filter(|receipt| {
@@ -180,6 +181,14 @@ impl Slot {
                 })
                 .count() as u64,
         })
+    }
+
+    pub(crate) fn has_free_part(&self, slots: &[(String, Self)], subject: &TaskSubject) -> bool {
+        self.subject == *subject
+            && self
+                .plan
+                .iter()
+                .any(|scope| available(slots, self, &scope.spec.id))
     }
 
     pub(crate) fn evidence<'a>(
@@ -255,16 +264,6 @@ pub(crate) struct PartOutcome<'a> {
     pub(crate) receipt: &'a TaskReviewReceipt,
     pub(crate) verification: Option<&'a TaskFixVerification>,
     pub(crate) carried: bool,
-}
-
-impl PartOutcome<'_> {
-    pub(crate) fn independence(&self, journal: &Reviews) -> Option<TaskIndependence> {
-        journal
-            .slots
-            .iter()
-            .find(|(id, _)| id == &self.receipt.assignment_id)
-            .map(|(_, slot)| slot.independence)
-    }
 }
 
 fn includes(spec: &TaskReviewPartSpec, path: &str) -> bool {
@@ -362,7 +361,9 @@ pub(crate) fn manifest_at(
 fn available(slots: &[(String, Slot)], current: &Slot, part: &str) -> bool {
     current.plan.iter().any(|scope| scope.spec.id == part)
         && !slots.iter().any(|(_, slot)| {
-            slot.number == current.number && slot.selected.as_deref() == Some(part)
+            slot.opening == current.opening
+                && slot.number == current.number
+                && slot.selected.as_deref() == Some(part)
         })
 }
 
