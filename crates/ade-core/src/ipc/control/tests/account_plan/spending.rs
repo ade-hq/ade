@@ -199,6 +199,15 @@ fn usage_cursor(core: &Core, terminal: &Value) -> Option<i64> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once_after_restart() {
+    busy_settlement(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_grows_across_a_restart_is_booked_once_at_its_final_count() {
+    busy_settlement(true).await;
+}
+
+async fn busy_settlement(first_snapshot: bool) {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let project = core.project("project");
@@ -212,14 +221,8 @@ async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once
     let before = spending(&mut owner, &account).await;
     assert_eq!(before["held"], 164);
     assert_eq!(before["spent"], 0);
-    let cursor_before = usage_cursor(&core, terminal);
-
-    let service = core.service();
-    service.pty.begin_stop();
-    let writer = core.db();
-    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     let path = transcript(&launch);
-    let entry = json!({
+    let mut entry = json!({
         "type":"assistant",
         "timestamp":timestamp(now()),
         "sessionId":launch.session,
@@ -227,14 +230,40 @@ async fn busy_final_settlement_keeps_its_reservation_and_books_the_response_once
             "id":RESPONSE,
             "role":"assistant",
             "model":MODEL,
+            "stop_reason":"end_turn",
             "usage":{"input_tokens":3000, "output_tokens":30000},
         },
     });
-    writeln!(
-        fs::OpenOptions::new().append(true).open(path).unwrap(),
-        "{entry}"
-    )
-    .unwrap();
+    let append = |entry: &Value| {
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{entry}").unwrap();
+        i64::try_from(file.metadata().unwrap().len()).unwrap()
+    };
+    if first_snapshot {
+        entry["message"]["stop_reason"] = Value::Null;
+        entry["message"]["usage"]["output_tokens"] = json!(1000);
+        let observed = append(&entry);
+        wait("the reader reaches the preliminary count", || {
+            usage_cursor(&core, terminal).filter(|cursor| *cursor >= observed)
+        })
+        .await;
+        assert_eq!(
+            usage_count(&core),
+            0,
+            "a growing message is not counted yet"
+        );
+        let pending = spending(&mut owner, &account).await;
+        assert_eq!(pending["held"], 164, "{pending}");
+        assert_eq!(pending["spent"], 0, "{pending}");
+        entry["message"]["stop_reason"] = json!("end_turn");
+        entry["message"]["usage"]["output_tokens"] = json!(30000);
+    }
+    let cursor_before = usage_cursor(&core, terminal);
+    let service = core.service();
+    service.pty.begin_stop();
+    let writer = core.db();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    append(&entry);
     let stop_service = service.clone();
     let stop = tokio::task::spawn_blocking(move || stop_service.pty.stop_all(&stop_service));
     wait("the final usage write met the busy database", || {
