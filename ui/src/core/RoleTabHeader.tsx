@@ -3160,7 +3160,7 @@ export function RoleTabHeader(props: {
       generation: props.terminal.generation,
       session,
     });
-    if (!props.stoppedStartMount) props.onScreen?.();
+    if (!props.single && !props.stoppedStartMount) props.onScreen?.();
     const active = expectArrival({ target: () => startButton });
     onSettled(() => {
       if (!active()) return;
