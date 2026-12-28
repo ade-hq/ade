@@ -635,13 +635,9 @@ fn waiting_limit(
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
-        let at = now();
-        match service.start_verdict_at(&account, at) {
-            LimitVerdict::Room => return Ok(None),
-            LimitVerdict::Full => {
-                let reset = service.start_closed_until(&account, at);
-                return Ok(Some(reset.map(timestamp)));
-            }
+        match service.start_limit_at_restore(&account, now()) {
+            (LimitVerdict::Room, _) => return Ok(None),
+            (LimitVerdict::Full, reset) => return Ok(Some(reset.map(timestamp))),
             _ => {}
         }
     }

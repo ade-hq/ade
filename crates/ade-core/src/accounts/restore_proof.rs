@@ -19,7 +19,7 @@ use crate::{
     store::AccountRecord,
     supervisor::Service,
     wire::{
-        accounts::{AccountClient, AccountKind, AccountOverage, Payer},
+        accounts::{AccountClient, AccountKind, AccountOverage, LimitVerdict, Payer},
         usage::UsageNoneWhy,
     },
 };
@@ -84,6 +84,32 @@ impl Service {
             .lock()
             .expect("proofs poisoned");
         proofs.clear();
+    }
+
+    /// The limit of an account for an agent that a restore brings back: the start verdict, and when a
+    /// full one resets. Where this restore has asked, the start reserve goes by the word that the gate
+    /// goes by, so that both silences end alike here too. That word reads files while the store is
+    /// held, so it is looked at only where the reserve decides.
+    pub(crate) fn start_limit_at_restore(
+        &self,
+        row: &AccountRecord,
+        at: i64,
+    ) -> (LimitVerdict, Option<i64>) {
+        let stored = (
+            self.start_verdict_at(row, at),
+            self.start_closed_until(row, at),
+        );
+        let (limits, reading) = (&self.accounts.limits, row.account.limits.as_ref());
+        let by = |proved_off| {
+            (
+                limits.start_verdict_at(reading, at, proved_off),
+                reading.and_then(|reading| limits.closed_until(reading, proved_off)),
+            )
+        };
+        if by(true) == by(false) {
+            return stored;
+        }
+        self.word_still_holds(row, at).map_or(stored, by)
     }
 
     /// Whether the vendor's word says now that nothing is charged. `None`: this restore has not
