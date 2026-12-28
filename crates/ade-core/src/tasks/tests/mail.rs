@@ -1310,16 +1310,19 @@ fn a_time_that_has_not_come_is_refused_from_a_role_and_not_from_the_owner() {
         assert_eq!(located.details["pointer"], "/args/text");
         assert_eq!(located.details["line"], 2);
         assert_eq!(located.details["column"], 14);
-        assert!(located.message.contains("/args/text, line 2, column 14"));
-        assert!(located.message.contains(&format!("Deadline {clock}")));
-        assert!(located.message.contains(&format!("Срок {clock}")));
+        assert_eq!(
+            located.message,
+            format!(
+                "Future time {clock} at /args/text, line 2, column 14. For a deadline, write \"Deadline {clock}\"."
+            )
+        );
         assert!(inbox(&core, &lead).is_empty());
         send(&core, &Caller::Owner, &project, to(&lead), &text).unwrap();
     });
 }
 
 #[test]
-fn both_deadline_rewrites_in_the_refusal_can_be_sent() {
+fn the_deadline_hint_and_russian_schedule_can_be_sent() {
     run(async {
         let core = Core::start();
         let mut owner = core.owner(&FEATURES).await;
@@ -1347,14 +1350,10 @@ fn both_deadline_rewrites_in_the_refusal_can_be_sent() {
             .unwrap_err();
             assert_eq!(refused.code, ErrorCode::FutureTime);
             let rewrites: Vec<_> = refused.message.split('"').skip(1).step_by(2).collect();
-            assert_eq!(
-                rewrites,
-                [
-                    format!("Deadline {clock}"),
-                    format!("Срок {clock}").to_string()
-                ]
-            );
-            for rewrite in rewrites {
+            let english = format!("Deadline {clock}");
+            let russian = format!("Срок {clock}");
+            assert_eq!(rewrites, [english.as_str()]);
+            for rewrite in [rewrites[0], russian.as_str()] {
                 let delivered = send(&core, &pm, &project, to(&lead), rewrite).unwrap();
                 assert_eq!(delivered["text"], rewrite);
             }

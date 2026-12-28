@@ -231,7 +231,7 @@ pub(crate) fn refuse_future(caller: &Caller, request: &Request) -> Result<(), Ta
                 ErrorCode::FutureTime,
                 &format!(
                     "Future time {clock} at {pointer}, line {line}, column {column}. \
-                     For a deadline, write \"Deadline {deadline}\" or \"Срок {deadline}\"."
+                     For a deadline, write \"Deadline {deadline}\"."
                 ),
                 false,
                 json!({
