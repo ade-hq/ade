@@ -1,11 +1,4 @@
-import {
-  createEffect,
-  createSignal,
-  createUniqueId,
-  on,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { CoreNotReady } from "../data/core-source";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -72,35 +65,33 @@ export function DocumentLanguageSetting(props: {
       : undefined;
   };
   createEffect(
-    on(
-      () =>
-        [
-          props.core.terminalClient(),
-          props.projectId,
-          props.open,
-          action.running(),
-        ] as const,
-      ([client, projectId, open, saving]) => {
-        if (!client || !supported(client) || open === false || saving) return;
-        let active = true;
-        const began = revision;
-        void read(client, projectId).then(
-          (next) => {
-            if (!active || began !== revision) return;
-            setReadError(undefined);
-            setSaved(next);
-          },
-          (error: unknown) => {
-            if (!active || began !== revision) return;
-            if (olderCore(error)) setSaved(undefined);
-            else setReadError(error);
-          },
-        );
-        onCleanup(() => {
-          active = false;
-        });
-      },
-    ),
+    () =>
+      [
+        props.core.terminalClient(),
+        props.projectId,
+        props.open,
+        action.running(),
+      ] as const,
+    ([client, projectId, open, saving]) => {
+      if (!client || !supported(client) || open === false || saving) return;
+      let active = true;
+      const began = revision;
+      void read(client, projectId).then(
+        (next) => {
+          if (!active || began !== revision) return;
+          setReadError(undefined);
+          setSaved(next);
+        },
+        (error: unknown) => {
+          if (!active || began !== revision) return;
+          if (olderCore(error)) setSaved(undefined);
+          else setReadError(error);
+        },
+      );
+      return () => {
+        active = false;
+      };
+    },
   );
   const options = (value: Saved): DropdownOption<Choice>[] => {
     const choices: DropdownOption<Choice>[] = answerLanguages.map((code) => ({
