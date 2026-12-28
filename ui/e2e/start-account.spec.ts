@@ -7531,6 +7531,19 @@ for (const scene of [
           cost,
           "The new cost is visible while the pointer is still down",
         ).toHaveText(view.words.overagePossible(account.label));
+        if (scene === "the selected header remounts") {
+          await start.scrollIntoViewIfNeeded();
+          const next = await stoppedButtonBox(start);
+          await page.mouse.move(next.x, next.y);
+          expect(
+            await start.evaluate(
+              (button, { x, y }) =>
+                button.contains(document.elementFromPoint(x, y)),
+              next,
+            ),
+            "The release point is over the newly mounted Start",
+          ).toBe(true);
+        }
       } finally {
         await page.mouse.up();
       }
