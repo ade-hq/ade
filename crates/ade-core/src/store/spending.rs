@@ -20,7 +20,10 @@ pub(super) fn install_v45(connection: &Connection) -> Result<(), StoreError> {
 /// A restored store cannot prove spending since its backup. Keep any saved
 /// limit as a proposal and require fresh consent. Retrying the offline marker
 /// after a committed reset does not advance the same row's revision again.
-pub(super) fn disable_after_restore(connection: &mut Connection) -> Result<(), StoreError> {
+pub(super) fn disable_after_restore(
+    connection: &mut Connection,
+    at: Millis,
+) -> Result<(), StoreError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE account_spending SET enabled = 0, restored = 1, revision = revision + 1
@@ -34,6 +37,12 @@ pub(super) fn disable_after_restore(connection: &mut Connection) -> Result<(), S
            AND kind IN ('api_key', 'prepaid')
          ON CONFLICT (account_id) DO NOTHING",
         [],
+    )?;
+    // The sessions in the restored snapshot no longer own live reservations.
+    // The offline installation time starts the uncertain spend's period.
+    tx.execute(
+        "UPDATE spending_holds SET unresolved_at = ?1 WHERE unresolved_at IS NULL",
+        [at],
     )?;
     tx.commit()?;
     Ok(())

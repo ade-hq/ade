@@ -744,7 +744,7 @@ When usage is unreadable, the core stops the generation and keeps its reservatio
 
 For an account set up in its folder, spending can be enabled without giving adehq its key. A folder key or prepaid account without a limit behaves as before. An agent's start asks for the person's approval each time. The person's own press on the named account can start it. The account offers a limit beside the payer line. An account of 1.9 needs both its key and an effective limit for a start, however requested. A backup restored without the key reports that the key is missing. The same vendor key stored in two accounts has two independent spending limits.
 
-Every offline restore disables spending before the next open can serve accounts or resume queued work. The account retains its saved limit as a proposal. The owner sees the restore reason and a warning to check spending at the vendor before giving fresh consent. A linked key with an entry present refuses starts with `key_spending_restored` until the owner enables spending again. Folder keys and prepaid accounts return to their existing per-start approval rules while their limit is off.
+Every offline restore disables spending before the next open can serve accounts or resume queued work. The account retains its saved limit as a proposal. Live reservations in the backup count as unresolved spending from the offline installation time. The owner sees the restore reason and a warning to check spending at the vendor before giving fresh consent. A linked key with an entry present refuses starts with `key_spending_restored` until the owner enables spending again. Folder keys and prepaid accounts return to their existing per-start approval rules while their limit is off.
 
 ## 5. Moving a session to another account
 

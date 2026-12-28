@@ -254,8 +254,8 @@ fn open(
     status.state = StoreState::Unavailable;
     let restored = state_dir.join(restoration::SPENDING_RESTORED);
     if file_exists(&restored)? {
-        ade_platform::open_regular_nofollow(&restored)?;
-        super::spending::disable_after_restore(&mut connection)
+        let at = restoration::spending_restored_at(&restored)?;
+        super::spending::disable_after_restore(&mut connection, at)
             .map_err(|error| held(status, error))?;
         fs::remove_file(restored)?;
         paths.sync_dir(state_dir)?;
@@ -1877,9 +1877,11 @@ mod tests {
                          VALUES ('t', 1, 'main', 'original', 'model', 164, 1);",
                 )
                 .unwrap();
+            paths.create_private_file(&backup).unwrap();
+            let target = sqlite_nofollow_path(&backup).unwrap();
             store
                 .connection
-                .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+                .execute("VACUUM INTO ?1", [target.to_str().unwrap()])
                 .unwrap();
         }
         let before = crate::supervisor::now();
@@ -1892,11 +1894,13 @@ mod tests {
         .unwrap();
         let after = crate::supervisor::now();
         let marker = paths.dirs().state.join(restoration::SPENDING_RESTORED);
+        let offline_at = restoration::spending_restored_at(&marker).unwrap();
+        assert!((before..=after).contains(&offline_at));
         let guard = platform.lifetime.acquire_instance().unwrap();
         {
             let mut connection = open_free(&paths.dirs().state.join(DATABASE)).unwrap();
             // Commit the startup write, then drop the writer before consuming the marker.
-            crate::store::spending::disable_after_restore(&mut connection).unwrap();
+            crate::store::spending::disable_after_restore(&mut connection, offline_at).unwrap();
         }
         assert!(file_exists(&marker).unwrap());
         let store = Store::open(paths, &guard).unwrap();
@@ -1917,9 +1921,10 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert!(
-            unresolved.is_some_and(|at| (before..=after).contains(&at)),
-            "the restored hold is unresolved from the offline install: {unresolved:?}"
+        assert_eq!(
+            unresolved,
+            Some(offline_at),
+            "the restored hold is unresolved from the offline install"
         );
     }
 

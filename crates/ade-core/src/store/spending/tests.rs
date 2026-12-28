@@ -88,8 +88,8 @@ fn a_restore_disables_saved_limits_without_inventing_one_or_repeating_the_reset(
                VALUES ('account', 3, 1, 'current-slot', 2000, 'month', 'owner', 1, 3);",
         )
         .unwrap();
-    disable_after_restore(&mut connection).unwrap();
-    disable_after_restore(&mut connection).unwrap();
+    disable_after_restore(&mut connection, 2).unwrap();
+    disable_after_restore(&mut connection, 2).unwrap();
 
     let mut query = connection
         .prepare(

@@ -29,7 +29,7 @@ CREATE TABLE spending_holds (
   model TEXT NOT NULL,
   amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
   created_at INTEGER NOT NULL,
-  unresolved_at INTEGER CHECK (unresolved_at >= created_at),
+  unresolved_at INTEGER,
   released_by TEXT,
   released_at INTEGER,
   CHECK ((released_by IS NULL) = (released_at IS NULL)),

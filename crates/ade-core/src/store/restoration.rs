@@ -313,11 +313,11 @@ fn install(
     // Publish the spending reset before removing the offline fence. The next
     // open applies it after migration, before any client can use the store.
     let spending = state.join(SPENDING_RESTORED);
-    if !file_exists(&spending)? {
-        paths.sync_file(&paths.create_private_file(&spending)?)?;
-    } else {
-        open_regular_nofollow(&spending)?;
-    }
+    remove_if_exists(&spending)?;
+    let mut mark = paths.create_private_file(&spending)?;
+    writeln!(mark, "{}", crate::supervisor::now())?;
+    paths.sync_file(&mark)?;
+    drop(mark);
     paths.sync_dir(state)?;
     fs::remove_file(marker)?;
     paths.sync_dir(state)?;
@@ -326,6 +326,17 @@ fn install(
 
 pub(super) fn restore_pending(state: &Path) -> Result<bool, StoreError> {
     file_exists(&state.join(PENDING))
+}
+
+pub(super) fn spending_restored_at(marker: &Path) -> Result<i64, StoreError> {
+    let mut stamp = String::new();
+    open_regular_nofollow(marker)?
+        .take(64)
+        .read_to_string(&mut stamp)?;
+    stamp
+        .strip_suffix('\n')
+        .and_then(|text| text.parse().ok())
+        .ok_or(StoreError::InvalidData("invalid spending restore mark"))
 }
 
 pub(super) fn repair_file_mode(paths: &dyn Paths, path: &Path) {
