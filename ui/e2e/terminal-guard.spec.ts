@@ -539,24 +539,30 @@ async function ink(page: Page, path: string) {
 
 const stage = process.env.ADE_GUARD_EXPECT ?? "repair";
 if (stage === "guarded") {
-  test("a look paused after redraw resumes when the pane is shown", async ({
-    page,
-  }, info) => {
-    await setupPage(page, "text");
-    await page.evaluate(() => window.adeGuardProbe!.hideOnRefresh());
-    await initial(page, "missed render");
-    await expect.poll(async () => (await read(page)).hidden).toBe(true);
-    await pause(page, 700);
-    expect(await read(page)).toMatchObject({ attaches: 1, log: [] });
-    await page.evaluate(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-      window.adeGuardProbe!.showView();
+  for (const noticeBeforeShow of [true, false]) {
+    const title = noticeBeforeShow
+      ? "a look paused after redraw resumes when the pane is shown"
+      : "a look paused after redraw resumes with the notice after show";
+    test(title, async ({ page }, info) => {
+      await setupPage(page, "text");
+      await page.evaluate(() => window.adeGuardProbe!.hideOnRefresh());
+      await initial(page, "missed render");
+      await expect.poll(async () => (await read(page)).hidden).toBe(true);
+      await pause(page, 700);
+      expect(await read(page)).toMatchObject({ attaches: 1, log: [] });
+      await page.evaluate((before) => {
+        const notice = () =>
+          document.dispatchEvent(new Event("visibilitychange"));
+        if (before) notice();
+        window.adeGuardProbe!.showView();
+        if (!before) notice();
+      }, noticeBeforeShow);
+      await expect
+        .poll(async () => (await read(page)).log)
+        .toEqual([expect.objectContaining({ result: "repaired" })]);
+      expect(await ink(page, info.outputPath("shown.png"))).toBeGreaterThan(5);
     });
-    await expect
-      .poll(async () => (await read(page)).log)
-      .toEqual([expect.objectContaining({ result: "repaired" })]);
-    expect(await ink(page, info.outputPath("shown.png"))).toBeGreaterThan(5);
-  });
+  }
 
   test("a late size takes its snapshot after the hidden pane returns", async ({
     page,
