@@ -21,7 +21,7 @@ fn copy_store(check: impl FnOnce(&mut Store, &dyn Paths, &InstanceGuard)) {
     let paths = platform.paths.as_ref();
     let db = populated_profile_store(paths, 42);
     db.execute(
-        "UPDATE accounts SET client = 'claude_code' WHERE id = 'original'",
+        "UPDATE accounts SET client = 'claude_code', adapter_version = 1 WHERE id = 'original'",
         [],
     )
     .unwrap();
@@ -136,7 +136,7 @@ fn permission_does_not_follow_a_new_subscription_added_to_an_all_accounts_plan()
         store
             .connection
             .execute(
-                "UPDATE accounts SET client = 'claude_code' WHERE id = 'new'",
+                "UPDATE accounts SET client = 'claude_code', adapter_version = 1 WHERE id = 'new'",
                 [],
             )
             .unwrap();

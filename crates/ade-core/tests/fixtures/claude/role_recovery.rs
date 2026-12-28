@@ -626,7 +626,10 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "ALTER TABLE project_account_settings DROP COLUMN all_accounts;
+            "DROP TRIGGER revoke_claude_copy_on_account_change;
+             DROP TRIGGER revoke_claude_copy_on_project_removal;
+             DROP TABLE project_claude_copy_accounts;
+             ALTER TABLE project_account_settings DROP COLUMN all_accounts;
              ALTER TABLE task_dispatch_queue DROP COLUMN idle_input;
              ALTER TABLE roles DROP COLUMN legacy_title;
              ALTER TABLE roles DROP COLUMN local;

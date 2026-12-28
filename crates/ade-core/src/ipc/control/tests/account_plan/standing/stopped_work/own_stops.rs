@@ -579,7 +579,11 @@ async fn a_whole_pass(core: &Core) {
 
 /// Event: the same with the recovery after a reset on. The agent comes back after the reset like one
 /// stopped at the share with nowhere to go (`None`, no move tried), and it is promised only that.
-async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool) {
+async fn comes_back_after_the_reset(
+    no_start: Option<NoStart>,
+    new_session: bool,
+    approve_copy_to_second: bool,
+) {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -589,6 +593,9 @@ async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool
     }
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
     let reset = far_reset();
+    if approve_copy_to_second {
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    }
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     match no_start {
@@ -630,53 +637,14 @@ async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset() {
-    comes_back_after_the_reset(None, false).await;
+    let approve_copy_to_second = false;
+    comes_back_after_the_reset(None, false, approve_copy_to_second).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_move_finds_no_account_comes_back_after_the_reset() {
-    let core = recovering();
-    let mut owner = core.owner().await;
-    let pair = Pair::claude(&core, &mut owner, false).await;
-    let worker = Worker::idle(&core, &mut owner, &pair).await;
-    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
-    let reset = far_reset();
-    approve_claude_copy(&core, &pair.project, &[&pair.second]);
-    under_lock(&core, || pair.first.reading(&core, 60, reset));
-    let share = [(&pair.first, Some(50)), (&pair.second, None)];
-    moved_without_a_start(
-        &core,
-        &pair,
-        &worker.terminal,
-        &share,
-        NoStart::AccountFull,
-        reset,
-    );
-    stopped(&core, &worker.terminal).await;
-    wait("the notice", || {
-        (!worker.work.told(&core).is_empty()).then_some(())
-    })
-    .await;
-    two_looks(&core).await;
-    a_whole_pass(&core).await;
-    let (record, at) = recorded(&core, &worker.work);
-    let told = worker.work.told(&core);
-    let open = counted_rows(&core, "recovery_episodes WHERE closed_at IS NULL");
-
-    reset_passes(&core, &pair, reset, 20).await;
-    let next = last_launch(&core);
-    assert_eq!(next.session, worker.launch.session);
-    assert!(next.args.iter().any(|arg| arg == "--resume"));
-
-    assert_eq!(open, 1, "a promise needs a recovery that is open");
-    let expected = json!({"reason": "gate_stop", "evidence": "adapter_state",
-        "gate": "five_hour_share", "goes_on": true, "until": timestamp(reset),
-        "at": timestamp(at)});
-    assert_eq!(record, expected);
-    assert_eq!(told.len(), 1, "{told:?}");
-    let what = format!("{SHARE} It goes on by itself after the reset.");
-    let notice = worker.work.notice("worker", &what, at, Some(reset), at);
-    assert_eq!(told[0].1, notice);
+    let approve_copy_to_second = true;
+    comes_back_after_the_reset(Some(NoStart::AccountFull), false, approve_copy_to_second).await;
 }
 
 /// Event: the same where only the client failed at its start, and the second account has room.
@@ -728,7 +696,8 @@ async fn an_agent_whose_client_is_gone_is_promised_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset() {
-    comes_back_after_the_reset(Some(NoStart::AccountFull), true).await;
+    let approve_copy_to_second = false;
+    comes_back_after_the_reset(Some(NoStart::AccountFull), true, approve_copy_to_second).await;
 }
 
 /// The home of each start of a session, in order.

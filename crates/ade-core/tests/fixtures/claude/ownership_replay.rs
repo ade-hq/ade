@@ -1,7 +1,7 @@
 //! Synthetic ownership dialog and transcript from the reported copy sequence.
 //! The hosted client runs did not establish when the dialog opens.
 
-use std::io::Write;
+use std::{io::Write, num::NonZero};
 
 use ade_platform::fake::Event;
 
@@ -263,7 +263,7 @@ fn enable_automatic(setup: &Setup, approved: bool) {
     };
     fixture.core.write(
         &mut *editor,
-        &json!({"t":"req","id":11,"op":"account.plan.set","op_id":Uuid::now_v7(),
+        &json!({"t":"req","id":11,"op":"account.plan.set",
             "args":{"project_id":fixture.project,"revision":revision,
             "claude_copy_accounts":approval,
             "plan":{"auto_move":true,"overflow":[],"allowed":[{"account_id":setup.target,
@@ -316,12 +316,61 @@ fn scene(automatic: bool, dialog_at: DialogAt) -> Option<(Setup, Value, PathBuf)
 }
 
 fn terminal_has(fixture: &mut Fixture, tab: &Value, marker: &str) -> bool {
-    let read = ok(fixture.read("terminal.read", json!({"terminal_id":tab,"lines":25})));
-    read["lines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|line| line.as_str().is_some_and(|line| line.contains(marker)))
+    let core = &fixture.core;
+    let mut connection = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    core.write(&mut *connection, &greeting);
+    assert_eq!(core.read(&mut *connection)["t"], "welcome");
+    core.write(
+        &mut *connection,
+        &json!({"t":"req","id":31,"op":"terminal.attach",
+            "args":{"terminal_id":tab,"mode":"view"}}),
+    );
+
+    let (size, bytes) = core.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut size = Value::Null;
+            let mut bytes = Vec::new();
+            loop {
+                let len = connection.read_u32().await.unwrap() as usize;
+                let kind = connection.read_u8().await.unwrap();
+                let mut body = vec![0; len - 1];
+                connection.read_exact(&mut body).await.unwrap();
+                if kind != 0 {
+                    // Snapshot chunk: kind 2, final flag in bit 0, payload after the header.
+                    if body[0] == 2 {
+                        bytes.extend_from_slice(&body[16..]);
+                        if body[1] & 1 == 1 {
+                            return (size, bytes);
+                        }
+                    }
+                    continue;
+                }
+                let frame: Value = serde_json::from_slice(&body).unwrap();
+                assert_ne!(frame["ok"], false, "terminal.attach: {frame}");
+                if frame["name"] == "stream.snapshot" {
+                    size = frame["data"].clone();
+                    if size["bytes"] == 0 {
+                        return (size, bytes);
+                    }
+                }
+            }
+        })
+        .await
+        .expect("bounded terminal snapshot")
+    });
+    let dimension = |name: &str| {
+        let value = u16::try_from(size[name].as_u64().unwrap()).unwrap();
+        NonZero::new(value).unwrap()
+    };
+    let cols = dimension("cols");
+    let mut parser = vt100::Parser::new(dimension("rows"), cols, 0);
+    parser.process(&bytes);
+    parser
+        .screen()
+        .rows(0, cols.get())
+        .any(|line| line.contains(marker))
 }
 
 fn message_count(path: &Path, message: &str) -> usize {
@@ -352,6 +401,15 @@ fn dispatch_letter(setup: &mut Setup) -> Value {
         greeting["features"]
     );
     fixture.connection = connection;
+    ok(fixture.read(
+        "task.policy.set",
+        json!({"project_id":project,"policy":{
+            "prefix":"FIXTURE","target":{"branch":"main","remote":null},
+            "independence":"role","max_review_rounds":2,
+            "handin":{"pushed":false,"ci":{"mode":"none"}},"ci":{"mode":"none"},
+            "refuse_attribution":false,"require_files_named":false
+        }}),
+    ));
     let task = ok(fixture.write(
         "task.create",
         json!({"project_id":project,
@@ -509,7 +567,7 @@ fn recovers_at_the_limit(ambiguous: bool) {
         "account.update",
         json!({"account_id":setup.source,"overage":"none"}),
     ));
-    ok(setup.fixture.write(
+    ok(setup.fixture.read(
         "role.recovery.set",
         json!({"role_id":role,
         "on_reboot":false,"on_reset":true,"on_crash":false,"authority":"ade","expect_revision":0}),
