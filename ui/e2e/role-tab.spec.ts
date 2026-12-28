@@ -4247,7 +4247,7 @@ test.describe("account move", () => {
         await expect(now).toBeChecked();
         await expect(header.locator(".role-tab-state")).toHaveAttribute(
           "data-state",
-          "running",
+          "waiting_input",
         );
         const requests = await page.evaluate(
           () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
