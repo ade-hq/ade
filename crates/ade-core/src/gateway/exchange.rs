@@ -2,14 +2,19 @@
 //! supplies the binding and prices. The loopback listener still refuses paid
 //! work until the launch adapters wire this exchange to the linked key.
 
-use std::{sync::Mutex, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use ade_platform::SecretValue;
 
 use reqwest::{
     Client, RequestBuilder, Response,
     header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
 };
 use serde_json::Value;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 use super::{
@@ -35,10 +40,14 @@ use request::Prepared;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const COUNTER_TIMEOUT: Duration = Duration::from_secs(20);
 const STREAM_IDLE: Duration = Duration::from_secs(300);
-const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+// A local client can pause while painting or draining its own output.
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const RESPONSE_BUFFER: usize = 32 * 1024;
 const MAX_COUNT_BYTES: usize = 4 * 1024;
 const MAX_RESPONSE_JSON_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct Upstream {
     http: Client,
     #[cfg(test)]
@@ -59,9 +68,52 @@ pub struct Model<'a> {
     pub regional_price: RegionalPrice,
 }
 
+#[derive(Clone)]
 pub struct LongPrice {
     pub above_input_tokens: u64,
     pub rates: UsageMicros,
+}
+
+struct Attempt {
+    terminal_id: String,
+    generation: i64,
+    id: String,
+    account_id: String,
+    key_slot: String,
+    project_id: Option<String>,
+    task_id: Option<String>,
+    model: String,
+    amount_minor: u64,
+    created_at: i64,
+}
+
+impl Attempt {
+    fn hold(&self) -> Hold<'_> {
+        Hold {
+            line: Line {
+                terminal_id: &self.terminal_id,
+                generation: self.generation,
+                id: &self.id,
+            },
+            account_id: &self.account_id,
+            key_slot: Some(&self.key_slot),
+            project_id: self.project_id.as_deref(),
+            task_id: self.task_id.as_deref(),
+            model: &self.model,
+            amount_minor: self.amount_minor,
+            created_at: self.created_at,
+        }
+    }
+}
+
+struct Settlement {
+    provider: Provider,
+    dated_id: Option<String>,
+    rates: UsageMicros,
+    short_write_rate: u64,
+    long: Option<LongPrice>,
+    regional_price: RegionalPrice,
+    lifetime: CacheLifetime,
 }
 
 pub struct Request<'a> {
@@ -160,7 +212,7 @@ impl Upstream {
     /// owns the downstream connection and closes it after this HTTP response.
     pub async fn forward<W: AsyncWrite + Unpin>(
         &self,
-        store: &Mutex<Store>,
+        store: &Arc<Mutex<Store>>,
         request: Request<'_>,
         key: &str,
         writer: &mut W,
@@ -195,22 +247,15 @@ impl Upstream {
             countable: prepared.countable(replayed),
             prior: request.prior,
         };
-        let terminal_id = request.binding.terminal_id.to_string();
-        let attempt_id = Uuid::now_v7().to_string();
-        let account_id = request.binding.account_id.to_string();
-        let key_slot = request.key_slot.to_string();
-        let mut hold = Hold {
-            line: Line {
-                terminal_id: &terminal_id,
-                generation: i64::try_from(request.binding.generation)
-                    .map_err(|_| Failure::Storage)?,
-                id: &attempt_id,
-            },
-            account_id: &account_id,
-            key_slot: Some(&key_slot),
-            project_id: request.project_id,
-            task_id: request.task_id,
-            model: model.id,
+        let mut attempt = Attempt {
+            terminal_id: request.binding.terminal_id.to_string(),
+            generation: i64::try_from(request.binding.generation).map_err(|_| Failure::Storage)?,
+            id: Uuid::now_v7().to_string(),
+            account_id: request.binding.account_id.to_string(),
+            key_slot: request.key_slot.to_string(),
+            project_id: request.project_id.map(str::to_owned),
+            task_id: request.task_id.map(str::to_owned),
+            model: model.id.to_owned(),
             amount_minor: 0,
             created_at: now(),
         };
@@ -230,7 +275,7 @@ impl Upstream {
             let rejected = store
                 .lock()
                 .map_err(|_| Failure::Storage)?
-                .gateway_may_count(&hold, client_name)
+                .gateway_may_count(&attempt.hold(), client_name)
                 .map_err(|_| Failure::Storage)?;
             if let Some(rejected) = rejected {
                 return Err(rejected.into());
@@ -245,30 +290,70 @@ impl Upstream {
             return Err(Failure::TooLarge);
         };
         prepared.body[provider.output_field()] = Value::from(output);
-        hold.amount_minor = cents;
-        hold.created_at = now();
+        let key = SecretValue::new(key.as_bytes().to_vec()).map_err(|_| Failure::Unavailable)?;
+        attempt.amount_minor = cents;
+        attempt.created_at = now();
         if let Some(rejected) = store
             .lock()
             .map_err(|_| Failure::Storage)?
-            .reserve_gateway(&hold, client_name)
+            .reserve_gateway(&attempt.hold(), client_name)
             .map_err(|_| Failure::Storage)?
         {
             return Err(rejected.into());
         }
 
+        let settlement = Settlement {
+            provider,
+            dated_id: model.dated_id.map(str::to_owned),
+            rates: model.rates.clone(),
+            short_write_rate: model.short_write_rate,
+            long: model.long.clone(),
+            regional_price: model.regional_price,
+            lifetime: prepared.lifetime,
+        };
+        let upstream = self.clone();
+        let store = Arc::clone(store);
+        let body = prepared.body;
+        let (mut downstream, mut response) = tokio::io::duplex(RESPONSE_BUFFER);
+        // Once the hold is committed, any downstream cancellation drops only
+        // the reader and the join handle. The paid exchange owns settlement.
+        let task = tokio::spawn(async move {
+            upstream
+                .send_booked(&store, &attempt, settlement, body, key, &mut response)
+                .await
+        });
+        let mut chunk = vec![0; RESPONSE_BUFFER];
+        while let Ok(length) = downstream.read(&mut chunk).await {
+            if length == 0 || !write(writer, &chunk[..length]).await {
+                break;
+            }
+        }
+        drop(downstream);
+        task.await.map_err(|_| Failure::Unavailable)?
+    }
+
+    async fn send_booked<W: AsyncWrite + Unpin>(
+        &self,
+        store: &Mutex<Store>,
+        attempt: &Attempt,
+        model: Settlement,
+        body: Value,
+        key: SecretValue,
+        writer: &mut W,
+    ) -> Result<Outcome, Failure> {
+        let provider = model.provider;
+        let client = provider.client();
+        let client_name = provider.client_name();
+        let hold = attempt.hold();
+        let key = std::str::from_utf8(key.expose()).map_err(|_| Failure::Unavailable)?;
         let mut usage = Usage::new(
             provider,
-            model.id,
-            model.dated_id,
-            prepared.lifetime,
+            &attempt.model,
+            model.dated_id.as_deref(),
+            model.lifetime,
             model.regional_price,
         );
-        let relay_issue = match self
-            .post(provider, false, key)
-            .json(&prepared.body)
-            .send()
-            .await
-        {
+        let relay_issue = match self.post(provider, false, key).json(&body).send().await {
             Ok(response) => relay(provider, response, &mut usage, writer).await,
             Err(error) => {
                 // With redirects, proxies and retries disabled, this is the
@@ -484,7 +569,7 @@ async fn relay_error<W: AsyncWrite + Unpin>(
     let body = match provider {
         Provider::OpenAi => {
             let error = if status.as_u16() == 429 && identity_encoded(&response) {
-                tokio::time::timeout(CLIENT_WRITE_TIMEOUT, small_json(&mut response))
+                tokio::time::timeout(ERROR_BODY_TIMEOUT, small_json(&mut response))
                     .await.ok().flatten()
             } else {
                 None
