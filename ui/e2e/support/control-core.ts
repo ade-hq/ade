@@ -635,6 +635,7 @@ type TeamChange =
 type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
+  keyBalanceWait?: true;
   unreadWait?: "unread_wait" | "unread_wait_routing";
   /**
    * The core takes `agent.go_on`, and records it and `agent.stop`. `late`: it refuses the first press
@@ -1128,6 +1129,7 @@ function controlBridge(setup: BridgeSetup) {
     "agents",
     "accounts",
     ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.keyBalanceWait ? ["key_balance_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.lettersHeld ? ["letters_held"] : []),
