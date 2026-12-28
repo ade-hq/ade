@@ -73,16 +73,24 @@ test("a stale cut-turn refusal without a reset uses the ordinary line", () => {
 });
 
 test("only an active undated limit describes the cut reset as unknown", () => {
-  const base = waiting();
-  const tab = {
-    ...base,
-    waits: { reason: "limit", id: "limit_undated:1:42" },
+  const tab: Common_Terminal = {
+    ...waiting(),
+    waits: { reason: "limit", id: "limit_undated:1:42", since: next },
     account_move_blocked: {
-      ...base.account_move_blocked,
-      evidence: { signal: "claude_cut_turn_handover", detail: "", reading: null },
+      block_id: "block",
+      terminal_id: "worker",
+      role_id: null,
+      client: "claude_code",
+      from_account_id: "claude",
+      evidence: {
+        signal: "claude_cut_turn_handover",
+        detail: "",
+        reading: null,
+      },
       skipped: [],
+      created_at: next,
     },
-  } as Common_Terminal;
+  };
   expect(moveBlockedText(tab)).toBe(
     role.moveCutTurnUndated("Worker", "Claude Code", role.moveNowhere),
   );
