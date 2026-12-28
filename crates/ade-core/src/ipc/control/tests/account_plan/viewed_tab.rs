@@ -27,8 +27,9 @@ impl Worker {
         &self.role["terminal"]
     }
 
-    async fn end_turn(&mut self, owner: &mut Client, client: AccountClient, core: &Core) {
-        match client {
+    async fn end_turn(&mut self, owner: &mut Client, client: AccountClient, core: &Core) -> bool {
+        let id = self.terminal()["id"].as_str().unwrap().to_owned();
+        let idle = match client {
             AccountClient::ClaudeCode => {
                 let peer = self.hook.as_mut().unwrap();
                 let terminal = &self.role["terminal"];
@@ -39,21 +40,47 @@ impl Worker {
                     json!({"session_id":self.launch.session,"hook_event_name":"Stop"}),
                 )
                 .await;
+                // Claude rejects idle notifications within five seconds of a write.
+                let service = core.service();
+                wait("Claude's input guard to elapse", || {
+                    service
+                        .pty
+                        .test_prompt_last_write(&id)
+                        .is_none_or(|last| now().saturating_sub(last) >= 5_000)
+                        .then_some(())
+                })
+                .await;
                 report_idle(peer, terminal, &self.launch).await;
                 // The hook connection handles both reports before answering the request.
                 reason(
                     &peer.req("core.status", json!({})).await,
                     "capability_required",
                 );
+                adapter(core, terminal).unwrap_or_default()["binding"]["idle_confirmed_at"]
+                    .is_string()
             }
             AccountClient::Codex => {
-                codex_notify(owner, self.terminal(), &self.launch.session).await;
+                let report = codex_notify(owner, self.terminal(), &self.launch.session).await;
+                report["met"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|met| met["condition"] == "turn_ended")
             }
             AccountClient::QwenCode => {
                 self.qwen_report(core, "Stop", qwen_turn(&self.launch.session));
+                adapter(core, self.terminal()).unwrap_or_default()["binding"]["state"]
+                    == "waiting_input"
             }
             _ => unreachable!(),
-        }
+        };
+        let closed = ended(core, self.terminal());
+        println!("{client:?} idle_confirmed={idle} already_ended={closed}");
+        assert!(
+            idle || closed,
+            "the client's end of the turn must be observed"
+        );
+        idle
     }
 
     fn qwen_report(&self, core: &Core, event: &str, mut payload: Value) {
@@ -273,7 +300,7 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         )
         .await;
     }
-    worker.end_turn(&mut owner, client, &core).await;
+    let idle = worker.end_turn(&mut owner, client, &core).await;
 
     let launches = launches.as_ref().unwrap_or(&core.launches);
     if matches!(after, AfterInput::Waits) {
@@ -281,7 +308,10 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
             adapter(&core, &terminal).unwrap()["binding"]["state"],
             "waiting_input"
         );
-        assert!(adapter(&core, &terminal).unwrap()["binding"]["idle_confirmed_at"].is_string());
+        assert!(
+            idle,
+            "the draft must be tested at a confirmed idle boundary"
+        );
         let service = core.service();
         assert!(
             !service
@@ -306,9 +336,23 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         "the idle worker must stop after the hand-in: pending={}, adapter_state={}, idle_confirmed={}",
         pending(&core, &terminal).is_some(),
         adapter(&core, &terminal).unwrap_or_default()["binding"]["state"],
-        adapter(&core, &terminal).unwrap_or_default()["binding"]["idle_confirmed_at"].is_string(),
+        idle,
     );
-    assert!(pending(&core, &terminal).is_none());
+    // The record belongs to generation 1 and is retained. The stopped tab has no active stop.
+    let stopped = owner
+        .req("terminal.list", json!({"project_id":project}))
+        .await;
+    let stopped = ok(&stopped)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .expect("the stopped worker's tab");
+    assert_eq!(stopped["state"], "exited", "{stopped}");
+    assert!(
+        stopped["return_stop_pending"].is_null(),
+        "the stopped tab must clear its pending stop"
+    );
     approve_dispatch(&mut owner, &project, &task, &lead_role["role"]["id"]).await;
     let resumed = launches
         .recv_timeout(BOUND)
