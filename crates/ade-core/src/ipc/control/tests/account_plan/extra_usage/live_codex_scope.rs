@@ -5,6 +5,8 @@ use crate::{
     wire::common::{Error, ErrorCode},
 };
 
+mod recheck_reason;
+
 const FIRST: ChatGpt = ChatGpt {
     email: Some("first@example.invalid"),
     plan: "plus",

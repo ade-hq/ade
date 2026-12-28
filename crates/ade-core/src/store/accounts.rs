@@ -250,7 +250,7 @@ impl Store {
             return Ok(false);
         }
         let mut evidence = row.charges.evidence.clone();
-        evidence.program = Some(observation);
+        evidence.store_program_answer(Some(observation));
         let contradicted =
             row.charges.contradicted || observation.answer == ProgramAnswer::Possible;
         write_charge_evidence(
@@ -512,7 +512,7 @@ impl Store {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
         }
         let mut evidence = row.charges.evidence.clone();
-        evidence.program = observation;
+        evidence.store_program_answer(observation);
         if changed {
             write_charge_evidence(&tx, id, at, contradicted, &evidence)?;
         }

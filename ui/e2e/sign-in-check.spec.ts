@@ -1013,7 +1013,7 @@ test("@chromium an account just signed in to is asked about extra charges, and a
   await expect(question).toBeVisible();
   await row.getByRole("button", { name: "Проверить", exact: true }).click();
   const dialog = page.getByRole("dialog", {
-    name: "Возможна ли доплата после лимита?",
+    name: "Возможна ли доплата на «Рабочий» после лимита?",
     exact: true,
   });
   const answers = dialog.getByRole("group", { name: "Рабочий", exact: true });

@@ -7202,6 +7202,7 @@ export type Common_ExtraCharges = {
   ask_codex_top_up?: boolean;
   codex_top_up?: Common_CodexTopUp;
   last_known?: Common_LastKnownExtraCharges;
+  recheck_reason?: "sign_in_changed" | "plan_changed";
 };
 
 export type Common_AccountHome = {

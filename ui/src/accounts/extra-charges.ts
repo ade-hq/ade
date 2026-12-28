@@ -121,6 +121,13 @@ const canCheckCharges = (account: Common_Account) =>
 export const canCheckUnknownCharges = (account: Common_Account) =>
   account.overage === "unknown" && canCheckCharges(account);
 
+export function chargeRecheckLine(account: Common_Account) {
+  const reason = account.extra_charges?.recheck_reason;
+  return reason && canCheckUnknownCharges(account)
+    ? strings.accounts.extraCharges.recheckReason[reason](account.label)
+    : null;
+}
+
 export const formatMoveQuota = (remaining: number) =>
   strings.quota.amount(remaining) ?? strings.quota.left(remaining);
 

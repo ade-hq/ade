@@ -11,8 +11,9 @@ use crate::{
     supervisor::timestamp,
     supervisor::{Service, now},
     wire::accounts::{
-        Account, AccountClient, AccountKind, AccountOverage, AccountSignIn, CodexCredits,
-        CodexTopUp, ExtraChargeSource, ExtraCharges, LastKnownExtraCharges, SignInState,
+        Account, AccountClient, AccountKind, AccountOverage, AccountSignIn, ChargeRecheckReason,
+        CodexCredits, CodexTopUp, ExtraChargeSource, ExtraCharges, LastKnownExtraCharges,
+        SignInState,
     },
 };
 
@@ -178,6 +179,8 @@ pub(crate) struct Evidence {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     codex_scope_broken: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    recheck_reason: Option<ChargeRecheckReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_wait: Option<RecoveryWait>,
 }
 
@@ -193,6 +196,48 @@ pub(crate) struct RecoveryWait {
     pub(crate) floor_until: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) notified: bool,
+}
+
+impl Evidence {
+    pub(crate) fn store_program_answer(&mut self, observation: Option<Observation>) {
+        if !self.codex_scope_broken
+            && observation.is_some_and(|one| {
+                !one.unconfirmed
+                    && matches!(one.answer, ProgramAnswer::None | ProgramAnswer::Possible)
+            })
+        {
+            self.recheck_reason = None;
+        }
+        self.program = observation;
+    }
+}
+
+#[cfg(test)]
+mod recheck_reason {
+    use super::*;
+
+    #[test]
+    fn an_unconfirmed_program_read_keeps_the_recheck_reason() {
+        let reason = Some(ChargeRecheckReason::SignInChanged);
+        let mut evidence = Evidence {
+            recheck_reason: reason,
+            ..Evidence::default()
+        };
+        let answer = Observation::claude(false, 1);
+        for observation in [None, Some(answer.without_confirmation())] {
+            evidence.store_program_answer(observation);
+            assert_eq!(
+                evidence.recheck_reason, reason,
+                "silence or an unconfirmed program answer must keep the charge recheck reason"
+            );
+        }
+
+        evidence.store_program_answer(Some(answer));
+        assert_eq!(
+            evidence.recheck_reason, None,
+            "a confirmed program answer must clear the charge recheck reason"
+        );
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -211,6 +256,7 @@ impl Answers {
 
     pub(crate) fn set_person(&mut self, account: &mut Account, answer: AccountOverage) {
         self.person = Some(answer);
+        self.evidence.recheck_reason = None;
         if account.client == AccountClient::Codex {
             self.reopen_codex_scope(account);
             self.codex_top_up = (answer == AccountOverage::None).then_some(CodexTopUp::Off);
@@ -225,6 +271,7 @@ impl Answers {
         }
         self.reopen_codex_scope(account);
         self.codex_top_up = Some(answer);
+        self.evidence.recheck_reason = None;
     }
 
     fn reopen_codex_scope(&mut self, account: &Account) {
@@ -241,6 +288,9 @@ impl Answers {
     }
 
     pub(crate) fn break_codex_scope(&mut self, account: &Account) {
+        if self.retires_person_answer(account, true) {
+            self.evidence.recheck_reason = Some(ChargeRecheckReason::SignInChanged);
+        }
         self.reset_sign_in(account, false);
         self.evidence.sign_in = None;
         self.evidence.codex_scope_broken = true;
@@ -327,6 +377,20 @@ impl Answers {
                 || current
                     .as_ref()
                     .is_some_and(|scope| scope.method.as_deref() == Some("claude.ai"));
+            if self.retires_person_answer(account, resets_person) {
+                self.evidence.recheck_reason = Some(
+                    if changed_plan
+                        && !changed_identity
+                        && !was_broken
+                        && !unidentified_return
+                        && !replaced
+                    {
+                        ChargeRecheckReason::PlanChanged
+                    } else {
+                        ChargeRecheckReason::SignInChanged
+                    },
+                );
+            }
             self.reset_sign_in(account, resets_person);
         }
         if codex && let Some(scope) = &mut current {
@@ -336,6 +400,13 @@ impl Answers {
             }
         }
         self.evidence.sign_in = current;
+    }
+
+    fn retires_person_answer(&self, account: &Account, resets_person: bool) -> bool {
+        let answer = self.person(account);
+        answer != AccountOverage::Possible
+            && (resets_person && answer == AccountOverage::None
+                || matches!(self.codex_top_up, Some(CodexTopUp::Off | CodexTopUp::On)))
     }
 
     fn reset_sign_in(&mut self, account: &Account, resets_person: bool) {
@@ -404,10 +475,18 @@ impl Answers {
             && observation.is_some_and(|one| one.answer == ProgramAnswer::ZeroCredits);
         account.overage = answer;
         let last_known = self.last_known_extra_charges();
+        let recheck_reason = self.evidence.recheck_reason.filter(|_| {
+            answer == AccountOverage::Unknown
+                && !broken
+                && self.evidence.sign_in.as_ref().is_some_and(|scope| {
+                    matches!(scope.method.as_deref(), Some("chatgpt" | "claude.ai"))
+                })
+        });
         account.extra_charges = (source.is_some()
             || last_known.is_some()
             || ask_codex_top_up
-            || self.codex_top_up.is_some())
+            || self.codex_top_up.is_some()
+            || recheck_reason.is_some())
         .then(|| ExtraCharges {
             source,
             checked_at: observation
@@ -416,6 +495,7 @@ impl Answers {
             ask_codex_top_up,
             codex_top_up: self.codex_top_up,
             last_known,
+            recheck_reason,
         });
     }
 }

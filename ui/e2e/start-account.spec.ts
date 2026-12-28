@@ -11267,6 +11267,303 @@ for (const same of [true, false]) {
   );
 }
 
+const chargeReasonEngines = {
+  annotation: {
+    type: "why-engines",
+    description:
+      "The account status, settings and charge question must be readable on desktop and phone.",
+  },
+};
+
+async function openChargeSettings(
+  page: Page,
+  language: Language,
+  width: number,
+) {
+  const { active, spare } = moveCheckReviewScene();
+  await open(page, language, width, {
+    accounts: [active, spare],
+    planOf: [active, spare],
+    previews: {
+      new: preview(spare, "start"),
+      resume: preview(active, "resume"),
+    },
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const text = catalogs[language].accounts;
+  const row = page.locator(`#account-${spare.id}`);
+  await row.getByRole("button", { name: text.details(spare.label) }).click();
+  const check = row.getByRole("button", {
+    name: text.extraCharges.check,
+    exact: true,
+  });
+  return { spare, text, row, check };
+}
+
+for (const [language, width] of liveChargeSizes) {
+  test(
+    `ADE-1079 the charge question names its account (${language} ${width})`,
+    chargeReasonEngines,
+    async ({ page }) => {
+      const { check } = await openChargeSettings(page, language, width);
+      await check.click();
+      await expect(
+        page.getByRole("dialog"),
+        "The charge question must name Willow in its title",
+      ).toHaveAccessibleName(
+        language === "ru"
+          ? "Возможна ли доплата на «Willow» после лимита?"
+          : "Can “Willow” be charged extra after its limit?",
+      );
+      await expect(
+        page
+          .getByRole("dialog")
+          .getByText(
+            language === "ru"
+              ? "Загляните в настройки аккаунта."
+              : "Look in the account’s settings.",
+          ),
+      ).toBeVisible();
+    },
+  );
+}
+
+test(
+  "ADE-1079 Check belongs under Billing",
+  chargeReasonEngines,
+  async ({ page }, info) => {
+    const { row, text } = await openChargeSettings(page, "ru", 390);
+    const billing = row
+      .locator("dt")
+      .filter({ hasText: text.facts.billing })
+      .locator("..");
+    await expect(
+      billing.getByRole("button", {
+        name: text.extraCharges.check,
+        exact: true,
+      }),
+      "Check must sit with the Billing row",
+    ).toBeVisible();
+    await expect(
+      row
+        .locator(".accounts-note")
+        .getByRole("button", { name: text.extraCharges.check, exact: true }),
+    ).toHaveCount(0);
+    await shot(page, { path: info.outputPath("ade-1079-billing-ru-390.png") });
+  },
+);
+
+const changedChargeAnswers = [
+  {
+    reason: "sign_in_changed",
+    text: {
+      ru: "Вход в «Willow» сменился, прежний ответ о доплате не действует.",
+      en: "The sign-in of “Willow” has changed, so the earlier answer about extra charges no longer applies.",
+    },
+  },
+  {
+    reason: "plan_changed",
+    text: {
+      ru: "Тариф «Willow» сменился, прежний ответ о доплате не действует.",
+      en: "The plan of “Willow” has changed, so the earlier answer about extra charges no longer applies.",
+    },
+  },
+] as const;
+
+for (const [language, width] of liveChargeSizes) {
+  for (const { reason, text: explanation } of changedChargeAnswers) {
+    test(
+      `ADE-1079 explains ${reason} until the new answer (${language} ${width})`,
+      chargeReasonEngines,
+      async ({ page }, info) => {
+        await addLateAnswers(page);
+        const { spare, row, check } = await openChargeSettings(
+          page,
+          language,
+          width,
+        );
+        const sentence = explanation[language];
+        await expect(check).toBeVisible();
+        await expect(row.getByText(sentence, { exact: true })).toHaveCount(0);
+
+        const retired: Common_Account & {
+          extra_charges: NonNullable<Common_Account["extra_charges"]> & {
+            recheck_reason: typeof reason;
+          };
+        } = { ...spare, extra_charges: { recheck_reason: reason } };
+        await publishEvent(page, "account.updated", 10, { account: retired });
+        await holdAnswers(page, "account.read_limits");
+        await check.click();
+        await answerIsLate(page);
+        await answerWith(page, "account.read_limits", {
+          account_id: spare.id,
+          reading: null,
+        } satisfies Result<"account.read_limits">);
+        await releaseAnswers(page);
+        const dialog = page.getByRole("dialog");
+        const question = dialog.getByRole("group", {
+          name: spare.label,
+          exact: true,
+        });
+        await expect(question).toBeVisible();
+        const reasonLine = dialog.getByText(sentence, { exact: true });
+        await expect(
+          reasonLine,
+          "The charge question must explain why the earlier answer no longer applies",
+        ).toBeVisible();
+        await shot(page, {
+          path: info.outputPath(`ade-1079-${reason}-${language}-${width}.png`),
+        });
+
+        const answered: Common_Account = {
+          ...spare,
+          overage: "none",
+          extra_charges: { source: "person" },
+        };
+        await publishEvent(page, "account.updated", 11, { account: answered });
+        await expect(reasonLine).toHaveCount(0);
+        await expect(row.getByText(sentence, { exact: true })).toHaveCount(0);
+      },
+    );
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const scope of [
+    "one account",
+    "two accounts",
+    "paused project",
+  ] as const) {
+    test(
+      `ADE-1079 names a plan reason only when it belongs to one account (${scope}, ${language})`,
+      chargeReasonEngines,
+      async ({ page }, info) => {
+        const { active, spare, blocked } = moveCheckReviewScene();
+        const second = { ...chosen, label: "Cedar" };
+        const paused = scope === "paused project";
+        const reason = paused ? "project_paused" : "vendor_limit_reached";
+        const reply: Preview = {
+          ...blocked,
+          reason,
+          charge_check: undefined,
+          skipped: [
+            { account_id: spare.id, reason },
+            {
+              account_id: second.id,
+              reason: scope === "two accounts" ? reason : "account_held",
+            },
+          ],
+        };
+        const title = language === "ru" ? "Разработчик 2" : "Developer 2";
+        await open(page, language, 390, {
+          accounts: [active, spare, second],
+          planOf: [active, spare, second],
+          previews: { new: reply, resume: reply },
+          terminal: { ...liveChargeTerminal(active, "exited"), title },
+        });
+        const plan = catalogs[language].accounts.plan;
+        const reasonText =
+          scope === "one account"
+            ? language === "ru"
+              ? "Willow · достигнут предел проекта или лимит аккаунта"
+              : "Willow · project limit or account limit reached"
+            : paused
+              ? plan.paused
+              : plan.spent;
+        await expect(
+          page.locator(".account-plan-status").getByRole("status"),
+          "The plan status must name only a single blocked account",
+        ).toHaveText(`${title}: ${reasonText} · ${plan.edit}`);
+        if (scope === "one account" && language === "ru") {
+          await shot(page, {
+            path: info.outputPath("ade-1079-plan-ru-390.png"),
+          });
+        }
+      },
+    );
+  }
+}
+
+for (const known of [true, false]) {
+  test(
+    `ADE-1079 sign-in status keeps its link (${known ? "expired account" : "unlisted account"})`,
+    chargeReasonEngines,
+    async ({ page }) => {
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const reason = known ? "expired" : "signed_out";
+      const reply: Preview = {
+        ...blocked,
+        reason,
+        charge_check: undefined,
+        skipped: [{ account_id: spare.id, reason }],
+      };
+      await open(page, "ru", 390, {
+        accounts: known ? [active, spare] : [active],
+        planOf: [active, spare],
+        previews: { new: reply, resume: reply },
+        terminal: liveChargeTerminal(active, "exited"),
+      });
+      const plan = ru.accounts.plan;
+      const status = page.locator(".account-plan-status").getByRole("status");
+      await expect(status).toContainText(
+        known ? plan.signInToAccount(spare.label) : plan.signedOut,
+      );
+      await expect(status).not.toContainText(active.label);
+      await expect(
+        status.getByRole("link", {
+          name: known ? plan.edit : plan.signIn,
+          exact: true,
+        }),
+      ).toHaveAttribute(
+        "href",
+        known ? /#project-account-plan$/ : new RegExp(`#account-${spare.id}$`),
+      );
+    },
+  );
+}
+
+test(
+  "ADE-1079 a newer sign-in clears the live sign-out status",
+  chargeReasonEngines,
+  async ({ page }) => {
+    await addLateAnswers(page);
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const terminal = liveChargeRefusal(
+      liveChargeTerminal(active),
+      active,
+      spare,
+      "signed_out",
+    );
+    const reason = "billing_unverified";
+    const reply: Preview = {
+      ...blocked,
+      reason,
+      charge_check: undefined,
+      skipped: [{ account_id: spare.id, reason }],
+    };
+    await open(page, "ru", 390, {
+      accounts: [active, spare],
+      planOf: [active, spare],
+      previews: { new: reply, resume: reply },
+      terminal,
+    });
+    const plan = ru.accounts.plan;
+    const status = page.locator(".account-plan-status").getByRole("status");
+    await expect(status).toContainText(plan.signInToAccount(spare.label));
+    const newer = new Date(
+      Date.parse(terminal.account_move_blocked!.created_at) + 1000,
+    ).toISOString();
+    await publishEvent(page, "account.updated", 10, {
+      account: {
+        ...spare,
+        sign_in: { ...spare.sign_in, state: "signed_in", checked_at: newer },
+      } satisfies Common_Account,
+    });
+    await expect(status).not.toContainText(plan.signInToAccount(spare.label));
+    await expect(status.getByRole("link", { name: plan.edit })).toBeVisible();
+  },
+);
+
 test(
   "ADE-1068 an account event requires a fresh preview for the second reader",
   liveChargeEngines,

@@ -378,7 +378,24 @@ export function AccountPlanStatus(props: {
               return text.signInToAccount(account.label);
             if (account && namesCodexKey(reason, account))
               return text.apiKeyOnAccount(account.label);
-            return planReason(reason, account?.client, account);
+            const line = commonPlanReason(reason, account?.client, account);
+            if (!line) return text.noCandidate;
+            switch (reason) {
+              case "primary_available":
+              case "same_vendor":
+              case "review_same_vendor":
+              case "review_subject_required":
+              case "project_paused":
+                return line;
+            }
+            if (
+              !account ||
+              value().skipped.filter((row) => row.reason === reason).length !==
+                1
+            )
+              return line;
+            const lower = line.charAt(0).toLocaleLowerCase(strings.locale);
+            return `${account.label} · ${lower}${line.slice(1)}`;
           };
           const reason = () => {
             if (

@@ -6542,6 +6542,16 @@ export const en = {
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",
+      titleForAccount: (account: string) =>
+        `Can “${account}” be charged extra after its limit?`,
+      recheckReason: {
+        sign_in_changed: (account: string) =>
+          `The sign-in of “${account}” has changed, so the earlier answer about extra charges no longer applies.`,
+        plan_changed: (account: string) =>
+          `The plan of “${account}” has changed, so the earlier answer about extra charges no longer applies.`,
+      },
+      leadForOne:
+        "It could not be checked, please answer yourself. Look in the account’s settings.",
       lead: "It could not be checked, please answer yourself. Look in the settings of each account.",
       noAutoMove: "adehq will not move here by itself.",
       /** Not for a program that never shows who pays. */

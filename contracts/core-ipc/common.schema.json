@@ -4030,7 +4030,11 @@
         "checked_at": { "$ref": "#/$defs/Timestamp" },
         "ask_codex_top_up": { "type": "boolean" },
         "codex_top_up": { "$ref": "#/$defs/CodexTopUp" },
-        "last_known": { "$ref": "#/$defs/LastKnownExtraCharges" }
+        "last_known": { "$ref": "#/$defs/LastKnownExtraCharges" },
+        "recheck_reason": {
+          "description": "Display only. A previous answer became invalid after a sign-in or plan change.",
+          "enum": ["sign_in_changed", "plan_changed"]
+        }
       },
       "additionalProperties": false
     },

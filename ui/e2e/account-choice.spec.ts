@@ -2045,6 +2045,34 @@ const chargePlanEngines = {
 };
 
 test(
+  "ADE-1079 the charge question keeps its general title for several listed accounts",
+  chargePlanEngines,
+  async ({ page }) => {
+    const block = await open(page, {
+      plan: all,
+      accounts: [work, studio, home],
+    });
+    await block
+      .getByRole("button", {
+        name: ru.accounts.extraCharges.check,
+        exact: true,
+      })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await expect(
+      dialog.getByRole("group", { name: work.label, exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("group", { name: home.label, exact: true }),
+    ).toBeVisible();
+    await expect(dialog).toHaveAccessibleName(ru.accounts.extraCharges.title);
+    await expect(
+      dialog.getByText("Загляните в настройки каждого аккаунта."),
+    ).toBeVisible();
+  },
+);
+
+test(
   "ADE-1068 two readers share one in-flight preview of the same project and role",
   chargePlanEngines,
   async ({ page }) => {

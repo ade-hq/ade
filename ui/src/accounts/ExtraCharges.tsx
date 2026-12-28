@@ -1,6 +1,7 @@
 import {
   For,
   Show,
+  createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
@@ -16,6 +17,7 @@ import {
   changedAnswers,
   chargedClients,
   chargePages,
+  chargeRecheckLine,
   creditBalance,
   manualChargeQuestion,
   programChargeLine,
@@ -59,6 +61,20 @@ export function ExtraChargesDialog(props: {
       (account) => !props.accountId || account.id === props.accountId,
     );
   const manual = () => accounts().filter(manualChargeQuestion);
+  const programLine = (account: Common_Account) =>
+    programChargeLine(account) ??
+    (account.extra_charges?.codex_top_up === "dont_know"
+      ? text.unchecked
+      : null);
+  const singleAccount = createMemo(() => {
+    const listed = accounts().filter(
+      (account) =>
+        manualChargeQuestion(account) ||
+        account.extra_charges?.ask_codex_top_up ||
+        programLine(account),
+    );
+    return listed.length === 1 ? listed[0] : undefined;
+  });
   const of = (client: (typeof chargedClients)[number]) =>
     manual().filter((account) => account.client === client);
   /** Until the person answers here, the saved answer stands, also one from another window. */
@@ -118,7 +134,11 @@ export function ExtraChargesDialog(props: {
       aria-labelledby={id}
       onClose={() => props.onClose()}
     >
-      <h2 id={id}>{text.title}</h2>
+      <h2 id={id}>
+        <Show when={singleAccount()} fallback={text.title}>
+          {(account) => text.titleForAccount(account().label)}
+        </Show>
+      </h2>
       <Show when={reading()}>
         <p role="status" class="muted">
           {strings.core.launchAccount.checkingCharges}
@@ -127,11 +147,7 @@ export function ExtraChargesDialog(props: {
       <Show when={!reading()}>
         <For each={accounts()}>
           {(account) => {
-            const line = () =>
-              programChargeLine(account) ??
-              (account.extra_charges?.codex_top_up === "dont_know"
-                ? text.unchecked
-                : null);
+            const line = () => programLine(account);
             const asksTopUp = () => account.extra_charges?.ask_codex_top_up;
             return (
               <Show when={line() || asksTopUp()}>
@@ -154,6 +170,9 @@ export function ExtraChargesDialog(props: {
                   <Show when={asksTopUp()}>
                     <fieldset class="extra-charges-top-up" disabled={saving()}>
                       <legend>{text.automaticTopUp(account.label)}</legend>
+                      <Show when={chargeRecheckLine(account)}>
+                        {(reason) => <p>{reason()}</p>}
+                      </Show>
                       <p class="muted">
                         <a
                           href={chargePages.codex.href}
@@ -185,7 +204,7 @@ export function ExtraChargesDialog(props: {
         </For>
         <Show when={manual().length > 0}>
           <p class="muted">
-            {text.lead}
+            {singleAccount() ? text.leadForOne : text.lead}
             <Show when={manual().some((account) => !payerUnseen(account))}>
               {" "}
               {text.promise}
@@ -240,6 +259,9 @@ export function ExtraChargesDialog(props: {
                         {(shown) => (
                           <fieldset disabled={saving()}>
                             <legend translate="no">{shown().label}</legend>
+                            <Show when={chargeRecheckLine(shown())}>
+                              {(reason) => <p>{reason()}</p>}
+                            </Show>
                             <Show when={shown().sign_in.identity}>
                               {(identity) => (
                                 <p class="muted">

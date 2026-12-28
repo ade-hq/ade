@@ -301,6 +301,11 @@ wire_enum!(ExtraChargeSource {
     AntigravitySettings
 });
 
+wire_enum!(ChargeRecheckReason {
+    SignInChanged,
+    PlanChanged,
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtraCharges {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,6 +318,9 @@ pub struct ExtraCharges {
     pub codex_top_up: Option<CodexTopUp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_known: Option<LastKnownExtraCharges>,
+    /// A display explanation. Admission continues to use the effective overage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recheck_reason: Option<ChargeRecheckReason>,
 }
 
 /// A program answer for display. Launches use the account's current effective overage.
