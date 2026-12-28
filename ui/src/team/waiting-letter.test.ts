@@ -83,6 +83,24 @@ test("a letter without a refusal, and one that waits no longer, say nothing of a
   expect(waitingLetter({ state: "refused", error })).toBeUndefined();
 });
 
+test("a letter that waits for something else says nothing of a limit", () => {
+  const error = refusal({ ...reached, resets_at });
+  // The last one comes with ADE-1148: a person has stopped the agent.
+  for (const reason of [
+    "approval_pending",
+    "author_running",
+    "stopped_by_person",
+  ] as "approval_pending"[])
+    expect(waitingLetter({ state: "queued", reason, error })).toBeUndefined();
+  for (const code of ["account_unusable", "conflict"] as const)
+    expect(
+      waitingLetter({
+        state: "queued",
+        error: { ...refusal({ reason: "stopped_by_person" }), code },
+      }),
+    ).toBeUndefined();
+});
+
 test("the tab and the waiting list say when the person starts the agent", () => {
   inLanguage("en");
   const wait: Common_Waits = {

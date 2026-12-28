@@ -259,6 +259,23 @@ async fn a_letter_says_that_nobody_can_ask_the_account() {
     let id = format!("limit_letter:{}", entry["op_id"].as_str().unwrap());
     let tab = tab_event(&mut events, &letter.idle, |tab| tab["waits"]["id"] == id).await;
     assert_eq!(tab["waits"]["reason"], "limit", "{tab}");
+    // While it waits for something else, the same refusal beside it says nothing of a limit.
+    let left = |reason: Option<&str>| {
+        let handle = core.service().store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let op = entry["op_id"].as_str().unwrap();
+        let changed = core.db().execute(
+            "UPDATE task_dispatch_queue SET reason = ?1 WHERE op_id = ?2",
+            params![reason, op],
+        );
+        assert_eq!(changed.unwrap(), 1);
+        let terminal = &letter.idle["terminal"];
+        let generation = terminal["generation"].as_u64().unwrap();
+        let role = letter.idle["role"]["id"].as_str().unwrap();
+        store.letter_left_to_a_person(role, generation).unwrap()
+    };
+    assert_eq!(left(Some("approval_pending")), None);
+    assert!(left(None).is_some());
     let recall = json!({"queued_dispatch_id":entry["op_id"], "why":"No longer needed"});
     let recalled = team
         .owner

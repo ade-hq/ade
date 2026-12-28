@@ -360,6 +360,17 @@ async fn a_window_names_the_reset_that_a_stop_has_named_where_codex_is_silent() 
     assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
 }
 
+/// The same where work past the plan costs nothing: the other agent's reset does not hold this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_it_costs_nothing_the_reset_of_another_agent_holds_nobody_back() {
+    let reset = now() + 2 * HOUR;
+    let mut window = Window::closed_at(&["one"], Some(Some(reset)), Money::Off).await;
+    window.program.fail(&window.account);
+    let (_owner, asked, summary) = window.opens().await;
+    assert_eq!(asked, 1);
+    window.all_back(&summary);
+}
+
 /// Two agents in two projects share the account, and it is asked once for both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_window_asks_an_account_once_for_all_its_agents() {

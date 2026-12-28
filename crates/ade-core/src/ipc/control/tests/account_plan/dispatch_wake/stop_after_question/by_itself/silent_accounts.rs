@@ -145,12 +145,29 @@ async fn ready(core: &Core) -> Client {
     }
 }
 
+async fn wait_for_whole(page: &mut Client) {
+    let until = Instant::now() + BOUND;
+    loop {
+        let status = page.req("core.status", json!({})).await;
+        if ok(&status)["restore_pending"].is_null() {
+            return;
+        }
+        assert!(Instant::now() < until, "still pending: {status}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_silent_accounts_hold_neither_the_window_nor_the_third_one() {
     for third in [Third::HasRoom, Third::AnswersWithRoom] {
         let mut scene = Accounts::closed(third).await;
         scene.core.restart();
         let mut page = ready(&scene.core).await;
+        let status = page.req("core.status", json!({})).await;
+        assert_eq!(ok(&status)["restore_pending"], true, "{third:?}: {status}");
+        // A page from before that field would not know it.
+        let old = scene.core.owner().await.req("core.status", json!({})).await;
+        assert!(ok(&old)["restore_pending"].is_null(), "{third:?}: {old}");
         let first = lines(&mut page).await;
         for silent in [0, 1] {
             assert_eq!(
@@ -177,6 +194,8 @@ async fn two_silent_accounts_hold_neither_the_window_nor_the_third_one() {
 
         let summary = whole_summary(&mut page, 3).await;
         let whole = Instant::now();
+        // The field goes right after the summary is whole.
+        wait_for_whole(&mut page).await;
         let questions = scene.questions.lock().unwrap().clone();
         let asked = |agent: usize| -> Vec<Instant> {
             let home = &scene.accounts[agent].home;

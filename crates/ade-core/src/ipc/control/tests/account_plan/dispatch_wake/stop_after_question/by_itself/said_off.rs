@@ -31,12 +31,20 @@ enum Change {
     Version,
     /// The vendor has charged past the plan on this sign-in before.
     Contradicted,
+    /// The person says that work past the plan may cost money, before the question or while the
+    /// client is asked.
+    PossibleBefore,
+    PossibleMeanwhile,
+    /// The vendor has never said anything about charges.
+    NoWord,
 }
 
 /// What the client does when it is asked. Until `questions` begins it answers as always.
 struct Vendor {
     asked_for: Mutex<Option<(Reply, Change, i64)>>,
     questions: Mutex<Vec<i64>>,
+    /// The person has answered while the client was asked.
+    answered: AtomicBool,
 }
 
 impl Vendor {
@@ -44,6 +52,7 @@ impl Vendor {
         let vendor = Arc::new(Self {
             asked_for: Mutex::default(),
             questions: Mutex::default(),
+            answered: AtomicBool::new(false),
         });
         let (send, launches) = mpsc::channel();
         core.launches = launches;
@@ -80,7 +89,14 @@ impl Vendor {
                     }
                     match reply {
                         Reply::EndsAtOnce => {
-                            while change == Change::GrowsOld && now() <= word_ends {
+                            let waits = || match change {
+                                Change::GrowsOld => now() <= word_ends,
+                                Change::PossibleMeanwhile => {
+                                    !state.answered.load(Ordering::Acquire)
+                                }
+                                _ => false,
+                            };
+                            while waits() {
                                 if !matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {
                                     return;
                                 }
@@ -134,6 +150,16 @@ struct Opened {
 }
 
 async fn opens(reply: Reply, change: Change) -> Opened {
+    opens_where(reply, change, "unknown").await
+}
+
+async fn says(page: &mut Client, account: &Account, overage: &str) {
+    let answer = json!({"account_id":account.id, "overage":overage});
+    ok(&page.req("account.update", answer).await);
+}
+
+/// `person`: what the person has answered about extra charges before the window opens.
+async fn opens_where(reply: Reply, change: Change, person: &str) -> Opened {
     let mut core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000\n",
@@ -178,7 +204,22 @@ async fn opens(reply: Reply, change: Change) -> Opened {
         _ => now(),
     };
     store_program_no(&core, &account, word);
+    let person = match change {
+        Change::PossibleBefore => "possible",
+        _ => person,
+    };
+    if person != "unknown" {
+        says(&mut owner, &account, person).await;
+    }
     match change {
+        Change::NoWord => under_lock(&core, || {
+            let changed = core.db().execute(
+                "UPDATE accounts SET extra_charge_evidence =
+                    json_remove(extra_charge_evidence, '$.program') WHERE id = ?1",
+                [&account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        }),
         Change::SignInBefore => {
             after(word).await;
             signs_in(&account.home);
@@ -195,12 +236,24 @@ async fn opens(reply: Reply, change: Change) -> Opened {
     *vendor.asked_for.lock().unwrap() = Some((reply, change, word + FRESH));
     core.restart();
     let mut page = new_page(&core).await;
+    if change == Change::PossibleMeanwhile {
+        wait("the question", || {
+            (!vendor.questions.lock().unwrap().is_empty()).then_some(())
+        })
+        .await;
+        says(&mut page, &account, "possible").await;
+        assert!(
+            lines(&mut page).await.is_empty(),
+            "the question was over before the person's answer, so this case has shown nothing"
+        );
+        vendor.answered.store(true, Ordering::Release);
+    }
     let summary = whole_summary(&mut page, 1).await;
     let accounts = page.req("account.list", json!({})).await;
     let shown = ok(&accounts)["accounts"].as_array().unwrap();
     let shown = shown.iter().find(|row| row["id"] == account.id).unwrap();
     let questions = vendor.questions.lock().unwrap().clone();
-    println!("ADE1108 {reply:?}, {change:?}: {summary:?}, the account: {shown}");
+    println!("ADE1108 {reply:?}, {change:?}, {person}: {summary:?}, the account: {shown}");
     assert_eq!(questions.len(), 1, "{reply:?}, {change:?}: {questions:?}");
     if change == Change::GrowsOld {
         assert!(
@@ -300,4 +353,48 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
     opens(Reply::Unreadable, Change::Nothing)
         .await
         .is_down("an unreadable answer is no silence");
+}
+
+/// The person's word that it may cost money goes before the vendor's that it does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the_question() {
+    if not_run() {
+        return;
+    }
+    for reply in SILENT {
+        for change in [Change::PossibleBefore, Change::PossibleMeanwhile] {
+            let opened = opens(reply, change).await;
+            assert_eq!(opened.account["overage"], "possible", "{}", opened.account);
+            opened.is_down("the person says that it may cost money");
+        }
+    }
+}
+
+/// The person has said that nothing extra is charged. That does not stand in for a word of the
+/// vendor that no longer counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
+    if not_run() {
+        return;
+    }
+    for reply in SILENT {
+        for change in [Change::GrowsOld, Change::SignInMeanwhile] {
+            opens_where(reply, change, "none")
+                .await
+                .is_down("the person's no stood in for the vendor's word");
+        }
+    }
+    opens_where(Reply::Unreadable, Change::Nothing, "none")
+        .await
+        .is_down("the person's no stood in for an unreadable answer");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
+    if not_run() {
+        return;
+    }
+    for reply in SILENT {
+        opens_where(reply, Change::NoWord, "none").await.is_back();
+    }
 }
