@@ -1,4 +1,4 @@
-name: ADE-996 the other late answers
+name: ADE-996 a failed Codex limits question
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        arm: [main, group, card, card-without-its-rule]
+        arm: [card, card-without-the-mend, join, join-without-the-mend]
     defaults:
       run:
         shell: bash
@@ -46,7 +46,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - run: rustup component add clippy
-      - run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox
+      - run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
   cases:
     name: "cases, ${{ matrix.arm }}, ${{ matrix.os }}"
     if: github.repository == 'ade-hq/ade'
@@ -57,7 +57,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        arm: [main, group, card, card-without-its-rule]
+        arm: [card, card-without-the-mend, join, join-without-the-mend]
     defaults:
       run:
         shell: bash
@@ -89,11 +89,61 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: The forced order and the plain case
+      - name: Each case by its name
         run: bash "$RUNNER_TEMP/ade-996/run.sh"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: logs-${{ matrix.arm }}-${{ matrix.os }}
+          path: logs/
+          retention-days: 7
+  suites:
+    name: "suites, ${{ matrix.arm }}, ${{ matrix.os }}"
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [card, join]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: The tree of the arm
+        run: |
+          cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
+          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}"
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: All cases of accounts, the store and the account plan
+        run: bash "$RUNNER_TEMP/ade-996/run.sh" suites
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suites-${{ matrix.arm }}-${{ matrix.os }}
           path: logs/
           retention-days: 7

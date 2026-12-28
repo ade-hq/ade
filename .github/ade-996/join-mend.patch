@@ -1,0 +1,158 @@
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 6897fa1b7..86d8de6a6 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -105,7 +105,7 @@ impl Policy {
+         at: i64,
+     ) -> Result<bool> {
+         Ok(store
+-            .limits_asked_at(id)
++            .limits_last_question(id)
+             .map_err(store_error)?
+             .is_some_and(|asked| {
+                 asked > stop && (0..self.min_interval_ms).contains(&at.saturating_sub(asked))
+@@ -483,12 +483,11 @@ impl Service {
+                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
+                 })
+                 .and_then(|reading| reading.age_ms(at));
+-            let failed_start_at = (source == LimitSource::CodexAppServer
+-                && beside == Beside::Start)
++            // A failed question of Codex can leave an older reading in its place.
++            let kept_age = (source == LimitSource::CodexAppServer)
+                 .then_some(row.limit_failure)
+                 .flatten()
+-                .filter(|(why, _)| *why == UsageNoneWhy::NoReading)
+-                .map(|(_, when)| at.saturating_sub(when));
++                .map(|(_, failed)| at.saturating_sub(failed));
+             let interval = self.accounts.limits.min_interval_ms;
+             // A press needs its own Antigravity proof. Other reads keep the interval.
+             if !(source == LimitSource::AgyUsage && proof.is_some())
+@@ -497,7 +496,7 @@ impl Service {
+                         .limits
+                         .asked_after_stop(&store, id, stop, at)?
+                 } else {
+-                    read.floor_until = [failure_age, reading_age, failed_start_at]
++                    read.floor_until = [failure_age, reading_age, kept_age]
+                         .into_iter()
+                         .flatten()
+                         .min()
+@@ -565,10 +564,16 @@ impl Service {
+                 && beside == Beside::Start
+                 && super::gate::refresh_full_before_press(self, &current, at)
+             {
+-                let saved = current.account.limits.clone();
+-                if store
+-                    .save_claude_limits(&mut current, saved, Some(UsageNoneWhy::NoReading), at)
+-                    .map_err(store_error)?
++                if let Some(saved) = current.account.limits.clone()
++                    && store
++                        .save_limit_answer(
++                            &mut current,
++                            saved,
++                            Some(UsageNoneWhy::NoReading),
++                            asked_at,
++                            at,
++                        )
++                        .map_err(store_error)?
+                 {
+                     self.publish_account(current.clone(), false);
+                 }
+@@ -586,12 +591,22 @@ impl Service {
+             reading.codex_credits = credits;
+             reading.codex_reset_grants = reset_grants;
+             let read_at = complete.then(|| reading.read_at.clone());
++            // A failed question proves no room: a used-up window holds until its reset, or until
++            // a good answer comes.
++            let mut failure = None;
++            if !complete
++                && super::gate::used_up(&current, at).is_some()
++                && let Some(last) = &current.account.limits
++            {
++                reading.clone_from(last);
++                failure = Some(UsageNoneWhy::NoReading);
++            }
+             let previous = current.account.overage;
+             if store
+                 .save_limit_answer_and_charges(
+                     &mut current,
+                     reading,
+-                    None,
++                    failure,
+                     (asked_at, at),
+                     evidence,
+                 )
+diff --git a/crates/ade-core/src/store/accounts.rs b/crates/ade-core/src/store/accounts.rs
+index 43484778e..03f2d3580 100644
+--- a/crates/ade-core/src/store/accounts.rs
++++ b/crates/ade-core/src/store/accounts.rs
+@@ -85,6 +85,9 @@ struct StoredLimits {
+     /// Start of the question that produced these numbers. Older rows have no such evidence.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     asked_at: Option<Millis>,
++    /// Start of a later question that failed and left these numbers.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failed_asked_at: Option<Millis>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     failure: Option<UsageNoneWhy>,
+     /// The build of adehq that stored the failure.
+@@ -353,6 +356,19 @@ impl Store {
+         .flatten())
+     }
+ 
++    /// Start of the last question, also of one that failed and left the numbers of an earlier one.
++    pub(crate) fn limits_last_question(&self, id: &str) -> Result<Option<Millis>, StoreError> {
++        Ok(read_one(
++            &self.connection,
++            "SELECT COALESCE(json_extract(reading, '$.failed_asked_at'),
++                             json_extract(reading, '$.asked_at'))
++             FROM account_readings WHERE account_id = ?1",
++            [id],
++            |row| Ok(row.get(0)?),
++        )?
++        .flatten())
++    }
++
+     /// Change the recovery schedule without publishing an account edit or touching its evidence.
+     pub(crate) fn save_extra_charge_recovery_wait(
+         &self,
+@@ -488,11 +504,14 @@ impl Store {
+             return Ok(false);
+         }
+         // Saving a failure beside the same numbers does not give them a new question.
+-        let asked_at = match asked_at {
+-            None if reading.is_some() && row.account.limits == reading => {
+-                self.limits_asked_at(&row.account.id)?
+-            }
+-            _ => asked_at,
++        let failed_asked_at = asked_at.filter(|_| failure.is_some());
++        let asked_at = if (asked_at.is_none() || failure.is_some())
++            && reading.is_some()
++            && row.account.limits == reading
++        {
++            self.limits_asked_at(&row.account.id)?
++        } else {
++            asked_at
+         };
+         let stored = reading.clone().or_else(|| {
+             failure.map(|_| AccountLimitReading {
+@@ -519,6 +538,7 @@ impl Store {
+             let stored = StoredLimits {
+                 reading,
+                 asked_at,
++                failed_asked_at,
+                 failure,
+                 build,
+                 numbered,
+diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
+index ef06ea69a..59f833e47 100644
+--- a/docs/contracts/accounts.md
++++ b/docs/contracts/accounts.md
+@@ -519,6 +519,8 @@ The time of a reading is the time at which the service gave the numbers. The ans
+ 
+ A reading older than the stored one is not taken. When the client gave no answer in time (`claude_no_answer`), failed, gave an unrecognised answer or gave numbers more than 65 s old, the last reading stays with its own time, and `usage.limits` marks it with `no_new_data`. It stays too when the account cannot be asked (`claude_platform_unsupported`, `probe_not_eligible`): only a sign-out, or a sign-in that has expired, takes it away then. A refusal of the plan (`claude_plan_unsupported`) takes away what the question gave and keeps what a session told, without `no_new_data`. The other reasons replace the reading.
+ 
++A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
++
+ Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
+ 
+ #### Display fields for Limits (ADE-310)

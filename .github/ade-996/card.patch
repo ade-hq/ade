@@ -1,3 +1,60 @@
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 4336620e1..eccb823ef 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -103,7 +103,7 @@ impl Policy {
+         at: i64,
+     ) -> Result<bool> {
+         Ok(store
+-            .limits_asked_at(id)
++            .limits_last_question(id)
+             .map_err(store_error)?
+             .is_some_and(|asked| {
+                 asked > stop && (0..self.min_interval_ms).contains(&at.saturating_sub(asked))
+@@ -451,6 +451,11 @@ impl Service {
+                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
+                 })
+                 .and_then(|reading| reading.age_ms(at));
++            // A failed question of Codex can leave an older reading in its place.
++            let kept_age = (source == LimitSource::CodexAppServer)
++                .then_some(row.limit_failure)
++                .flatten()
++                .map(|(_, failed)| at.saturating_sub(failed));
+             // A press needs its own proof. The other reads keep the reader's interval.
+             let interval = self.accounts.limits.min_interval_ms;
+             if !(source == LimitSource::AgyUsage && proof.is_some())
+@@ -460,6 +465,7 @@ impl Service {
+                         .asked_after_stop(&store, id, stop, at)?
+                 } else {
+                     read.floor_until = failure_age
++                        .or(kept_age)
+                         .or(reading_age)
+                         .filter(|age| *age < interval)
+                         .map(|age| at.saturating_add(interval.saturating_sub(age)));
+@@ -531,12 +537,22 @@ impl Service {
+                 .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
+             reading.codex_credits = credits;
+             reading.codex_reset_grants = reset_grants;
++            // A failed question proves no room: a used-up window holds until its reset, or until
++            // a good answer comes.
++            let mut failure = None;
++            if !complete
++                && super::gate::used_up(&current, at).is_some()
++                && let Some(last) = &current.account.limits
++            {
++                reading.clone_from(last);
++                failure = Some(UsageNoneWhy::NoReading);
++            }
+             let previous = current.account.overage;
+             if store
+                 .save_limit_answer_and_charges(
+                     &mut current,
+                     reading,
+-                    None,
++                    failure,
+                     (asked_at, at),
+                     evidence,
+                 )
 diff --git a/crates/ade-core/src/agents/claude.rs b/crates/ade-core/src/agents/claude.rs
 index 72942e0bf..ee4ce1d2c 100644
 --- a/crates/ade-core/src/agents/claude.rs
@@ -57,10 +114,20 @@ index 46f6eff11..e386763ca 100644
                  .account(&account)?
                  .is_some_and(|record| record.reads_undated_limits());
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
-index a44284e0b..7829912a5 100644
+index a44284e0b..4df33da00 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
-@@ -2181,12 +2181,9 @@ async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart()
+@@ -3,7 +3,9 @@ use std::io::Write as _;
+ 
+ use super::*;
+ 
++mod failed_read;
+ mod in_settings;
++mod late_press;
+ 
+ const BRIEF: &str = "Check the example and write the findings";
+ 
+@@ -2181,12 +2183,9 @@ async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart()
          codex_reaches_limit(&core, &account, role, launch).await;
          let args = team.assignment(role, "Keep this letter unread").await;
          assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
@@ -74,6 +141,380 @@ index a44284e0b..7829912a5 100644
      let limits = || {
          let service = core.service();
          let shared = service.store_handle().unwrap();
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
+new file mode 100644
+index 000000000..6925593fb
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
+@@ -0,0 +1,251 @@
++//! A question about the limits of a Codex account that failed: what it may take from the last answer.
++use super::{late_press::stored, *};
++
++const HOUR: i64 = 60 * 60_000;
++
++#[derive(Clone, Copy)]
++enum Failure {
++    /// Codex runs and says that it could not ask, as without a network.
++    NoNetwork,
++    /// Codex says nothing until the core gives the question up.
++    Silent,
++}
++
++/// The program that is asked for the limits.
++struct Program {
++    fails: Arc<AtomicBool>,
++    questions: Arc<AtomicUsize>,
++}
++
++impl Program {
++    fn start(core: &Core, failure: Failure) -> (Self, mpsc::Receiver<Launch>) {
++        let program = Self {
++            fails: Default::default(),
++            questions: Default::default(),
++        };
++        let (fails, questions) = (program.fails.clone(), program.questions.clone());
++        let launches = fake_codex_with_requests(core, move |ctx, method| {
++            if method != "account/rateLimits/read" {
++                return;
++            }
++            questions.fetch_add(1, Ordering::SeqCst);
++            if !fails.load(Ordering::SeqCst) {
++                return;
++            }
++            match failure {
++                Failure::NoNetwork => {
++                    let error =
++                        json!({"code":-32603,"message":"failed to fetch codex rate limits"});
++                    let answer = json!({"id":1,"error":error});
++                    let _ = ctx.write_out(format!("{answer}\n").as_bytes());
++                }
++                Failure::Silent => {
++                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
++                        ctx.next_event(true, BOUND)
++                    {}
++                }
++            }
++        });
++        (program, launches)
++    }
++
++    fn fail(&self, account: &Account) {
++        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
++        self.fails.store(true, Ordering::SeqCst);
++    }
++
++    fn answer(&self, account: &Account) {
++        self.fails.store(false, Ordering::SeqCst);
++        fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
++    }
++
++    fn questions(&self) -> usize {
++        self.questions.load(Ordering::SeqCst)
++    }
++}
++
++fn core(settings: &str) -> Core {
++    Core::start_fixture(
++        FakeContainment::Cgroup,
++        &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 4000\n{settings}"),
++        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++    )
++}
++
++/// The account's last answer, given at `at`.
++fn answered(core: &Core, account: &Account, percent: u8, reset: Option<i64>, at: i64) -> Value {
++    {
++        let shared = core.service().store_handle().unwrap();
++        let _store = shared.lock().unwrap();
++        account.reading_at(core, percent, reset.unwrap_or(at), at);
++        if reset.is_none() {
++            core.db()
++                .execute(
++                    "UPDATE account_readings
++                     SET reading = json_set(reading, '$.windows[0].resets_at', NULL)
++                     WHERE account_id = ?1",
++                    [&account.id],
++                )
++                .unwrap();
++        }
++    }
++    let last = stored(core, account);
++    assert_eq!(last["asked_at"], at);
++    last
++}
++
++fn read(core: &Core, account: &Account) {
++    let service = core.service();
++    let id = account.id.clone();
++    std::thread::spawn(move || service.read_account_limits(&id).unwrap())
++        .join()
++        .unwrap();
++}
++
++async fn after(at: i64) {
++    wait("the clock moves on", || (now() > at).then_some(())).await;
++}
++
++/// The reading as the page about the limits gets it.
++async fn shown(owner: &mut Client, account: &Account) -> Value {
++    let limits = owner.req("usage.limits", json!({})).await;
++    let accounts = ok(&limits)["accounts"].as_array().unwrap();
++    let row = accounts
++        .iter()
++        .find(|row| row["account_id"] == account.id.as_str())
++        .unwrap();
++    row["reading"].clone()
++}
++
++async fn resume_after_a_failed_question(kind: Failure) {
++    let core = core("reading_min_interval_ms = 1\n");
++    core.service().pty.test_queue_turn_gates();
++    let (program, launches) = Program::start(&core, kind);
++    let mut team = Team::start(&core).await;
++    let (account, worker, first) = team.codex(&core, &launches).await;
++    program.fail(&account);
++    codex_reaches_limit(&core, &account, &worker, &first).await;
++    let full_at = now();
++    let full = answered(&core, &account, 100, Some(full_at + HOUR), full_at);
++    after(full_at + 1).await;
++    let asked = program.questions();
++    read(&core, &account);
++    assert_eq!(program.questions(), asked + 1);
++
++    let args = team
++        .assignment(&worker, "Dispatch to Codex at its limit")
++        .await;
++    let given = dispatch(&mut team.owner, args).await;
++    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
++    assert!(launches.try_recv().is_err());
++
++    let before = stored(&core, &account);
++    let (_, launch) = team.resume(&worker, &launches).await;
++    assert_eq!(launch.session, first.session);
++    assert_eq!(
++        launch.args.last(),
++        Some(&first.session),
++        "Codex must receive no first prompt at its limit: {:?}",
++        launch.args
++    );
++    assert_eq!(
++        before, full,
++        "a failed question must leave the 100 percent and its time"
++    );
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_question_without_a_network_does_not_open_a_used_up_codex_account_to_a_resume() {
++    resume_after_a_failed_question(Failure::NoNetwork).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_silent_codex_does_not_open_a_used_up_account_to_a_resume() {
++    resume_after_a_failed_question(Failure::Silent).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_good_codex_answer_after_a_failed_question_replaces_the_used_up_window() {
++    let core = core("reading_min_interval_ms = 1\n");
++    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
++    let mut owner = core.owner().await;
++    let account = Account::create_codex(&mut owner, "own").await;
++    for dated in [true, false] {
++        let full_at = now();
++        let reset = dated.then_some(full_at + HOUR);
++        let full = answered(&core, &account, 100, reset, full_at);
++        program.fail(&account);
++        after(full_at + 1).await;
++        read(&core, &account);
++        assert_eq!(stored(&core, &account), full, "dated {dated}");
++        let shown = self::shown(&mut owner, &account).await;
++        assert_eq!(shown["read_at"], timestamp(full_at), "{shown}");
++        assert_eq!(shown["no_new_data"], true, "{shown}");
++
++        // A top-up, or a reset before the announced time.
++        program.answer(&account);
++        after(now() + 1).await;
++        read(&core, &account);
++        let room = stored(&core, &account);
++        assert_eq!(room["reading"]["windows"][0]["used_percent"], 20, "{room}");
++        assert!(room["asked_at"].as_i64().unwrap() > full_at, "{room}");
++        let shown = self::shown(&mut owner, &account).await;
++        assert!(shown.get("no_new_data").is_none(), "{shown}");
++        after(now()).await;
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_failed_codex_question_takes_away_a_reading_that_holds_nothing() {
++    let core = core("reading_min_interval_ms = 1\n");
++    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
++    let mut owner = core.owner().await;
++    let account = Account::create_codex(&mut owner, "own").await;
++    program.fail(&account);
++    // A used-up window after its reset, and one with room.
++    for (percent, left) in [(100, -1), (80, HOUR)] {
++        let at = now();
++        answered(&core, &account, percent, Some(at + left), at);
++        after(at + 1).await;
++        read(&core, &account);
++        let taken = stored(&core, &account);
++        assert_eq!(taken["reading"]["verdict"], "unknown", "{taken}");
++        assert_eq!(taken["reading"]["windows"], json!([]), "{taken}");
++        after(now()).await;
++    }
++}
++
++/// What is kept has an old time. The minute goes by the question that failed.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_failed_codex_question_holds_the_next_one_back_for_a_minute() {
++    let core = core("reading_min_interval_ms = 60000\n");
++    let service = core.service();
++    let (program, _launches) = Program::start(&core, Failure::NoNetwork);
++    let mut owner = core.owner().await;
++    let account = Account::create_codex(&mut owner, "own").await;
++    program.fail(&account);
++    let full_at = now() - 2 * 60_000;
++    let full = answered(&core, &account, 100, Some(full_at + HOUR), full_at);
++    let stop = now();
++    after(stop).await;
++    let asked = program.questions();
++    read(&core, &account);
++    assert_eq!(program.questions(), asked + 1);
++    read(&core, &account);
++    let after_stop = |since| {
++        let (service, id) = (service.clone(), account.id.clone());
++        std::thread::spawn(move || {
++            service.read_limits_for_start(&id).unwrap();
++            service.read_limits_after_stop(&id, since).unwrap();
++        })
++        .join()
++        .unwrap();
++    };
++    after_stop(stop);
++    assert_eq!(program.questions(), asked + 1, "nobody asks again so soon");
++    let next = now();
++    after(next).await;
++    after_stop(next);
++    assert_eq!(program.questions(), asked + 2, "a later stop asks anew");
++    assert_eq!(stored(&core, &account), full);
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs
+new file mode 100644
+index 000000000..9e8b42f1d
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs
+@@ -0,0 +1,111 @@
++//! A Codex answer about the limits that was asked before the account was used up, comes after that
++//! and is handled just before a person presses resume.
++use super::*;
++
++#[derive(PartialEq)]
++enum Late {
++    Room,
++    NoNumbers,
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_answer_with_room_does_not_open_a_used_up_codex_account_to_a_resume() {
++    resume_after_a_late_answer(Late::Room).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_late_answer_without_numbers_does_not_open_a_used_up_codex_account_to_a_resume() {
++    resume_after_a_late_answer(Late::NoNumbers).await;
++}
++
++async fn resume_after_a_late_answer(late: Late) {
++    let core = Core::start_fixture(
++        FakeContainment::Cgroup,
++        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
++        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
++    );
++    let service = core.service();
++    service.pty.test_queue_turn_gates();
++    let armed = Arc::new(AtomicBool::new(false));
++    let hold_once = armed.clone();
++    let (asked, first_question) = mpsc::channel();
++    let (release, held_answer) = mpsc::channel();
++    let held_answer = Mutex::new(held_answer);
++    let launches = fake_codex_with_requests(&core, move |_, method| {
++        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
++            asked.send(now()).unwrap();
++            held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
++        }
++    });
++    let mut team = Team::start(&core).await;
++    let (account, worker, first) = team.codex(&core, &launches).await;
++    wait("the fixture account can be read again", {
++        let at = now();
++        move || (now() > at).then_some(())
++    })
++    .await;
++    armed.store(true, Ordering::SeqCst);
++    let reader = service.clone();
++    let id = account.id.clone();
++    let reading = std::thread::spawn(move || reader.read_account_limits(&id).unwrap());
++    let question = first_question.recv_timeout(BOUND).unwrap();
++    wait("the question predates the limit", || {
++        (now() > question).then_some(())
++    })
++    .await;
++
++    codex_reaches_limit(&core, &account, &worker, &first).await;
++    let full_at = now();
++    let shared = service.store_handle().unwrap();
++    {
++        let _store = shared.lock().unwrap();
++        account.reading_at(&core, 100, full_at + 60 * 60_000, full_at);
++    }
++    wait("the full reading predates the released answer", || {
++        (now() > full_at).then_some(())
++    })
++    .await;
++    if late == Late::NoNumbers {
++        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
++    }
++    release.send(()).unwrap();
++    reading.join().unwrap();
++    // Nothing that is asked from here on brings numbers.
++    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
++
++    let args = team
++        .assignment(&worker, "Dispatch to Codex at its limit")
++        .await;
++    let given = dispatch(&mut team.owner, args).await;
++    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
++    assert!(launches.try_recv().is_err());
++
++    let before = stored(&core, &account);
++    let (_, launch) = team.resume(&worker, &launches).await;
++    assert_eq!(launch.session, first.session);
++    assert_eq!(
++        launch.args.last(),
++        Some(&first.session),
++        "Codex must receive no first prompt at its limit: {:?}",
++        launch.args
++    );
++    assert_eq!(
++        (
++            &before["reading"]["windows"][0]["used_percent"],
++            &before["asked_at"]
++        ),
++        (&json!(100), &json!(full_at)),
++        "the late answer must not replace the newer 100 percent: {before}"
++    );
++}
++
++/// The account's reading as the store has it.
++pub(super) fn stored(core: &Core, account: &Account) -> Value {
++    let shared = core.service().store_handle().unwrap();
++    let store = shared.lock().unwrap();
++    let row = store.account(&account.id).unwrap().unwrap();
++    json!({
++        "reading": row.account.limits,
++        "asked_at": store.limits_asked_at(&account.id).unwrap(),
++    })
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
 index ad55eb5f2..f43075865 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing.rs
@@ -231,10 +672,10 @@ index 5d65f522f..ebef6c1fe 100644
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
 new file mode 100644
-index 000000000..4ba4be2a1
+index 000000000..91188fa58
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,338 @@
 +use super::*;
 +
 +const HALF_HOUR: i64 = 30 * MINUTE;
@@ -488,6 +929,91 @@ index 000000000..4ba4be2a1
 +    assert_eq!(vendor.asked_of(&pair.first), asked_after_press + 1);
 +    assert_eq!(service.notifications.test_shown().len(), 2);
 +}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking() {
++    if !has_a_probe() {
++        println!("Claude Code quota probing is unavailable on this platform");
++        return;
++    }
++    for language in ["en", "ru"] {
++        let (core, vendor, mut owner, pair) = handoff_scene().await;
++        let service = core.service();
++        let state = &service.platform.paths.dirs().state;
++        fs::write(
++            state.join("ui-settings.json"),
++            json!({"language":language}).to_string(),
++        )
++        .unwrap();
++        let mut worker = limited_worker(&core, &mut owner, &pair, "first-worker").await;
++        let _other = limited_worker(&core, &mut owner, &pair, "other-worker").await;
++        let handoff = stops_for_account(&core, &pair.first)[0] + HALF_HOUR;
++        // The account's own look, which is before the half hour of the worker resumed below.
++        look(&core, handoff).await;
++        assert_eq!(service.notifications.test_shown().len(), 1);
++
++        stop_worker(&mut owner, &worker).await;
++        let pressed = now();
++        let resumed = owner
++            .mutation(
++                "agent.relaunch",
++                json!({"role_id":worker.id, "expect_generation":worker.terminal["generation"],
++                    "grace_ms":0, "session":"resume"}),
++                Uuid::now_v7(),
++            )
++            .await;
++        worker.terminal = ok(&resumed)["terminal"].clone();
++        let launch = last_launch(&core);
++        let _peer = verified_claude(&core, &worker.terminal, &launch, true).await;
++        let waits = stops_for_account(&core, &pair.first);
++        assert_eq!(waits.len(), 2, "both workers wait again");
++        let since = waits[1];
++        assert!(since >= pressed, "the resumed worker starts a fresh wait");
++        assert!(
++            handoff < since + HALF_HOUR && since + HALF_HOUR < handoff + HALF_HOUR,
++            "the worker's half hour ends between two looks of the account"
++        );
++
++        let asked = vendor.asked_of(&pair.first);
++        look(&core, since + HALF_HOUR - 1).await;
++        assert_eq!(service.notifications.test_shown().len(), 1);
++        look(&core, since + HALF_HOUR).await;
++        let notices = service.notifications.test_desktop_notices();
++        assert_eq!(notices.len(), 2, "one new notice: {notices:?}");
++        assert_eq!(
++            vendor.asked_of(&pair.first),
++            asked,
++            "the notice brings no question of its own"
++        );
++        let tab = worker.terminal["id"].as_str().unwrap();
++        let address = crate::remote::terminal_address(tab, &pair.project);
++        assert_eq!(notices[1].address.as_deref(), Some(address.as_str()));
++        assert!(notices[1].title.contains("first-worker"), "{notices:?}");
++
++        // The account's next question comes at its own time and tells nobody again.
++        look(&core, handoff + HALF_HOUR).await;
++        assert_eq!(vendor.asked_of(&pair.first), asked + 1);
++        assert_eq!(service.notifications.test_shown().len(), 2);
++
++        let said = |keeps_checking| {
++            service.notifications.recovery_waiting_for_reset(
++                &service,
++                AccountClient::ClaudeCode,
++                keeps_checking,
++                1,
++                None,
++                (tab, &pair.project),
++            );
++            service.notifications.test_shown().pop().unwrap()
++        };
++        let (checks, does_not_check) = (said(true), said(false));
++        assert_ne!(checks, does_not_check);
++        assert_eq!(
++            notices[1].text, checks,
++            "{language}: adehq keeps checking this account and must say so"
++        );
++    }
++}
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
 index 3b83949d6..4aebd6475 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
@@ -529,7 +1055,7 @@ index 3b83949d6..4aebd6475 100644
  
  /// Crash episodes with admitted launches per role in a rolling day.
 diff --git a/crates/ade-core/src/pty/standing/without_reset.rs b/crates/ade-core/src/pty/standing/without_reset.rs
-index 3ba05ca97..acfa307c5 100644
+index 3ba05ca97..6d264bcee 100644
 --- a/crates/ade-core/src/pty/standing/without_reset.rs
 +++ b/crates/ade-core/src/pty/standing/without_reset.rs
 @@ -41,11 +41,10 @@ pub(super) fn look(
@@ -548,17 +1074,93 @@ index 3ba05ca97..acfa307c5 100644
                  for wait in &waits {
                      if let Some(row) = store.terminal(&wait.terminal)? {
                          let _ = service.pty.publish_updated(service, &store, row);
-@@ -73,7 +72,9 @@ pub(super) fn look(
+@@ -73,11 +72,13 @@ pub(super) fn look(
              } else {
                  None
              };
 -            due.push((account, notice, reader));
 +            if claim.is_some() || notice.is_some() {
-+                due.push((account, notice, reader && claim.is_some()));
++                due.push((account, notice, reader, reader && claim.is_some()));
 +            }
          }
          (accounts, due)
      };
+-    for (account, notice, reader) in due {
++    for (account, notice, reader, asks_now) in due {
+         if let Some((client, count, single, terminal, project)) = notice {
+             service.notifications.recovery_waiting_for_reset(
+                 service,
+@@ -91,7 +92,7 @@ pub(super) fn look(
+             );
+         }
+         // This asks for quota only. Any continuation still goes through the usual gates.
+-        if reader {
++        if asks_now {
+             let _ = service.read_limits_beside_session(&account);
+         }
+     }
+diff --git a/crates/ade-core/src/store/accounts.rs b/crates/ade-core/src/store/accounts.rs
+index 4549d8500..4c129eb2d 100644
+--- a/crates/ade-core/src/store/accounts.rs
++++ b/crates/ade-core/src/store/accounts.rs
+@@ -85,6 +85,9 @@ struct StoredLimits {
+     /// Start of the question that produced these numbers. Older rows have no such evidence.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     asked_at: Option<Millis>,
++    /// Start of a later question that failed and left these numbers.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failed_asked_at: Option<Millis>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     failure: Option<UsageNoneWhy>,
+     /// The build of adehq that stored the failure.
+@@ -353,6 +356,19 @@ impl Store {
+         .flatten())
+     }
+ 
++    /// Start of the last question, also of one that failed and left the numbers of an earlier one.
++    pub(crate) fn limits_last_question(&self, id: &str) -> Result<Option<Millis>, StoreError> {
++        Ok(read_one(
++            &self.connection,
++            "SELECT COALESCE(json_extract(reading, '$.failed_asked_at'),
++                             json_extract(reading, '$.asked_at'))
++             FROM account_readings WHERE account_id = ?1",
++            [id],
++            |row| Ok(row.get(0)?),
++        )?
++        .flatten())
++    }
++
+     /// Change the recovery schedule without publishing an account edit or touching its evidence.
+     pub(crate) fn save_extra_charge_recovery_wait(
+         &self,
+@@ -488,11 +504,14 @@ impl Store {
+             return Ok(false);
+         }
+         // Saving a failure beside the same numbers does not give them a new question.
+-        let asked_at = match asked_at {
+-            None if reading.is_some() && row.account.limits == reading => {
+-                self.limits_asked_at(&row.account.id)?
+-            }
+-            _ => asked_at,
++        let failed_asked_at = asked_at.filter(|_| failure.is_some());
++        let asked_at = if (asked_at.is_none() || failure.is_some())
++            && reading.is_some()
++            && row.account.limits == reading
++        {
++            self.limits_asked_at(&row.account.id)?
++        } else {
++            asked_at
+         };
+         let stored = reading.clone().or_else(|| {
+             failure.map(|_| AccountLimitReading {
+@@ -519,6 +538,7 @@ impl Store {
+             let stored = StoredLimits {
+                 reading,
+                 asked_at,
++                failed_asked_at,
+                 failure,
+                 build,
+                 numbered,
 diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
 index 5e2e12eb3..2fd13ab89 100644
 --- a/crates/ade-core/src/store/claude.rs
@@ -694,3 +1296,16 @@ index 3d1898170..9629808f5 100644
      }
      let mut episode = store.open_episode(role)?;
      if let Some(episode) = episode.as_mut() {
+diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
+index efcb1d917..afad999a1 100644
+--- a/docs/contracts/accounts.md
++++ b/docs/contracts/accounts.md
+@@ -508,6 +508,8 @@ The time of a reading is the time at which the service gave the numbers. The ans
+ 
+ A reading older than the stored one is not taken. When the client gave no answer in time (`claude_no_answer`), failed, gave an unrecognised answer or gave numbers more than 65 s old, the last reading stays with its own time, and `usage.limits` marks it with `no_new_data`. It stays too when the account cannot be asked (`claude_platform_unsupported`, `probe_not_eligible`): only a sign-out, or a sign-in that has expired, takes it away then. A refusal of the plan (`claude_plan_unsupported`) takes away what the question gave and keeps what a session told, without `no_new_data`. The other reasons replace the reading.
+ 
++A question to Codex that failed (no answer in time, an error, an unreadable answer) leaves the last reading when a window in it is used up and its reset has not passed, or has no time. The reading stays with its own time and `no_new_data` until a good answer comes, whatever that one shows, or until the reset. The failed question counts for `reading_min_interval_ms`. Any other Codex reading is replaced by one without windows, with the verdict `unknown`.
++
+ Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
+ 
+ #### Display fields for Limits (ADE-310)
