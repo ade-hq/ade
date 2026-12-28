@@ -165,11 +165,17 @@ fn final_response() -> Value {
 }
 
 fn accounting(store: &Mutex<Store>) -> (i64, i64, i64) {
-    let store = store
+    let database = store
         .try_lock()
-        .expect("gateway holds the store lock during network I/O");
-    store
+        .expect("gateway holds the store lock during network I/O")
         .connection()
+        .path()
+        .unwrap()
+        .to_owned();
+    let committed =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    committed
         .query_row(
             "SELECT (SELECT coalesce(sum(amount_minor),0) FROM spending_holds),
                 (SELECT coalesce(sum(amount_minor),0) FROM spending_charges),
@@ -309,4 +315,99 @@ async fn small_request_skips_the_counter_and_only_complete_identity_json_release
             assert_eq!((charged, unresolved), (0, 1));
         }
     }
+}
+
+#[tokio::test]
+async fn a_missing_count_leaves_no_hold_and_sends_no_inference() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let server = tokio::spawn(async move {
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        answer(socket, "application/json", "identity", "{}").await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err()
+        );
+    });
+    assert_eq!(
+        fixture.forward(&upstream, opaque_request()).await,
+        Err(Failure::TooLarge)
+    );
+    server.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn actual_usage_over_the_hold_is_booked_and_the_next_request_is_refused() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let server = tokio::spawn(async move {
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        assert_eq!(accounting(&store), (49, 0, 0));
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            &final_response().to_string(),
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err()
+        );
+    });
+    let request = json!({"model":"stand-in-model", "input":"hello", "max_output_tokens":16});
+    assert_eq!(
+        fixture.forward(&upstream, request.clone()).await,
+        Ok(Outcome::ModelStopped)
+    );
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+    assert_eq!(
+        fixture.forward(&upstream, request).await,
+        Err(Failure::ModelStopped)
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replacement_during_count_prevents_the_old_binding_from_reserving_or_forwarding() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let server = tokio::spawn(async move {
+        let (socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        store
+            .lock()
+            .unwrap()
+            .connection()
+            .execute(
+                "UPDATE accounts SET key_binding = json_object('slot', ?1)",
+                [Uuid::now_v7().to_string()],
+            )
+            .unwrap();
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            r#"{"object":"response.input_tokens","input_tokens":200000}"#,
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                .await
+                .is_err()
+        );
+    });
+    assert_eq!(
+        fixture.forward(&upstream, opaque_request()).await,
+        Err(Failure::Replaced)
+    );
+    server.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 0, 0));
 }
