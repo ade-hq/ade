@@ -1810,6 +1810,11 @@ async fn claude_introduction_uses_the_same_budget_as_the_previous_handover_quest
 
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
+    let home = core.root.path().join("introduced");
+    let settings = home.join("settings.json");
+    fs::create_dir_all(&home).unwrap();
+    // Registration must settle by settings so it does not leave an introduction running.
+    fs::write(&settings, r#"{"apiKeyHelper":"fixture"}"#).unwrap();
     let account = Account::register(
         &core,
         &mut owner,
@@ -1819,20 +1824,24 @@ async fn claude_introduction_uses_the_same_budget_as_the_previous_handover_quest
     )
     .await;
     let service = core.service();
-    let row = service
-        .store_handle()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .account(&account.id)
-        .unwrap()
-        .unwrap();
+    let row = wait("registration settled from the fixture setting", || {
+        service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .account(&account.id)
+            .unwrap()
+            .filter(|row| row.account.sign_in.method.as_deref() == Some("api_key_helper"))
+    })
+    .await;
+    fs::remove_file(&settings).unwrap();
 
     let (asked, question) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let released = Mutex::new(released);
     core.machine.register_program(
-        core.root.path().join("bin/claude"),
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
             if args == ["mcp", "serve"] {
                 let _ = asked.send(());
