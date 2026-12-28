@@ -4,6 +4,7 @@ use std::io::Write as _;
 use super::*;
 
 mod in_settings;
+mod late_press;
 
 const BRIEF: &str = "Check the example and write the findings";
 
