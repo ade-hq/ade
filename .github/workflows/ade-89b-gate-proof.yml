@@ -1,0 +1,121 @@
+name: ADE-1073 pressed reads and consent
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-89b-gate-proof]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  ADE_89B_PRODUCT: 10833d2209c36ffcafefa30df47bcc331889dc63
+  ADE_89B_BASE: 400dda16776c594b14464a5d9c6d6c1ac39cac80
+
+jobs:
+  compile:
+    name: Clippy (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arm: candidate
+          - os: windows-2025
+            arm: candidate
+          - os: ubuntu-24.04
+            arm: before
+          - os: windows-2025
+            arm: before
+          - os: ubuntu-24.04
+            arm: before-credits-hash
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      -
+        name: Prepare the same tree for compile and cases
+        run: bash scripts/ci/ade-89b-gate-proof.sh "${{ matrix.arm }}" prepare
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check the test targets
+        run: bash scripts/ci/ade-89b-gate-proof.sh "${{ matrix.arm }}" compile
+
+  cases:
+    name: Cases (${{ matrix.os }}, ${{ matrix.arm }})
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arm: candidate
+          - os: windows-2025
+            arm: candidate
+          - os: ubuntu-24.04
+            arm: before
+          - os: windows-2025
+            arm: before
+          - os: ubuntu-24.04
+            arm: before-credits-hash
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      -
+        name: Prepare the same tree for compile and cases
+        run: bash scripts/ci/ade-89b-gate-proof.sh "${{ matrix.arm }}" prepare
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Check the named assertions and the surrounding cases
+        run: bash scripts/ci/ade-89b-gate-proof.sh "${{ matrix.arm }}" cases
+      - name: Keep the Rust logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-89b-${{ matrix.os }}-${{ matrix.arm }}
+          path: probe-logs
+          if-no-files-found: ignore
