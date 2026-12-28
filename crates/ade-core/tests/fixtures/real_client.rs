@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{IpcStream, Platform, PlatformConfig};
+use ade_platform::{IpcStream, LocalIpc, Platform, PlatformConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
@@ -35,9 +35,13 @@ struct Link {
 
 impl Link {
     fn open(platform: &Platform) -> Self {
+        Self::open_ipc(platform.ipc.as_ref())
+    }
+
+    fn open_ipc(ipc: &dyn LocalIpc) -> Self {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let connection = runtime
-            .block_on(platform.ipc.connect(BOUND))
+            .block_on(ipc.connect(BOUND))
             .unwrap_or_else(|error| panic!("the core did not bind its socket: {error}"));
         let mut link = Self {
             stream: connection.stream,
@@ -175,6 +179,16 @@ impl Core {
     pub fn write(&mut self, op: &str, args: Value) -> Value {
         let link = self.link.as_mut().unwrap();
         link.call(op, args, Some(Uuid::now_v7()))
+    }
+
+    /// Keeps the terminal readable even when the relaunch has not settled.
+    pub fn begin_write(&self, op: &'static str, args: Value) -> thread::JoinHandle<Value> {
+        let ipc = self.platform.ipc.clone();
+        thread::spawn(move || {
+            Link::open_ipc(ipc.as_ref()).exchange(&json!({
+                "t":"req", "id":1, "op":op, "op_id":Uuid::now_v7(), "args":args,
+            }))
+        })
     }
 
     /// A Git project of the person's with one commit. Returns its id.

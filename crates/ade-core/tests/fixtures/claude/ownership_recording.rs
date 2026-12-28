@@ -268,20 +268,37 @@ fn key_at_dialog(
     panic!("the checked option never reached its expected row");
 }
 
-fn record(case: &str, manual: bool, telemetry: bool) {
+fn finished_relaunch(case: &str, pending: &mut Option<thread::JoinHandle<Value>>) {
+    if pending
+        .as_ref()
+        .is_some_and(thread::JoinHandle::is_finished)
+    {
+        let result = pending.take().unwrap().join().expect("relaunch IPC");
+        observation(case, "relaunch-answer", result.clone());
+        assert_eq!(
+            result["ok"], true,
+            "the synthetic account relaunch was refused"
+        );
+    }
+}
+
+fn record(case: &str, at_limit: bool) {
     let service = stand_in();
-    let launcher = if telemetry {
-        "ADE_CLAUDE_RECORDING_TELEMETRY"
-    } else {
-        "ADE_CLAUDE_RECORDING_NO_TELEMETRY"
-    };
-    let vendor = std::env::var_os(launcher).expect("recording launcher");
-    let mut core = Core::start("claude", Path::new(&vendor));
+    let mut core = core();
     let capture = Capture::new(case);
     let before = &format!("ownership-before-{case}");
     let target = &format!("ownership-after-{case}");
     let (first, first_home) = account(&mut core, before);
     let (second, second_home) = account(&mut core, target);
+    assert_ne!(first, second);
+    assert_ne!(first_home, second_home);
+    // The owner's declaration belongs to the signed-in identity. Give it after the first
+    // sign-in has been observed, as a person can do on the account page.
+    for id in [&first, &second] {
+        let changed = core.read("account.update", json!({"account_id":id, "overage":"none"}));
+        assert_eq!(changed["account"]["kind"], "subscription");
+        assert_eq!(changed["account"]["overage"], "none");
+    }
     change_kept(&second_home, |kept| {
         kept[GIVEN] = json!(kept[GIVEN].as_i64().unwrap() - 600_000)
     });
@@ -306,12 +323,10 @@ fn record(case: &str, manual: bool, telemetry: bool) {
         );
     }
     let project = team(&mut core, "ownership", &[&first, &second], &settings);
-    if manual {
-        core.read("account.project.set", json!({
-            "project_id":project, "auto_move":false,
-            "allowed":[{"account_id":first,"spend_cap":null},{"account_id":second,"spend_cap":null}],
-        }));
-    }
+    core.read("account.project.set", json!({
+        "project_id":project, "auto_move":false,
+        "allowed":[{"account_id":first,"spend_cap":null},{"account_id":second,"spend_cap":null}],
+    }));
     let tab = start(&mut core, &project, &first, "worker");
     let first_tab = wait("initial synthetic turn ended", || rests(&mut core, &tab, 1));
     let session = first_tab["agent"]["session"]["id"].as_str().unwrap();
@@ -321,52 +336,62 @@ fn record(case: &str, manual: bool, telemetry: bool) {
     observation(
         case,
         "source",
-        json!({"manual":manual,"telemetry_disabled":!telemetry,"role":runtime(&first_tab),
+        json!({"at_limit_case":at_limit,"role":runtime(&first_tab),
                "records":source_shape,"hooks":hooks(&log)}),
     );
     wait("source wait is open", || {
         (waits(&first_home) == 1).then_some(())
     });
-    service.uses_up_window(before);
-    capture.screen(&mut core, &tab, "01-before-source-input");
-    capture.send(&mut core, &tab, "01-source-text", "Go on");
-    wait("the prompt shows its input", || {
-        capture
-            .screen(&mut core, &tab, "02-before-source-enter")
-            .contains("Go on")
-            .then_some(())
-    });
-    capture.send(&mut core, &tab, "02-source-enter", "\r");
-
-    if manual {
-        // The same limited source turn as in the automatic arm. The move goes through the
-        // person's IPC operation, which resumes the target without a continuation argument.
-        let mut limited_since = None;
-        wait(
-            "the source has stood at the limit for the manual move",
-            || {
-                capture.screen(&mut core, &tab, "03-before-manual-move");
-                let listed = core.tab(&tab);
-                if listed["agent"]["state"] != "at_limit"
-                    || listed["agent"]["limit"]["kind"] != "usage_limit"
-                {
-                    limited_since = None;
-                    return None;
-                }
-                let since = limited_since.get_or_insert_with(Instant::now);
-                (since.elapsed() >= Duration::from_secs(11)).then_some(())
-            },
-        );
-        let moved = core.write(
-            "account.move",
-            json!({
-                "terminal_id":tab, "expect_generation":1, "to_account_id":second,
-            }),
-        );
-        observation(case, "manual-move-receipt", json!({"move":moved["move"]}));
+    if at_limit {
+        service.uses_up_window(before);
+        capture.screen(&mut core, &tab, "01-before-source-input");
+        capture.send(&mut core, &tab, "01-source-text", "Go on");
+        wait("the prompt shows its input", || {
+            capture
+                .screen(&mut core, &tab, "02-before-source-enter")
+                .contains("Go on")
+                .then_some(())
+        });
+        capture.send(&mut core, &tab, "02-source-enter", "\r");
+        wait("the same source role is at its usage limit", || {
+            capture.screen(&mut core, &tab, "03-source-at-limit");
+            let listed = core.tab(&tab);
+            (listed["agent"]["state"] == "at_limit"
+                && listed["agent"]["limit"]["kind"] == "usage_limit")
+                .then_some(())
+        });
     }
-    let moved = wait("the real move launched its target", || {
+
+    capture.screen(&mut core, &tab, "03-before-manual-relaunch");
+    let listed = core.tab(&tab);
+    assert_eq!(listed["generation"], 1);
+    assert_eq!(listed["accounts"][0]["account_id"], first);
+    assert_eq!(
+        listed["agent"]["state"],
+        if at_limit {
+            "at_limit"
+        } else {
+            "waiting_input"
+        }
+    );
+    assert_eq!(listed["agent"]["session"]["id"], session);
+    // The session form sends this shape when a person selects another account, keeps the
+    // conversation and chooses to switch now. It sends no prompt or go_on.
+    let args = json!({
+        "role_id":listed["agent"]["role_id"], "expect_generation":listed["generation"],
+        "session":"resume", "account_id":second, "model":null, "effort":null, "wait_ms":0,
+    });
+    observation(
+        case,
+        "relaunch-request",
+        json!({
+            "op":"agent.relaunch","args":args,"source":runtime(&listed)
+        }),
+    );
+    let mut pending = Some(core.begin_write("agent.relaunch", args));
+    let moved = wait("the manual relaunch started its target", || {
         capture.screen(&mut core, &tab, "03-wait-for-target");
+        finished_relaunch(case, &mut pending);
         let listed = core.tab(&tab);
         (listed["generation"] == 2 && listed["accounts"][0]["account_id"] == second)
             .then_some(listed)
@@ -375,6 +400,7 @@ fn record(case: &str, manual: bool, telemetry: bool) {
     let target_home = format!("CLAUDE_CONFIG_DIR={}\0", second_home.display());
     let (has_text_arg, telemetry_disabled) = wait("the target resumed the source id", || {
         capture.screen(&mut core, &tab, "03-target-process");
+        finished_relaunch(case, &mut pending);
         let pid = *processes(&pinned_resume, &target_home).first()?;
         let argv = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
         let env = fs::read(format!("/proc/{pid}/environ")).ok()?;
@@ -388,18 +414,19 @@ fn record(case: &str, manual: bool, telemetry: bool) {
         case,
         "target-started",
         json!({"role":runtime(&moved),"hooks":hooks(&log),
+               "old_id_in_resume":true,"target_config_dir_matches":true,
                "continuation_argument":has_text_arg,"telemetry_disabled":telemetry_disabled}),
     );
-    assert_eq!(has_text_arg, !manual, "the target launch matches this arm");
-    assert_eq!(
-        telemetry_disabled, !telemetry,
-        "the target received this arm's setting"
+    assert!(
+        !has_text_arg,
+        "the manual resume passes no continuation text"
     );
     let dialog_deadline = Instant::now() + Duration::from_secs(30);
     let screen = wait(
         "the ownership title or the end of the observation window",
         || {
             let screen = capture.screen(&mut core, &tab, "04-before-ownership-choice");
+            finished_relaunch(case, &mut pending);
             let seen = screen.lines().any(|line| line.trim() == MISMATCH);
             (seen || Instant::now() >= dialog_deadline).then_some(screen)
         },
@@ -462,6 +489,7 @@ fn record(case: &str, manual: bool, telemetry: bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     let state = loop {
         capture.screen(&mut core, &tab, "07-after-copy");
+        finished_relaunch(case, &mut pending);
         let state = core.tab(&tab);
         if state["agent"]["session"]["id"] == new_id
             || state["agent"]["session"]["verification"] == "unverified"
@@ -484,18 +512,12 @@ fn record(case: &str, manual: bool, telemetry: bool) {
 
 #[test]
 #[ignore = "needs the isolated official Claude Code recording job"]
-fn arm_1_manual_without_text() {
-    record("manual-no-text", true, false);
+fn idle_role_resumes_on_the_selected_account() {
+    record("idle-relaunch", false);
 }
 
 #[test]
 #[ignore = "needs the isolated official Claude Code recording job"]
-fn arm_2_automatic_without_telemetry_override() {
-    record("auto-telemetry-unset", false, true);
-}
-
-#[test]
-#[ignore = "needs the isolated official Claude Code recording job"]
-fn arm_3_manual_without_text_or_telemetry_override() {
-    record("manual-no-text-telemetry-unset", true, true);
+fn limited_role_resumes_on_the_selected_account() {
+    record("limited-relaunch", true);
 }

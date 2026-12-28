@@ -1,4 +1,4 @@
-name: ADE-1133 ownership recording 2
+name: ADE-1133 manual relaunch recording
 
 on:
   push:
@@ -29,13 +29,13 @@ jobs:
           - version: "2.1.358"
             sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
             cases: "ownership_recording::"
-            count: 3
+            count: 2
           # The build of the dialogue view, for its own case. It moves together with the pin in
           # crates/ade-core/runtime/claude-managed-version.txt.
           - version: "2.1.345"
             sha256: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6
             cases: "ownership_recording::"
-            count: 3
+            count: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -56,13 +56,6 @@ jobs:
           }
           echo "$SHA256  $RUNNER_TEMP/claude/claude" | sha256sum --check --strict
           chmod 755 "$RUNNER_TEMP/claude/claude"
-
-      - name: Inspect the ownership text without emitting vendor code
-        timeout-minutes: 1
-        run: |
-          mkdir -p "$RUNNER_TEMP/ownership"
-          python3 scripts/ci/ade-1133-ownership-strings.py "$RUNNER_TEMP/claude/claude" \
-            | tee "$RUNNER_TEMP/ownership/ownership-strings.txt"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         timeout-minutes: 5
@@ -162,18 +155,6 @@ jobs:
           COUNT: ${{ matrix.count }}
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home" "$RUNNER_TEMP/ownership"
-          for mode in telemetry-unset telemetry-disabled; do
-            {
-              echo '#!/bin/bash'
-              if [[ $mode == telemetry-unset ]]; then
-                echo 'unset DISABLE_TELEMETRY'
-              else
-                echo 'export DISABLE_TELEMETRY=1'
-              fi
-              printf 'exec %q "$@"\n' "$RUNNER_TEMP/claude/claude"
-            } > "$RUNNER_TEMP/claude/$mode"
-            chmod 755 "$RUNNER_TEMP/claude/$mode"
-          done
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
           set -euo pipefail
           if curl --silent --max-time 5 https://github.com > /dev/null; then
@@ -190,8 +171,7 @@ jobs:
           read -ra chosen <<< "$CHOSEN"
           found=$("$CASES" --ignored --list "${chosen[@]}" | grep -c ': test$') || true
           [[ $found == "$COUNT" ]] || { echo "::error title=Wrong cases::$found cases found, $COUNT belong here"; exit 1; }
-          # Lexical order with one test thread: manual without text, automatic with telemetry
-          # unset, then both differences. All three run even if the title is absent.
+          # Lexical order with one test thread: idle, then limited. Both run even if the title is absent.
           "$CASES" --ignored --nocapture --test-threads=1 "${chosen[@]}"
           EOS
           runtime="/run/user/$(id -u)"
@@ -205,8 +185,6 @@ jobs:
             HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
             CASES="$CASES" CHOSEN="$CHOSEN" COUNT="$COUNT" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
-            ADE_CLAUDE_RECORDING_TELEMETRY="$RUNNER_TEMP/claude/telemetry-unset" \
-            ADE_CLAUDE_RECORDING_NO_TELEMETRY="$RUNNER_TEMP/claude/telemetry-disabled" \
             ADE_STAND_IN="$RUNNER_TEMP/stand-in" ADE_OWNERSHIP_EVIDENCE="$RUNNER_TEMP/ownership" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"
@@ -215,6 +193,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1133-ownership-2-${{ matrix.version }}
+          name: ade-1133-manual-relaunch-${{ matrix.version }}
           path: ${{ runner.temp }}/ownership/
           if-no-files-found: error
