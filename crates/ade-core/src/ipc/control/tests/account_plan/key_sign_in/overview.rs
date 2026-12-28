@@ -6,6 +6,7 @@ const FEATURE: &str = "key_sign_in_wait";
 const NOTICE: Stage = Stage::Core("notifications.owner_key_sign_in");
 
 async fn window(core: &Core) -> Client {
+    drop(core.owner().await);
     let offered = [FEATURES, &[FEATURE]].concat();
     core.hello(core.owner_pid, None, &offered).await.0
 }
