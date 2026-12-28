@@ -232,7 +232,8 @@ pub(in crate::pty) fn attempt(
         let (_, allowed) = limit_handover::candidates(&db, &plan)?;
         let accounts = db.with_accounts(plan.plan.clone()).map_err(store_failure)?;
         let mut excluded: BTreeSet<_> = crate::accounts::gate::managed::entries(&accounts)
-            .filter_map(|(id, _)| (!allowed.contains(id)).then(|| id.to_owned()))
+            .filter(|(id, _)| !allowed.contains(*id))
+            .map(|(id, _)| id.to_owned())
             .collect();
         let mut unchanged = BTreeSet::new();
         for (id, refusal) in &claim.billing {
