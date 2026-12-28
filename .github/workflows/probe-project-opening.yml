@@ -1,8 +1,8 @@
-name: Project opening checks
+name: Overlapping merge checks
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1120-check]
+    branches: [DXVSI/probe-ade-1120-merge-overlap]
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   compile:
-    name: Clippy (${{ matrix.os }})
+    name: Clippy (${{ matrix.os }}, ${{ matrix.mode }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -25,25 +25,21 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
+        mode: [native, loopback, control]
     steps:
-      - &keep-line-endings
-        name: Keep line endings
+      - name: Keep line endings
         run: git config --global core.autocrlf false
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - &node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - &linux-packages
-        name: Install Linux build and test prerequisites
+      - name: Install Linux build and test prerequisites
         if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
-      - &cargo-cache
-        name: Restore locked Cargo downloads
+      - name: Restore locked Cargo downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -51,8 +47,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - &worktree-change
-        name: Exercise the merge check on the independent IPC path
+      - name: Prepare the merge check for this arm
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
           node --input-type=module <<'JS'
           import { readFileSync, writeFileSync } from "node:fs";
@@ -61,137 +58,159 @@ jobs:
           const record = "                | Request::MergeRecord(_)\n";
           if (source.split(record).length !== 2) throw new Error("Unexpected dispatch entry");
           writeFileSync(path, source.replace(record, "                | Request::MergeCheck(_)\n" + record));
+
+          if (process.env.MODE === "control") {
+            const mergePath = "crates/ade-core/src/ipc/dispatch/task_calls/merge_calls.rs";
+            const merge = readFileSync(mergePath, "utf8");
+            const retries = "        for _ in 0..3 {\n";
+            const check = "            if !input.unchanged(&fresh) || approval != mode.approval(&store, project)? {\n";
+            if (merge.split(retries).length !== 2 || merge.split(check).length !== 2) {
+              throw new Error("Unexpected merge retry code");
+            }
+            // Preserve both earlier retries. On the last retry, return the stale check.
+            writeFileSync(mergePath, merge
+              .replace(retries, "        for attempt in 0..3 {\n")
+              .replace(check,
+                "            if (!input.unchanged(&fresh) || approval != mode.approval(&store, project)?)\n" +
+                "                && !(attempt == 2 && matches!(mode, Mode::Check))\n" +
+                "            {\n"));
+          }
           JS
-      - name: Compile and lint native and loopback tests
+      - name: Compile and lint the selected arm
+        env:
+          MODE: ${{ matrix.mode }}
         run: |
           mkdir -p ui/dist
           touch ui/dist/index.html
-          cargo clippy --locked -p ade-core --tests -- -D warnings
-          cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
-
-  ui:
-    name: UI tests and stale-read control
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - *checkout
-      - *node
-      - &bun
-        name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - &bun-cache
-        name: Restore locked Bun downloads
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-      - &dependencies
-        name: Install locked dependencies
-        run: bun install --frozen-lockfile
-      - name: Check page types and formatting
-        id: types
-        run: |
-          bun run types
-          node node_modules/prettier/bin/prettier.cjs --check ui/src/data/core-source.ts ui/src/data/core-source.test.ts ui/src/ipc/store.ts
-      - name: Run the entire UI suite
-        run: bun run test:ui
-      - name: Prove that sharing without the stamp serves a stale reply
-        if: ${{ !cancelled() && steps.types.outcome == 'success' }}
-        run: |
-          mkdir -p out
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const path = "ui/src/data/core-source.ts";
-          const source = readFileSync(path, "utf8");
-          const start = source.indexOf("      if (pending.stamp === stamp) return pending.answer;");
-          const end = source.indexOf("\n    }\n    const currentReads = reads;", start);
-          if (start < 0 || end < 0) throw new Error("Unexpected pending read code");
-          writeFileSync(path, source.slice(0, start) + "      return pending.answer;" + source.slice(end));
-          JS
-          if bun run test:ui ui/src/data/core-source.test.ts -t 'shares one fresh account read after events in the same turn' 2>&1 | tee out/staleread.log; then
-            echo "The control accepted the stale reply"
-            exit 1
-          fi
-          grep -F 'shares one fresh account read after events in the same turn' out/staleread.log
-          grep -F 'to have a length of 2 but got 1' out/staleread.log
-
-  measure:
-    name: Project opening with 1,000 worktrees
-    if: github.repository == 'ade-hq/ade'
-    needs: compile
-    runs-on: ubuntu-24.04
-    timeout-minutes: 32
-    steps:
-      - *checkout
-      - *node
-      - *linux-packages
-      - *cargo-cache
-      - *worktree-change
-      - &linux-temp
-        name: Keep Linux test files in memory
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Measure the same account burst with Git held
-        run: |
-          mkdir -p out ui/dist
-          touch ui/dist/index.html
-          cargo test --locked -p ade-core --lib tasks::tests::merge::opening::opening_account_reads_can_finish_while_merge_git_is_held -- --exact --ignored --nocapture 2>&1 | tee out/measurement.log
-          grep -F '1 passed; 0 failed' out/measurement.log
-      - name: Keep the complete logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: project-opening-measurement
-          path: out/
-          retention-days: 3
+          features=()
+          if [[ $MODE == loopback ]]; then features=(--features 'test-loopback,sandbox'); fi
+          cargo clippy --locked -p ade-core --tests "${features[@]}" -- -D warnings
 
   core:
-    name: Core (${{ matrix.os }}, ${{ matrix.mode }})
+    name: Merge overlap and core (${{ matrix.os }}, ${{ matrix.mode }})
     if: github.repository == 'ade-hq/ade'
     needs: compile
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 65
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        mode: [native, loopback]
+        mode: [native, loopback, control]
     steps:
-      - *keep-line-endings
-      - *checkout
-      - *node
-      - *linux-packages
-      - *cargo-cache
-      - *worktree-change
-      - *bun
-      - *bun-cache
-      - *dependencies
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux build and test prerequisites
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Restore locked Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Prepare the merge check for this arm
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "crates/ade-core/src/ipc/dispatch.rs";
+          const source = readFileSync(path, "utf8");
+          const record = "                | Request::MergeRecord(_)\n";
+          if (source.split(record).length !== 2) throw new Error("Unexpected dispatch entry");
+          writeFileSync(path, source.replace(record, "                | Request::MergeCheck(_)\n" + record));
+
+          if (process.env.MODE === "control") {
+            const mergePath = "crates/ade-core/src/ipc/dispatch/task_calls/merge_calls.rs";
+            const merge = readFileSync(mergePath, "utf8");
+            const retries = "        for _ in 0..3 {\n";
+            const check = "            if !input.unchanged(&fresh) || approval != mode.approval(&store, project)? {\n";
+            if (merge.split(retries).length !== 2 || merge.split(check).length !== 2) {
+              throw new Error("Unexpected merge retry code");
+            }
+            // Preserve both earlier retries. On the last retry, return the stale check.
+            writeFileSync(mergePath, merge
+              .replace(retries, "        for attempt in 0..3 {\n")
+              .replace(check,
+                "            if (!input.unchanged(&fresh) || approval != mode.approval(&store, project)?)\n" +
+                "                && !(attempt == 2 && matches!(mode, Mode::Check))\n" +
+                "            {\n"));
+          }
+          JS
+      - name: Install pinned Bun
+        if: matrix.mode != 'control'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore locked Bun downloads
+        if: matrix.mode != 'control'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        if: matrix.mode != 'control'
+        run: bun install --frozen-lockfile
       - name: Build the page assets
+        id: page
+        if: matrix.mode != 'control'
         run: bun run build
-      - *linux-temp
+      - name: Keep Linux test files in memory
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
       - name: Put Windows test files on drive D
         if: runner.os == 'Windows'
         run: |
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run the named case and every core test program
+      - name: Repeat the overlapping merge check ten times
+        if: matrix.mode == 'native'
+        run: |
+          mkdir -p out
+          case_name=tasks::tests::merge::opening::opening_reads_and_attach_pass_a_merge_check_that_keeps_changing
+          for round in {1..10}; do
+            echo "Overlap round $round of 10"
+            cargo test --locked -p ade-core --lib "$case_name" -- --exact --nocapture 2>&1 | tee "out/opening-$round.log"
+            grep -F '1 passed; 0 failed' "out/opening-$round.log"
+          done
+      - name: Confirm that the overlap detects a stale merge check
+        if: matrix.mode == 'control'
+        run: |
+          mkdir -p out ui/dist
+          touch ui/dist/index.html
+          case_name=tasks::tests::merge::opening::opening_reads_and_attach_pass_a_merge_check_that_keeps_changing
+          if cargo test --locked -p ade-core --lib "$case_name" -- --exact --nocapture 2>&1 | tee out/control.log; then
+            echo 'The case passed after the final snapshot check was removed'
+            exit 1
+          fi
+          grep -E '^account[.]list: .*Git held' out/control.log
+          grep -E '^account[.]project[.]get: .*Git held' out/control.log
+          grep -E '^terminal[.]attach: .*Git held' out/control.log
+          grep -F '1 failed' out/control.log
+          grep -F '"id":101,"ok":true' out/control.log
+          grep -F 'right: "conflict"' out/control.log
+      - name: Run every core test program
+        if: ${{ !cancelled() && steps.page.outcome == 'success' }}
         env:
           MODE: ${{ matrix.mode }}
         run: |
           mkdir -p out
           features=()
           if [[ $MODE == loopback ]]; then features=(--features 'test-loopback,sandbox'); fi
-          focused=0
-          cargo test --locked -p ade-core "${features[@]}" --lib tasks::tests::merge::opening::opening_reads_and_attach_pass_a_merge_check_that_keeps_changing -- --exact --nocapture 2>&1 | tee out/opening.log || focused=$?
           cargo test --locked -p ade-core "${features[@]}" --no-fail-fast 2>&1 | tee out/core.log
-          test "$focused" -eq 0
-          grep -F '1 passed; 0 failed' out/opening.log
       - name: Keep the complete logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: project-opening-${{ matrix.os }}-${{ matrix.mode }}
+          name: merge-overlap-${{ matrix.os }}-${{ matrix.mode }}
           path: out/
           retention-days: 3

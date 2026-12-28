@@ -36,9 +36,9 @@ fn opening_reads_and_attach_pass_a_merge_check_that_keeps_changing() {
     run(async {
         let pause = Arc::new(GitPause::default());
         let repo = Repo::with_git_pause(Some(pause.clone())).await;
-        repo.no_ci();
         repo.commit("opening.txt", "work", "Opening check");
         let (task, head) = repo.task(None);
+        repo.no_ci();
         repo.review(&task, &head, "approve", "Read opening.txt");
         assert_eq!(repo.check(&[&task])["ready"], true);
 
