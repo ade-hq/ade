@@ -350,3 +350,73 @@ fn upper_price_rounds_up_once_after_summing_token_categories() {
     tokens.output_tokens = 30_000;
     assert_eq!(response_cents(&tokens, &price).unwrap(), 62);
 }
+
+#[test]
+fn a_later_count_only_increases_the_original_charge_after_the_hold_is_gone() {
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("spending.sqlite3");
+    let mut connection = open(&path);
+    install(&connection);
+    let first = hold("original-terminal", 40 * DAY);
+    let mut charge = ResponseCharge {
+        client: "claude_code",
+        session_id: "saved-session",
+        record_id: "growing-answer",
+        amount_minor: 62,
+        at: first.created_at,
+    };
+    let tx = connection.transaction_with_behavior(Immediate).unwrap();
+    reserve_one(&tx, &first);
+    tx.execute(
+        "INSERT INTO usage_records VALUES (?1, ?2, ?3, ?4)",
+        params![
+            charge.client,
+            charge.session_id,
+            charge.record_id,
+            charge.at
+        ],
+    )
+    .unwrap();
+    book_charge(&tx, first.line, &charge).unwrap();
+    tx.execute("DELETE FROM spending_holds", []).unwrap();
+    tx.commit().unwrap();
+
+    drop(connection);
+    let mut connection = open(&path);
+    let resumed = Line {
+        terminal_id: "resumed-terminal",
+        generation: 2,
+        id: "main",
+    };
+    charge.at += DAY;
+    let tx = connection.transaction_with_behavior(Immediate).unwrap();
+    charge.amount_minor = 84;
+    book_charge(&tx, resumed, &charge).expect("a higher count must amend the existing charge");
+    charge.amount_minor = 77;
+    book_charge(&tx, resumed, &charge).unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(
+        totals(
+            &connection,
+            first.account_id,
+            Scope::Task("task"),
+            &SpendPeriod::Month,
+            charge.at,
+        )
+        .unwrap(),
+        Totals { spent: 84, held: 0 },
+    );
+    assert_eq!(
+        totals(
+            &connection,
+            first.account_id,
+            Scope::Project("project"),
+            &SpendPeriod::Day,
+            charge.at,
+        )
+        .unwrap(),
+        Totals::default(),
+        "an amended charge still expires at its original time"
+    );
+}
