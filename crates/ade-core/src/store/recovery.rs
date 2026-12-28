@@ -14,6 +14,7 @@ use super::{
     },
 };
 use crate::{
+    pty::lifecycle::roles::recovery::silent_handover_program,
     supervisor::timestamp,
     wire::{
         agents::{
@@ -161,7 +162,8 @@ impl Episode {
     }
 
     pub(crate) fn finish_unanswered_wait(&mut self, at: Millis) {
-        if !crate::pty::waits_without_deadline(self.wait_reason.as_deref()) {
+        let reason = self.wait_reason.as_deref();
+        if !crate::pty::waits_without_deadline(reason) {
             return;
         }
         if let Some(started) = self.wait_started_at.take() {
@@ -169,7 +171,9 @@ impl Episode {
             self.deadline_at = self.deadline_at.saturating_add(elapsed);
         }
         self.probe = 0;
-        self.notified_at = None;
+        if silent_handover_program(reason).is_some() {
+            self.notified_at = None;
+        }
     }
 }
 
