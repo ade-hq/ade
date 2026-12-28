@@ -1356,7 +1356,9 @@ export function RoleTabHeader(props: {
     resume: boolean;
     /** Why the session could not go on as the menu opened: its line's room. */
     resumeRoom: string;
+    resumeCostRoom?: string;
     newSession: boolean;
+    newCostRoom?: string;
     /** The previous answer had no extra line. Keep this opening compact. */
     compactPermission: boolean;
   }>();
@@ -1918,7 +1920,9 @@ export function RoleTabHeader(props: {
     setMenu({
       resume,
       resumeRoom: (resume && sessionReason()) || "",
+      resumeCostRoom: menuCostRoom("resume"),
       newSession: (!stopped || continues) && !managedFallback(),
+      newCostRoom: menuCostRoom("new"),
       compactPermission: Boolean(
         previous && !clientPromptsLine(previous.prompts, client),
       ),
@@ -2149,6 +2153,13 @@ export function RoleTabHeader(props: {
     ]
       .filter(Boolean)
       .join(" ") || undefined;
+  const menuCostRoom = (session: LaunchSession) => {
+    if (local() || props.sandbox || managedFallback()) return undefined;
+    const account = sessionCostAccount(session, true);
+    if (account?.overage === "none" && !sessionCost(session, true))
+      return undefined;
+    return strings.core.launchAccount.maybePaidStart;
+  };
   const startCostId = createUniqueId();
   const startCostLine = (
     live = false,
@@ -3405,6 +3416,7 @@ export function RoleTabHeader(props: {
                         : (naming("resume") ?? launchAccount("resume")))
                     }
                     hintNote={resumeOwn() ? undefined : menuCost("resume")}
+                    hintNoteRoom={menu()?.resumeCostRoom}
                     describedBy={menuLine() ? menuLineId : undefined}
                     run={relaunches(
                       text.restartSession,
@@ -3422,6 +3434,7 @@ export function RoleTabHeader(props: {
                     describedBy={busyLineId()}
                     hint={naming("new") ?? launchAccount("new")}
                     hintNote={menuCost("new")}
+                    hintNoteRoom={menu()?.newCostRoom}
                     run={relaunches(
                       text.newSession,
                       "new",
@@ -4116,6 +4129,8 @@ export function RoleAction(props: {
   hint?: string;
   /** Additional information about the enabled action. */
   hintNote?: string;
+  /** Room for a billing note that may arrive while the menu is open. */
+  hintNoteRoom?: string;
   /** Other starts on the same account can refer to this note. */
   hintNoteId?: string;
   /** A reason on its own line above an enabled action's hint. */
@@ -4203,12 +4218,15 @@ export function RoleAction(props: {
           </span>
         </small>
       </Show>
-      <Show when={hintNote()}>
-        {(note) => (
-          <small id={hintNoteId()} class="role-action-reason role-launch-cost">
-            {note()}
-          </small>
-        )}
+      <Show when={hintNote() || props.hintNoteRoom}>
+        <small
+          id={hintNoteId()}
+          class="role-action-reason role-launch-cost"
+          data-kept={props.hintNoteRoom}
+          aria-hidden={!hintNote() || undefined}
+        >
+          <span>{hintNote()}</span>
+        </small>
       </Show>
     </div>
   );
