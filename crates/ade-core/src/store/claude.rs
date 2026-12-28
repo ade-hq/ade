@@ -2525,6 +2525,9 @@ mod tests {
                 agent.binding.state = AdapterState::Running;
             });
             assert!(stops.stands(7_000), "{client:?} before its reset");
+            let stop = stops.fixture.store.newest_limit_stop("one", None, 7_000);
+            let reset = stop.unwrap().unwrap().resets_at;
+            assert_eq!(reset, Some(8_000), "{client:?} lost its named reset");
             assert!(!stops.stands(9_000), "{client:?} stands past its reset");
         }
     }

@@ -242,7 +242,8 @@ impl Scene {
     }
 
     /// The old yes, sent for the agent that it `started` and that runs now, is worth nothing and
-    /// leaves that agent alone. A new question about the same press gives one more start.
+    /// leaves that agent alone: the stop still stands, so it gets a question of its own. A yes to a
+    /// new question about the same press gives one more start.
     async fn starts_no_second(&mut self, started: &Value, offer: &Value) {
         let started = ok(started).clone();
         let mut args = stop(&started);
@@ -250,8 +251,7 @@ impl Scene {
         let press = ("agent.relaunch", args);
         let old = self.press(&self.yes(&press, offer)).await;
         assert!(self.launches.try_recv().is_err(), "one yes starts once");
-        let reason = &old["error"]["details"]["reason"];
-        assert_eq!(reason, "unknown_limit_offer_changed", "{old}");
+        assert_ne!(self.unknown(&old), *offer, "the old yes came back: {old}");
         let terminal = &started["terminal"];
         let generation = terminal["generation"].as_u64().unwrap();
         assert!(
@@ -805,8 +805,14 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             old[OFFER] = args[OFFER].clone();
             old["expect_account_id"] = json!(account.id);
             let old = owner.mutation(op, old, Uuid::now_v7()).await;
-            let reason = &old["error"]["details"]["reason"];
-            assert_eq!(reason, "unknown_limit_offer_changed", "{old}");
+            let details = &old["error"]["details"];
+            assert_eq!(details["reason"], "vendor_limit_unknown", "{old}");
+            let other = &details[OFFER]["offer_id"];
+            assert!(other.is_string(), "{old}");
+            assert_ne!(
+                *other, args[OFFER]["offer_id"],
+                "the old yes came back: {old}"
+            );
             assert!(core.launches.try_recv().is_err(), "one yes starts once");
             let terminal = &started["terminal"];
             let generation = terminal["generation"].as_u64().unwrap();
@@ -819,6 +825,7 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             ok(&owner.mutation(op, next, Uuid::now_v7()).await);
             core.launches.recv_timeout(BOUND).unwrap();
             assert!(core.launches.try_recv().is_err(), "one yes starts once");
+            println!("ADE1105 used up {used_up}, resume {resume}: one more start by its own yes");
         }
     }
 }
