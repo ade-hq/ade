@@ -156,6 +156,8 @@ impl Manager {
                 if settle(service, &mut store, &entry, error).is_err() {
                     service.trace("dispatch_queue.settlement_failed");
                 }
+            } else if self.warn_return_stop(service, &shared, &entry).is_err() {
+                service.trace("return_stop.notice_failed");
             }
         }
     }

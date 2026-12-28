@@ -28,7 +28,6 @@ impl Worker {
     }
 
     async fn end_turn(&mut self, owner: &mut Client, client: AccountClient, core: &Core) -> bool {
-        let id = self.terminal()["id"].as_str().unwrap().to_owned();
         let idle = match client {
             AccountClient::ClaudeCode => {
                 let peer = self.hook.as_mut().unwrap();
@@ -40,24 +39,7 @@ impl Worker {
                     json!({"session_id":self.launch.session,"hook_event_name":"Stop"}),
                 )
                 .await;
-                // Claude rejects idle notifications within five seconds of a write.
-                let service = core.service();
-                wait("Claude's input guard to elapse", || {
-                    service
-                        .pty
-                        .test_prompt_last_write(&id)
-                        .is_none_or(|last| now().saturating_sub(last) >= 5_000)
-                        .then_some(())
-                })
-                .await;
-                report_idle(peer, terminal, &self.launch).await;
-                // The hook connection handles both reports before answering the request.
-                reason(
-                    &peer.req("core.status", json!({})).await,
-                    "capability_required",
-                );
-                adapter(core, terminal).unwrap_or_default()["binding"]["idle_confirmed_at"]
-                    .is_string()
+                self.confirm_claude_idle(core).await
             }
             AccountClient::Codex => {
                 let report = codex_notify(owner, self.terminal(), &self.launch.session).await;
@@ -81,6 +63,28 @@ impl Worker {
             "the client's end of the turn must be observed"
         );
         idle
+    }
+
+    async fn confirm_claude_idle(&mut self, core: &Core) -> bool {
+        let terminal = &self.role["terminal"];
+        let id = terminal["id"].as_str().unwrap();
+        let peer = self.hook.as_mut().unwrap();
+        // Claude rejects idle notifications within five seconds of a write.
+        let service = core.service();
+        wait("Claude's input guard to elapse", || {
+            service
+                .pty
+                .test_prompt_last_write(id)
+                .is_none_or(|last| now().saturating_sub(last) >= 5_000)
+                .then_some(())
+        })
+        .await;
+        report_idle(peer, terminal, &self.launch).await;
+        reason(
+            &peer.req("core.status", json!({})).await,
+            "capability_required",
+        );
+        adapter(core, terminal).unwrap_or_default()["binding"]["idle_confirmed_at"].is_string()
     }
 
     fn qwen_report(&self, core: &Core, event: &str, mut payload: Value) {
@@ -230,6 +234,11 @@ enum AfterInput {
     Stops,
     Waits,
     ReportPrompt(&'static str),
+    DismissQuestion,
+    LateInput {
+        chunks: &'static [&'static [u8]],
+        warn: bool,
+    },
 }
 
 async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterInput) {
@@ -255,8 +264,11 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         "task.create",
         json!({"project_id":project,"kind":"research","title":"Count the rows"}),
     )
-    .await["task"]["id"]
-        .clone();
+    .await;
+    let task_key = task["task"]["key"].as_str().unwrap();
+    let expected_notice =
+        format!("Task {task_key} has been waiting for more than two minutes for “worker” to stop.");
+    let task = task["task"]["id"].clone();
     mutate(
         &mut pm,
         "task.dispatch",
@@ -269,7 +281,64 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         dispatch(&task, &worker.role, "work", "Count the rows"),
     )
     .await;
+    if matches!(after, AfterInput::DismissQuestion) {
+        hook(
+            worker.hook.as_mut().unwrap(),
+            &terminal,
+            "PermissionRequest",
+            json!({"hook_event_name":"PermissionRequest","session_id":worker.launch.session,
+                "tool_name":crate::agents::managed::QUESTION_TOOL}),
+        )
+        .await;
+        wait("the worker's open question", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "waiting_approval").then_some(())
+        })
+        .await;
+    }
     visit_tab(&core, &terminal, chunks).await;
+    if chunks == [b"\x1b".as_slice()] {
+        let service = core.service();
+        assert!(
+            service
+                .pty
+                .test_prompt_last_write(terminal["id"].as_str().unwrap())
+                .is_some(),
+            "a standalone Escape must count as activity immediately"
+        );
+        let tabs = owner
+            .req("terminal.list", json!({"project_id":project}))
+            .await;
+        let tab = ok(&tabs)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal["id"])
+            .expect("the worker's tab");
+        assert!(tab["unsent_line"].is_null(), "Escape does not add a draft");
+    }
+    if matches!(after, AfterInput::DismissQuestion) {
+        let peer = worker.hook.as_mut().unwrap();
+        hook(
+            peer,
+            &terminal,
+            "Interrupt",
+            json!({"hook_event_name":"Interrupt","session_id":worker.launch.session,
+                "source":"user","reason":"interrupt","via":"terminal"}),
+        )
+        .await;
+        wait("Escape dismisses the question", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "waiting_input").then_some(())
+        })
+        .await;
+        hook(
+            peer,
+            &terminal,
+            "UserPromptSubmit",
+            json!({"hook_event_name":"UserPromptSubmit","session_id":worker.launch.session,
+                "prompt":"Continue the count"}),
+        )
+        .await;
+    }
     let (mut assigned, _) = core.capability(&worker.launch).await;
     mutate(
         &mut assigned,
@@ -300,7 +369,99 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         )
         .await;
     }
-    let idle = worker.end_turn(&mut owner, client, &core).await;
+    let idle = if let AfterInput::LateInput { chunks, warn } = after {
+        let service = core.service();
+        ok(&owner
+            .req("settings.set", json!({"id":"language","value":"en"}))
+            .await);
+        service.notifications.test_capture(&service);
+        let watcher = service.clone();
+        let id = terminal["id"].as_str().unwrap().to_owned();
+        let (held, wait_held) = tokio::sync::oneshot::channel();
+        let (release, wait_release) = tokio::sync::oneshot::channel();
+        let fence = tokio::spawn(async move {
+            watcher
+                .pty
+                .test_hold_return_input(&id, held, wait_release)
+                .await;
+        });
+        tokio::time::timeout(BOUND, wait_held)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(worker.end_turn(&mut owner, client, &core).await);
+        visit_tab(&core, &terminal, chunks).await;
+        release.send(()).unwrap();
+        fence.await.unwrap();
+        if warn {
+            assert!(
+                !service
+                    .pty
+                    .test_retry_return_stop(&service, terminal["id"].as_str().unwrap()),
+                "a click or Escape requires a new idle report"
+            );
+            let shown = || {
+                service
+                    .notifications
+                    .test_shown()
+                    .into_iter()
+                    .filter(|notice| notice == &expected_notice)
+                    .count()
+            };
+            assert_eq!(shown(), 0, "the newly queued dispatch must not notify");
+            core.db()
+                .execute(
+                    "UPDATE task_dispatch_queue SET created_at = ?1 WHERE op_id = ?2",
+                    params![now() - 120_001, op_id.to_string()],
+                )
+                .unwrap();
+            wait(
+                "one notice for the queued task held by the stale Claude idle report",
+                || (shown() == 1).then_some(()),
+            )
+            .await;
+            let notice = service
+                .notifications
+                .test_desktop_notices()
+                .into_iter()
+                .find(|notice| notice.text == expected_notice)
+                .expect("the notice opens the worker's tab");
+            assert_eq!(
+                notice.address,
+                Some(crate::remote::terminal_address(
+                    terminal["id"].as_str().unwrap(),
+                    &project
+                ))
+            );
+            worker.confirm_claude_idle(&core).await
+        } else {
+            true
+        }
+    } else {
+        worker.end_turn(&mut owner, client, &core).await
+    };
+    if matches!(after, AfterInput::LateInput { warn: true, .. }) {
+        let notices: i64 = core
+            .db()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE to_role_id = ?1
+                AND json_extract(notice, '$.queued_dispatch_id') = ?2
+                AND json_extract(notice, '$.result') = 'return_stop_wait'",
+                params![lead_role["role"]["id"].as_str(), op_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(notices, 1, "the lead hears it once");
+        assert_eq!(
+            core.service()
+                .notifications
+                .test_shown()
+                .iter()
+                .filter(|notice| *notice == &expected_notice)
+                .count(),
+            1
+        );
+    }
 
     let launches = launches.as_ref().unwrap_or(&core.launches);
     if matches!(after, AfterInput::Waits) {
@@ -353,7 +514,33 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
         stopped["return_stop_pending"].is_null(),
         "the stopped tab must clear its pending stop"
     );
-    approve_dispatch(&mut owner, &project, &task, &lead_role["role"]["id"]).await;
+    let approval = if client == AccountClient::ClaudeCode {
+        true
+    } else {
+        wait(
+            "the queued dispatch requests approval or is admitted",
+            || {
+                let (state, reason): (String, Option<String>) = core
+                    .db()
+                    .query_row(
+                        "SELECT state, reason FROM task_dispatch_queue WHERE op_id = ?1",
+                        [op_id.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap();
+                match (state.as_str(), reason.as_deref()) {
+                    ("queued", Some("approval_pending")) => Some(true),
+                    ("queued", Some("author_running")) => None,
+                    ("admitted", _) => Some(false),
+                    _ => panic!("unexpected queued dispatch state: {state}, {reason:?}"),
+                }
+            },
+        )
+        .await
+    };
+    if approval {
+        approve_dispatch(&mut owner, &project, &task, &lead_role["role"]["id"]).await;
+    }
     let resumed = launches
         .recv_timeout(BOUND)
         .expect("the queued task starts");
@@ -362,6 +549,15 @@ async fn returned_worker(client: AccountClient, chunks: &[&[u8]], after: AfterIn
     let (_, welcome) = core.capability(&resumed).await;
     assert_eq!(welcome["principal"]["generation"], 2);
     settled(&mut owner, &task, op_id, "admitted").await;
+    if matches!(after, AfterInput::LateInput { warn: false, .. }) {
+        assert!(
+            core.service()
+                .notifications
+                .test_shown()
+                .iter()
+                .all(|notice| notice != &expected_notice)
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -399,11 +595,71 @@ async fn focus_and_terminal_replies_do_not_hold_the_workers_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_mouse_report_split_between_chunks_does_not_hold_the_workers_stop() {
+async fn a_partial_mouse_report_holds_the_workers_stop() {
+    // The page sends a control write whole. A different sender's partial report is ambiguous.
     returned_worker(
         AccountClient::ClaudeCode,
         &[b"\x1b[<64;", b"2;2M"],
-        AfterInput::Stops,
+        AfterInput::Waits,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standalone_escape_does_not_hold_the_workers_stop() {
+    returned_worker(AccountClient::ClaudeCode, &[b"\x1b"], AfterInput::Stops).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn escape_dismisses_a_question_and_the_workers_stop_goes() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[b"\x1b"],
+        AfterInput::DismissQuestion,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alt_left_bracket_holds_the_workers_stop() {
+    returned_worker(AccountClient::ClaudeCode, &[b"\x1b["], AfterInput::Waits).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_after_the_last_claude_idle_report_warns_once() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[],
+        AfterInput::LateInput {
+            chunks: &[b"\x1b[<0;2;2M", b"\x1b[<0;2;2m"],
+            warn: true,
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn escape_after_the_last_claude_idle_report_warns_once() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[],
+        AfterInput::LateInput {
+            chunks: &[b"\x1b"],
+            warn: true,
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn focus_and_wheel_after_the_last_claude_idle_report_allow_the_stop() {
+    returned_worker(
+        AccountClient::ClaudeCode,
+        &[],
+        AfterInput::LateInput {
+            chunks: &[b"\x1b[I", WHEEL, b"\x1b[O"],
+            warn: false,
+        },
     )
     .await;
 }
