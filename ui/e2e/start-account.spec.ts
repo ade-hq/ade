@@ -7304,6 +7304,140 @@ test(
   },
 );
 
+for (const change of [
+  "account cost",
+  "plan account",
+  "saved Codex payer",
+] as const) {
+  test(
+    `ADE-1092 blur during Start keeps the terms before a changed ${change}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      await addLateAnswers(
+        page,
+        change === "account cost" ? "account.resolve" : undefined,
+      );
+      const account = legacyIncluded;
+      const other: Common_Account = {
+        ...account,
+        id: planned.id,
+        label: "Резервная подписка Codex",
+        overage: "possible",
+        is_default: false,
+      };
+      const resume = change === "saved Codex payer";
+      const terminal = legacyStopped(resume);
+      const view = await open(
+        page,
+        "ru",
+        390,
+        {
+          previews: {
+            new: preview(account, "start"),
+            resume: preview(account, "resume"),
+          },
+          unplanned: change === "account cost",
+          resolves: true,
+          accounts: [account, other],
+          planOf: [account, other],
+          terminal,
+          roles: [savedLegacyRole(terminal)],
+        },
+        "terminals",
+        false,
+      );
+      if (change === "account cost") {
+        await answerIsLate(page);
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+      }
+      const { start, accountLine, cost } = stoppedCardActions(page);
+      await expect(accountLine).toContainText(account.label);
+      await expect(cost).toHaveCount(0);
+      await expect(start).toBeEnabled();
+      await start.scrollIntoViewIfNeeded();
+      const point = await stoppedButtonBox(start);
+      await page.mouse.move(point.x, point.y);
+      expect(
+        await start.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          point,
+        ),
+        "The pointer must land on Start before the window blurs",
+      ).toBe(true);
+      const release = start.evaluate(
+        (button) =>
+          new Promise<boolean>((resolve) => {
+            window.addEventListener(
+              "click",
+              (event) => {
+                resolve(button.contains(event.target as Node));
+              },
+              { capture: true, once: true },
+            );
+          }),
+      );
+      await page.mouse.down();
+      const next = change === "plan account" ? other : account;
+      try {
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              window.dispatchEvent(new Event("blur"));
+              // Let the blur's 0 ms release run before the answer reaches the page.
+              setTimeout(resolve, 0);
+            }),
+        );
+        if (change === "plan account")
+          await answerWith(
+            page,
+            "account.plan.preview",
+            preview(other, "start"),
+          );
+        if (resume)
+          await answerWith(page, "account.plan.preview", {
+            ...preview(account, "resume"),
+            paid_elsewhere: savedCodexPayer,
+          } satisfies Preview);
+        await publishEvent(page, "account.updated", 800, {
+          account:
+            change === "account cost"
+              ? { ...account, overage: "possible" }
+              : {
+                  ...account,
+                  label: "Подписка Codex",
+                },
+        });
+        await expect(cost).toHaveText(
+          resume
+            ? ru.waiting.payer.unknown(savedCodexPayer)
+            : view.words.overagePossible(next.label),
+        );
+        await expect(start).toBeEnabled();
+      } finally {
+        await page.mouse.up();
+      }
+      expect(await release, "The release still clicks Start").toBe(true);
+      expect(
+        await view.relaunches(),
+        "A blurred press cannot launch on changed terms",
+      ).toEqual([]);
+      await start.focus();
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([
+          { session: resume ? "resume" : "new", expect_account_id: next.id },
+        ]);
+    },
+  );
+}
+
 test(
   "ADE-1092 stopped Start shows the cost fallback immediately after an error",
   { annotation: stoppedCardChargeCoverage },
