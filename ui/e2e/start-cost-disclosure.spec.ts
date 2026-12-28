@@ -251,6 +251,27 @@ function visibleDialogueCost(
   return wording(dialogue, label, overage).filter({ visible: true });
 }
 
+function headerStart(page: Page) {
+  return page.locator(".terminal-head .role-tab-lead button.primary");
+}
+
+async function expectCostDescription(button: Locator, line: Locator) {
+  await expect(button).toBeVisible();
+  await expect(line).toBeVisible();
+  const id = await line.getAttribute("id");
+  expect(id, "the visible cost line has a description ID").toBeTruthy();
+  await expect
+    .poll(async () =>
+      (await button.getAttribute("aria-describedby"))?.split(/\s+/),
+    )
+    .toContain(id);
+  const wording = (await line.innerText()).replace(
+    /[.*+?^${}()|[\]\\]/g,
+    "\\$&",
+  );
+  await expect(button).toHaveAccessibleDescription(new RegExp(wording));
+}
+
 async function expectChargeDisclosure(
   scope: Locator,
   button: Locator,
@@ -407,12 +428,6 @@ function costDisclosure() {
       visibleDialogueCost(dialogue, subscription.label, "unknown"),
     ).toBeVisible();
     await expect(check).toBeVisible();
-    await expect(
-      visibleDialogueCost(dialogue, subscription.label, "unknown"),
-    ).toHaveCount(1);
-    await expect(button).toHaveAccessibleDescription(
-      words.narrowOverageUnknown,
-    );
     expect(await sentTimes(page, "agent.relaunch")).toBe(0);
     expect(
       await button.boundingBox(),
@@ -426,7 +441,22 @@ function costDisclosure() {
     );
 
     const viewport = page.viewportSize();
+    await expect(
+      visibleDialogueCost(dialogue, subscription.label, "unknown"),
+    ).toHaveCount(1);
+    await expect(button).toHaveAccessibleDescription(
+      viewport?.width === 390
+        ? words.overageUnknown(subscription.label)
+        : words.narrowOverageUnknown,
+    );
     if (viewport?.width === 390) {
+      const shared = dialogue
+        .getByText(words.overageUnknown(subscription.label), {
+          exact: true,
+        })
+        .filter({ visible: true });
+      await expectCostDescription(button, shared);
+      await expectCostDescription(headerStart(page), shared);
       const note = dialogue.locator(".stopped-role-notes");
       await expect(note).toBeVisible();
       const spokenNotes = await note.ariaSnapshot();
@@ -510,6 +540,12 @@ function costDisclosure() {
       await expect(
         visibleDialogueCost(dialogue, paid.label, "possible"),
       ).toHaveCount(0);
+      if (planned && page.viewportSize()?.width === 390) {
+        const originalCost = dialogue
+          .locator(".launch-cost-slot")
+          .getByText(words.overageUnknown(initial.label), { exact: true });
+        await expectCostDescription(headerStart(page), originalCost);
+      }
       if (planned) await holdAnswers(page, "account.plan.preview");
       await button.click();
       await expect(
@@ -524,9 +560,23 @@ function costDisclosure() {
         visibleDialogueCost(dialogue, paid.label, "possible"),
         "account-changed",
       );
-      await expect(
-        visibleDialogueCost(dialogue, initial.label, "unknown"),
-      ).toHaveCount(0);
+      if (planned && page.viewportSize()?.width === 390) {
+        const previousCost = dialogue
+          .locator(".dialogue-stopped-notes")
+          .getByText(words.overageUnknown(initial.label), { exact: true });
+        const offeredCost = dialogue
+          .locator(".launch-cost-slot")
+          .getByText(words.overagePossible(paid.label), { exact: true });
+        await expectCostDescription(headerStart(page), previousCost);
+        await expectCostDescription(button, offeredCost);
+        await expect(button).toHaveAccessibleDescription(
+          words.overagePossible(paid.label),
+        );
+      } else {
+        await expect(
+          visibleDialogueCost(dialogue, initial.label, "unknown"),
+        ).toHaveCount(0);
+      }
       expect(await requests()).toMatchObject([
         {
           expect_account_id: subscription.id,
@@ -607,6 +657,66 @@ function costDisclosure() {
       ]);
     });
   }
+
+  test("Header Start names its new-session account separately from Enable Dialogue", async ({
+    page,
+  }) => {
+    const resumed = resumableWorker();
+    const agent = resumed.agent!;
+    const terminal: Common_Terminal = {
+      ...resumed,
+      agent: { ...agent, notes: [...agent.notes, "lease_held"] },
+    };
+    const old = { ...subscription, overage: "unknown" as const };
+    const fresh = { ...spare, overage: "possible" as const };
+    const resume = plan(old);
+    await setup(page, {
+      accounts: [old, fresh],
+      roles: [confirmedWorker(terminal.generation)],
+      terminals: [terminal],
+      dialogueTurn: null,
+      dialogueItems: [],
+      planPreviews: {
+        [agent.role_id]: {
+          ...resume,
+          next: { ...resume.next!, transition: "resume" },
+        },
+      },
+      newSessionPlanPreviews: { [agent.role_id]: plan(fresh) },
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      "/?project=" + teamId + "&tab=terminals&terminal=" + terminal.id,
+    );
+    await page.locator(".terminal-head .role-tab-dialog").click();
+    const dialogue = page.locator(".role-view-dialogue:visible");
+    const enable = dialogue.getByRole("button", {
+      name: ru.terminal.dialogue.composer.enable,
+      exact: true,
+    });
+    const start = headerStart(page);
+    await expectCostDescription(
+      enable,
+      dialogue.getByText(words.overageUnknown(old.label), { exact: true }),
+    );
+    await expectCostDescription(
+      start,
+      dialogue.getByText(words.overagePossible(fresh.label), { exact: true }),
+    );
+    await expect(enable).toHaveAccessibleDescription(
+      words.overageUnknown(old.label),
+    );
+    await start.click();
+    await expect
+      .poll(async () =>
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        ),
+      )
+      .toMatchObject([
+        { args: { session: "new", expect_account_id: fresh.id } },
+      ]);
+  });
 
   test("Past Sessions Continue discloses changed charges", async ({ page }) => {
     const title = "Первый разговор";

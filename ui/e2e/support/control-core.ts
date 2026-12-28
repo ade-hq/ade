@@ -753,6 +753,8 @@ export type ControlSetup = {
    * it the core offers no `account_plan`.
    */
   planPreviews?: Record<string, Result<"account.plan.preview">>;
+  /** Separate offers for an explicit new session. */
+  newSessionPlanPreviews?: ControlSetup["planPreviews"];
   /**
    * The move of a role that `endMove` ends, and what `account.plan.preview`
    * answers for the role from then on.
@@ -1808,7 +1810,10 @@ function controlBridge(setup: BridgeSetup) {
         });
       case "account.plan.preview": {
         planQuestions.push(args);
-        const named = setup.planPreviews?.[String(args.role_id)];
+        const role = String(args.role_id);
+        const named =
+          (args.session === "new" && setup.newSessionPlanPreviews?.[role]) ||
+          setup.planPreviews?.[role];
         if (!named) break;
         return reply(id, named);
       }

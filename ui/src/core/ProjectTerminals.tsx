@@ -49,6 +49,7 @@ import {
   startHint,
 } from "../accounts/StartAccounts";
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
+import { LinkedChargeNoticeScope } from "../accounts/ChargeNoticeScope";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { PreviousMessages } from "../dialogue/PreviousMessages";
@@ -1599,6 +1600,29 @@ export function ProjectTerminals(props: {
     tab.agent.session.resumable;
   const dialogueOwnsStoppedNotes = () =>
     !terminalShown() && dialogueShown() && canEnableDialogue(terminal());
+  const [sharedDialogueCharge, setSharedDialogueCharge] = createSignal(false);
+  const dialogueChargeHint = () =>
+    accountCostHint(
+      dialogueCostAccount(),
+      dialogueOwnsStoppedNotes() ? "named" : "narrow-card",
+    );
+  const linkDialogueCharge = (
+    account: Common_Account | undefined,
+    line: string | undefined,
+  ) => {
+    if (!dialogueOwnsStoppedNotes() || !account || !line) return { line };
+    const named =
+      line === accountCostHint(account, "narrow-card")
+        ? accountCostHint(account, "named")
+        : line;
+    return {
+      line: named,
+      sharedId:
+        account.id === dialogueAccountId() && named === dialogueChargeHint()
+          ? dialogueCostId
+          : undefined,
+    };
+  };
   const backToTerminal = () =>
     compact() && !wide() ? dialogueShown() : undefined;
   // ADE-506: a started agent asks for the focus only while its terminal is on
@@ -1930,48 +1954,57 @@ export function ProjectTerminals(props: {
       {(id) => {
         const activeAtMount = terminal()!;
         return (
-          <RoleTabHeader
-            terminal={terminal()?.id === id ? terminal()! : activeAtMount}
-            controls={props.controls}
-            visible={props.open}
-            sandbox={props.sandbox}
-            folded={!props.sandbox}
-            compact={compact()}
-            backToTerminal={backToTerminal()}
-            launchers={props.sandbox ? undefined : newBar()}
-            notice={headerNotice(id)}
-            codexNoticeShown={codexNoticeShown(id)}
-            accountPlan={accountPlan}
-            onDialog={props.sandbox || managed() ? undefined : showDialogue}
-            stoppedStartMount={
-              stoppedRole() && terminalShown() ? stoppedStart() : undefined
-            }
-            stoppedNotesMount={stoppedNotesHost() && stoppedNotesPortal}
-            stoppedCard={stoppedRole() && terminalShown()}
-            stoppedLayoutPending={
-              stoppedRole() &&
-              terminalShown() &&
-              narrowStopped() === undefined &&
-              !narrowStoppedWindow()
-            }
-            narrowStoppedNotes={
-              dialogueOwnsStoppedNotes() || narrowStopped() !== false
-            }
-            wideStoppedNotes={wide()}
-            stoppedReasons={
-              stoppedRole()
-                ? [
-                    stoppedRoleReason(terminal()!),
-                    endedUnreported(terminal()?.agent),
-                  ]
-                : undefined
-            }
-            holdStoppedNotes={stoppedPress.hold}
-            startRefused={Boolean(startRefusal())}
-            onScreen={managed() ? undefined : showScreen}
-            task={props.taskOf?.(activeAtMount.agent!.role_id)}
-            places={props.places}
-          />
+          <LinkedChargeNoticeScope
+            link={linkDialogueCharge}
+            onShared={setSharedDialogueCharge}
+          >
+            <RoleTabHeader
+              terminal={terminal()?.id === id ? terminal()! : activeAtMount}
+              controls={props.controls}
+              visible={props.open}
+              sandbox={props.sandbox}
+              folded={!props.sandbox}
+              compact={compact()}
+              backToTerminal={backToTerminal()}
+              launchers={props.sandbox ? undefined : newBar()}
+              notice={headerNotice(id)}
+              codexNoticeShown={codexNoticeShown(id)}
+              accountPlan={accountPlan}
+              onDialog={props.sandbox || managed() ? undefined : showDialogue}
+              stoppedStartMount={
+                stoppedRole() && terminalShown() ? stoppedStart() : undefined
+              }
+              stoppedNotesMount={stoppedNotesHost() && stoppedNotesPortal}
+              stoppedCard={stoppedRole() && terminalShown()}
+              stoppedLayoutPending={
+                stoppedRole() &&
+                terminalShown() &&
+                narrowStopped() === undefined &&
+                !narrowStoppedWindow()
+              }
+              narrowStoppedNotes={
+                dialogueOwnsStoppedNotes() || narrowStopped() !== false
+              }
+              wideStoppedNotes={wide()}
+              stoppedReasons={
+                stoppedRole()
+                  ? [
+                      stoppedRoleReason(terminal()!),
+                      endedUnreported(terminal()?.agent),
+                    ]
+                  : undefined
+              }
+              holdStoppedNotes={stoppedPress.hold}
+              // Enable Dialogue can receive a new offer independently of Start.
+              startRefused={
+                Boolean(startRefusal()) &&
+                startRefusal() !== currentDialogueRefusal()?.error
+              }
+              onScreen={managed() ? undefined : showScreen}
+              task={props.taskOf?.(activeAtMount.agent!.role_id)}
+              places={props.places}
+            />
+          </LinkedChargeNoticeScope>
         );
       }}
     </Show>
@@ -2545,10 +2578,7 @@ export function ProjectTerminals(props: {
                       aria-describedby={
                         dialogueBlocked()
                           ? dialogueUnavailableId
-                          : accountCostHint(
-                                dialogueCostAccount(),
-                                "narrow-card",
-                              )
+                          : dialogueChargeHint()
                             ? dialogueCostId
                             : undefined
                       }
@@ -2613,6 +2643,7 @@ export function ProjectTerminals(props: {
                     <LaunchCostLine
                       account={dialogueCostAccount()}
                       id={dialogueCostId}
+                      named={dialogueOwnsStoppedNotes()}
                     />
                   </Show>
                 </DialoguePane>
@@ -2621,6 +2652,7 @@ export function ProjectTerminals(props: {
                 <Show when={canEnableDialogue(current())}>
                   <div
                     class="stopped-role-notes dialogue-stopped-notes"
+                    data-shared-charge={sharedDialogueCharge() || undefined}
                     ref={setDialogueNotes}
                   />
                 </Show>

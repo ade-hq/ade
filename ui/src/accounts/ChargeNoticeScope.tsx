@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import {
   createContext,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   useContext,
@@ -14,7 +15,23 @@ type NoticeContext = {
   notices: () => Notices;
   update: (row: string, account?: string) => void;
 };
-const NoticeScope = createContext<NoticeContext | null>(null);
+type ChargeNoticeLink = {
+  link: (
+    account: Common_Account | undefined,
+    line: string | undefined,
+  ) => { line: string | undefined; sharedId?: string };
+  onShared: (shared: boolean) => void;
+};
+const NoticeScope = createContext<NoticeContext | ChargeNoticeLink | null>(
+  null,
+);
+
+/** Two actions may describe the same charges using one visible line. */
+export function LinkedChargeNoticeScope(
+  props: ChargeNoticeLink & { children: JSX.Element },
+) {
+  return <NoticeScope value={props}>{props.children}</NoticeScope>;
+}
 
 /** A roster can offer several starts on the same subscription. One row explains its charge. */
 export function ChargeNoticeScope(props: { children: JSX.Element }) {
@@ -40,6 +57,15 @@ export function useChargeNotice(
   const scope = useContext(NoticeScope);
   const own = () => (line() ? row : undefined);
   if (!scope) return { visible: line, descriptionId: own };
+  if ("link" in scope) {
+    const note = createMemo(() => scope.link(account(), line()));
+    createEffect(() => Boolean(note().sharedId), scope.onShared);
+    onCleanup(() => scope.onShared(false));
+    return {
+      visible: () => note().line,
+      descriptionId: () => note().sharedId ?? own(),
+    };
+  }
   const subscription = () => {
     if (!line()) return undefined;
     const entry = account();
