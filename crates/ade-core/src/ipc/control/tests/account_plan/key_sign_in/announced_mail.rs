@@ -6,20 +6,25 @@ const NOTICE: &str = "ADE inbox notice: You have unread role mail. Read it with 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacing_the_key_wakes_the_same_dialogue_once_for_its_failed_mail_turn() {
-    run_failed_notice(&["authentication_failed"]).await;
+    run_failed_notice(&["authentication_failed"], true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_the_key_reannounces_a_letter_the_failed_turn_never_took() {
+    run_failed_notice(&["authentication_failed"], false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_repaired_refusal_reannounces_the_letter_only_once() {
-    run_failed_notice(&["authentication_failed", "authentication_failed"]).await;
+    run_failed_notice(&["authentication_failed", "authentication_failed"], true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_authentication_failure_does_not_reannounce_the_returned_letter() {
-    run_failed_notice(&["server_error"]).await;
+    run_failed_notice(&["server_error"], true).await;
 }
 
-async fn run_failed_notice(failures: &[&str]) {
+async fn run_failed_notice(failures: &[&str], takes_letter: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let Some((program, version)) = team_dialogue::dialogue_package(&core).await else {
         // The managed dialogue is available on Linux and macOS.
@@ -146,13 +151,20 @@ async fn run_failed_notice(failures: &[&str]) {
             (view["binding"]["state"] == "running" && view["turn"]["end"].is_null()).then_some(())
         })
         .await;
-        let inbox = worker.req("mail.inbox", json!({})).await;
-        assert_eq!(ok(&inbox)["messages"][0]["id"], id);
-        let delivered = wait("the failed turn's letter is delivered", || {
-            let (state, at) = delivery();
-            (state == "delivered").then_some(at).flatten()
-        })
-        .await;
+        let delivered = if takes_letter {
+            let inbox = worker.req("mail.inbox", json!({})).await;
+            assert_eq!(ok(&inbox)["messages"][0]["id"], id);
+            Some(
+                wait("the failed turn's letter is delivered", || {
+                    let (state, at) = delivery();
+                    (state == "delivered").then_some(at).flatten()
+                })
+                .await,
+            )
+        } else {
+            assert_eq!(delivery(), ("queued".into(), None));
+            None
+        };
         session
             .reports("StopFailure", json!({"error":error,"prompt_id":prompt}))
             .await;
@@ -165,12 +177,16 @@ async fn run_failed_notice(failures: &[&str]) {
         })
         .await;
         finished.send(true).unwrap();
-        crate::tasks::mail::tick(
-            &service,
-            &mut handle.lock().unwrap(),
-            delivered + service.mail.lease_ms,
-        );
-        assert_eq!(delivery().0, "queued", "the lease returned the same letter");
+        if let Some(delivered) = delivered {
+            crate::tasks::mail::tick(
+                &service,
+                &mut handle.lock().unwrap(),
+                delivered + service.mail.lease_ms,
+            );
+            assert_eq!(delivery().0, "queued", "the lease returned the same letter");
+        } else {
+            assert_eq!(delivery(), ("queued".into(), None));
+        }
         if *error != "authentication_failed" {
             assert_eq!(
                 session.tab(&mut owner).await["key_sign_in_refusal"],
