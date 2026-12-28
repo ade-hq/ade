@@ -695,17 +695,23 @@ impl Service {
                 *slot = Some(store.clone());
                 drop(slot);
                 self.open_reader(&store.lock().expect("store poisoned"));
-                match self.restore_window_close(&store) {
-                    Ok(asked) => {
+                let restored = match self.restore_window_close(&store) {
+                    Ok((asked, restored)) => {
                         self.restore_pending
                             .store(asked.is_some(), Ordering::Release);
                         *self.restore_asks.lock().expect("window restore poisoned") = asked;
+                        restored
                     }
-                    Err(_) => self.trace("window_close.restore_failed"),
-                }
+                    Err(_) => {
+                        self.trace("window_close.restore_failed");
+                        Vec::new()
+                    }
+                };
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
                 let reconciled = duty::reconcile(self, &store);
+                // Only now is it known which of these agents adehq starts by itself.
+                self.tell_restored(&restored);
                 let mut held = store.lock().expect("store poisoned");
                 let told = crate::tasks::ended::untold(self, &mut held);
                 // Both have read the intents of the last orderly stop. A start that ends before

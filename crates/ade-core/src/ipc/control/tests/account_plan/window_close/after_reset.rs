@@ -82,3 +82,40 @@ async fn the_notice_asks_for_a_press_only_where_adehq_does_not_start_the_agent_i
         assert_no_launch(&core);
     }
 }
+
+/// The answers of `adehqReturns` in ui/src/core/comes-back.ts for an agent that does not run.
+#[test]
+fn a_recovery_that_waits_for_a_person_or_for_somebody_else_leaves_the_press_to_them() {
+    use crate::wire::agents::RoleRecovery;
+    let starts = |state: &str, authority: &str, waiting: Option<&str>| {
+        let recovery: RoleRecovery = serde_json::from_value(json!({
+            "on_reboot": true, "on_reset": true, "on_crash": true, "pm_role_id": null,
+            "authority": authority, "revision": 1, "duty_role_id": null, "state": state,
+            "cause": "reset", "attempts": 0, "waiting": waiting, "next_check_at": null,
+            "deadline_at": null, "last": null,
+        }))
+        .unwrap();
+        recovery.adehq_starts()
+    };
+    for waiting in [None, Some("limit"), Some("account_held")] {
+        assert!(starts("waiting", "ade", waiting), "{waiting:?}");
+        assert!(!starts("waiting", "duty", waiting), "{waiting:?}");
+    }
+    for state in ["starting", "verifying"] {
+        assert!(starts(state, "ade", None), "{state}");
+        assert!(!starts(state, "outside", None), "{state}");
+    }
+    assert!(!starts("idle", "ade", None));
+    for waiting in [
+        "project_paused",
+        "invalid_pick_policy",
+        "session_open",
+        "sign_in",
+        "try_failed",
+    ] {
+        assert!(
+            !starts("waiting", "ade", Some(waiting)),
+            "the notice promises a start that waits for a person: {waiting}"
+        );
+    }
+}

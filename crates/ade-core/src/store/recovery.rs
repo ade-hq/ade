@@ -210,6 +210,34 @@ impl HistoryRow {
     }
 }
 
+/// The waits that end only when a person acts.
+fn ends_by_a_person(reason: &str) -> bool {
+    matches!(
+        reason,
+        "project_paused" | "invalid_pick_policy" | "session_open" | "sign_in"
+    )
+}
+
+impl RoleRecovery {
+    /// Whether adehq itself starts this agent, which does not run, so that nobody is asked to: the
+    /// same answer as in the agent's tab (`adehqReturns` in ui/src/core/comes-back.ts).
+    pub(crate) fn adehq_starts(&self) -> bool {
+        match self.state {
+            RecoveryState::Starting | RecoveryState::Verifying => {
+                self.authority != RecoveryAuthority::Outside
+            }
+            RecoveryState::Waiting => {
+                self.authority == RecoveryAuthority::Ade
+                    && !self
+                        .waiting
+                        .as_deref()
+                        .is_some_and(|reason| ends_by_a_person(reason) || reason == "try_failed")
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Episode {
     /// A person has to act before any start: its wait ends only then, or it gave up on that.
     pub(crate) fn waits_for_a_person(&self) -> bool {
@@ -218,10 +246,7 @@ impl Episode {
             EpisodeState::Failed => &self.reason,
             _ => return false,
         };
-        matches!(
-            reason.as_deref(),
-            Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
-        )
+        reason.as_deref().is_some_and(ends_by_a_person)
     }
 
     /// Its wait is said before the word of a failed try: a person has to act first, or a hold

@@ -361,21 +361,23 @@ impl Service {
         let back = self.restore_agents(store, &asked, true, &questions);
         self.drop_words_on_charges();
         restored.extend(back?.0);
-        self.settle_restored(store, restored, true)
+        let lines = self.settle_restored(store, restored, true)?;
+        self.tell_restored(&lines);
+        Ok(())
     }
 
     /// Brings the agents of a closed window back. Those whose account has to be asked first are left
-    /// for `restore_asked`, so that neither the window nor another agent waits for the answers.
+    /// for `restore_asked`, so that neither the window nor another agent waits for the answers. The
+    /// lines are those of a list that is done: the caller tells the person (`window_restored`).
     pub(super) fn restore_window_close(
         self: &Arc<Self>,
         store: &Shared,
-    ) -> std::result::Result<Option<AskedRestore>, StoreError> {
+    ) -> std::result::Result<(Option<AskedRestore>, Vec<RestoreEntry>), StoreError> {
         let Some(list) = store.lock().expect("store poisoned").restore_list()? else {
-            return Ok(None);
+            return Ok((None, Vec::new()));
         };
         if !list.committed {
-            self.settle_restored(store, Vec::new(), false)?;
-            return Ok(None);
+            return Ok((None, self.settle_restored(store, Vec::new(), false)?));
         }
         let step = self.window_close_step.clone().blocking_lock_owned();
         let (questions, asked, at_once) = self.questions_of(store, &list, false)?;
@@ -383,18 +385,18 @@ impl Service {
             .restore_agents(store, &at_once, false, &Questions::new())?
             .0;
         if asked.is_empty() {
-            self.settle_restored(store, restored, false)?;
-            return Ok(None);
+            return Ok((None, self.settle_restored(store, restored, false)?));
         }
         let left: Vec<_> = asked.iter().map(|(place, _)| *place).collect();
         save_restored(store, &restored, Some((&list, &left)))?;
-        Ok(Some(AskedRestore {
+        let asked = AskedRestore {
             _step: step,
             list,
             left,
             restored,
             questions,
-        }))
+        };
+        Ok((Some(asked), Vec::new()))
     }
 
     /// Whether the summary still lacks agents whose accounts are being asked.
@@ -444,7 +446,8 @@ impl Service {
             save_restored(&store, &restored, Some((&list, &left)))?;
             return Ok(false);
         }
-        self.settle_restored(&store, restored, true)?;
+        let lines = self.settle_restored(&store, restored, true)?;
+        self.tell_restored(&lines);
         Ok(true)
     }
 
@@ -567,14 +570,21 @@ impl Service {
         })
     }
 
-    /// The list is done: keep the summary and tell the person. `shown`: a page may be open, which
-    /// has the tabs as they were.
+    /// Tells the person what became of the agents of a list that is done.
+    pub(super) fn tell_restored(self: &Arc<Self>, lines: &[RestoreEntry]) {
+        if !lines.is_empty() {
+            self.notifications.window_restored(self, lines);
+        }
+    }
+
+    /// The list is done: keep the summary, and give its lines for the notice. `shown`: a page may
+    /// be open, which has the tabs as they were.
     fn settle_restored(
         self: &Arc<Self>,
         store: &Shared,
         mut restored: Vec<Restored>,
         shown: bool,
-    ) -> std::result::Result<(), StoreError> {
+    ) -> std::result::Result<Vec<RestoreEntry>, StoreError> {
         restored.sort_by_key(|agent| agent.place);
         save_restored(store, &restored, None)?;
         if shown {
@@ -588,11 +598,7 @@ impl Service {
                 }
             }
         }
-        if !restored.is_empty() {
-            let summary: Vec<_> = restored.into_iter().map(|agent| agent.line).collect();
-            self.notifications.window_restored(self, &summary);
-        }
-        Ok(())
+        Ok(restored.into_iter().map(|agent| agent.line).collect())
     }
 
     /// The agent's line in the summary, or `None` when the close has changed nothing for it.
