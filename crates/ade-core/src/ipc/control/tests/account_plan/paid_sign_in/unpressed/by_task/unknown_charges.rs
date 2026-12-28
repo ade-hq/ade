@@ -194,14 +194,28 @@ async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
     still_unknown(&case, &mut owner).await;
 }
 
-/// The core starts again where nobody can ask for the limits and extra charges are not ruled out.
-/// No agent comes back by itself, and a person's press with the terms that it showed starts one.
+/// The core starts again where nobody can ask for the limits, extra charges are not ruled out and an
+/// agent of the account stands at a limit without a reset. No agent comes back by itself, and a
+/// person's press with the terms that it showed starts one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_brings_nobody_back_and_a_press_with_the_shown_terms_starts_one() {
     const OFFER: &str = "confirm_unknown_limit";
     let mut case = Case::new(AccountClient::ClaudeCode).await;
     let role = case.working().await;
     reboot_policy(&mut case.owner, &role.started).await;
+    let other = start(&mut case.owner, &case.project, "other").await;
+    let (other, launch) = (ok(&other)["terminal"].clone(), case.launched());
+    let mut peer = verified_claude(&case.core, &other, &launch, false).await;
+    let prompt = json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session,
+        "prompt":"Work"});
+    hook(&mut peer, &other, "UserPromptSubmit", prompt).await;
+    let failure = json!({"hook_event_name":"StopFailure", "session_id":launch.session,
+        "error":"rate_limit"});
+    hook(&mut peer, &other, "StopFailure", failure).await;
+    wait("the stop without a reset", || {
+        (adapter(&case.core, &other)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
     let row = ("subscription", "unknown", Some("claude.ai"));
     case.without_numbers(row, Some("claude.ai")).await;
     cannot_be_asked(&case);
@@ -212,10 +226,10 @@ async fn a_restart_brings_nobody_back_and_a_press_with_the_shown_terms_starts_on
     println!("ADE1105 after the restart: {last}");
     assert_eq!(last["reason"], "extra_charges_unchecked", "{last}");
     case.nobody_launched();
-    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
+    for terminal in [role.terminal(), &other] {
+        assert!(terminal_generation(&case.core, terminal, 2).is_none());
+    }
 
-    // In a plan of accounts the press asks about limits that nobody can read.
-    plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
     let mut args = json!({"role_id":id, "expect_generation":1, "grace_ms":0, "session":"resume"});
     let asked = owner
         .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
