@@ -141,13 +141,12 @@ test("two agents with a refused key share one account row in the Overview", asyn
     agent: { ...first.agent, role_id: leadRole },
   } satisfies Common_Terminal;
   setup.waiting.terminals = [pm, first, second];
-  await open(page, setup, { width: 1440 });
+  await open(page, setup, { width: 1440, url: "/" });
   await settled(page);
   const waits = kind(page, "permissions").locator("[data-waiting]");
   const card = page.locator(`.rail [data-project-id="${teamId}"]`);
   const cardState = card.locator(".project-item-state");
   const summary = page.locator('.project-now-line[data-line="stands"]');
-  await expect(waits).toHaveCount(0);
   await expect(cardState).toContainText("свободен");
   const refused = (terminal: Common_Terminal): Common_Terminal => ({
     ...terminal,
@@ -165,6 +164,10 @@ test("two agents with a refused key share one account row in the Overview", asyn
     "warn",
   );
   await publishTerminal(page, refused(second));
+  await page
+    .locator(".workspace > .sections")
+    .getByRole("link", { name: labels.ru.overview, exact: true })
+    .click();
   await expect(waits).toHaveCount(1);
   await expect(waits.first()).toContainText("Ключ API аккаунта");
   await expect(summary).toContainText("ключ API отклонён");
