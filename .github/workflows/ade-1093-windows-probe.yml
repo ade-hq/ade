@@ -1,0 +1,446 @@
+name: ADE-1093 Windows split proof
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-1093-windows-loopback
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  source:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Check the product and probe revisions
+        run: |-
+          test "$(git rev-parse HEAD^)" = 633e7ba983af29dfc9f4a768880b9cac50988d45
+          test "$(git rev-parse HEAD~3)" = 65da82d34a1a881e30c692541d01400d994850e0
+  native:
+    name: Windows check and unit tests
+    needs: source
+    runs-on: windows-2025
+    timeout-minutes: 76
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Run Clippy for the native target
+        if: runner.os == 'Windows'
+        run: bun run lint:rust
+      - name: Run the Windows platform tests
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: cargo test --locked -p ade-platform --no-fail-fast
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        if: runner.os == 'Windows'
+        run: mkdir -p out
+      - name: Vitest
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          set +e
+          bun run test:ui --bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee -i out/1-ui.log
+          echo "${PIPESTATUS[0]}" > out/1-ui.exit
+      - name: Rust workspace
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 52
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/2-rust bash -c '
+            set +e
+            bun run test:rust --no-fail-fast 2>&1 | tee -i out/2-rust.log
+            echo "${PIPESTATUS[0]}" > out/2-rust.exit
+          '
+      - name: Report the workspace Windows disk timeline
+        if: ${{ always() && runner.os == 'Windows' && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/2-rust || true
+      - name: Write expected and executed test names
+        timeout-minutes: 8
+        run: |-
+          bun run test:rust --no-fail-fast -- --list > out/2-rust.list 2>&1 || { tail -n 50 out/2-rust.list; exit 1; }
+          node scripts/ci/probe-ade-1093.mjs collect out 2-rust
+      - name: Upload the workspace Windows unit test logs
+        id: windows-logs
+        if: ${{ always() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-windows-unit-tests-workspace
+          path: out/
+          retention-days: 3
+          overwrite: true
+  native-windows-loopback:
+    name: Windows loopback and desktop unit tests
+    needs: source
+    runs-on: windows-2025
+    timeout-minutes: 68
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        run: mkdir -p out
+      - name: Rust loopback
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 50
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/3-loopback bash -c '
+            set +e
+            bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: 2>&1 | tee -i out/3-loopback.log
+            echo "${PIPESTATUS[0]}" > out/3-loopback.exit
+          '
+      - name: Rust desktop
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 6
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/4-desktop bash -c '
+            set +e
+            bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee -i out/4-desktop.log
+            echo "${PIPESTATUS[0]}" > out/4-desktop.exit
+          '
+      - name: Report the loopback and desktop Windows disk timelines
+        if: ${{ always() && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/3-loopback out/4-desktop || true
+      - name: Write expected and executed test names
+        timeout-minutes: 8
+        run: |-
+          bun run test:rust:loopback --no-fail-fast -- --list > out/whole-loopback.list 2>&1 || { tail -n 50 out/whole-loopback.list; exit 1; }
+          bun run test:rust:loopback --no-fail-fast -- --skip ipc::control::tests::account_plan::standing:: --list > out/3-loopback.list 2>&1 || { tail -n 50 out/3-loopback.list; exit 1; }
+          bun run test:rust:desktop-e2e --no-fail-fast -- --list > out/4-desktop.list 2>&1 || { tail -n 50 out/4-desktop.list; exit 1; }
+          node scripts/ci/probe-ade-1093.mjs collect out whole-loopback 3-loopback 4-desktop
+      - name: Upload the loopback Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-windows-unit-tests-loopback
+          path: out/
+          retention-days: 3
+          overwrite: true
+  native-windows-loopback-standing:
+    name: Windows loopback standing unit tests
+    needs: source
+    runs-on: windows-2025
+    timeout-minutes: 68
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Make the folder for the Windows unit test logs
+        id: windows-log-folder
+        run: mkdir -p out
+      - name: Rust loopback standing
+        if: ${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}
+        timeout-minutes: 50
+        continue-on-error: true
+        run: |
+          node scripts/ci/windows-disk-clock.mjs run out/5-loopback-standing bash -c '
+            set +e
+            bun run test:rust:loopback --no-fail-fast --lib -- ipc::control::tests::account_plan::standing:: 2>&1 | tee -i out/5-loopback-standing.log
+            echo "${PIPESTATUS[0]}" > out/5-loopback-standing.exit
+          '
+      - name: Report the loopback standing Windows disk timeline
+        if: ${{ always() && steps.windows-log-folder.outcome == 'success' }}
+        run: node scripts/ci/windows-disk-clock.mjs report out/5-loopback-standing || true
+      - name: Write expected and executed test names
+        timeout-minutes: 8
+        run: |-
+          bun run test:rust:loopback --no-fail-fast --lib -- ipc::control::tests::account_plan::standing:: --list > out/5-loopback-standing.list 2>&1 || { tail -n 50 out/5-loopback-standing.list; exit 1; }
+          node scripts/ci/probe-ade-1093.mjs collect out 5-loopback-standing
+      - name: Upload the loopback Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-windows-unit-tests-loopback-standing
+          path: out/
+          retention-days: 3
+          overwrite: true
+  cut:
+    needs: source
+    name: Cut the Windows standing step after two minutes
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      windows-logs: ${{ steps.windows-logs.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - id: intentional-cut
+        name: Interrupt a partial Cargo log before the exit receipt
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |-
+          mkdir -p out
+          node scripts/ci/windows-disk-clock.mjs run out/5-loopback-standing bash -c '
+            printf "     Running unittests src/lib.rs (target/debug/ade_core.exe)\n\nrunning 1 test\n" > out/5-loopback-standing.log
+            sleep 180
+            echo 0 > out/5-loopback-standing.exit
+          '
+      - name: Require the partial log and no exit receipt
+        if: always()
+        run: |-
+          test "${{ steps.intentional-cut.outcome }}" = failure
+          test -s out/5-loopback-standing.log
+          test ! -e out/5-loopback-standing.exit
+      - name: Report the cut Windows disk timeline
+        if: always()
+        run: node scripts/ci/windows-disk-clock.mjs report out/5-loopback-standing || true
+      - name: Upload the loopback Windows unit test logs
+        id: windows-logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-windows-unit-tests-cut
+          path: out/
+          retention-days: 3
+          overwrite: true
+  compare-complete:
+    name: Compare complete Windows logs and exact test names
+    needs:
+      - native
+      - native-windows-loopback
+      - native-windows-loopback-standing
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      WINDOWS_UNIT_TESTS_REPORT_ONLY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Download the Windows unit test logs
+        if: needs.native.outputs.windows-logs || needs.native-windows-loopback.outputs.windows-logs || needs.native-windows-loopback-standing.outputs.windows-logs
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.native.outputs.windows-logs }},${{ needs.native-windows-loopback.outputs.windows-logs }},${{ needs.native-windows-loopback-standing.outputs.windows-logs }}
+          path: ${{ runner.temp }}/windows-unit-tests
+          merge-multiple: true
+      - name: Compare Windows unit tests with the known failures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+          result=0
+          node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
+          if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
+            echo "New Windows unit test failures are report-only." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ((result)); then
+            echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+            node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing} || true
+          else
+            echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
+      - name: Require the same names exactly once per Cargo build
+        if: always()
+        run: node scripts/ci/probe-ade-1093.mjs compare "$RUNNER_TEMP/windows-unit-tests"
+  compare-cut:
+    name: Expected failure for the cut Windows test
+    needs:
+      - native
+      - native-windows-loopback
+      - cut
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      WINDOWS_UNIT_TESTS_REPORT_ONLY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Download the Windows unit test logs
+        if: needs.native.outputs.windows-logs || needs.native-windows-loopback.outputs.windows-logs || needs.cut.outputs.windows-logs
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.native.outputs.windows-logs }},${{ needs.native-windows-loopback.outputs.windows-logs }},${{ needs.cut.outputs.windows-logs }}
+          path: ${{ runner.temp }}/windows-unit-tests
+          merge-multiple: true
+      - name: Require the cut to be the only missing receipt
+        run: |-
+          for part in 1-ui 2-rust 3-loopback 4-desktop; do
+            test -s "$RUNNER_TEMP/windows-unit-tests/$part.log"
+            test -s "$RUNNER_TEMP/windows-unit-tests/$part.exit"
+          done
+          test -s "$RUNNER_TEMP/windows-unit-tests/5-loopback-standing.log"
+          test ! -e "$RUNNER_TEMP/windows-unit-tests/5-loopback-standing.exit"
+      - name: Compare Windows unit tests with the known failures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+          result=0
+          node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
+          if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true && "$result" == 3 ]]; then
+            echo "New Windows unit test failures are report-only." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ((result)); then
+            echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+            node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing} || true
+          else
+            echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
