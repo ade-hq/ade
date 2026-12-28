@@ -34,54 +34,8 @@ jobs:
           bun run build
           cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
 
-  core:
-    name: Codex balance cases on Linux
-    needs: compile
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun and core build dependencies
-        run: bash scripts/ci/hosted-setup.sh bun build sandbox
-      - name: Build the test binary
-        run: |
-          set -euo pipefail
-          bun install --frozen-lockfile
-          bun run build
-          build="$RUNNER_TEMP/ade-1089-build.json"
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
-            --message-format=json-render-diagnostics > "$build"
-          exe=$(jq -r 'select(.target.name? == "ade_core" and .executable != null) | .executable' "$build")
-          [[ -x "$exe" ]]
-          printf 'ADE_CASES=%s\n' "$exe" >> "$GITHUB_ENV"
-      - name: Check each red or control in a loopback-only namespace
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/ade-1089-run"
-          mkdir -m 700 "$root" "$root/home" "$root/tmp"
-          sudo unshare --net -- bash -eu -c '
-            ip link set lo up
-            other_up=$(ip -o link show up | cut -d: -f2 | tr -d " " | grep -vx lo || :)
-            [[ -z "$other_up" && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
-            exec sudo -u "$1" -- env -i CI=true LANG=C.UTF-8 PATH=/usr/bin:/bin HOME="$3/home" \
-              TMPDIR="$3/tmp" bash "$4" "$2" "$3/logs"
-          ' _ "$(id -un)" "$ADE_CASES" "$root" "$GITHUB_WORKSPACE/.github/probe-1089-balance-red/cases.sh"
-      - name: Retain exact case logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-1089-codex-red-logs
-          path: ${{ runner.temp }}/ade-1089-run/logs/
-          retention-days: 3
-
   browser:
-    name: Account row red in Chromium
+    name: Billing copy reds in Chromium
     needs: compile
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -106,22 +60,12 @@ jobs:
           bun run build
       - name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check the absent Overview account row
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/ade-1089-overview.log"
-          if bash scripts/browser-e2e.sh waiting.spec.ts --project=chromium --workers 1 \
-            --grep 'two Codex agents with an exhausted key share one account row' 2>&1 | tee "$log"; then
-            exit 1
-          fi
-          grep -F 'Running 1 test' "$log"
-          grep -F '1 failed' "$log"
-          grep -F 'Expected: 1' "$log"
-          grep -F 'Received: 0' "$log"
-      - name: Retain the Overview log
+      - name: Require each new case to fail at the missing explanation or row
+        run: bash .github/probe-1089-balance-red/copy.sh "$RUNNER_TEMP/ade-1089-copy"
+      - name: Retain the exact browser logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1089-overview-red-log
-          path: ${{ runner.temp }}/ade-1089-overview.log
+          name: ade-1089-billing-copy-red-logs
+          path: ${{ runner.temp }}/ade-1089-copy
           retention-days: 3
