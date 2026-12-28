@@ -12539,6 +12539,8 @@ for (const reply of ["known", "error", "timeout"] as const) {
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
       await holdAnswers(page, op);
       const question = await paletteRelaunch(page, "new");
+      // The palette hands the action to the visible header on an animation frame.
+      await page.clock.runFor(100);
       await expect(
         question,
         "The Antigravity restart opens its question",
@@ -12553,9 +12555,10 @@ for (const reply of ["known", "error", "timeout"] as const) {
         .toBeDisabled();
       expect(await view.relaunches()).toEqual([]);
       if (reply === "timeout") {
-        await page.clock.runFor(4_999);
+        await page.clock.runFor(4_899);
+        await expect(checking).toBeDisabled();
         expect(await view.relaunches()).toEqual([]);
-        await page.clock.runFor(1);
+        await page.clock.runFor(101);
       } else {
         await releaseAnswers(page);
       }
