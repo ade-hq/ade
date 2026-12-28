@@ -560,6 +560,110 @@ async fn stopping_the_outgoing_agent_during_the_question_prevents_handover_admis
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_during_a_handover_question_does_not_reopen_a_stopped_agent() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    let role = team.started["role"]["id"].as_str().unwrap();
+    let terminal = &team.started["terminal"];
+    let args = json!({"role_id":role,"client_chosen":false});
+    ok(&owner.req("role.set_profile", args).await);
+    plan(
+        &core,
+        &team.project,
+        &[(&team.antigravity, None)],
+        &[&team.claude],
+        false,
+    );
+
+    let (asked, question) = tokio::sync::oneshot::channel();
+    let (release, held) = mpsc::channel();
+    let first_version = Mutex::new(Some((asked, held)));
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                if ctx
+                    .environment()
+                    .get(OsStr::new("ADE_PROJECT_ID"))
+                    .is_some()
+                {
+                    let first = first_version.lock().unwrap().take();
+                    if let Some((asked, held)) = first {
+                        let _ = asked.send(ctx.pid());
+                        if held.recv_timeout(BOUND).is_err() {
+                            return;
+                        }
+                    }
+                }
+                let _ = ctx.write_out(b"1.5.32\n");
+            } else if args == ["usage", "--json"] {
+                let _ = ctx.write_out(&agy_usage());
+            } else if args == ["--output-format", "json", "models"] {
+                let answer = json!({"status":"SUCCESS", "num_turns":0,
+                "usage":{"total_tokens":0}, "command":{"name":"models","data":{"models":[
+                    {"id":MODEL,"label":"Gemini 4 Neon High"}
+                ]}}});
+                let _ = ctx.write_out(answer.to_string().as_bytes());
+            } else {
+                panic!("the account on hold was launched: {args:?}");
+            }
+        }),
+    );
+    let mut stopper = core.owner().await;
+    let mut stop_args = stop(&team.started);
+    stop_args["stop_now"] = json!(true);
+    let replacement = json!({
+        "role_id":role,"expect_generation":1,"grace_ms":0,"session":"new","by_plan":true,
+        "handover":{"note":"skip","confirm":false}
+    });
+    let store = holds::store(&core);
+    let until = now() + FIVE_HOURS;
+    let (reply, (stopped, answered_while_held)) = tokio::join!(
+        owner.mutation("agent.relaunch", replacement, Uuid::now_v7()),
+        async {
+            let pid = tokio::time::timeout(BOUND, question)
+                .await
+                .expect("the handover did not ask Antigravity for its version")
+                .unwrap();
+            let stopped = stopper
+                .mutation("agent.stop", stop_args, Uuid::now_v7())
+                .await;
+            holds::write_hold(&store, &team.antigravity.id, until);
+            let waiting = core.machine.identity_of(pid).is_some();
+            let released = release.send(()).is_ok();
+            (stopped, waiting && released)
+        }
+    );
+
+    ok(&stopped);
+    assert!(
+        answered_while_held,
+        "Stop and the hold must precede the version answer"
+    );
+    assert!(core.machine.identity_of(team.launch.pid).is_none());
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .latest_handover(role)
+            .unwrap()
+            .is_none()
+            && terminal_generation(&core, terminal, 2).is_none()
+            && core.launches.try_recv().is_err(),
+        "the hold retried the handover after Stop: {reply}"
+    );
+    assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+    assert_eq!(reply["error"]["retryable"], true, "{reply}");
+    assert_eq!(
+        reply["error"]["details"]["reason"], "pick_state_changed",
+        "{reply}"
+    );
+    assert_eq!(reply["error"]["details"]["account_id"], team.antigravity.id);
+    assert_eq!(reply["error"]["details"]["until"], timestamp(until));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_handover_question_timeout_keeps_the_outgoing_agent() {
     stop_during_handover_question(None).await;
 }

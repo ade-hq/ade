@@ -2334,7 +2334,8 @@ impl Manager {
             }
             match result {
                 Err(cause)
-                    if super::managed_plan::held_since_choice(&cause)
+                    if args.handover.is_none()
+                        && super::managed_plan::held_since_choice(&cause)
                         && matches!(
                             receipt.check(&*store.lock().expect("store poisoned")),
                             Ok(None)
