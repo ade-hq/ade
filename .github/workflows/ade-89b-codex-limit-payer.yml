@@ -38,27 +38,15 @@ jobs:
           persist-credentials: false
       - run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
       - run: bash scripts/ci/tests-in-memory.sh
-      - name: Verify both missing warnings
+      - name: Read the three unknown-limit relaunch answers
         run: |
           set -o pipefail
           mkdir -p ui/dist proof-logs
           printf '<!doctype html>\n' > ui/dist/index.html
-          failed=0
           prefix=ipc::control::tests::account_plan::shared_codex_home
-          for name in \
-            a_full_codex_limit_offer_names_the_conversation_payer \
-            an_unknown_codex_limit_offer_names_the_conversation_payer; do
-            file="proof-logs/$name.log"
-            status=0
-            cargo test --locked -p ade-core --lib --features sandbox \
-              -- "$prefix::$name" --exact --nocapture 2>&1 | tee "$file" || status=$?
-            if [[ "$status" != 101 ]] ||
-              ! grep -F 'the limit offer must show the conversation payer' "$file" ||
-              ! grep -F '0 passed; 1 failed' "$file"; then
-              failed=1
-            fi
-          done
-          exit "$failed"
+          name=an_unknown_codex_limit_offer_names_the_conversation_payer
+          cargo test --locked -p ade-core --lib --features sandbox \
+            -- "$prefix::$name" --exact --nocapture 2>&1 | tee "proof-logs/$name.log"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

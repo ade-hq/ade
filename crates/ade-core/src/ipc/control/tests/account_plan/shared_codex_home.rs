@@ -717,6 +717,12 @@ async fn codex_payer_at_a_limit(full: bool) {
     let free_resume = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     answers.push((free_resume, &Value::Null));
 
+    for (press, (answer, _)) in ["new", "external resume", "verified resume"]
+        .into_iter()
+        .zip(&answers)
+    {
+        eprintln!("{press}: {answer}");
+    }
     assert!(
         launches.try_recv().is_err(),
         "a limit question must not start a process"
