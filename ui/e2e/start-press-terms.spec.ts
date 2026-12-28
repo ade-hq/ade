@@ -941,8 +941,8 @@ test.describe("ADE-1096 unnamed account at Start", () => {
       `${surface} focuses the account field and accepts a late answer without starting`,
       engines,
       async ({ page }, info) => {
-        await page.setViewportSize({ width: 390, height: 900 });
         const { form, start } = await open(page, chargeable);
+        await page.setViewportSize({ width: 390, height: 900 });
         const status = form
           .locator(".choose-launch-account")
           .and(form.getByRole("status"));
@@ -961,11 +961,13 @@ test.describe("ADE-1096 unnamed account at Start", () => {
         });
         await expect(field).toBeFocused();
         await expect(field).toBeInViewport();
-        await shot(page, {
+        const png = await shot(page, {
+          scale: "css",
           path: info.outputPath(
             `${single ? "single-agent" : "role-form"}-account-focused-ru-390.png`,
           ),
         });
+        expect(png.readUInt32BE(16), "the PNG width").toBe(390);
         await expectNoRequest(page, "agent.start");
 
         await resolveAs(page, chargeable);

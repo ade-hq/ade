@@ -1954,7 +1954,9 @@ export function ProjectTerminals(props: {
               narrowStopped() === undefined &&
               !narrowStoppedWindow()
             }
-            narrowStoppedNotes={narrowStopped() !== false}
+            narrowStoppedNotes={
+              dialogueOwnsStoppedNotes() || narrowStopped() !== false
+            }
             wideStoppedNotes={wide()}
             stoppedReasons={
               stoppedRole()
@@ -2617,7 +2619,10 @@ export function ProjectTerminals(props: {
                 {/* The stopped notes can grow as the account is read. Keep
                     them below the button when the Dialogue fills the view. */}
                 <Show when={canEnableDialogue(current())}>
-                  <div class="stopped-role-notes" ref={setDialogueNotes} />
+                  <div
+                    class="stopped-role-notes dialogue-stopped-notes"
+                    ref={setDialogueNotes}
+                  />
                 </Show>
               </div>
             )}
