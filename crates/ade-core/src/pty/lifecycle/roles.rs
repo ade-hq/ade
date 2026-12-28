@@ -149,7 +149,10 @@ impl StartAttempt {
         can_choose_again: bool,
     ) -> Result<()> {
         pick.pin(service, account, launch).inspect_err(|cause| {
-            if can_choose_again && account.account.client == AccountClient::Antigravity {
+            if can_choose_again
+                && account.account.client == AccountClient::Antigravity
+                && cause.code == ErrorCode::AccountUnusable
+            {
                 self.excluded.insert(account.account.id.clone());
                 self.first_refusal.get_or_insert_with(|| cause.clone());
             }
@@ -243,9 +246,11 @@ impl AntigravityPreflight {
             Err(AntigravityRefusal::Key) if matches!(approval, PayerApproval::NamedStart) => {
                 Ok(PayerAsked::ELSEWHERE)
             }
-            Err(cause @ (AntigravityRefusal::Limit | AntigravityRefusal::Ceiling)) => {
-                Err(cause.error(id))
-            }
+            Err(
+                cause @ (AntigravityRefusal::Limit
+                | AntigravityRefusal::Ceiling
+                | AntigravityRefusal::SignInChanged),
+            ) => Err(cause.error(id)),
             Err(_)
                 if matches!(approval, PayerApproval::NamedStart)
                     || (self.answer.unanswered

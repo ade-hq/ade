@@ -385,6 +385,15 @@ async fn refuses_antigravity_preflight(refusal: PreflightRefusal) {
                 }),
             "{reply}"
         );
+    } else if matches!(refusal, PreflightRefusal::ChangedSignIn) {
+        assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+        assert_eq!(details["reason"], "pick_state_changed", "{reply}");
+        assert_eq!(reply["error"]["retryable"], true, "{reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            "The account's sign-in was checked again during this start. Nothing was started; try again now.",
+            "{reply}"
+        );
     } else {
         assert_eq!(reply["error"]["code"], "account_unusable", "{reply}");
         assert_eq!(

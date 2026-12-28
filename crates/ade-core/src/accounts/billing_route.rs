@@ -103,6 +103,7 @@ pub(crate) enum AntigravityRefusal {
     Limit,
     Ceiling,
     SubscriptionUnverified,
+    SignInChanged,
 }
 
 impl AntigravityRefusal {
@@ -116,13 +117,26 @@ impl AntigravityRefusal {
             Self::Limit => "vendor_limit_reached",
             Self::Ceiling => "ceiling_reached",
             Self::SubscriptionUnverified => "antigravity_subscription_unverified",
+            Self::SignInChanged => "pick_state_changed",
         }
     }
 
     pub(crate) fn error(self, account: &str) -> super::Error<super::ErrorCode> {
+        use crate::wire::common::ErrorCode;
+        let (code, message) = if self == Self::SignInChanged {
+            (
+                ErrorCode::Conflict,
+                "The account's sign-in was checked again during this start. Nothing was started; try again now.",
+            )
+        } else {
+            (
+                ErrorCode::AccountUnusable,
+                "Antigravity subscription billing could not be verified",
+            )
+        };
         super::error(
-            crate::wire::common::ErrorCode::AccountUnusable,
-            "Antigravity subscription billing could not be verified",
+            code,
+            message,
             true,
             serde_json::json!({"reason": self.reason(), "account_id": account}),
         )
@@ -344,9 +358,13 @@ impl AntigravityPin {
         if row.account.id != self.account
             || row.canonical != self.home
             || row.file_id != self.home_file
-            || !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in)
-            || self.preflight && row.account.sign_in != self.sign_in
         {
+            return Err(SubscriptionUnverified);
+        }
+        if self.preflight && row.account.sign_in != self.sign_in {
+            return Err(SignInChanged);
+        }
+        if !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in) {
             return Err(SubscriptionUnverified);
         }
         antigravity_settings(service, row)?;
@@ -397,11 +415,13 @@ pub(crate) fn pin_antigravity_subscription(
             preflight_sign_in,
         }) => {
             preflight = preflight_sign_in.is_some();
-            if Instant::now() >= *until
-                || preflight_sign_in
-                    .as_ref()
-                    .is_some_and(|given| given != &row.account.sign_in)
+            if preflight_sign_in
+                .as_ref()
+                .is_some_and(|given| given != &row.account.sign_in)
             {
+                return Err(SignInChanged);
+            }
+            if Instant::now() >= *until {
                 return Err(SubscriptionUnverified);
             }
             proof
@@ -441,10 +461,14 @@ pub(crate) fn pin_antigravity_subscription(
             current.account.client == row.account.client
                 && current.canonical == row.canonical
                 && current.file_id == row.file_id
-                && same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in)
-                && (!preflight || current.account.sign_in == row.account.sign_in)
         })
         .ok_or(SubscriptionUnverified)?;
+    if preflight && current.account.sign_in != row.account.sign_in {
+        return Err(SignInChanged);
+    }
+    if !same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in) {
+        return Err(SubscriptionUnverified);
+    }
     antigravity_settings(service, &current)?;
     if let Some(ceiling) = current.account.limit_ceiling_percent
         && windows.iter().any(|window| {
