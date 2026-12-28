@@ -1,0 +1,56 @@
+name: ADE-1140 model-label geometry
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1140-geometry]
+
+permissions:
+  contents: read
+
+jobs:
+  webkit:
+    name: Named and automatic model defaults (WebKit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check browser case types
+        run: bun run types
+      - name: Build web assets
+        run: bun run build
+      - name: Install WebKit
+        run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Measure the named and automatic defaults at 390 and 1440 px
+        shell: bash
+        run: |
+          mkdir -p probe-artifacts
+          status=0
+          node node_modules/@playwright/test/cli.js test ui/e2e/start-account.spec.ts \
+            --config=ui/playwright.config.ts --project=webkit --reporter=list \
+            --grep "A replacement names the model the plan gives and sends its effort, (390|1440)|Replace names the chosen account's default when the role has no model, (390|1440)" \
+            2>&1 | tee probe-artifacts/webkit.log || status=$?
+          grep -F 'Running 4 tests using 1 worker' probe-artifacts/webkit.log
+          exit "$status"
+      - name: Keep raw browser log and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1140-geometry-webkit
+          path: |
+            probe-artifacts/webkit.log
+            artifacts/browser/**/*.png
+            artifacts/browser/**/error-context.md
+          retention-days: 7

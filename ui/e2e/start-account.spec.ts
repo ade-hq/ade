@@ -28,6 +28,7 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { expectModelLabel } from "./support/model-label";
 import {
   addLateAnswers,
   answerIsLate,
@@ -3562,6 +3563,10 @@ for (const width of [390, 1440]) {
       await shot(page, {
         path: info.outputPath(`ade-582-replacement-ru-${width}.png`),
       });
+      console.log(
+        `Automatic account at ${width}px: ${await model.innerText()}`,
+      );
+      await expectModelLabel(model, "GPT-5.6");
 
       // A named account supplies its own default for a new handover.
       await account.click();
@@ -3644,6 +3649,8 @@ for (const width of [390, 1440]) {
     await shot(page, {
       path: info.outputPath(`ade-1140-account-default-${width}.png`),
     });
+    console.log(`Named account at ${width}px: ${await model.innerText()}`);
+    await expectModelLabel(model, "GPT-5.5");
     await view.submitReplacement();
     await expect.poll(view.relaunches).toHaveLength(1);
     expect((await view.relaunches())[0]).toMatchObject({
