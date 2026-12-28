@@ -38,7 +38,7 @@ const alternative = { ...accounts[1]!, overage: "none" as const };
 const chargeable = { ...original, overage: "possible" as const };
 const planOp = "account.plan.preview";
 const engines = {
-  tag: "@nightly-webkit",
+  tag: ["@chromium", "@nightly-webkit"],
   annotation: {
     type: "why-engines",
     description:
@@ -762,5 +762,3 @@ for (const continuing of [false, true]) {
     },
   );
 }
-
-test.use({ screenshot: "only-on-failure" });

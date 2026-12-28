@@ -1,6 +1,7 @@
 // The error of a start. When the account the person chose cannot start, or it changed since the form
 // showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
 import type { JSX } from "@solidjs/web";
+import { createPointerPress } from "../shell/press";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { accountErrorText } from "../accounts/errors";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
@@ -28,6 +29,7 @@ import {
   isOverloaded,
   isPaused,
   launchErrorText,
+  launchChargeTerms,
   namedArgs,
   type AttemptedLaunch,
 } from "./launch-account";
@@ -103,6 +105,13 @@ function LaunchRefusal(props: {
     version: () => [props.controls.accounts()?.list(), props.error],
   });
   const next = () => moved() ?? planned.preview()?.next?.account_id;
+  const retryPress = createPointerPress(() => [
+    props.attempted?.op,
+    props.attempted?.args,
+    next(),
+    launchChargeTerms(props.controls.accounts(), next()),
+    planned.preview()?.next,
+  ]);
   createEffect(
     () => Boolean(next()),
     (offered) => {
@@ -152,12 +161,15 @@ function LaunchRefusal(props: {
               type="button"
               class="primary"
               disabled={props.controls.busy()}
-              onClick={() =>
+              onPointerDown={retryPress.begin}
+              onKeyDown={retryPress.key}
+              onClick={(event) => {
+                if (!retryPress.accept(event)) return;
                 props.byPlan({
                   by_plan: true,
                   expect_account_id: account(),
-                })
-              }
+                });
+              }}
             >
               {text.startByPlan(name(account()))}
             </button>

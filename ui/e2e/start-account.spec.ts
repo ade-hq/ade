@@ -7690,6 +7690,25 @@ for (const client of ["codex", "claude_code"] as const) {
           await page.clock.runFor(500);
           await page.clock.resume();
         }
+        await expect(yes).toBeEnabled();
+        await page.keyboard.down("Enter");
+        try {
+          await page.keyboard.down("Enter");
+        } finally {
+          await page.keyboard.up("Enter");
+        }
+        await expect(question).toHaveCount(0);
+        await settled(page);
+        expect(
+          await view.relaunches(),
+          "Enter and its repeat on Cancel cannot accept renewed restart terms",
+        ).toEqual([]);
+
+        await view.openMenu();
+        await item.click();
+        await expect(
+          question.getByText(newCost, { exact: true }),
+        ).toBeVisible();
         await yes.click();
         await expect.poll(view.relaunches).toMatchObject([
           {

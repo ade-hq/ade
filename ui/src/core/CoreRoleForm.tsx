@@ -27,7 +27,7 @@ import { RoleFieldRow } from "./RoleFieldRow";
 import { LocalServerField } from "./LocalServerField";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
-import { createPress } from "../shell/press";
+import { createPointerPress, createPress } from "../shell/press";
 import { strings } from "../strings";
 import { createMinuteClock } from "../team/stop";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
@@ -61,6 +61,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   antigravityCloudWarning,
   accountName,
+  launchChargeTerms,
   accountOptions,
   describeAccountLimit,
   limitDetails,
@@ -374,7 +375,8 @@ export function CoreRoleForm(props: {
         )
       : undefined,
   );
-  const shownPaused = press.hold(() => isPaused(launch.preview()));
+  const preview = press.hold(launch.preview);
+  const shownPaused = () => isPaused(preview());
   const unnamed = createUnnamedPress(
     () =>
       planMode() !== "none" &&
@@ -430,6 +432,32 @@ export function CoreRoleForm(props: {
     version: () =>
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
   });
+  const terms = () => {
+    const source = resume();
+    const plan = preview();
+    const account = source
+      ? props.defaults?.account_id
+      : selectedAccount(shownAccounts()) ||
+        shownPlanAccount() ||
+        chargesToCheck()?.id ||
+        launchOrder.shown()?.resolution.binding.account_id;
+    return [
+      props.controls.projectId(),
+      source,
+      source && confirmed(),
+      account,
+      plan?.paid_elsewhere ?? launchOrder.shown()?.resolution.paid_elsewhere,
+      launchChargeTerms(props.controls.accounts(), account),
+      startClient(),
+      local() ? destination() : undefined,
+      byPlan() ? plan?.next?.model : named.model(),
+      byPlan() ? undefined : named.effort(),
+      shownPaused(),
+      folder(),
+      mode(),
+    ];
+  };
+  const startPress = createPointerPress(terms, () => press.live(terms));
   const googleCloudWarning = press.hold(() => {
     if (local()) return;
     const id = resume()
@@ -628,6 +656,7 @@ export function CoreRoleForm(props: {
           (local() ? !destination() : modelAsked()?.missing) ||
           (introduces() && roleControl() && !roles())
         }
+        submitPress={startPress.submit}
         submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}

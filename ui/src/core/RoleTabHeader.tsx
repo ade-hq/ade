@@ -3035,7 +3035,14 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
-          onPointerDown={press.begin}
+          onPointerDown={(event) => {
+            if (event.target === confirmButton && restartWarningIsNew()) {
+              // A second press on the disabled answer must leave Cancel focused.
+              event.preventDefault();
+              return;
+            }
+            press.begin(event);
+          }}
           // ADE-621: its answer takes the focus while the key that asked can still be down.
           ref={(element) =>
             element.addEventListener("keydown", dropRepeatedEnter, true)

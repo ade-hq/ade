@@ -24,7 +24,7 @@ import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { createPointerPress, type Hold } from "../shell/press";
 import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
@@ -487,6 +487,21 @@ export function SavedRoleStart(props: {
         .find((account) => account.id === id),
     );
   });
+  const startTerms = () => [
+    launch.terms(
+      charged()?.start?.id ?? accountChoice(),
+      needsModel() ? model().trim() : undefined,
+      legacy(),
+    ),
+    checksCharges(),
+    legacyWords()?.line,
+    legacyWords()?.cost,
+    cloudWarning(),
+  ];
+  const startPress = createPointerPress(
+    startTerms,
+    () => props.hold.live?.(startTerms) ?? startTerms(),
+  );
   const cloudWarningId = createUniqueId();
   const accountHintId = createUniqueId();
   function openSetup() {
@@ -584,7 +599,11 @@ export function SavedRoleStart(props: {
                 aria-label={strings.team.roster.live.start(
                   shownRoleTitle(props.role),
                 )}
-                onClick={() => launch.start()}
+                onPointerDown={startPress.begin}
+                onKeyDown={startPress.key}
+                onClick={(event) => {
+                  if (startPress.accept(event)) launch.start();
+                }}
               >
                 {strings.team.roster.live.startShort}
               </button>
@@ -617,12 +636,15 @@ export function SavedRoleStart(props: {
                           ? `${chargedId} ${cloudWarningId}`
                           : chargedId
                       }
-                      onClick={() =>
+                      onPointerDown={startPress.begin}
+                      onKeyDown={startPress.key}
+                      onClick={(event) => {
+                        if (!startPress.accept(event)) return;
                         launch.start(
                           account().id,
                           needsModel() ? model().trim() : undefined,
-                        )
-                      }
+                        );
+                      }}
                     >
                       {strings.accounts.extraCharges.startOn(account().label)}
                     </button>
@@ -659,7 +681,11 @@ export function SavedRoleStart(props: {
                 disabled={!!shown().until || controls.busy()}
                 aria-label={strings.team.roster.live.start(props.role.title)}
                 aria-describedby={fullId}
-                onClick={() => launch.start()}
+                onPointerDown={startPress.begin}
+                onKeyDown={startPress.key}
+                onClick={(event) => {
+                  if (startPress.accept(event)) launch.start();
+                }}
               >
                 {strings.team.roster.live.startShort}
               </button>
@@ -771,8 +797,10 @@ export function SavedRoleStart(props: {
                   .filter(Boolean)
                   .join(" ") || undefined
               }
-              onClick={() => {
-                if (controls.busy()) return;
+              onPointerDown={startPress.begin}
+              onKeyDown={startPress.key}
+              onClick={(event) => {
+                if (!startPress.accept(event) || controls.busy()) return;
                 chargeProgress.begin(checksCharges());
                 launch.start(
                   accountChoice(),
