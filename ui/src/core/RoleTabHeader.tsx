@@ -685,7 +685,7 @@ export function RoleTabHeader(props: {
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (
       props.controls.busy() ||
-      shownPayerPending() ||
+      checkingPayer() ||
       readConfirmationAccount() !== confirmationAccount() ||
       readConfirmCost() !== confirmCost()
     )
@@ -826,6 +826,7 @@ export function RoleTabHeader(props: {
     return Boolean(ask && confirmLookup()?.ask !== ask);
   };
   const shownPayerPending = press.hold(payerPending);
+  const checkingPayer = () => payerPending() || shownPayerPending();
   const readConfirmationAccount = () => {
     const result = confirmLookup();
     return result?.ask === pending()?.resolve ? result?.named : undefined;
@@ -2684,11 +2685,10 @@ export function RoleTabHeader(props: {
                 ? `${confirmNoteId} ${confirmCloudId}`
                 : confirmNoteId
             }
-            disabled={Boolean(busyReason() || shownPayerPending())}
+            disabled={Boolean(busyReason() || checkingPayer())}
             onClick={() => confirm(action())}
           >
-            {shownPayerPending() ||
-            (confirmedCharge() && chargeProgress.active())
+            {checkingPayer() || (confirmedCharge() && chargeProgress.active())
               ? strings.core.launchAccount.checkingCharges
               : text.confirmYes(action().label)}
           </button>

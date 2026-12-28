@@ -832,12 +832,13 @@ export function HandoverPanel(props: {
         : undefined,
   });
   const shownLegacy = press.hold(legacy.shown);
-  const legacyWords = () =>
+  const readLegacyWords = (shown: ReturnType<typeof legacy.shown>) =>
     describeResolution(
-      shownLegacy()?.resolution,
+      shown?.resolution,
       fresh() ? "new" : "resume",
       model().trim(),
     );
+  const legacyWords = () => readLegacyWords(shownLegacy());
   const planAccount = (): Pick<
     HandoverSubmit["args"],
     "account_id" | "expect_account_id" | "by_plan"
@@ -853,13 +854,16 @@ export function HandoverPanel(props: {
           ? { expect_account_id: unread }
           : shownArgs(shown);
   };
-  const fallbackCost = press.hold(() => {
-    if (local() || legacyWords()?.cost) return;
+  const readFallbackCost = (
+    shown: ReturnType<typeof legacy.shown>,
+    legacyCost: string | undefined,
+  ) => {
+    if (local() || legacyCost) return;
     const plan = planAccount();
     const id =
       planMode() === "none"
         ? ((fresh() || shownAccountMoves()) && shownAccountId()) ||
-          shownLegacy()?.resolution.binding.account_id ||
+          shown?.resolution.binding.account_id ||
           (sameClient() ? props.currentAccount() : defaultAccount()?.id)
         : (plan.account_id ?? plan.expect_account_id);
     const row = props.controls
@@ -871,7 +875,10 @@ export function HandoverPanel(props: {
     return followsOwnAccount()
       ? accountCostHint(row)
       : antigravityCloudWarning(row);
-  });
+  };
+  const fallbackCost = press.hold(() =>
+    readFallbackCost(shownLegacy(), legacyWords()?.cost),
+  );
   const accountHintId = createUniqueId();
   const fallbackCostId = createUniqueId();
   const send = () => {
@@ -881,6 +888,16 @@ export function HandoverPanel(props: {
       (account() !== shownAccountId() || accountMoves() !== shownAccountMoves())
     )
       return;
+    const interrupts = running() && chosenWhen() === "now";
+    if (!local() && !interrupts) {
+      const live = legacy.shown();
+      const cost = readLegacyWords(live)?.cost;
+      if (
+        cost !== legacyWords()?.cost ||
+        readFallbackCost(live, cost) !== fallbackCost()
+      )
+        return;
+    }
     // A pause that came during the press is drawn after it.
     if (!local() && isPaused(launch.preview()) && !isPaused(shownLaunch()))
       return;
@@ -954,7 +971,7 @@ export function HandoverPanel(props: {
     props.onSubmit({
       args,
       pack: fresh(),
-      interrupts: running() && chosenWhen() === "now",
+      interrupts,
       resolution,
       accountLine: legacyWords()?.line,
       accountCost,
