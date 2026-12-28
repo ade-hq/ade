@@ -10,6 +10,8 @@ Proportion. Each recovery rule below names the realistic event it covers (owner'
 
 Words. "Creation" is one attempt to make a project, from the first «Да, создать» until it is done, cancelled or dismissed. Its id is the `op_id` of that first `project.create`, so the creation id is also its idempotency key. "Step" is one of the five fixed parts of a creation (section 7). "Projects root" is `core.status.projects_root` (core-ipc 4.2, 4.3).
 
+[Shared projects](shared-projects.md) (not built) defines invitations and the joined project view.
+
 ## 0. What exists today
 
 - The wizard has four steps, `name`, `code`, `agents`, `plan` (`ui/src/wizard/wizard-nav.ts:6`), and keeps its answers in `sessionStorage` (`ui/src/wizard/NewProject.tsx:45`, `:196-201`). «Да, создать» only says that nothing is created (`NewProject.tsx:590-596`).

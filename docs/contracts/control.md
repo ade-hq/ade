@@ -6,6 +6,8 @@ Ownership. This document owns the `ade` program, the callers other than the owne
 
 Words. A "role" is a seat of a project with its role tab (adapters 1.1). A "set" is one of the six operation sets of section 4. A "starter" is who started a role: another role, the CLI outside a role tab, or the owner. "Caller" is the principal of a connection. "At rest" is defined in 7.1. "Outside" means outside a role tab: the owner's shell, a script, or an agent that another program started. "My inference" marks a conclusion the cited source does not state. "Must" binds the implementation.
 
+[Shared projects](shared-projects.md) (not built) defines remote requests and the local person's consent.
+
 ## 0. What exists on main
 
 Read on main on 2026-12-12.

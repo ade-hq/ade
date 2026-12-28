@@ -12,6 +12,8 @@ Words. "Must" binds the implementation. A "role" is a named seat with a tab and 
 
 Protection follows the project's rule: each check below names the ordinary event it stops, and nothing is added against events nobody expects. Roles run as the owner's user and can already change the owner's files (core-ipc 13.6), so these checks catch mistakes and stale evidence. They are no wall against a hostile agent.
 
+[Shared projects](shared-projects.md) (not built) defines shared task views, board writes and remote mail.
+
 ## 0. What exists on main
 
 Read on main on 2026-12-12 (section 12).

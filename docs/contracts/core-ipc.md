@@ -10,6 +10,8 @@ Machine-readable schemas (JSON Schema 2020-12) are in `contracts/core-ipc/`: one
 
 Words: "must" is a requirement on the implementation; "client" is any program on the other end of a connection (the desktop UI through the bridge, the phone UI from S7, the CLI from S12); "core" is the ADE core service; "admitted" is defined in 2.8.
 
+[Shared projects](shared-projects.md) (not built) defines the draft peer protocol and participant grants.
+
 ## 1. Process model
 
 ### 1.1 The core

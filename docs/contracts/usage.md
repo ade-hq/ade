@@ -8,6 +8,8 @@ Words. A "reading" is an account's stored `AccountLimitReading` (accounts 4.1); 
 
 Where the store does not keep a fact a view would need, this contract shows it as unknown and names the change that would keep it (O-6). It promises nothing the merged code cannot supply.
 
+[Shared projects](shared-projects.md) (not built) defines opt-in views of limits and the team launch journal.
+
 ## 0. What exists on main
 
 Read on main on 2026-12-12 (section 9).
