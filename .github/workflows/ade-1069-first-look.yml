@@ -1,4 +1,4 @@
-name: ADE-1069 Windows first recovery look
+name: ADE-1069 Windows forced first recovery look
 
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
     name: Windows first recovery look (${{ matrix.arm }})
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -25,10 +25,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arm: base
+          - arm: slice-A-forced
             revision: 25e8413e8d01b08898827edfdbb0622339e39b5a
-          - arm: a2
+            mode: forced
+          - arm: A2-forced
             revision: 0dac5a0c32b15f4d78e4b7d8cd52ba1a6873fdf2
+            mode: forced
+          - arm: A2-loopback-library
+            revision: 0dac5a0c32b15f4d78e4b7d8cd52ba1a6873fdf2
+            mode: loaded
     steps:
       - name: Keep line endings
         working-directory: .
@@ -58,31 +63,39 @@ jobs:
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Add trace and compile the loopback build
+        env:
+          PROBE_MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
-          node ../carrier/scripts/ci/ade-1069-first-look.mjs
+          node ../carrier/scripts/ci/ade-1069-first-look.mjs "$PROBE_MODE"
           cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
-      - name: Measure ten original cases without retries
+      - name: Force one tick while GateMove owns the stop
+        if: matrix.mode == 'forced'
+        run: |
+          set -eo pipefail
+          name=ipc::control::tests::account_plan::standing::stopped_work::no_account::the_recovery_looks_again_after_the_gate_releases_the_stop
+          log=ade-1069-first-look-forced.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            "$name" -- --exact --nocapture 2>&1 | tee "$log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
+          grep -F 'FIRST_LOOK scan_deferred' "$log"
+          grep -F 'FIRST_LOOK gate_released' "$log"
+          grep -F 'FIRST_LOOK after_release' "$log"
+      - name: Run the A2 Windows loopback library with traces
+        if: matrix.mode == 'loaded'
         run: |
           set -uo pipefail
-          name=ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
-          result=0
-          for round in {1..10}; do
-            echo "First recovery look round $round of 10"
-            log="ade-1069-first-look-$round.log"
+          log=ade-1069-first-look-library.log
+          if cargo test --locked -p ade-core --features test-loopback,sandbox \
+            --no-fail-fast --lib 2>&1 | tee "$log"; then
             status=0
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-              "$name" -- --exact --nocapture 2>&1 | tee "$log" || status=$?
-            if [[ "$status" == 0 ]] && grep -F 'test result: ok. 1 passed; 0 failed;' "$log"; then
-              continue
-            fi
-            if ! grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"; then
-              echo "::error::The exact case did not complete in round $round"
-            fi
-            result=1
-          done
-          exit "$result"
-      - name: Upload round logs
+          else
+            pipeline=("${PIPESTATUS[@]}")
+            status=${pipeline[0]}
+            if [[ ${pipeline[1]} != 0 ]]; then exit "${pipeline[1]}"; fi
+          fi
+          node scripts/ci/ade-1069-core-results.mjs "$log" "$status"
+      - name: Upload first-look logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
