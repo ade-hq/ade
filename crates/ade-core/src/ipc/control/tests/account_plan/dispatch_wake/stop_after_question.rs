@@ -52,6 +52,35 @@ impl Planned {
     }
 }
 
+/// Who settles the account of a press, and with it the answer that carries the question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Settled {
+    /// The request, the person's saved choice or the running session: that account is refused.
+    Account,
+    /// The project's plan of accounts: it has no launch left.
+    Plan,
+}
+
+/// The whole question about unknown limits, with the id of its offer.
+fn question(answer: &Value, account: &Account, name: &str, settled: Settled) -> Value {
+    let (code, reason) = match settled {
+        Settled::Account => ("account_unusable", "vendor_limit_unknown"),
+        Settled::Plan => ("no_account", "no_eligible_option"),
+    };
+    assert_eq!(answer["ok"], false, "started without a question: {answer}");
+    let refusal = &answer["error"];
+    assert_eq!(refusal["code"], code, "{answer}");
+    assert_eq!(refusal["admitted"], false, "{answer}");
+    let details = &refusal["details"];
+    assert_eq!(details["reason"], reason, "{answer}");
+    assert_eq!(details["account_id"], account.id, "{answer}");
+    let offer = &details[OFFER];
+    assert!(offer["offer_id"].is_string(), "{answer}");
+    assert_eq!(offer["account_name"], name, "{answer}");
+    assert_eq!(offer["may_charge_extra"], true, "{answer}");
+    offer["offer_id"].clone()
+}
+
 struct Scene {
     core: Core,
     program: Program,
@@ -226,13 +255,12 @@ impl Scene {
 
     /// The question that says that the limits are unknown.
     fn unknown(&self, answer: &Value) -> Value {
+        self.unknown_from(answer, Settled::Account)
+    }
+
+    fn unknown_from(&self, answer: &Value, settled: Settled) -> Value {
         self.nothing_starts(answer);
-        let details = &answer["error"]["details"];
-        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
-        assert_eq!(details["account_id"], self.account.id, "{answer}");
-        assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
-        assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
-        details[OFFER]["offer_id"].clone()
+        question(answer, &self.account, "codex-one", settled)
     }
 
     fn yes(&self, (op, args): &(&'static str, Value), offer: &Value) -> (&'static str, Value) {
@@ -814,7 +842,10 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             let op = "agent.relaunch";
             let mut next = stop(&started);
             next["session"] = json!("new");
+            next["account_id"] = json!(account.id);
+            next["client"] = json!("claude_code");
             let mut old = next.clone();
+            old["by_plan"] = json!(false);
             old[OFFER] = args[OFFER].clone();
             old["expect_account_id"] = json!(account.id);
             let old = owner.mutation(op, old, Uuid::now_v7()).await;
@@ -834,6 +865,7 @@ async fn a_press_on_claude_that_nobody_can_ask_puts_the_question_where_it_may_co
             let fresh = &asked["error"]["details"][OFFER]["offer_id"];
             assert!(fresh.is_string(), "started without a question: {asked}");
             next[OFFER] = json!({"offer_id":fresh, "confirm_extra_charge":true});
+            next["by_plan"] = json!(false);
             next["expect_account_id"] = json!(account.id);
             ok(&owner.mutation(op, next, Uuid::now_v7()).await);
             core.launches.recv_timeout(BOUND).unwrap();

@@ -24,6 +24,14 @@ fn expire(core: &Core) {
 }
 
 impl Order {
+    /// Who settles the account of a press that names none.
+    fn settles(self) -> Settled {
+        match self {
+            Self::Unplanned | Self::OwnChoice => Settled::Account,
+            Self::NoChoice | Self::OtherClient => Settled::Plan,
+        }
+    }
+
     async fn holds(self, core: &Core, team: &mut Team, account: &Account, role: &Value) {
         if self == Self::Unplanned {
             return;
@@ -51,13 +59,18 @@ async fn asks_anew(road: Road, order: Order) {
         .holds(&scene.core, &mut scene.team, &scene.account, &role)
         .await;
     let press = scene.args(road);
+    let settled = match road {
+        Road::Start => Settled::Account, // It names the account.
+        Road::Resume | Road::New => order.settles(),
+    };
     let asked = scene.press(&press).await;
     println!("ADE1105 {road:?}, {order:?}, the question: {asked}");
-    let offer = scene.unknown(&asked);
+    let offer = scene.unknown_from(&asked, settled);
 
     expire(&scene.core);
     let late = scene.press(&scene.pages_yes(&press, &offer)).await;
     println!("ADE1105 {road:?}, {order:?}, the late yes: {late}");
+    // A yes names the account of its question.
     let fresh = scene.unknown(&late);
     assert_ne!(fresh, offer, "the old question came back: {late}");
     assert!(
@@ -117,7 +130,7 @@ async fn a_yes_to_a_resume_ends_when_the_person_chooses_another_account() {
             .await;
         let press = scene.args(Road::Resume);
         let asked = scene.press(&press).await;
-        let offer = scene.unknown(&asked);
+        let offer = scene.unknown_from(&asked, Order::NoChoice.settles());
 
         let second = Account::create_codex(&mut scene.team.owner, "codex-two").await;
         second.catalogue(&["gpt-6.2-sol"]);
@@ -179,15 +192,16 @@ async fn claude_asks_anew(dialogue: bool, order: Order) {
             .unwrap()
     };
     let before = row();
-    let question = |answer: &Value| {
-        assert_eq!(answer["ok"], false, "started without a question: {answer}");
-        let details = &answer["error"]["details"];
-        assert_eq!(details["reason"], "vendor_limit_unknown", "{answer}");
-        assert_eq!(details["account_id"], account.id, "{answer}");
-        assert!(details[OFFER]["offer_id"].is_string(), "{answer}");
+    let asks = |answer: &Value, settled: Settled| {
         assert!(core.launches.try_recv().is_err(), "started: {answer}");
         assert_eq!(row(), before, "the agent did not stay as it was: {answer}");
-        details[OFFER]["offer_id"].clone()
+        question(answer, &account, "claude-stopped", settled)
+    };
+    // A session in a dialogue stays on its account, whatever the plan has.
+    let settled = if dialogue {
+        Settled::Account
+    } else {
+        order.settles()
     };
     let yes = |offer: &Value| {
         let mut args = args.clone();
@@ -199,12 +213,12 @@ async fn claude_asks_anew(dialogue: bool, order: Order) {
     let op = "agent.relaunch";
     let asked = owner.mutation(op, args.clone(), Uuid::now_v7()).await;
     println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the question: {asked}");
-    let offer = question(&asked);
+    let offer = asks(&asked, settled);
 
     expire(&core);
     let late = owner.mutation(op, yes(&offer), Uuid::now_v7()).await;
     println!("ADE1105 Claude Code, dialogue {dialogue}, {order:?}, the late yes: {late}");
-    let fresh = question(&late);
+    let fresh = asks(&late, Settled::Account);
     assert_ne!(fresh, offer, "the old question came back: {late}");
 
     let answer = owner.mutation(op, yes(&fresh), Uuid::now_v7()).await;
