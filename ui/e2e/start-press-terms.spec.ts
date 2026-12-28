@@ -20,6 +20,7 @@ import {
   updateAccount,
   type ControlSetup,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 import {
   addLateAnswers,
   answerIsLate,
@@ -935,6 +936,47 @@ test.describe("ADE-1096 unnamed account at Start", () => {
         .getByRole("option", { name: account.label, exact: true })
         .click();
     };
+
+    test(
+      `${surface} focuses the account field and accepts a late answer without starting`,
+      engines,
+      async ({ page }, info) => {
+        await page.setViewportSize({ width: 390, height: 900 });
+        const { form, start } = await open(page, chargeable);
+        await start.click();
+        const chooseAccount = form.getByRole("button", {
+          name: choose,
+          exact: true,
+        });
+        await expect(chooseAccount).toBeVisible({ timeout: 6_500 });
+        await expect(start).toBeDisabled();
+        await chooseAccount.click();
+        const field = form.getByRole("combobox", {
+          name: ru.terminal.single.account,
+        });
+        await expect(field).toBeFocused();
+        await expect(field).toBeInViewport();
+        await shot(page, {
+          path: info.outputPath(
+            `${single ? "single-agent" : "role-form"}-account-focused-ru-390.png`,
+          ),
+        });
+        await expectNoRequest(page, "agent.start");
+
+        await resolveAs(page, chargeable);
+        await expect(chooseAccount).toHaveCount(0);
+        await expect(field).toContainText(chargeable.label);
+        await expect(start).toBeEnabled();
+        await expectNoRequest(page, "agent.start");
+        await expectFreshPress(start, "agent.start");
+        const requests = (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.start",
+        );
+        expect(requests[0]?.args).toMatchObject({
+          expect_account_id: chargeable.id,
+        });
+      },
+    );
 
     for (const overage of ["possible", "unknown"] as const) {
       test(

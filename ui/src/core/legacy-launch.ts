@@ -1,7 +1,9 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { reasonText } from "./errors";
 import {
   accountCostHint,
   changedAccount,
@@ -83,6 +85,7 @@ export function createStartAccountCheck(
     check: { scope: NonNullable<ReturnType<typeof scope>> };
     waiting: boolean;
     resolution?: AccountResolution;
+    refusal?: CoreError;
   }>();
   const current = () => {
     const answer = result();
@@ -100,22 +103,31 @@ export function createStartAccountCheck(
       clearTimeout(timer);
       const check = { scope: context };
       setResult({ check, waiting: true });
-      const finish = (resolution?: AccountResolution) => {
+      const finish = (resolution?: AccountResolution, refusal?: CoreError) => {
         if (current()?.check !== check) return;
         clearTimeout(timer);
         setResult({
           check,
           waiting: false,
           resolution: hasBinding(resolution) ? resolution : undefined,
+          refusal,
         });
       };
       timer = setTimeout(finish, DEFAULT_ACCOUNT_WAIT_MS);
-      void context.owner.resolve(context.args).then(finish, () => finish());
+      void context.owner
+        .resolve(context.args)
+        .then(finish, (error: unknown) =>
+          finish(undefined, error instanceof CoreError ? error : undefined),
+        );
     },
     waiting: () => Boolean(current()?.waiting),
     choose: () => {
       const answer = current();
       return Boolean(answer && !answer.waiting && !answer.resolution);
+    },
+    advice: () => {
+      const refusal = current()?.refusal;
+      return refusal && reasonText(refusal.code, refusal.payload.details);
     },
     resolution: () => {
       const resolution = current()?.resolution;
