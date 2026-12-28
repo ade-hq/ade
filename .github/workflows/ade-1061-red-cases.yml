@@ -1,0 +1,96 @@
+name: ADE-1061 joined 744 baseline
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1061-red-cases"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: c942ca31bd0d9a94cb8938b8a05b291625e5facf
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: Clippy and individual baselines (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the product tree
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1061-red-cases.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the UI assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - name: Compile fixture cases
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Compare each baseline with its recorded expectation
+        run: |
+          mkdir -p artifacts/ade-1061
+          status=0
+          run_case() {
+            local case_name=$1
+            local red=${2-}
+            local log="artifacts/ade-1061/$case_name.log"
+            local result=0
+            echo "::group::$case_name"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" > "$log" 2>&1 || result=$?
+            cat "$log"
+            if ! grep -Eq '^running 1 test[[:space:]]*$' "$log"; then
+              echo 'No single case ran.'
+              status=1
+            elif [[ -z "$red" ]] && [[ "$result" -eq 0 ]]; then
+              echo "Proof guard green: $case_name"
+            elif [[ -n "$red" ]] && [[ "$result" -ne 0 ]] && grep -Fq -- "$red" "$log"; then
+              echo "Proof red at expected assertion: $case_name"
+            else
+              echo "Unexpected baseline result: $case_name"
+              status=1
+            fi
+            echo '::endgroup::'
+          }
+          run_case an_undated_cut_moves_to_a_checked_successor_after_thirty_minutes 'waiting for the checked Codex start at thirty minutes'
+          run_case an_undated_cut_still_requires_a_proved_payer_at_thirty_minutes 'waiting for the reason why nothing moved'
+          run_case an_undated_cut_still_refuses_extra_charges_at_thirty_minutes 'waiting for the reason why nothing moved'
+          run_case turning_off_the_plan_holds_an_undated_cut_after_thirty_minutes
+          run_case a_plain_429_continues_the_same_session_once_after_a_fresh_room_answer
+          run_case the_first_model_only_stop_writes_one_line_without_conversation_text 'managed_tests.rs:1540:'
+          run_case a_pre_stop_quota_request_cannot_supply_a_reset_to_an_undated_stop
+          run_case a_pressed_resume_keeps_letters_held_at_an_undated_limit 'a pressed resume delivered the queued letter at an undated stop'
+          run_case the_limit_tab_names_the_active_wait_and_only_a_proved_reset 'undated_press.rs:117:'
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1061-proof-${{ matrix.os }}
+          path: artifacts/ade-1061/
+          if-no-files-found: ignore
