@@ -36,6 +36,15 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 #[path = "fixtures/real_client.rs"]
 mod real_client;
+
+#[path = "fixtures/owned_key_cache_probe.rs"]
+mod owned_key_cache_probe;
+
+#[test]
+#[ignore = "isolated hosted synthetic key cache measurement"]
+fn owned_key_cache_through_the_real_client() {
+    owned_key_cache_probe::run("claude", keeps_dialogue_package);
+}
 use real_client::{Core, PROJECTS};
 
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";

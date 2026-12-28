@@ -1,0 +1,118 @@
+name: ADE-924 real clients and linked key replacement
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-cache]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  key-cache:
+    name: "${{ matrix.client }} ${{ matrix.version }} ${{ matrix.mode }}"
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { client: claude, version: "2.1.358", mode: default }
+          - { client: claude, version: "2.1.358", mode: 60s }
+          - { client: codex, version: "0.178.0", mode: default }
+          - { client: codex, version: "0.178.0", mode: 60s }
+          - { client: codex, version: "0.178.0", mode: "401" }
+          - { client: codex, version: "0.180.0", mode: default }
+          - { client: codex, version: "0.180.0", mode: 60s }
+          - { client: codex, version: "0.180.0", mode: "401" }
+    env:
+      CLIENT: ${{ matrix.client }}
+      VERSION: ${{ matrix.version }}
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Fetch the pinned official client
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ade-924-key-cache"
+          mkdir -m 700 "$root"
+          if [[ "$CLIENT" == claude ]]; then
+            sha=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+            curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
+              "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude" \
+              --output "$root/claude"
+            printf '%s  %s\n' "$sha" "$root/claude" | sha256sum --check --strict
+          else
+            name=codex-x86_64-unknown-linux-musl
+            case "$VERSION" in
+              0.178.0) sha=0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f ;;
+              0.180.0) sha=5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 ;;
+              *) exit 1 ;;
+            esac
+            curl --fail --silent --show-error --location --max-time 60 --proto '=https' \
+              "https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz" \
+              --output "$root/codex.tar.gz"
+            printf '%s  %s\n' "$sha" "$root/codex.tar.gz" | sha256sum --check --strict
+            tar -xzf "$root/codex.tar.gz" -C "$root" "$name"
+            mv "$root/$name" "$root/codex"
+          fi
+          chmod 700 "$root/$CLIENT"
+      - name: Install pinned Bun, build libraries, a user bus and a keyring
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build the isolated core fixture
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run build
+          python3 .github/probe-924-key-cache/prepare.py "$CLIENT" "$MODE"
+          target="${CLIENT}_real"
+          build="$RUNNER_TEMP/ade-924-key-cache/build.json"
+          cargo test --locked -p ade-core --features test-loopback --test "$target" --no-run \
+            --message-format=json-render-diagnostics > "$build"
+          selected=$(jq -r --arg target "$target" 'select(.target.name? == $target and .executable != null) | .executable' "$build")
+          [[ -x "$selected" ]]
+          printf '%s\n' "CASES=$selected" >> "$GITHUB_ENV"
+      - name: Measure the real core and client on isolated loopback
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ade-924-key-cache"
+          mkdir -m 700 "$root/home" "$root/scratch" "$root/keyring"
+          cat > "$root/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          root=$1 node=$2 runner=$3 cases=$4 client=$5 version=$6 mode=$7
+          actual=$("$root/$client" --version)
+          if [[ "$client" == claude ]]; then
+            [[ "$actual" == "$version (Claude Code)" ]]
+          else
+            [[ "$actual" == "codex-cli $version" ]]
+          fi
+          printf '%s\n' "$actual"
+          printf %s throwaway-fixture | gnome-keyring-daemon --daemonize --unlock --components=secrets \
+            --control-directory="$root/keyring" >/dev/null
+          gdbus wait --session --timeout=10 org.freedesktop.secrets
+          gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+            --method org.freedesktop.Secret.Service.SetAlias default \
+            /org/freedesktop/secrets/collection/login >/dev/null
+          exec "$node" "$runner" "$cases" "$root/$client" "$client" "$mode"
+          SCRIPT
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            other_up=$(ip -o link show up | cut -d: -f2 | tr -d " " | grep -vx lo || :)
+            [[ -z "$other_up" && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
+            exec sudo -u "$1" -- env -i HOME="$2/home" TMPDIR="$2/scratch" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+              XDG_RUNTIME_DIR="$3" DBUS_SESSION_BUS_ADDRESS="unix:path=$3/bus" \
+              systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+              bash "$2/run.sh" "$2" "$4" "$5" "$6" "$7" "$8" "$9"
+          ' _ "$(id -un)" "$root" "$runtime" "$(command -v node)" \
+            "$GITHUB_WORKSPACE/.github/probe-924-key-cache/stand-ins.mjs" "$CASES" "$CLIENT" "$VERSION" "$MODE"

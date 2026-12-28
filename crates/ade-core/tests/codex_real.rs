@@ -24,6 +24,15 @@ use serde_json::{Value, json};
 
 #[path = "fixtures/real_client.rs"]
 mod real_client;
+
+#[path = "fixtures/owned_key_cache_probe.rs"]
+mod owned_key_cache_probe;
+
+#[test]
+#[ignore = "isolated hosted synthetic key cache measurement"]
+fn owned_key_cache_through_the_real_client() {
+    owned_key_cache_probe::run("codex", |_| {});
+}
 use real_client::Core;
 
 const TRUST: &str = "Trust all and continue";

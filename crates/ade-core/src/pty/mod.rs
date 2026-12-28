@@ -434,6 +434,18 @@ impl Manager {
             }
         }
         session.publish_key_route_refusal(service, &store, generation, None);
+        #[cfg(feature = "test-loopback")]
+        if let Some(path) = std::env::var_os("ADE_924_PROBE_HELPER_TRACE")
+            && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path)
+        {
+            let label = if row.account.key.as_ref()?.replaced_at.is_some() {
+                "new"
+            } else {
+                "old"
+            };
+            let line = format!("{} {label}\n", now());
+            let _ = std::io::Write::write_all(&mut file, line.as_bytes());
+        }
         Some(key)
     }
 
