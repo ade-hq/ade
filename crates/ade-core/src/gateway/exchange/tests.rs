@@ -492,3 +492,44 @@ async fn anthropic_count_includes_the_margin_and_a_complete_message_settles() {
     // 3,000 at $4/M and 30,000 at $20/M round up to $0.62.
     assert_eq!(accounting(&fixture.store), (0, 62, 0));
 }
+
+#[tokio::test]
+async fn a_vendor_error_keeps_the_status_and_safe_code_without_echoing_a_credential() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let body = r#"{"error":{"code":"insufficient_quota","message":"synthetic private detail"}}"#;
+    let server = tokio::spawn(async move {
+        let (mut socket, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        socket.write_all(format!(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ).as_bytes()).await.unwrap();
+    });
+    let key = format!("synthetic-{}", Uuid::now_v7());
+    let model = Fixture::model();
+    let request = Request {
+        binding: fixture.binding,
+        key_slot: fixture.slot,
+        project_id: None,
+        task_id: None,
+        model: &model,
+        body: json!({"model":"stand-in-model", "input":"hello", "max_output_tokens":16}),
+        prior: None,
+        after_compaction: false,
+    };
+    let mut delivered = Vec::new();
+    assert_eq!(
+        upstream
+            .forward(&fixture.store, request, &key, &mut delivered)
+            .await,
+        Ok(Outcome::Unresolved(UsageIssue::MissingUsage)),
+    );
+    server.await.unwrap();
+    let delivered = String::from_utf8(delivered).unwrap();
+    assert!(delivered.starts_with("HTTP/1.1 429 "));
+    assert!(delivered.contains("insufficient_quota"));
+    assert!(!delivered.contains("synthetic private detail"));
+}
