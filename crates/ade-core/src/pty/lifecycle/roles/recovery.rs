@@ -22,7 +22,7 @@ use crate::{
     },
     supervisor::{
         duty::{self, MAX_ATTEMPTS},
-        recovery_reason::{FreshAfterBilling, RecoveryEndReason},
+        recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch},
     },
     wire::{
         JsonObject,
@@ -121,6 +121,15 @@ impl Attempt {
             until: Some(until),
             evidence: true,
             account: Some(account.to_owned()),
+        }
+    }
+
+    fn with_unreadable_conversation(self, unreadable: bool) -> Self {
+        match self {
+            Self::GiveUp(
+                RecoveryEndReason::NotResumable | RecoveryEndReason::UnsupportedResume,
+            ) if unreadable => Self::GiveUp(RecoveryEndReason::HandoverTranscriptUnavailable),
+            other => other,
         }
     }
 
@@ -308,7 +317,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     left_silent: bool,
     /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
-    fresh_after_billing: Option<FreshAfterBilling>,
+    launch: RecoveryLaunch,
 }
 
 /// The refusal of a start whose answer about the sign-in has aged.
@@ -497,6 +506,8 @@ struct Timed {
     answers: std::collections::BTreeMap<(String, bool), TimedAnswer>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
+    /// A handover could not read the previous conversation before admitting a launch.
+    transcript_unavailable: bool,
 }
 
 /// What this attempt has asked and heard so far.
@@ -630,12 +641,16 @@ impl Admission {
     }
 
     pub(in crate::pty::lifecycle) fn fresh_after_billing(&self) -> Option<FreshAfterBilling> {
-        self.fresh_after_billing
+        self.launch.billing()
+    }
+
+    pub(in crate::pty::lifecycle) fn launch(&self) -> RecoveryLaunch {
+        self.launch
     }
 
     pub(in crate::pty::lifecycle) fn set_handover_context(&mut self, has_context: bool) {
-        if self.fresh_after_billing.is_some() && !has_context {
-            self.fresh_after_billing = Some(FreshAfterBilling::WithoutContext);
+        if self.fresh_after_billing().is_some() && !has_context {
+            self.launch = RecoveryLaunch::FreshAfterBilling(FreshAfterBilling::WithoutContext);
         }
     }
 
@@ -840,9 +855,7 @@ impl Admission {
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
         episode.wait_reason = None;
-        episode.reason = self
-            .fresh_after_billing
-            .map(|outcome| outcome.code().into());
+        episode.reason = None;
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
         episode.wait_due_at = if self.left_silent {
@@ -854,6 +867,7 @@ impl Admission {
         episode.probe = 0;
         episode.due_at = None;
         let mut history = HistoryRow::of(&episode, RecoveryHistoryKind::Attempt, at);
+        history.reason = Some(self.launch.stored_reason());
         history.op_id = Some(self.op_id.clone());
         if self.duty.is_some() {
             history.source = RecoverySource::Duty;
@@ -1261,7 +1275,7 @@ impl Manager {
             );
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
-                None => otherwise,
+                None => otherwise.with_unreadable_conversation(timed.transcript_unavailable),
             };
             let planned = |id: &str| {
                 plan.as_ref().is_some_and(|plan| {
@@ -1735,7 +1749,7 @@ impl Manager {
                 .as_ref()
                 .filter(|_| check != OwnRecoveryRoute::Again)
                 .map(|answer| answer.at),
-            fresh_after_billing: None,
+            launch: RecoveryLaunch::Resume,
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -2061,7 +2075,7 @@ impl Manager {
                 by_time: proven,
                 left_silent: timed.left_silent,
                 asked: asked_at,
-                fresh_after_billing: None,
+                launch: RecoveryLaunch::Resume,
             };
             let retry_fresh = matches!(
                 &request.intent,
@@ -2094,6 +2108,8 @@ impl Manager {
                     if managed_plan::start_fresh_on(&mut request, &pick) {
                         continue;
                     }
+                    let switched_to = (pick.selected.tuple.client != exact.binding.client)
+                        .then_some(pick.selected.tuple.client);
                     self.managed_handover(
                         service,
                         store,
@@ -2115,8 +2131,15 @@ impl Manager {
                                 by_time: proven,
                                 left_silent: timed.left_silent,
                                 asked: asked_at,
-                                fresh_after_billing: billing_refused
-                                    .then_some(FreshAfterBilling::WithContext),
+                                launch: if billing_refused {
+                                    RecoveryLaunch::FreshAfterBilling(
+                                        FreshAfterBilling::WithContext,
+                                    )
+                                } else {
+                                    RecoveryLaunch::Fresh(
+                                        crate::wire::agents::RecoveryFreshSession { switched_to },
+                                    )
+                                },
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -2164,6 +2187,9 @@ impl Manager {
             } else if codex_rights::unanswered(&cause) {
                 unanswered = unanswered.or_else(|| Some(("busy", exact.source.clone())));
             }
+            timed.transcript_unavailable |=
+                cause.details.get("reason").and_then(|value| value.as_str())
+                    == Some(RecoveryEndReason::HandoverTranscriptUnavailable.code());
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
                 excluded.insert(account.account.id);
@@ -2901,6 +2927,49 @@ fn name(value: RecoveryAuthority) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_conversation_keeps_a_billing_refusal() {
+        let result =
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute).with_unreadable_conversation(true);
+        assert!(matches!(
+            result,
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute)
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_conversation_keeps_the_sign_in_wait() {
+        let result = Attempt::Wait {
+            reason: "sign_in",
+            until: None,
+            evidence: false,
+            account: Some("own".into()),
+        }
+        .with_unreadable_conversation(true);
+        assert!(matches!(
+            result,
+            Attempt::Wait {
+                reason: "sign_in",
+                until: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_conversation_keeps_the_announced_limit_reset() {
+        let result = Attempt::Wait {
+            reason: "limit",
+            until: Some(250),
+            evidence: true,
+            account: Some("other".into()),
+        }
+        .with_unreadable_conversation(true);
+        assert!(matches!(result, Attempt::Wait {
+            reason: "limit", until: Some(250), evidence: true, account: Some(account),
+        } if account == "other"));
+    }
 
     /// Event: the start of a recovery is refused before any try is made. Each final refusal ends the
     /// recovery with a word that the person can read, also one that became true since the last look.

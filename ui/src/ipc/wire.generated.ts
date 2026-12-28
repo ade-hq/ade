@@ -5074,6 +5074,7 @@ export type Common_RecoveryHistoryEntry = {
   to_generation: number | null;
   account_id: Common_Uuid7 | null;
   reason: string | null;
+  fresh_session?: Common_RecoveryFreshSession;
   due_at: Common_Timestamp | null;
   op_id: Common_Uuid7 | null;
 };
@@ -7487,6 +7488,7 @@ export type Common_RoleRecovery = {
     cause: Common_RecoveryCause;
     reason: string | null;
     replacement_generation?: number;
+    fresh_session?: Common_RecoveryFreshSession;
     successor_charges?: {
       possible: Common_RecoveryChargeGroup;
       unchecked: Common_RecoveryChargeGroup;
@@ -7619,6 +7621,10 @@ export type Common_AgentQuestionChoice = {
 };
 
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
+
+export type Common_RecoveryFreshSession = {
+  switched_to: Common_AccountClient | null;
+};
 
 export type Common_AdapterHandoverTarget = {
   local?: Common_LocalDestination;
