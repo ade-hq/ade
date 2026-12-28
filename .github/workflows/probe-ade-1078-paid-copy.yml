@@ -1,0 +1,183 @@
+name: ADE-1078 known paid account notice
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1078-paid-copy"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  role-tab:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the known paid account scene
+        run: bun run e2e:browser role-tab.spec.ts --project="${{ matrix.engine }}" --grep="ADE-1078 shows the known cost of resuming Codex on a key"
+      - if: matrix.engine == 'webkit'
+        name: Check that the unproven payer warning stays visible
+        run: bun run e2e:browser role-tab.spec.ts --project=webkit --grep="ADE-1078 describes the payer before a unproven Codex start"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1078-paid-copy-${{ matrix.engine }}
+          path: artifacts/browser
+  linux:
+    if: github.repository == 'ade-hq/ade'
+    name: Billing recovery letter (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      FEATURES: test-loopback,sandbox
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Read the PM letter after both billing recovery paths
+        run: |
+          name=ipc::control::tests::account_plan::recovery_letters::a_billing_recovery_asks_the_pm_to_restate_the_task_only_without_context
+          mkdir -p proof-logs
+          cargo test --locked -p ade-core --features "$FEATURES" --lib "$name" -- --exact --nocapture 2>&1 | tee proof-logs/recovery-letter.log
+          grep -F "test $name ... ok" proof-logs/recovery-letter.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-pm-letter-${{ runner.os }}
+          path: proof-logs/
+  windows:
+    if: github.repository == 'ade-hq/ade'
+    name: Billing recovery letter (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 22
+    env:
+      FEATURES: test-loopback
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Read the PM letter after both billing recovery paths
+        run: |
+          name=ipc::control::tests::account_plan::recovery_letters::a_billing_recovery_asks_the_pm_to_restate_the_task_only_without_context
+          mkdir -p proof-logs
+          cargo test --locked -p ade-core --features "$FEATURES" --lib "$name" -- --exact --nocapture 2>&1 | tee proof-logs/recovery-letter.log
+          grep -F "test $name ... ok" proof-logs/recovery-letter.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-pm-letter-${{ runner.os }}
+          path: proof-logs/
+  letter-control:
+    if: github.repository == 'ade-hq/ade'
+    name: Billing recovery letter without the task reminder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      FEATURES: test-loopback,sandbox
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Remove the task reminder from the letter
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "crates/ade-core/src/supervisor/duty.rs";
+          const source = readFileSync(path, "utf8");
+          const sentence = '" Give the agent its task again."';
+          if (source.split(sentence).length !== 2) throw new Error("expected one task reminder");
+          writeFileSync(path, source.replace(sentence, '""'));
+          JS
+      - name: Confirm the missing reminder fails the assertion
+        run: |
+          name=ipc::control::tests::account_plan::recovery_letters::a_billing_recovery_asks_the_pm_to_restate_the_task_only_without_context
+          mkdir -p proof-logs
+          set +e
+          cargo test --locked -p ade-core --features "$FEATURES" --lib "$name" -- --exact --nocapture 2>&1 | tee proof-logs/recovery-letter.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -eq 101
+          grep -F "test $name ... FAILED" proof-logs/recovery-letter.log
+          grep -F "without context the PM must be asked to give the task again:" proof-logs/recovery-letter.log
+          exit 1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-pm-letter-control
+          path: proof-logs/
