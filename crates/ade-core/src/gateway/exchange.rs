@@ -460,12 +460,13 @@ impl Upstream {
         match provider {
             Provider::OpenAi => request.bearer_auth(key),
             Provider::Anthropic => {
-                let mut key = HeaderValue::from_str(key);
-                if let Ok(value) = &mut key {
-                    value.set_sensitive(true);
-                }
+                let Ok(mut header) = HeaderValue::from_str(key) else {
+                    // Let reqwest retain its builder error. It cannot send it.
+                    return request.header("x-api-key", key);
+                };
+                header.set_sensitive(true);
                 request
-                    .header("x-api-key", key)
+                    .header("x-api-key", header)
                     .header("anthropic-version", "2023-06-01")
             }
         }

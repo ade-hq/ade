@@ -39,7 +39,6 @@ impl Prepared {
                 return Err(Failure::UnsupportedOption);
             }
         }
-        let input = &body[model.provider.input_field()];
         let (canonical, last_opaque_end) = canonical_input(&count, model.provider.input_field())?;
         let count = Value::Object(count);
         let output = fields
