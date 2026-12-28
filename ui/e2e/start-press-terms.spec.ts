@@ -494,7 +494,8 @@ test.describe("ADE-1096 start terms", () => {
       );
       const before = await sentTimes(page, "agent.relaunch");
       await clickAfterBlur(button, async () => {
-        await changePlan(page, blockedPlan(third));
+        await answerWith(page, planOp, blockedPlan(third));
+        await updateAccount(page, { ...third, updated_at: ago(0) });
         await expect(button).toHaveText(accountText.startByPlan(third.label));
       });
       await expectNoRequest(page, "agent.relaunch", before);
