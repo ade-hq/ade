@@ -1241,9 +1241,16 @@ async fn meets_its_limit(core: &Core, role: &mut Role) {
 
 /// A turn of the role's ends by itself.
 async fn ends_a_turn_well(core: &Core, role: &mut Role) {
-    role.reports("UserPromptSubmit", json!({"prompt": "Try once more"}))
-        .await;
-    role.reports("Stop", json!({"background_tasks": []})).await;
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt": "Try once more", "prompt_id": "successful-after-room"}),
+    )
+    .await;
+    role.reports(
+        "Stop",
+        json!({"background_tasks": [], "prompt_id": "successful-after-room"}),
+    )
+    .await;
     wait("the end of the turn", || {
         (role.state(core) == "waiting_input").then_some(())
     })
