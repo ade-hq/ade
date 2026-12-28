@@ -709,7 +709,7 @@ export function RoleTabHeader(props: {
         setPending(undefined);
         return;
       }
-      const live = readRestartTerms(session, true);
+      const live = readRestartTerms(session, true, action);
       if (!sameRestartTerms(terms, live)) {
         // The first answer belongs to the words already shown.
         setPending({
@@ -2254,36 +2254,38 @@ export function RoleTabHeader(props: {
     }
     return payer && strings.waiting.payer.unknown(payer);
   };
-  const sessionCost = (
-    session: LaunchSession,
-    live = false,
+  const sessionCostTerms = (session: LaunchSession, live: boolean) => ({
+    payer: payerWarning(session, live),
+    account: sessionCostAccount(session, live),
+  });
+  const chargeLine = (
+    { payer, account }: ReturnType<typeof sessionCostTerms>,
     form?: "narrow-card",
   ) =>
-    [
-      payerWarning(session, live),
-      accountCostHint(sessionCostAccount(session, live), form),
-    ]
-      .filter(Boolean)
-      .join(" ") || undefined;
+    [payer, accountCostHint(account, form)].filter(Boolean).join(" ") ||
+    undefined;
+  const sessionCost = (session: LaunchSession, live = false) =>
+    chargeLine(sessionCostTerms(session, live));
   const readRestartTerms = (
     session: LaunchSession,
     live = false,
+    action?: ReturnType<typeof pending>,
   ): RestartTerms => {
-    const lookup = pending()?.resolve;
+    const lookup = action?.restart?.session === session && action.resolve;
     const named = lookup
-      ? live
-        ? readConfirmationAccount()
-        : confirmationAccount()
+      ? readConfirmationAccount()
       : sessionResolution(session, live);
+    const resolved =
+      named &&
+      (lookup
+        ? liveResolution(named.resolution, props.controls.accounts())
+        : named.resolution);
     return {
       named,
-      account: named && resolutionLine(named.resolution, session),
-      cost: named
+      account: resolved && resolutionLine(resolved, session),
+      cost: resolved
         ? lookup
-          ? accountCostHint(
-              liveResolution(named.resolution, props.controls.accounts())
-                .account,
-            )
+          ? accountCostHint(resolved.account)
           : sessionCost(session, live)
         : strings.core.launchAccount.maybePaidStart,
     };
@@ -2299,7 +2301,7 @@ export function RoleTabHeader(props: {
     if (!action?.restart || restartReading()) return undefined;
     const { session, terms } = action.restart;
     if (terms && !action.resolve) return undefined;
-    const live = readRestartTerms(session, true);
+    const live = readRestartTerms(session, true, action);
     return terms && sameRestartTerms(terms, live)
       ? undefined
       : { action, session, live };
@@ -2330,9 +2332,8 @@ export function RoleTabHeader(props: {
     return strings.core.launchAccount.maybePaidStart;
   };
   const startCostId = createUniqueId();
-  const startCostLine = (
+  const startCostTerms = (
     live = false,
-    form?: "narrow-card",
     session = live ? readStartSession() : startSession(),
     surface: "tab" | "menu" | "palette" = "tab",
   ) => {
@@ -2343,35 +2344,41 @@ export function RoleTabHeader(props: {
       (surface === "tab" && hidesRefusedStart(session))
     )
       return;
-    const known = sessionCost(session, live, form);
-    if (known) return known;
     const answered =
       accountPlan.mode() === "none"
         ? sessionResolution(session, live)
         : launchPreviews[session].preview();
-    if (
-      !answered &&
-      (surface !== "tab" || paletteSession() || !limitNote()?.describes)
-    )
-      return strings.core.launchAccount.maybePaidStart;
+    return {
+      ...sessionCostTerms(session, live),
+      fallback:
+        !answered &&
+        (surface !== "tab" || paletteSession() || !limitNote()?.describes),
+    };
   };
+  const startCostLine = (
+    terms: ReturnType<typeof startCostTerms>,
+    form?: "narrow-card",
+  ) =>
+    terms &&
+    (chargeLine(terms, form) ??
+      (terms.fallback ? strings.core.launchAccount.maybePaidStart : undefined));
+  // Hold what may be charged, and draw it in the card's current width.
+  const heldStartCost = press.hold(() => startCostTerms());
   const cost = useChargeNotice(
     startCostId,
-    () =>
-      payerWarning(startSession())
-        ? undefined
-        : sessionCostAccount(startSession()),
+    () => {
+      const terms = heldStartCost();
+      return terms?.payer ? undefined : terms?.account;
+    },
     () =>
       startCostLine(
-        false,
+        heldStartCost(),
         props.stoppedNotesMount && props.narrowStoppedNotes
           ? "narrow-card"
           : undefined,
       ),
   );
-  const startCost = press.hold(cost.visible);
-  // Compare the same wording on both sides of a press, even across a resize.
-  const heldStartCostLine = press.hold(startCostLine);
+  const startCost = cost.visible;
   const shownStartHint = press.hold(startHint);
   const startWaiting = press.hold(() => naming(startSession()));
   const planStartAccount = (session = readStartSession()) =>
@@ -2394,7 +2401,8 @@ export function RoleTabHeader(props: {
           : live
             ? planStartAccount()
             : shownPlanStartAccount(),
-      cost: live ? startCostLine(true) : heldStartCostLine(),
+      // Use the same form of the words on both sides of a resize.
+      cost: startCostLine(live ? startCostTerms(true) : heldStartCost()),
       blocked: Boolean(startActionReason()),
     };
   };
@@ -2404,7 +2412,7 @@ export function RoleTabHeader(props: {
   );
   const menuCost = (session: LaunchSession) =>
     stopped()
-      ? startCostLine(false, undefined, session, "menu")
+      ? startCostLine(startCostTerms(false, session, "menu"))
       : naming(session)
         ? undefined
         : usesRestartDisclosure(session)
@@ -3157,7 +3165,7 @@ export function RoleTabHeader(props: {
     );
   const notice = useNotice();
   const showPaletteStartCost = (session: LaunchSession) => {
-    if (!startCostLine(true, undefined, session, "palette")) return false;
+    if (!startCostLine(startCostTerms(true, session, "palette"))) return false;
     setPaletteStart({
       terminal: props.terminal.id,
       generation: props.terminal.generation,
