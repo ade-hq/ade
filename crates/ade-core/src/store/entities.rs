@@ -565,6 +565,18 @@ pub(super) fn apply_changes(
             } => {
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
             }
+            Change::PutCodexTaskStart {
+                start,
+                first_prompt,
+            } => super::codex_task_starts::put(connection, start, *first_prompt)?,
+            Change::RemoveCodexTaskStart(op_id) => {
+                super::codex_task_starts::remove(connection, op_id)?
+            }
+            Change::SetCodexTaskSetup {
+                home,
+                revision,
+                terminal,
+            } => super::codex_task_starts::set_setup(connection, home, revision, terminal)?,
             Change::PutRoleIntroduction { role, text } => {
                 super::creations::put_introduction(connection, role, text)?
             }

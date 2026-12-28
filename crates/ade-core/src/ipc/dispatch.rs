@@ -1623,6 +1623,35 @@ impl Service {
                         .map(|approval| approval.approval_id.as_str()),
                 )?
             }
+            Request::CodexTaskStarts(_) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                let store = shared.lock().expect("store poisoned");
+                object(json!({"starts": crate::pty::list_codex_task_starts(&store)?}))
+            }
+            Request::CodexTaskStartAction(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                self.pty
+                    .codex_task_start_action(self, &shared, &call.args)?;
+                JsonObject::new()
+            }
+            Request::CodexTaskSetup(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                self.pty.open_codex_task_setup(
+                    self,
+                    &shared,
+                    receipt.as_ref().ok_or_else(internal)?,
+                    &call.args.start_id,
+                )?
+            }
             Request::RoleRemove(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 self.pty.remove_role_with_approval(

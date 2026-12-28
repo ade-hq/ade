@@ -144,6 +144,9 @@ requests! {
     AccountProjectionRollback(Call<accounts::ProjectionRollbackArgs>) => "account.projection.rollback", "accounts", "projection_rollback_request";
     AccountProjectionResolve(Call<accounts::ProjectionResolveArgs>) => "account.projection.resolve", "accounts", "projection_resolve_request";
     AgentStart(Box<IdempotentCall<agents::StartArgs>>) => "agent.start", "agents", "start_request";
+    CodexTaskStarts(Call<EmptyArgs>) => "agent.codex_task_starts", "agents", "codex_task_starts_request";
+    CodexTaskSetup(IdempotentCall<agents::CodexTaskSetupArgs>) => "agent.codex_task_setup", "agents", "codex_task_setup_request";
+    CodexTaskStartAction(Call<agents::CodexTaskStartActionArgs>) => "agent.codex_task_start_action", "agents", "codex_task_start_action_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";

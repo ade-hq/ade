@@ -1,6 +1,7 @@
 //! Role operations own the tab identity. The terminal lifecycle owns its process.
 
 mod adoption;
+pub(in crate::pty) mod codex_task_start;
 #[cfg(test)]
 mod introduction_tests;
 #[cfg(test)]
@@ -143,6 +144,7 @@ struct StartAttempt {
     first_refusal: Option<super::Failure>,
     codex_history: Option<CodexHistory>,
     press: Option<order::PersonsPress>,
+    held: Option<codex_task_start::Retry>,
 }
 
 struct CodexHistory {
@@ -1316,6 +1318,20 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        self.start_role_request(service, store, receipt, caller, args, approval_id, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_role_request(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        caller: &crate::ipc::Caller,
+        args: &StartArgs,
+        approval_id: Option<&str>,
+        held: Option<codex_task_start::Retry>,
+    ) -> Result<JsonObject> {
         if !is_person(&receipt.request.principal) {
             if let Some(confirmation) = &args.confirm_unknown_limit {
                 service
@@ -1334,7 +1350,10 @@ impl Manager {
             && args.confirm_full_limit.is_none()
             && args.confirm_unknown_limit.is_none();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
-        let mut attempt = StartAttempt::default();
+        let mut attempt = StartAttempt {
+            held,
+            ..StartAttempt::default()
+        };
         self.start_role_choosing(
             service,
             store,
@@ -1805,6 +1824,13 @@ impl Manager {
         let operations = self.project_role_operations(&args.project_id);
         let own_turn = self.role_turn(&args.project_id, &args.role.key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
+        {
+            let db = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*db)? {
+                return Ok(result);
+            }
+            codex_task_start::check_held(&db, receipt, args, attempt.held.as_ref())?;
+        }
         // The vendor read must finish before the project, repository or tab is locked.
         let antigravity = if client == AccountClient::Antigravity
             && managed_plan.is_none()
@@ -1877,6 +1903,11 @@ impl Manager {
             gates
         };
         let past_cwd = past.as_ref().map(|selection| selection.cwd.clone());
+        let staged_role = attempt
+            .held
+            .as_ref()
+            .is_some_and(codex_task_start::Retry::staged);
+        let held_retry = attempt.held.clone();
         let mut read = || -> Result<StartRead> {
             let scan = args.resume_from_session.as_ref().map(|request| {
                 adoption::Scan::read(
@@ -1890,6 +1921,7 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(StartRead::Done(result));
             }
+            codex_task_start::check_held(&store, receipt, args, held_retry.as_ref())?;
             let project = role_project_record(&store, &args.project_id)?;
             // The stored mode decides (core-ipc 15.4): a team project takes any role key.
             let mode = if past_cwd.is_some() {
@@ -2036,7 +2068,7 @@ impl Manager {
             let cwd = past_cwd.as_ref().unwrap_or(cwd);
             let location = role_location(service, &store, &args.project_id, cwd)?;
             let at = now();
-            let registered_role = existing.is_some();
+            let registered_role = existing.is_some() && !staged_role;
             // A role a creation wrote starts with its stored first prompt unless the request
             // brings its own (core-ipc 13.4). The prompt stays as the role's brief afterwards
             // (core-ipc 15.4, 16.6), so only a role that never started takes it.
@@ -2586,6 +2618,7 @@ impl Manager {
                 payer,
             ),
         );
+        let hook_wait = codex_task_start::check(service, &launch, attempt.held.as_ref())?;
         let _order = operations.lock().expect("role operations poisoned");
         let before = seen.take();
         let turn = repository_turn(service, store, &args.project_id)?;
@@ -2602,6 +2635,18 @@ impl Manager {
                 facts.adoption
             }
         };
+        if let Some(wait) = hook_wait {
+            return self.hold_codex_task_start(
+                service,
+                store,
+                receipt,
+                args,
+                approval_id,
+                &launch,
+                registered_role,
+                wait,
+            );
+        }
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let result = if let Some(source) = adoption {
@@ -4498,6 +4543,24 @@ impl Manager {
                 None
             };
             assignment_id = task_change.as_ref().map(|(_, planned)| planned.id.clone());
+            let held = if let Some(receipt) = receipt.as_ref().filter(|receipt| {
+                receipt.request.op == "agent.start" && role.client == AccountClient::Codex
+            }) {
+                store
+                    .codex_task_start(&receipt.request.op_id.to_string())
+                    .map_err(store_failure)?
+            } else {
+                None
+            };
+            if let Some(held) = &held {
+                let caller = codex_task_start::held_caller(service, &store, held)?;
+                if held.role_id != role.id
+                    || task_start.as_ref().map(|start| &start.caller) != Some(&caller)
+                {
+                    return Err(codex_task_start::changed());
+                }
+                changes.push(Change::RemoveCodexTaskStart(&held.op_id));
+            }
             let decision = (account_pick.as_ref())
                 .filter(|_| admits)
                 .and_then(|pick| pick.admitted(None, row.generation))

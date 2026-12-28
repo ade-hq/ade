@@ -305,6 +305,25 @@ pub(crate) fn read_settings(
     .filter(Value::is_object)
 }
 
+/// List only the definitions in the disposable ADE home constructed by the hook proof.
+pub(crate) fn list_hooks_in_probe_home(
+    platform: &Platform,
+    mut spec: LaunchSpec,
+    timeout: Duration,
+) -> Option<Vec<crate::homes::codex_hooks::HookRecord>> {
+    spec.args.push("app-server".into());
+    let params = json!({"cwds": [spec.cwd.to_str()?]});
+    let request = json!({"id": 1, "method": "hooks/list", "params": params});
+    let result = ask(
+        platform,
+        &spec,
+        &format!("{request}\n"),
+        Instant::now() + timeout,
+        None,
+    )?;
+    crate::homes::codex_trust::listed_records(&result)
+}
+
 /// Start the app-server of `spec` for one question and stop it again.
 fn ask(
     platform: &Platform,

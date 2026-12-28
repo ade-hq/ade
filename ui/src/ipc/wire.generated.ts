@@ -601,6 +601,36 @@ export type Wire = {
       result: Common_adapter_start_result;
       idempotent: true;
     };
+    "agent.codex_task_starts": {
+      args: Record<string, never>;
+      result: {
+        starts: {
+          start_id: Common_Uuid7;
+          project_id: Common_Uuid7;
+          role_id: Common_Uuid7;
+          task_id: Common_Uuid7;
+          account_id?: Common_Uuid7;
+          setup_terminal_id?: Common_Uuid7;
+          state: "waiting" | "declined" | "starting" | "reorder";
+        }[];
+      };
+      idempotent: false;
+    };
+    "agent.codex_task_start_action": {
+      args: {
+        start_id: Common_Uuid7;
+        action: "decline" | "proceed" | "cancel";
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
+    "agent.codex_task_setup": {
+      args: {
+        start_id: Common_Uuid7;
+      };
+      result: Terminals_TerminalResult;
+      idempotent: true;
+    };
     "agent.relaunch": {
       args: Common_adapter_relaunch_args;
       result: Common_adapter_relaunch_result;

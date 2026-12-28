@@ -536,21 +536,7 @@ impl<R: BufRead, W: Write> AppServer for StdioAppServer<R, W> {
 
     fn hooks_list(&mut self, cwd: &Path) -> Result<Vec<HookRecord>, Unavailable> {
         let result = self.call("hooks/list", json!({"cwds": [cwd.to_string_lossy()]}))?;
-        let entries = result
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or(Unavailable)?;
-        let mut records = Vec::new();
-        for entry in entries {
-            for hook in entry
-                .get("hooks")
-                .and_then(Value::as_array)
-                .ok_or(Unavailable)?
-            {
-                records.push(record(hook).ok_or(Unavailable)?);
-            }
-        }
-        Ok(records)
+        listed_records(&result).ok_or(Unavailable)
     }
 
     fn trust(
@@ -578,6 +564,16 @@ impl<R: BufRead, W: Write> AppServer for StdioAppServer<R, W> {
             Err(Unavailable) => Err(WriteError::Failed),
         }
     }
+}
+
+pub(crate) fn listed_records(result: &Value) -> Option<Vec<HookRecord>> {
+    let mut records = Vec::new();
+    for entry in result.get("data")?.as_array()? {
+        for hook in entry.get("hooks")?.as_array()? {
+            records.push(record(hook)?);
+        }
+    }
+    Some(records)
 }
 
 #[cfg(test)]

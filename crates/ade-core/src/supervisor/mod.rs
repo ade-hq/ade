@@ -1278,6 +1278,9 @@ impl Timer {
 async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
     let dispatch_queue = tokio::spawn(crate::pty::watch_dispatch_queue(Arc::downgrade(&service)));
+    let codex_task_starts = tokio::spawn(crate::pty::watch_codex_task_starts(Arc::downgrade(
+        &service,
+    )));
     let ci = tokio::spawn(crate::tasks::ci_receipts::poll_open_heads(Arc::downgrade(
         &service,
     )));
@@ -1429,6 +1432,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     machine.abort();
     ci.abort();
     dispatch_queue.abort();
+    codex_task_starts.abort();
     // A pass that runs now ends by itself at its next folder.
     if let Some(cleanup) = cleanup {
         cleanup.abort();

@@ -17,6 +17,9 @@ pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
 pub const STOP_CONTEXT_OP: &str = "adapter.stop_context";
 pub(crate) const OPS: &[&str] = &[
     "agent.start",
+    "agent.codex_task_starts",
+    "agent.codex_task_start_action",
+    "agent.codex_task_setup",
     "agent.relaunch",
     "agent.stop",
     "agent.usage",
@@ -864,6 +867,45 @@ pub struct StartArgs {
     pub control: Option<super::control::ControlStart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<super::tasks::TaskAssignArgs>,
+}
+
+wire_enum!(CodexTaskStartState {
+    Waiting,
+    Declined,
+    Starting,
+    Reorder
+});
+
+wire_enum!(CodexTaskStartAction {
+    Decline,
+    Proceed,
+    Cancel
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexTaskStartActionArgs {
+    pub start_id: Uuid7,
+    pub action: CodexTaskStartAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexTaskSetupArgs {
+    pub start_id: Uuid7,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodexTaskStartView {
+    pub start_id: Uuid7,
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub task_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_terminal_id: Option<Uuid7>,
+    pub state: CodexTaskStartState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
