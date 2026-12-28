@@ -3787,10 +3787,11 @@ export const en = {
           "It is not known who is signed in to the agent's account. The turn after your answer may cost money.",
         waits: {
           saved: "Your answer is saved.",
-          payer:
-            "Your answer is saved. The agent gets it when you press “Continue” on its tab.",
-          asking:
-            "Your answer is saved and waiting: adehq is asking who pays for the agent’s work.",
+          /** `goOn`: the name of that button. */
+          payer: (goOn: string) =>
+            `Your answer is saved. The agent gets it when you press “${goOn}” on its tab.`,
+          /** `state`: what `delivery.kept` says of the letter. */
+          and: (state: string) => `Your answer is saved and ${state}.`,
         },
       },
       write: {

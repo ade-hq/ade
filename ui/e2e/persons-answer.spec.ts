@@ -23,7 +23,7 @@ const words = {
     silent:
       "Неизвестно, кто вошёл в аккаунт агента. Ход после ответа может быть платным.",
     payer:
-      "Ответ сохранён. Агент получит его, когда вы нажмёте «Продолжить» на его вкладке.",
+      "Ответ сохранён. Агент получит его, когда вы нажмёте «Всё равно продолжить» на его вкладке.",
     waits:
       "Ответ сохранён. Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
     choose: "Согласен",
@@ -34,7 +34,7 @@ const words = {
     silent:
       "It is not known who is signed in to the agent's account. The turn after your answer may cost money.",
     payer:
-      "Your answer is saved. The agent gets it when you press “Continue” on its tab.",
+      "Your answer is saved. The agent gets it when you press “Go on anyway” on its tab.",
     waits:
       "Your answer is saved. Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
     choose: "Согласен",

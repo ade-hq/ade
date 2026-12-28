@@ -42,10 +42,12 @@ export function answerWaits(
   { kept, held }: AnswerWaits,
   client: Parameters<typeof heldLine>[1],
 ): string {
-  const text = strings.team.task.answer.waits;
-  if (kept === "asking") return text.asking;
-  // Nobody has said that another payer is there, so no button is promised.
-  if (held && !held.paid_elsewhere)
-    return `${text.saved} ${heldLine(held, client)}`;
-  return text.payer;
+  const { answer, delivery } = strings.team.task;
+  const text = answer.waits;
+  // While the client is asked, and for an agent that was only brought back, the tab has no line and
+  // no button of this.
+  if (kept === "asking" || !held) return text.and(delivery.kept[kept]);
+  if (held.paid_elsewhere)
+    return text.payer(strings.terminal.role.lettersHeld.goOn);
+  return `${text.saved} ${heldLine(held, client)}`;
 }

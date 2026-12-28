@@ -1,7 +1,7 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import type { Common_Terminal } from "../ipc/wire.generated";
-import { language, setLanguage } from "../strings";
+import { language, setLanguage, strings } from "../strings";
 import { answerWaits, createHeldAnswer } from "./held-answer";
 
 const silent = "payer_unanswered:1:7";
@@ -41,16 +41,21 @@ test("an answer that waits says why", () => {
       kept: "key" | "unknown" | "asking",
       held?: Parameters<typeof answerWaits>[0]["held"],
     ) => answerWaits({ kept, held }, "claude_code");
-    const payer =
-      "Your answer is saved. The agent gets it when you press “Continue” on its tab.";
+    const { goOn } = strings.terminal.role.lettersHeld;
+    const payer = `Your answer is saved. The agent gets it when you press “${goOn}” on its tab.`;
     const key = {
       id: "payer:1:1",
       since,
       paid_elsewhere: { kind: "key" },
     } as const;
     expect(says("key", key)).toBe(payer);
-    // A dialogue that was only brought back has no line of its own.
-    expect(says("unknown")).toBe(payer);
+    // An agent that was only brought back has no line and no button on its tab.
+    expect(says("key")).toBe(
+      "Your answer is saved and waiting: the agent’s work may be billed to an API key.",
+    );
+    expect(says("unknown")).toBe(
+      "Your answer is saved and waiting: it is not known who pays for the agent’s work.",
+    );
     expect(says("asking")).toBe(
       "Your answer is saved and waiting: adehq is asking who pays for the agent’s work.",
     );
@@ -59,6 +64,14 @@ test("an answer that waits says why", () => {
     );
     expect(says("unknown", { id: silent, since, signed_out: "nobody" })).toBe(
       "Your answer is saved. Nobody is signed in to the Claude Code account. Letters and events for the agent wait until you sign in.",
+    );
+    setLanguage("ru");
+    flush();
+    expect(says("key", key)).toBe(
+      `Ответ сохранён. Агент получит его, когда вы нажмёте «${strings.terminal.role.lettersHeld.goOn}» на его вкладке.`,
+    );
+    expect(says("key")).toBe(
+      "Ответ сохранён и ждёт: работа агента может оплачиваться по ключу API.",
     );
   } finally {
     setLanguage(previous);
