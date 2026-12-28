@@ -5,11 +5,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::{store::StoreError, supervisor::Service};
+use crate::{
+    store::{StoreError, UNDATED_LIMIT_HANDOFF_MS},
+    supervisor::Service,
+};
 
 use super::SharedStore;
-
-pub(super) const LONG_WAIT: i64 = 30 * 60_000;
 
 pub(super) fn look(
     service: &Arc<Service>,
@@ -31,7 +32,7 @@ pub(super) fn look(
         let mut due = Vec::new();
         for (account, waits) in waiting {
             let first = &waits[0];
-            if at.saturating_sub(first.since) < LONG_WAIT {
+            if at.saturating_sub(first.since) < UNDATED_LIMIT_HANDOFF_MS {
                 continue;
             }
             let Some(record) = store.account(&account)? else {
@@ -39,7 +40,7 @@ pub(super) fn look(
             };
             accounts.insert(account.clone());
             let reader = record.reads_undated_limits();
-            let next = reader.then(|| at.saturating_add(LONG_WAIT));
+            let next = reader.then(|| at.saturating_add(UNDATED_LIMIT_HANDOFF_MS));
             let Some(notify) = store.claim_undated_limit_read(&account, at, next)? else {
                 continue;
             };

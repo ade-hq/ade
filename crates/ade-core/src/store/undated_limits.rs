@@ -10,6 +10,8 @@ use crate::{
     wire::agents::{AccountClient, AdapterState},
 };
 
+pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
+
 pub(crate) struct UndatedLimitWait {
     pub(crate) account: String,
     pub(crate) terminal: String,
@@ -124,6 +126,7 @@ impl Store {
         account: &str,
         terminal: &str,
         limit: &CarriedLimit,
+        at: Millis,
     ) -> Result<bool, StoreError> {
         let mut wait = self
             .undated_limit_account_wait(account)?
@@ -133,8 +136,16 @@ impl Store {
             return Ok(false);
         }
         wait.told.insert(terminal.to_owned(), stop);
+        // Another agent on the same account joins the notice the person already got in
+        // this handoff interval. It still has its own row and is covered at handoff.
+        let send = !wait.immediate_notice.as_ref().is_some_and(|(first, sent)| {
+            first != terminal && *sent <= at && at - sent < UNDATED_LIMIT_HANDOFF_MS
+        });
+        if send {
+            wait.immediate_notice = Some((terminal.to_owned(), at));
+        }
         self.write_undated_limit_wait(account, &wait)?;
-        Ok(true)
+        Ok(send)
     }
 
     /// The first account claim also admits its single handoff notice.

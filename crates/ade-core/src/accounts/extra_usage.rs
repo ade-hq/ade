@@ -137,6 +137,9 @@ pub(crate) struct UndatedLimitWait {
     /// The notified stop of each terminal, by its original generation and time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) told: BTreeMap<String, (u64, i64)>,
+    /// The terminal and time of the last immediate account notice that was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) immediate_notice: Option<(String, i64)>,
 }
 
 fn undated_handoff_started() -> bool {

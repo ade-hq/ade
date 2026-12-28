@@ -186,10 +186,13 @@ pub(crate) fn read_with_mail(
         let immediate = wait.is_some()
             && if let Some(project) = tab.project {
                 store.agent_mode(project)? == Some(AdapterAgentMode::Single)
+                    || tab.binding.notes.contains(&AdapterNote::ManagedDialogue)
                     || store
                         .role(&tab.binding.role_id)?
                         .and_then(|role| role.control)
-                        .is_some_and(|control| control.set == ControlSet::Pm)
+                        .is_some_and(|control| {
+                            matches!(control.set, ControlSet::Pm | ControlSet::Lead)
+                        })
             } else {
                 false
             };

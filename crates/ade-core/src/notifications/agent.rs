@@ -338,7 +338,7 @@ impl Agent {
                     let tells = reading.immediate_undated_notice.as_ref().is_some_and(
                         |(account, limit)| {
                             store
-                                .claim_immediate_undated_notice(account, &self.terminal, limit)
+                                .claim_immediate_undated_notice(account, &self.terminal, limit, at)
                                 .unwrap_or(false)
                         },
                     );
