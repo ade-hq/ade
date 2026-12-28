@@ -349,6 +349,7 @@ type Setup = FixtureBuild & {
   /** Projects whose `role.list` answers only on `releaseRoles()`. */
   held: string[];
   holdMissingAccount?: true | "legacy";
+  allowStoppedStart?: boolean;
   starts: { role: Common_AdapterRole; terminal: Common_Terminal }[];
 };
 
@@ -589,7 +590,12 @@ function coreBridge(setup: Setup) {
             tab.generation === args.expect_generation,
         );
         const role = setup.roles.find((role) => role.id === args.role_id);
-        if (!found || found.state !== "lost" || !found.agent || !role)
+        if (!found?.agent || !role) return refuse(id, "invalid", {});
+        const startsStopped =
+          setup.allowStoppedStart &&
+          found.state === "exited" &&
+          args.session === "new";
+        if (found.state !== "lost" && !startsStopped)
           return refuse(id, "invalid", {});
         rosterRequests.push({ op, args });
         found.state = "running";
@@ -692,6 +698,7 @@ async function addCore(
     terminals?: Common_Terminal[];
     starts?: RoleSpec[];
     holdMissingAccount?: true | "legacy";
+    allowStoppedStart?: boolean;
   },
 ) {
   await addCoreBridge<Setup>(page, coreBridge, {
@@ -720,6 +727,7 @@ async function addCore(
     unreadableCode,
     held: (options.held ?? []).map((item) => item.id),
     holdMissingAccount: options.holdMissingAccount,
+    allowStoppedStart: options.allowStoppedStart,
     starts: (options.starts ?? []).map((spec) => ({
       role: roleOf(spec),
       terminal: terminalOf(spec)!,
@@ -880,6 +888,42 @@ function actionCore(page: Page) {
     terminals: [plainTab, lostTab],
     starts: [soloStart, adopted],
   });
+}
+
+const longRunning = longRoles[0]!;
+const referenceModel = terminalOf(longRunning)!;
+const reportedModel = {
+  ...referenceModel,
+  agent: { ...referenceModel.agent!, observed_model: "claude-opus-5-6" },
+} satisfies Common_Terminal;
+const secondInterrupted = {
+  ...interrupted,
+  serial: 93,
+  project: payments,
+  key: "interrupted",
+  title: "Прерванный агент",
+};
+const secondInterruptedTab = terminalOf(secondInterrupted)!;
+const secondLostTab = {
+  ...secondInterruptedTab,
+  state: "lost",
+  agent: {
+    ...secondInterruptedTab.agent!,
+    session: { ...lostTab.agent.session, id: uuid(6, 3) },
+  },
+} satisfies Common_Terminal;
+
+function compactActionCore(page: Page) {
+  return addCore(
+    page,
+    [...paymentRoles, longRunning, interrupted, secondInterrupted],
+    {
+      projects: [payments, longProject, recoveryProject],
+      terminals: [reportedModel, lostTab, secondLostTab],
+      tasks: [longTask],
+      allowStoppedStart: true,
+    },
+  );
 }
 
 function projectWithoutRoles(page: Page, key: string) {
@@ -1231,6 +1275,106 @@ test(
     });
   },
 );
+
+test("ADE-1145 role rows keep the same height in every state", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await compactActionCore(page);
+  await openAgents(page, "/?section=agents");
+  const rows = page.locator(".global-roster li.roster-item").filter({
+    has: page.locator("a.agent-row"),
+  });
+  await expect(rows).toHaveCount(7);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect
+      .poll(async () => {
+        const heights = await rows.evaluateAll((elements) =>
+          elements.map((element) => element.getBoundingClientRect().height),
+        );
+        return Math.max(...heights) - Math.min(...heights);
+      }, { message: `row height difference at ${width}px` })
+      .toBeLessThanOrEqual(1);
+  }
+});
+
+test("ADE-1145 Continue lines up just before the arrow across projects", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await compactActionCore(page);
+  await openAgents(page, "/?section=agents");
+  const links = [
+    row(page, interrupted.title, recoveryProject.name),
+    row(page, secondInterrupted.title, payments.name),
+  ];
+  const buttons = [];
+  for (const link of links) {
+    const button = link.locator("..").getByRole("button", {
+      name: "Продолжить",
+      exact: true,
+    });
+    await expect(button).toBeVisible();
+    const box = (await button.boundingBox())!;
+    const arrow = (await link.locator(".agent-row-open").boundingBox())!;
+    expect(box.x + box.width, "action ends before the arrow").toBeLessThanOrEqual(
+      arrow.x,
+    );
+    expect(
+      Math.abs(box.y + box.height / 2 - arrow.y - arrow.height / 2),
+    ).toBeLessThanOrEqual(1);
+    buttons.push(box);
+  }
+  expect(Math.abs(buttons[0]!.x - buttons[1]!.x)).toBeLessThanOrEqual(1);
+});
+
+test("ADE-1145 a stopped agent starts from its row once", async ({ page }) => {
+  await compactActionCore(page);
+  await openAgents(page, "/?section=agents");
+  const stopped = paymentRoles[2]!;
+  const link = row(page, stopped.title, payments.name);
+  const button = link.locator("..").getByRole("button", {
+    name: "Запустить",
+    exact: true,
+  });
+  await expect(link.locator(".agent-row-state")).toHaveText("Остановлен");
+  await button.click();
+  await expect(link.locator(".agent-row-state")).toHaveText("Работает");
+  await expect(button).toHaveCount(0);
+  expect(
+    (await requests(page)).filter(({ op }) => op === "agent.relaunch"),
+  ).toEqual([
+    expect.objectContaining({
+      args: expect.objectContaining({
+        role_id: roleOf(stopped).id,
+        expect_generation: 1,
+        session: "new",
+      }),
+    }),
+  ]);
+});
+
+test("ADE-1145 long names fit and a running model comes from the program", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await compactActionCore(page);
+  await openAgents(page, "/?section=agents");
+  const long = row(page, longRunning.title, longProject.name);
+  await expect(long.locator(".agent-row-name")).toHaveAttribute(
+    "title",
+    longRunning.title,
+  );
+  await expect(long.locator(".agent-row-account")).toHaveAttribute(
+    "title",
+    longAccount.label,
+  );
+  await expect(long.locator(".agent-row-model")).toHaveText("Claude Opus 5.6");
+  const unreported = row(page, "ПМ", payments.name);
+  await expect(unreported.locator(".agent-row-model")).toContainText(/неизвестн/i);
+  expect(await horizontalOverflow(page)).toEqual([]);
+});
 
 for (const locale of ["ru", "en"] as const) {
   for (const width of [390, 1024, 1200, 1440]) {
