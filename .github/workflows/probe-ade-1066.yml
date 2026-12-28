@@ -13,7 +13,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  compile:
+  cases:
     name: Probe ${{ matrix.part }} ${{ matrix.os }}
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
@@ -22,12 +22,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: compile, os: ubuntu-24.04 }
-          - { part: compile, os: windows-2025 }
+          - { part: red-pause, os: ubuntu-24.04 }
     defaults:
       run:
         shell: bash
-    steps: &steps
+    steps:
       - name: Keep line endings
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -82,28 +81,3 @@ jobs:
           CARGO_INCREMENTAL: "1"
           PYTHONUTF8: "1"
         run: bash scripts/ci/probe-ade-1066.sh
-
-  cases:
-    name: Probe ${{ matrix.part }} ${{ matrix.os }}
-    if: github.repository == 'ade-hq/ade'
-    needs: compile
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { part: signed, os: ubuntu-24.04 }
-          - { part: signed, os: windows-2025 }
-          - { part: brought, os: ubuntu-24.04 }
-          - { part: brought, os: windows-2025 }
-          - { part: red-tab, os: ubuntu-24.04 }
-          - { part: red-over, os: ubuntu-24.04 }
-          - { part: red-go, os: ubuntu-24.04 }
-          - { part: red-limits, os: ubuntu-24.04 }
-          - { part: red-pause, os: ubuntu-24.04 }
-          - { part: red-windows, os: windows-2025 }
-    defaults:
-      run:
-        shell: bash
-    steps: *steps

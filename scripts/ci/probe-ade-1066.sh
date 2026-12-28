@@ -128,7 +128,7 @@ red-answer)
   without=an_answer_without_that_line_waits_and_comes_once
   more=an_answer_waits_where_more_than_a_silence_is_known
   only="$R::$goes $R::$quiet $R::$without $R::$more"
-  git checkout -q bc6810a23f5fe4403cdfc8a1dc3c15fede63c1f6 -- $C/ipc/dispatch.rs $C/ipc/dispatch $C/pty $C/store/owner_pages.rs $C/supervisor/views.rs $C/tasks $C/wire; git reset -q
+  git checkout -q bc6810a23f5fe4403cdfc8a1dc3c15fede63c1f6 -- $C/ipc/dispatch.rs $C/ipc/dispatch $C/pty $C/store/owner_pages.rs $C/supervisor/views.rs $C/tasks $C/wire || exit 1; git reset -q
   half "the product before the answer" "$goes=one silence has one id" "$quiet=a quiet tab says nothing of it" "$without=the person hears nothing of the wait" "$more=Proposal, api_key: {"
   change $C/tasks/outcome.rs 'LetterWay::Open if answers && answer' 'LetterWay::Open if answers && !answers && answer'
   half "the reply is older than the word" "$goes=failed: Question: {"
@@ -217,7 +217,7 @@ red-limits)
   lost=a_sign_in_lost_again_during_the_reading_loses_no_letter
   stop=a_stop_during_the_reading_wins
   only="$L::$anew $L::$charges $L::$none"
-  git checkout -q 43e5cda9eb8395f5297bc853d135861615ff1de0 -- $C/accounts $C/pty; git reset -q
+  git checkout -q 43e5cda9eb8395f5297bc853d135861615ff1de0 -- $C/accounts $C/pty || exit 1; git reset -q
   half "the product before the reading" "$anew=right: \"signed_in\"" "$charges=the turn began first" "$none=right: \"unknown\""
   only="$L::$anew $L::$charges"
   change $M '            let _ = self.read_limits_beside_session(id);
@@ -247,15 +247,33 @@ red-pause)
                 self.commit(&service);'
   }
   T=$C/ipc/control/tests/account_plan/standing/brought_back/signed_out.rs
-  git checkout -q a3faff87e9828d5554780fb32f4d676cccfff829 -- $T; git reset -q
+  # The cases as they were at a3faff87e lie beside this script: that commit is not in this history.
+  cp scripts/ci/ade-1066-signed-out-before.rs.txt $T || exit 1
+  if git diff --quiet -- $T; then echo "THE OLD CASES ARE NOT THERE"; exit 1; fi
+  [ "$(grep -c 'it came and still waits' $T)" = 2 ] || { echo "THE OLD CASES ARE OTHERS"; exit 1; }
   pause
   half "a pause before the note, the cases as they were" "$tab=it came and still waits" "$no=it came and still waits" "$word=it came and still waits"
   pause
   green "a pause before the note, the cases as they are" "$only"
-  pause
-  change $C/tasks/mail.rs '|held| &held.ids)' '|held| &held.ids[..0])'
+  # A wait shorter than the pause, right after the hand-over, says what it got.
+  look() {
+    change $T '    let _next = waits(core, role, 60_000).await;' '    let mut short = waits(core, role, 1_000).await;
+    let got = in_time(&mut short, "the answer of the short wait").await;
+    println!("the short wait got {got}");
+    assert_eq!(queued(core, role), 1, "the scene: it is noted already");
+    let more = ok(&got)["messages"].as_array().map_or(0, Vec::len);
+    assert_eq!(more, 0, "the letter came twice: {got}");
+    let _next = waits(core, role, 60_000).await;'
+  }
+  skip() { change $C/tasks/mail.rs '|held| &held.ids)' '|held| &held.ids[..0])'; }
   only=$R::$no
-  half "another wait gets what is not noted yet" "$no=the letter came twice" ;;
+  pause; look
+  green "during the pause a short wait gets nothing" "$only"
+  pause; look; skip
+  half "another wait gets what is not noted yet" "$no=the letter came twice"
+  # The case itself: its next wait is answered at once, so it never stands open.
+  pause; skip
+  half "another wait gets what is not noted yet, the case as it is" "$no=waiting for the open wait" ;;
 red-windows)
   # There adehq asks only who is signed in, so only the ordinary check clears what is stored.
   only=brought_back::signed_out_limits::the_limits_are_read_anew
