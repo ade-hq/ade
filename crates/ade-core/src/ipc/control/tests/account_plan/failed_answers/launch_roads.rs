@@ -632,8 +632,8 @@ async fn stop_during_handover_question(stop_source: bool) {
             assert!(core.machine.identity_of(pid).is_some());
             let before_stop = Instant::now();
             let mut stopping = std::pin::pin!(stopper.mutation("agent.stop", args, Uuid::now_v7()));
-            // This observation ends before the ten-second Codex version budget or the fake's hold.
-            let early = tokio::time::timeout(Duration::from_secs(8), &mut stopping).await;
+            // Codex's ten-second version budget reserves two seconds for process cleanup.
+            let early = tokio::time::timeout(Duration::from_millis(3500), &mut stopping).await;
             let stopped_before_answer = early.as_ref().is_ok_and(|reply| reply["ok"] == true)
                 && core.machine.identity_of(pid).is_none();
             let vendor_was_waiting = core.machine.identity_of(question_pid).is_some();
