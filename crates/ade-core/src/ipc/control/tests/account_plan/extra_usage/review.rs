@@ -681,6 +681,35 @@ fn charges_are_old(core: &Core, account: &Account) {
     assert_eq!(changed.unwrap(), 1);
 }
 
+async fn wait_for_account_gate(core: &Core, account: &Account) {
+    wait(
+        "the stopped account's periodic gate check to finish",
+        || (!core.service().pty.test_account_gate_pending(&account.id)).then_some(()),
+    )
+    .await;
+}
+
+fn assert_charges_are_old(core: &Core, account: &Account, scene: &str) {
+    let service = core.service();
+    let row = store(core)
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let observed = row
+        .charges
+        .evidence
+        .program
+        .expect("the recorded charge answer");
+    let age = now() - observed.at;
+    assert!(
+        age > service.accounts.limits.fresh_ms,
+        "{scene}: fresh charge answer before the press: {:?}, age {age} ms",
+        observed.answer
+    );
+}
+
 /// The agent `worker` after a start by the plan. The person has stopped it.
 async fn worker_at_rest(owner: &mut Client, vendor: &ClaudeProbe, project: &str) -> Value {
     let started = ok(&start(owner, project, "worker").await).clone();
@@ -810,6 +839,7 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     read(&mut owner, &account).await;
     let started = worker_at_rest(&mut owner, &vendor, &project).await;
     let role = started["role"]["id"].clone();
+    wait_for_account_gate(&core, &account).await;
     if chosen {
         account.reading_at(&core, 100, now() + HOUR_MS, now() - HOUR_MS / 10);
         super::super::choice::choose(&core, &role, &account);
@@ -828,6 +858,10 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     let restart = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
         "session": "new"});
     let restarts = op == "agent.relaunch";
+    let scene = format!("{op}, chosen={chosen}, meanwhile={meanwhile:?}");
+    if !chosen {
+        assert_charges_are_old(&core, &account, &scene);
+    }
     let mut press = tokio::spawn(async move {
         if restarts {
             let id = Uuid::now_v7();
@@ -836,7 +870,6 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
             start(&mut window, &project, "worker").await
         }
     });
-    let scene = format!("{op}, chosen={chosen}, meanwhile={meanwhile:?}");
     wait_for_refusal_question(&vendor, before, launches_before, &mut press, &scene).await;
     match meanwhile {
         Meanwhile::Stopped => {

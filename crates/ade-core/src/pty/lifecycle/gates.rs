@@ -547,6 +547,17 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_account_gate_pending(&self, account: &str) -> bool {
+        // The clock keeps its entry while a check is running, including during the limit read.
+        self.gate_clock
+            .state
+            .lock()
+            .expect("gate clock poisoned")
+            .due
+            .contains_key(account)
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_queue_turn_gates(&self) {
         *self.gate_clock.queued_turns.lock().unwrap() = Some(Vec::new());
     }
