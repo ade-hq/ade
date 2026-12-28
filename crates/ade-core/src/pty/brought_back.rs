@@ -681,8 +681,8 @@ struct Question {
     paid: Option<Paid>,
     /// Since when it has not said who pays, and for which sign-in.
     silent: Option<(i64, SignedIn)>,
-    /// It has said meanwhile that nobody is signed in there.
-    signed_out: Option<SignedOut>,
+    /// It has said that nobody is signed in there, and of which sign-in.
+    signed_out: Option<(SignedOut, SignedIn)>,
     /// When it last did not.
     silent_at: Option<i64>,
     /// The person has been told of this silence.
@@ -699,10 +699,14 @@ struct Paid {
 /// What the client said, each with the sign-in that it was asked about.
 enum Said {
     Plan(SignedIn),
-    /// Another payer, and it has a name.
-    Another(SignedIn),
+    /// adehq knew of another payer without asking it.
+    Unasked(SignedIn),
+    /// Another payer, and it has a name. Beside it the client can say that nobody is signed in.
+    Another(SignedIn, Option<SignedOut>),
     /// It did not answer, could not be asked, or nobody is signed in. The tab says so.
     Nothing(SignedIn, Option<SignedOut>),
+    /// It was about a sign-in in whose place another one is stored by now.
+    Late,
 }
 
 impl Question {
@@ -712,14 +716,20 @@ impl Question {
 
     /// The client has said nothing again about this sign-in, or has answered. Whether the tabs have
     /// something new to say. That nobody is signed in stays said of the same sign-in however long the
-    /// client then says nothing, so no line from before it comes back.
-    fn hears(&mut self, silence: Option<SignedIn>, signed_out: Option<SignedOut>) -> bool {
+    /// client then says nothing, also where another payer was there in between, so no line from before
+    /// it comes back.
+    fn hears(
+        &mut self,
+        silence: Option<SignedIn>,
+        signed_out: Option<(SignedOut, SignedIn)>,
+    ) -> bool {
         let before = self.silent.take();
-        let same = (before.as_ref()).filter(|(_, about)| silence.as_ref() == Some(about));
-        let signed_out = signed_out.or_else(|| self.signed_out.filter(|_| same.is_some()));
-        let other = std::mem::replace(&mut self.signed_out, signed_out) != signed_out;
-        let goes_on = same
-            .filter(|_| self.is_silent_still())
+        let known = self.signed_out.take();
+        let still = |about: &SignedIn| silence.as_ref() == Some(about);
+        self.signed_out = signed_out.or_else(|| known.clone().filter(|(_, about)| still(about)));
+        let other = self.signed_out != known;
+        let goes_on = (before.as_ref())
+            .filter(|(_, about)| self.is_silent_still() && still(about))
             .map(|(since, _)| *since);
         self.silence_told &= goes_on.is_some();
         self.silent_at = silence.is_some().then(now);
@@ -837,7 +847,7 @@ impl Manager {
         let questions = self.questions.0.lock().expect("questions poisoned");
         let question = questions.get(&row.account.id)?;
         let (since, about) = question.silent.clone()?;
-        let signed_out = question.signed_out;
+        let signed_out = question.signed_out.as_ref().map(|(why, _)| *why);
         drop(questions);
         let there = SignedIn::before(row, service.sign_in_mark(row));
         (about == there).then_some(Silence {
@@ -1115,13 +1125,28 @@ impl Manager {
                     });
                     None
                 }
-                Said::Another(signed_in) => {
+                Said::Unasked(signed_in) => {
+                    // What the client said of the sign-in before that still holds.
+                    signed_out = question.signed_out.clone();
+                    question.about = Some(signed_in);
+                    None
+                }
+                Said::Another(signed_in, why) => {
+                    signed_out = why.map(|why| (why, signed_in.clone()));
                     question.about = Some(signed_in);
                     None
                 }
                 Said::Nothing(about, why) => {
-                    signed_out = why;
+                    signed_out = why.map(|why| (why, about.clone()));
                     Some(about)
+                }
+                Said::Late => {
+                    // What it said is over. The next question comes in its usual time.
+                    drop(questions);
+                    if said {
+                        self.letters_differ(&store, &account);
+                    }
+                    continue;
                 }
             };
             let turned = question.hears(silence, signed_out);
@@ -1286,15 +1311,23 @@ impl Manager {
         let before = service.sign_in_mark(&row);
         let _renews = signed_out(row.account.sign_in.state).map(|_| self.questions.renews(account));
         let said = pays_now(service, &row, tab.cwd_canonical.as_path());
-        Some(match service.renews_what_is_known(&row, said) {
+        let Some(said) = service.renews_what_is_known(&row, said) else {
+            service.trace("changed_payer.late_answer");
+            return Some(Said::Late);
+        };
+        Some(match said {
             PaysNow::Plan => Said::Plan(SignedIn::answered(service, &row, before)),
             PaysNow::Untold(signed_out) => {
                 service.trace("changed_payer.unanswered");
                 Said::Nothing(SignedIn::before(&row, before), signed_out)
             }
-            PaysNow::Another(_) => {
+            PaysNow::Named => {
                 service.trace("changed_payer.unpaid");
-                Said::Another(SignedIn::before(&row, before))
+                Said::Unasked(SignedIn::before(&row, before))
+            }
+            PaysNow::Another(signed_out) => {
+                service.trace("changed_payer.unpaid");
+                Said::Another(SignedIn::before(&row, before), signed_out)
             }
         })
     }

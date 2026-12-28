@@ -836,19 +836,22 @@ impl Service {
     }
 
     /// The same where only who is signed in was asked, about the account as it was then. A key that has
-    /// come into the settings since says nothing of the sign-in in the folder.
-    pub(super) fn sign_in_is_over(&self, asked: &AccountRecord, refused: bool) -> Result<()> {
+    /// come into the settings since says nothing of the sign-in in the folder. Whether the answer is
+    /// about the sign-in that is stored now.
+    pub(super) fn sign_in_is_over(&self, asked: &AccountRecord, refused: bool) -> Result<bool> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let current = get(&store, &asked.account.id)?;
-        // Known already, or an answer from across a sign-in change.
-        if current.file_id != asked.file_id
-            || current.account.sign_in != asked.account.sign_in
-            || current.account.sign_in.state != SignInState::SignedIn
-        {
-            return Ok(());
+        let same = current.file_id == asked.file_id;
+        // Known already, also where this question has stored it.
+        if same && current.account.sign_in.state != SignInState::SignedIn {
+            return Ok(true);
         }
-        self.store_ended(&mut store, current, refused, now())
+        if !same || current.account.sign_in != asked.account.sign_in {
+            return Ok(false);
+        }
+        self.store_ended(&mut store, current, refused, now())?;
+        Ok(true)
     }
 
     /// Stores what the client said about the account as it was when it was asked. `mark`: the sign-in

@@ -117,8 +117,10 @@ impl Payers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaysNow {
     Plan,
-    /// Something else, and it has a name: `Service::payers` gives it. With a reason the client has said
-    /// as well that nobody is signed in to the folder.
+    /// adehq knows of something else that has a name, so the client was not asked.
+    Named,
+    /// The client was asked, and something else has a name: `Service::payers` gives it. With a reason
+    /// the client has said as well that nobody is signed in to the folder.
     Another(Option<SignedOut>),
     /// Nobody has said who does. With a reason the client has said that nobody is signed in.
     Untold(Option<SignedOut>),
@@ -1160,7 +1162,7 @@ impl Service {
         let whose = Whose::AgentsOwn;
         let shown = self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose);
         if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_))) {
-            return PaysNow::Another(None);
+            return PaysNow::Named;
         }
         if shown.is_err()
             || self.require_account_home(row).is_err()
@@ -1192,21 +1194,27 @@ impl Service {
     /// the client has just said that it is over and adehq did not know, they go now, whoever else pays
     /// there meanwhile. Where it names the plan after that, they are read anew before its word counts:
     /// once, since the new sign-in is stored first. A reading that fails leaves them unknown and holds
-    /// nothing. `asked`: the account as it was before the question.
-    pub(crate) fn renews_what_is_known(&self, asked: &AccountRecord, said: PaysNow) -> PaysNow {
+    /// nothing. `asked`: the account as it was before the question. Nothing where the client has said
+    /// that a sign-in is over in whose place adehq has stored another one since.
+    pub(crate) fn renews_what_is_known(
+        &self,
+        asked: &AccountRecord,
+        said: PaysNow,
+    ) -> Option<PaysNow> {
         let id = &asked.account.id;
         if let PaysNow::Another(Some(why)) | PaysNow::Untold(Some(why)) = said {
-            if (self.sign_in_is_over(asked, why == SignedOut::Expired)).is_err() {
+            let of_this_one = self.sign_in_is_over(asked, why == SignedOut::Expired);
+            if of_this_one.is_err() {
                 self.trace("changed_payer.sign_out_failed");
             }
-            return said;
+            return of_this_one.unwrap_or(true).then_some(said);
         }
         let stored = || {
             let handle = self.store_handle()?;
             get(&handle.lock().expect("store poisoned"), id).ok()
         };
         let Some(row) = stored() else {
-            return said;
+            return Some(said);
         };
         if said == PaysNow::Plan
             && signed_out(row.account.sign_in.state).is_some()
@@ -1217,10 +1225,10 @@ impl Service {
             let _ = self.read_limits_beside_session(id);
             // It can be over again by now.
             if let Some(why) = stored().and_then(|row| signed_out(row.account.sign_in.state)) {
-                return PaysNow::Untold(Some(why));
+                return Some(PaysNow::Untold(Some(why)));
             }
         }
-        said
+        Some(said)
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
