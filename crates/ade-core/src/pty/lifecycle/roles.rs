@@ -243,6 +243,37 @@ impl CodexHistory {
     }
 }
 
+struct PausePayer<'a> {
+    history: &'a CodexHistory,
+    account: String,
+    admitted: Option<PaidElsewhere>,
+    stops: u64,
+}
+
+impl PausePayer<'_> {
+    fn read(&self, service: &Service, store: &SharedStore) -> Result<Option<PaidElsewhere>> {
+        let account = store
+            .lock()
+            .expect("store poisoned")
+            .account(&self.account)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &self.account))?;
+        Ok(self.history.payer(service, &account))
+    }
+
+    fn check_stop(&self, session: &Session) -> Result<()> {
+        if session.stops() != self.stops {
+            return Err(error(
+                ErrorCode::Interrupted,
+                "The agent was stopped before it started",
+                false,
+                json!({"phase": "checking"}),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl StartAttempt {
     fn finish_history_offer(
         self,
@@ -3492,7 +3523,26 @@ impl Manager {
                 check_waiting_resume(service, store, Some((launch, expected)))
             }
         };
-        let _order = operations.lock().expect("role operations poisoned");
+        let wait_ms = args.wait_ms.unwrap_or(0);
+        let mut pause_payer = if wait_ms > 0
+            && is_person(&receipt.request.principal)
+            && moved_to.is_none()
+            && let Some(history) = &attempt.codex_history
+            && let Some(account) = &launch.account
+        {
+            Some(PausePayer {
+                history,
+                account: account.account_id.clone(),
+                admitted: None,
+                stops: session.stops(),
+            })
+        } else {
+            None
+        };
+        if let Some(payer) = &mut pause_payer {
+            payer.admitted = payer.read(service, store)?;
+        }
+        let mut order = Some(operations.lock().expect("role operations poisoned"));
         let before = seen.take();
         {
             let store = store.lock().expect("store poisoned");
@@ -3511,6 +3561,9 @@ impl Manager {
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            if let Some(payer) = &pause_payer {
+                payer.check_stop(&session)?;
+            }
             let mut store = store.lock().expect("store poisoned");
             check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
@@ -3542,8 +3595,8 @@ impl Manager {
                 service,
                 store,
                 &session,
-                args.wait_ms.unwrap_or(0),
-                pristine.is_some(),
+                (wait_ms, pristine.is_some()),
+                (&operations, &mut order, pause_payer.as_ref()),
                 |store| {
                     if promotion.is_some() {
                         let current = live_role(store, &args.role_id)?;
@@ -4701,49 +4754,96 @@ impl Manager {
         }
     }
 
-    fn wait_and_fence<'a>(
+    fn wait_and_fence<'a, 'order>(
         &self,
         service: &Service,
         store: &SharedStore,
         session: &'a Session,
-        wait_ms: u32,
-        pristine: bool,
+        (wait_ms, pristine): (u32, bool),
+        (operations, order, payer): (
+            &'order Mutex<()>,
+            &mut Option<MutexGuard<'order, ()>>,
+            Option<&PausePayer<'_>>,
+        ),
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
         // The pristine path takes the lifecycle lock immediately and rechecks that nobody else
         // has already requested a stop. Its writer position fences the stop below that check.
         let _pending = (!pristine).then(|| session.pending_stop());
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
+        let mut read_at_pause = None;
         loop {
             self.check_stopping()?;
             if service.status_data().core.state == CoreState::Stopping {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
             let fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            if let Some(payer) = payer {
+                payer.check_stop(session)?;
+            }
             let process = session.running();
-            let refusal = {
-                let store = store.lock().expect("store poisoned");
-                if wait_ms == 0 || process.is_none() {
-                    recheck(&store)?;
-                    return Ok(fence);
-                }
-                let mut refusal = crate::pty::rest::refused(false);
-                if let Some(process) = process
-                    && let Some(adapter) = store
-                        .claude_generation(&session.id, process.generation)
-                        .map_err(store_failure)?
-                {
-                    let last_write = process.writer.last_write();
-                    if crate::pty::rest::stands(&adapter, &process.writer, last_write) {
-                        recheck(&store)?;
-                        if process.writer.stop_if_unchanged(last_write) {
-                            return Ok(fence);
+            let guard = store.lock().expect("store poisoned");
+            let (paused, refusal) = if wait_ms == 0 || process.is_none() {
+                (Some(None), crate::pty::rest::refused(false))
+            } else if let Some(process) = &process
+                && let Some(adapter) = guard
+                    .claude_generation(&session.id, process.generation)
+                    .map_err(store_failure)?
+            {
+                let last_write = process.writer.last_write();
+                let stamp = (process.generation, last_write);
+                let paused = crate::pty::rest::stands(&adapter, &process.writer, last_write)
+                    .then_some(Some(stamp));
+                (
+                    paused,
+                    crate::pty::rest::not_idle(&adapter, &process.writer),
+                )
+            } else {
+                (None, crate::pty::rest::refused(false))
+            };
+            if let Some(stamp) = paused {
+                if let Some(payer) = payer {
+                    match read_at_pause.take() {
+                        Some((checked, latest)) if checked == stamp => {
+                            let latest = latest?;
+                            if latest.is_some() && latest != payer.admitted {
+                                return Err(error(
+                                    ErrorCode::Conflict,
+                                    "The Codex conversation's payer changed while waiting for a pause. Nothing was stopped or started. Review the payer and confirm the replacement again.",
+                                    true,
+                                    json!({"state": "terms_changed"}),
+                                ));
+                            }
+                        }
+                        _ => {
+                            if Instant::now() >= deadline {
+                                return Err(refusal);
+                            }
+                            // Stop can win while the payer is read. Revalidate the pause and the
+                            // launch under the same fences used before closing the writer.
+                            drop(guard);
+                            drop(fence);
+                            drop(order.take());
+                            #[cfg(test)]
+                            self.pass_read();
+                            let latest = payer.read(service, store);
+                            *order = Some(operations.lock().expect("role operations poisoned"));
+                            read_at_pause = Some((stamp, latest));
+                            continue;
                         }
                     }
-                    refusal = crate::pty::rest::not_idle(&adapter, &process.writer);
                 }
-                refusal
-            };
+                recheck(&guard)?;
+                if stamp.is_none_or(|(_, last_write)| {
+                    process
+                        .as_ref()
+                        .is_some_and(|process| process.writer.stop_if_unchanged(last_write))
+                }) {
+                    return Ok(fence);
+                }
+            }
+            read_at_pause = None;
+            drop(guard);
             drop(fence);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

@@ -779,6 +779,180 @@ async fn an_unknown_codex_limit_offer_names_the_conversation_payer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_codex_replacement_keeps_the_agent_when_its_payer_changes() {
+    waiting_codex_replacement(PauseChange::ForeignPayer).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_codex_replacement_starts_once_when_its_payer_is_unchanged() {
+    waiting_codex_replacement(PauseChange::None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_codex_replacement_starts_when_the_plan_takes_over_from_a_key() {
+    waiting_codex_replacement(PauseChange::PlanTakesOver).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_wins_during_a_waiting_codex_replacements_payer_read() {
+    waiting_codex_replacement(PauseChange::Stop).await;
+}
+
+#[derive(Clone, Copy)]
+enum PauseChange {
+    None,
+    ForeignPayer,
+    PlanTakesOver,
+    Stop,
+}
+
+async fn waiting_codex_replacement(change: PauseChange) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(&core, &mut owner, "plain", AccountClient::Codex, false).await;
+    account.catalogue(&[MODEL]);
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let id = terminal["id"].as_str().unwrap();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    let original = core.machine.identity_of(launch.pid).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    wait("the Codex rollout is resumable", || {
+        (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+
+    let database = account.home.join("state_5.sqlite");
+    put_thread(&database, &launch.session, "openai");
+    let resolve = json!({
+        "project_id": project, "role_id": started["role"]["id"],
+        "client": "codex", "account_id": account.id,
+    });
+    let mut other = core.owner().await;
+    if matches!(change, PauseChange::PlanTakesOver) {
+        ok(&other
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"kind":"api_key"}),
+            )
+            .await);
+    }
+    let mut picker = directory_test_picker(&core).await;
+    let before = picker.req("account.resolve", resolve.clone()).await;
+    if matches!(change, PauseChange::PlanTakesOver) {
+        assert_eq!(
+            ok(&before)["paid_elsewhere"],
+            json!({"kind":"key"}),
+            "{before}"
+        );
+    } else {
+        assert!(ok(&before).get("paid_elsewhere").is_none(), "{before}");
+    }
+
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    args["expect_account_id"] = json!(account.id);
+    args["wait_ms"] = json!(20_000);
+    let replacement =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let service = core.service();
+    wait("replacement waiting for a pause", || {
+        (service.pty.test_pending_stops(id) == 1).then_some(())
+    })
+    .await;
+    match change {
+        PauseChange::ForeignPayer => assert_eq!(
+            rusqlite::Connection::open(&database)
+                .unwrap()
+                .execute(
+                    "UPDATE threads SET model_provider = 'local-ollama' WHERE id = ?1",
+                    [&launch.session],
+                )
+                .unwrap(),
+            1
+        ),
+        PauseChange::PlanTakesOver => {
+            ok(&other
+                .req(
+                    "account.update",
+                    json!({"account_id":account.id,"kind":"subscription","overage":"none"}),
+                )
+                .await);
+            let next = picker.req("account.resolve", resolve.clone()).await;
+            assert!(ok(&next).get("paid_elsewhere").is_none(), "{next}");
+        }
+        _ => {}
+    }
+    let held = matches!(change, PauseChange::Stop).then(|| service.pty.park_read());
+    {
+        // Exercise the core wait fence directly. Codex completion currently records a separate
+        // turn-end marker, while this fence waits for the adapter's idle observation.
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let mut adapter = store.claude_generation(id, 1).unwrap().unwrap();
+        if let Some(last_write) = service.pty.test_prompt_last_write(id) {
+            adapter.input(last_write);
+        }
+        adapter.binding.idle_confirmed_at = Some(crate::supervisor::timestamp(now()));
+        store.save_claude(id, &adapter).unwrap();
+    }
+
+    if let Some(gate) = held {
+        let parked = gate.parks_within(BOUND);
+        let mut args = stop(&started);
+        args["stop_now"] = json!(true);
+        let stopped = if parked {
+            Some(
+                tokio::time::timeout(BOUND, other.mutation("agent.stop", args, Uuid::now_v7()))
+                    .await,
+            )
+        } else {
+            None
+        };
+        gate.open();
+        let stopped = stopped.expect("the replacement reached its payer read");
+        let stopped = stopped.expect("Stop finished while the payer read was held");
+        assert_eq!(ok(&stopped)["outcome"], "stopped", "{stopped}");
+        assert_eq!(ok(&stopped)["terminal"]["generation"], 1);
+        let reply = replacement.await.unwrap();
+        assert_eq!(reply["error"]["code"], "interrupted", "{reply}");
+        assert_eq!(reply["error"]["details"]["phase"], "checking", "{reply}");
+        assert!(launches.try_recv().is_err());
+        return;
+    }
+
+    let reply = replacement.await.unwrap();
+    if !matches!(change, PauseChange::ForeignPayer) {
+        assert_eq!(ok(&reply)["terminal"]["generation"], 2, "{reply}");
+        assert_eq!(
+            launches.recv_timeout(BOUND).unwrap().session,
+            launch.session
+        );
+        assert!(core.machine.identity_of(launch.pid).is_none());
+        assert!(launches.try_recv().is_err());
+        return;
+    }
+    assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+    assert_eq!(
+        reply["error"]["details"]["state"], "terms_changed",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["error"]["message"],
+        "The Codex conversation's payer changed while waiting for a pause. Nothing was stopped or started. Review the payer and confirm the replacement again."
+    );
+    assert_eq!(core.machine.identity_of(launch.pid), Some(original));
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert!(launches.try_recv().is_err());
+    let next = picker.req("account.resolve", resolve).await;
+    assert_eq!(ok(&next)["paid_elsewhere"], json!({"kind":"way"}), "{next}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_managed_codex_limit_offer_names_the_payer_after_its_rollout_returns() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
