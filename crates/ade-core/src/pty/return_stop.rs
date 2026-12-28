@@ -128,17 +128,15 @@ impl Running {
     ) {
         let mut evidence = self.return_stop.lock().expect("PTY return stop poisoned");
         let input = self.writer.owner_input();
-        let last_write = self.writer.last_write();
+        // Keep even an unconfirmed idle report for the queued warning. The stop itself
+        // still needs confirmed_idle against the latest write.
         evidence.observe(
             report,
             input,
-            self.writer.resting_since(last_write),
+            self.writer.resting_since(self.writer.last_write()),
             adapter.binding.state,
             |turn| crate::agents::codex_binding::completed_turn_started(adapter, turn),
         );
-        if evidence.idle == Some(evidence.observation) && !adapter.confirmed_idle(last_write) {
-            evidence.idle = None;
-        }
         if report.source == AdapterReportSource::ClaudeHook
             && report.event.as_deref() == Some("Interrupt")
             && adapter
