@@ -2102,7 +2102,7 @@ impl Manager {
             if let Some(client) = handovers::unanswered_program(&cause) {
                 managed_plan::exclude_silent_program(
                     &db,
-                    &plan,
+                    plan,
                     &mut excluded,
                     &account.account.id,
                     client,
