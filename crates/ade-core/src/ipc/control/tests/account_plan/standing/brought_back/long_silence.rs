@@ -19,6 +19,11 @@ async fn is_silent(core: &Core, vendor: &Vendor, pair: &Pair, role: &Role) {
         (asked_who(vendor) > before).then_some(())
     })
     .await;
+    // The vendor has seen it before adehq knows that no answer came.
+    wait("the silence", || {
+        core.service().pty.silent_since(&pair.first.id)
+    })
+    .await;
     some_looks().await;
 }
 
@@ -148,9 +153,15 @@ async fn a_silence_after_a_long_pause_begins_anew() {
     let row = changed_row(&core, &role).await;
     assert_eq!(row, Value::Null, "nobody has asked for twenty minutes");
     let before = asked_who(&vendor);
+    let first = core.service().pty.silent_since(&pair.first.id);
     later(&core, 2 * MINUTE);
     wait("the next question", || {
         (asked_who(&vendor) > before).then_some(())
+    })
+    .await;
+    wait("the next silence", || {
+        let next = core.service().pty.silent_since(&pair.first.id);
+        next.filter(|_| next != first)
     })
     .await;
     some_looks().await;

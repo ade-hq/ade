@@ -1095,6 +1095,14 @@ impl Manager {
         }
     }
 
+    /// Since when adehq itself knows that the client of this account is silent.
+    #[cfg(test)]
+    pub(crate) fn silent_since(&self, account: &str) -> Option<i64> {
+        let questions = self.questions.0.lock().expect("questions poisoned");
+        let silent = questions.get(account)?.silent.as_ref();
+        silent.map(|(since, _)| *since)
+    }
+
     /// Lets the next questions come as if this time had passed since the last ones.
     #[cfg(test)]
     pub(crate) fn age_questions(&self, ms: i64) {
