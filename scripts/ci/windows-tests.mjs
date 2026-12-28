@@ -27,7 +27,7 @@ export const parts = [
   { id: "4-desktop", script: "test:rust:desktop-e2e", read: readCargo },
 ];
 // The full gate splits the loopback build. The standalone workflow still runs it whole.
-const splitParts = [
+export const splitParts = [
   ...parts,
   {
     id: "5-loopback-standing",

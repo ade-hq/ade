@@ -416,6 +416,33 @@ test("the command writes the summary, one annotation and the names of the run", 
   );
 });
 
+test("the disk report reads a cut standing test's timeline", () => {
+  const at = 1_700_000_000_000;
+  const records = [
+    { kind: "start", at },
+    { kind: "slow", at, ms: 451 },
+    { kind: "progress", until: at + 451 },
+  ];
+  const path = folder({
+    "5-loopback-standing": {
+      log: cargo(program("core --lib")).log,
+      "disk.jsonl": records.map((record) => JSON.stringify(record)).join("\n"),
+    },
+  });
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../windows-disk-clock.mjs", import.meta.url)),
+      "report",
+      join(path, "5-loopback-standing"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /Shard-level disk timeline/);
+  assert.match(stdout, /Slow write: .*451 ms/);
+});
+
 test("the split gate allows only a complete run with new names in report-only mode", () => {
   const { jobs } = parse(
     readFileSync(new URL(".github/workflows/gate.yml", root), "utf8"),
@@ -478,6 +505,7 @@ test("the split gate allows only a complete run with new names in report-only mo
       },
     );
     assert.equal(output.status, status, output.stdout + output.stderr);
+    assert.doesNotMatch(output.stderr, /Unknown Windows test part/);
     assert.match(output.stdout + readFileSync(summary, "utf8"), verdict);
   }
 });
