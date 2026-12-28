@@ -1,4 +1,4 @@
-name: ADE-1105 a stop that outlives every way on from it
+name: ADE-1105 the question about unknown limits on the page
 on:
   push:
     branches: ["DXVSI/probe-ade-1105-b1"]
@@ -6,153 +6,18 @@ on:
 permissions:
   contents: read
 
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_TERM_COLOR: never
-
 jobs:
-  compile:
-    name: "compile, ${{ matrix.arm }}, ${{ matrix.os }}"
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-        arm: [closed]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: The tree of the arm
-        run: |
-          cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
-          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}"
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: |
-          bun install --frozen-lockfile
-          bun run build
-      - if: runner.os == 'Linux'
-        run: |
-          bun run types
-          bun run lint
-          node scripts/check-policy.mjs
-          node scripts/check-public.mjs
-      - if: runner.os == 'Linux'
-        run: cargo fmt --all --check
-      - run: rustup component add clippy
-      - run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
-  lists:
-    name: "${{ matrix.list }}, ${{ matrix.os }}"
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-        list:
-          [
-            points,
-            without-skip,
-            without-cut,
-            without-age,
-            without-window,
-            without-left,
-            without-state,
-            without-parts,
-            answers,
-            stop,
-            plan,
-            dated-own,
-            pass,
-            reader,
-            store,
-            accounts,
-            agents,
-            programs,
-            plans,
-            plans-standing,
-            who,
-          ]
-        include:
-          - { list: asked, os: ubuntu-24.04 }
-          - { list: dated-own, lists: dated own }
-          - {
-              list: pass,
-              lists: proof question scenes restarts restart counted beside resets locked scene-window,
-            }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: The tree of the arm
-        run: |
-          cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
-          case "${{ matrix.list }}" in
-            without-*) set -- "closed-${{ matrix.list }}" ;;
-            who) set -- closed who ;;
-            *) set -- closed ;;
-          esac
-          node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Install the locked packages
-        run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Put the files of the Windows tests on drive D
-        if: runner.os == 'Windows'
-        run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: The compile of this list alone
-        run: |
-          cargo test --locked -p ade-core --no-run --features test-loopback,sandbox --lib --test claude_adapter
-      - name: The cases by their names
-        run: |
-          code=0
-          for list in ${{ matrix.lists || matrix.list }}; do
-            echo "##### LIST $list"
-            bash "$RUNNER_TEMP/ade-996/run.sh" "$list" || { echo "::error::the list $list fell"; code=1; }
-          done
-          exit "$code"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.list }}-${{ matrix.os }}
-          path: logs/
-          retention-days: 7
   browser:
     name: "unknown-limit, ${{ matrix.browser }}"
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      # The pinned Playwright container, as in the gate.
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     strategy:
       fail-fast: false
       matrix:
