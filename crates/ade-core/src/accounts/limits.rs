@@ -573,10 +573,16 @@ impl Service {
                 && beside == Beside::Start
                 && super::gate::refresh_full_before_press(self, &current, at)
             {
-                let saved = current.account.limits.clone();
-                if store
-                    .save_claude_limits(&mut current, saved, Some(UsageNoneWhy::NoReading), at)
-                    .map_err(store_error)?
+                if let Some(saved) = current.account.limits.clone()
+                    && store
+                        .save_limit_answer(
+                            &mut current,
+                            saved,
+                            Some(UsageNoneWhy::NoReading),
+                            asked_at,
+                            at,
+                        )
+                        .map_err(store_error)?
                 {
                     self.publish_account(current.clone(), false);
                 }
