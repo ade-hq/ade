@@ -357,6 +357,7 @@ type Setup = FixtureBuild & {
   refusal?: Refusal;
   worktreeSandbox?: WorktreeSandbox;
   liveCatalog?: boolean;
+  managedClaude?: boolean;
   passiveCodexCatalog?: boolean;
   legacyClaudeCatalog?: boolean;
 };
@@ -375,6 +376,7 @@ function handoverBridge({
   refusal,
   worktreeSandbox,
   liveCatalog,
+  managedClaude,
   passiveCodexCatalog,
   legacyClaudeCatalog,
   build,
@@ -491,10 +493,16 @@ function handoverBridge({
     const own = accounts.find(
       (row) => row.client === "claude_code" && row.is_default,
     );
-    const model =
-      catalogState === "initial" ? "claude-opus-5-5" : "fixture-new-model";
-    const efforts =
-      catalogState === "initial" ? ["high"] : ["fixture-new-effort"];
+    const model = managedClaude
+      ? "claude-opus-5-6"
+      : catalogState === "initial"
+        ? "claude-opus-5-5"
+        : "fixture-new-model";
+    const efforts = managedClaude
+      ? ["low", "medium", "high"]
+      : catalogState === "initial"
+        ? ["high"]
+        : ["fixture-new-effort"];
     const valid = catalogState !== "partial";
     return {
       default_model: valid ? model : null,
@@ -730,6 +738,7 @@ function handoverBridge({
                   "agents",
                   "accounts",
                   "account_model_catalog",
+                  ...(managedClaude ? ["account_plan"] : []),
                   ...(passiveNegotiated ? [passiveFeature] : []),
                 ],
                 limits,
@@ -818,6 +827,32 @@ function handoverBridge({
                   },
                 });
                 break;
+              case "account.plan.get":
+                reply(frame.id, {
+                  revision: 1,
+                  mode: "managed",
+                  plan: { allowed: [], overflow: [], auto_move: false },
+                  roles: [],
+                  limits: [],
+                });
+                break;
+              case "account.plan.preview":
+                reply(frame.id, {
+                  choice: null,
+                  next: {
+                    account_id: secondAccountId,
+                    client: "claude_code",
+                    model:
+                      frame.args.session === "new" &&
+                      frame.args.effort !== "medium"
+                        ? "claude-sonnet-5-5"
+                        : "claude-opus-5-5",
+                    transition:
+                      frame.args.session === "new" ? "start" : "resume",
+                  },
+                  limits: [],
+                });
+                break;
               case "account.model_options": {
                 if (passiveCodexCatalog && frame.args.client === "codex") {
                   codexCatalogueReads.push(frame.args);
@@ -856,7 +891,10 @@ function handoverBridge({
                   });
                   break;
                 }
-                if (liveCatalog && frame.args.client === "claude_code") {
+                if (
+                  (liveCatalog || managedClaude) &&
+                  frame.args.client === "claude_code"
+                ) {
                   reply(frame.id, readLiveCatalog());
                   break;
                 }
@@ -1215,6 +1253,7 @@ async function start(
     worktreeSandbox?: WorktreeSandbox;
     accounts?: Common_Account[];
     liveCatalog?: boolean;
+    managedClaude?: boolean;
     passiveCodexCatalog?: boolean;
     legacyClaudeCatalog?: boolean;
   } = {},
@@ -1235,6 +1274,7 @@ async function start(
     refusal: options.refusal,
     worktreeSandbox: options.worktreeSandbox,
     liveCatalog: options.liveCatalog,
+    managedClaude: options.managedClaude,
     passiveCodexCatalog: options.passiveCodexCatalog,
     legacyClaudeCatalog: options.legacyClaudeCatalog,
   });
@@ -1270,6 +1310,72 @@ async function choose(form: Locator, field: string, option: RegExp) {
     .click();
   await expect(form.getByRole("listbox", { name: field })).toHaveCount(0);
 }
+
+test("@chromium Replace shows the plan model for a continuation without a saved account choice", async ({
+  page,
+}) => {
+  await start(page, 1440, { managedClaude: true, terminals: [idle] });
+  const form = await openPanel(await singleAgent(page));
+  await expect(
+    form.getByRole("radio", { name: "Продолжить эту сессию" }),
+  ).toBeChecked();
+  const model = form.getByRole("combobox", { name: "Модель", exact: true });
+  await choose(form, "Модель", /^По умолчанию/);
+  const submit = form.getByRole("button", { name: "Заменить", exact: true });
+  await expect(submit).toBeEnabled();
+  const label = await model.innerText();
+  await submit.click();
+  await expect
+    .poll(async () => (await requests(page)).at(-1))
+    .toMatchObject({
+      op: "agent.relaunch",
+      args: {
+        session: "resume",
+        expect_account_id: secondAccountId,
+        model: null,
+      },
+    });
+  expect(label).toContain("Claude Opus 5.5");
+});
+
+test("@chromium Replace switches the model row to the fresh handover plan and sends the selected effort", async ({
+  page,
+}) => {
+  await start(page, 1440, { managedClaude: true, terminals: [idle] });
+  const form = await openPanel(await singleAgent(page));
+  await expect(
+    form.getByRole("radio", { name: "Продолжить эту сессию" }),
+  ).toBeChecked();
+  const model = form.getByRole("combobox", { name: "Модель", exact: true });
+  await choose(form, "Модель", /^По умолчанию/);
+  await form
+    .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+    .check();
+  await expect(
+    form.getByText(/Модель выберет adehq: Claude Sonnet 5.5/),
+  ).toBeVisible();
+  await choose(form, "Усилие", /^Среднее$/);
+  await expect(
+    form.getByText(/Модель выберет adehq: Claude Opus 5.5/),
+  ).toBeVisible();
+  const submit = form.getByRole("button", { name: "Заменить", exact: true });
+  await expect(submit).toBeEnabled();
+  const label = await model.innerText();
+  await submit.click();
+  await expect
+    .poll(async () => (await requests(page)).at(-1))
+    .toMatchObject({
+      op: "agent.relaunch",
+      args: {
+        session: "new",
+        expect_account_id: secondAccountId,
+        model: null,
+        effort: "medium",
+        handover: expect.any(Object),
+      },
+    });
+  expect(label).toContain("Claude Opus 5.5");
+});
 
 async function fitsWidth(page: Page, width: number) {
   expect(
