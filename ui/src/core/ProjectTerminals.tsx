@@ -79,6 +79,7 @@ import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import {
   accountCostHint,
+  details,
   launchChargeTerms,
   shownAccount,
   type AttemptedLaunch,
@@ -1275,12 +1276,36 @@ export function ProjectTerminals(props: {
     refusal: () => props.controls.operationError(),
   });
   const dialogueCostId = createUniqueId();
+  const [dialogueRefusal, setDialogueRefusal] = createSignal<{
+    terminalId: string;
+    generation: number;
+    expected: string;
+    account: string | null;
+    planned: boolean;
+  }>();
+  const dialogueRefusedAccount = () => {
+    const tab = terminal();
+    const refusal = dialogueRefusal();
+    return refusal &&
+      tab?.id === refusal.terminalId &&
+      tab.generation === refusal.generation &&
+      accountPlan.enabled() === refusal.planned
+      ? refusal
+      : undefined;
+  };
   const dialogueAccountId = () => {
+    const refusal = dialogueRefusedAccount();
     if (accountPlan.enabled()) {
       const preview = accountPlan.preview.result();
-      return shownAccount(preview) ?? preview?.charge_check?.account_id;
+      const planned =
+        shownAccount(preview) ?? preview?.charge_check?.account_id;
+      // The refusal is newer than a preview that still offers the rejected account.
+      if (refusal && (!planned || planned === refusal.expected))
+        return refusal.account;
+      return planned;
     }
     if (accountPlan.mode() !== "none") return undefined;
+    if (refusal) return refusal.account;
     return terminal()?.accounts?.find(({ client }) => client === "claude_code")
       ?.account_id;
   };
@@ -1291,6 +1316,8 @@ export function ProjectTerminals(props: {
       ?.list()
       .find((row) => row.id === id);
   };
+  const dialogueBlocked = () =>
+    Boolean(dialogueRefusedAccount() && !dialogueCostAccount());
   const enableDialoguePress = createPointerPress(() => {
     const tab = terminal();
     const account = dialogueAccountId();
@@ -2482,7 +2509,7 @@ export function ProjectTerminals(props: {
                     <button
                       type="button"
                       class="quiet managed-enable"
-                      disabled={busy()}
+                      disabled={busy() || dialogueBlocked()}
                       aria-describedby={
                         accountCostHint(dialogueCostAccount(), "narrow-card")
                           ? dialogueCostId
@@ -2491,18 +2518,51 @@ export function ProjectTerminals(props: {
                       onPointerDown={enableDialoguePress.begin}
                       onKeyDown={enableDialoguePress.key}
                       onClick={(event) => {
-                        if (!enableDialoguePress.accept(event) || busy())
+                        if (
+                          !enableDialoguePress.accept(event) ||
+                          busy() ||
+                          dialogueBlocked()
+                        )
                           return;
                         const tab = current();
                         if (!tab.agent) return;
+                        const roleId = tab.agent.role_id;
                         const account = dialogueAccountId();
-                        props.controls.mutateRole("agent.relaunch", {
-                          role_id: tab.agent.role_id,
-                          expect_generation: tab.generation,
-                          session: "resume",
-                          managed: true,
-                          ...(account ? { expect_account_id: account } : {}),
-                        });
+                        const planned = accountPlan.enabled();
+                        props.controls.mutateRole(
+                          "agent.relaunch",
+                          {
+                            role_id: roleId,
+                            expect_generation: tab.generation,
+                            session: "resume",
+                            managed: true,
+                            ...(account ? { expect_account_id: account } : {}),
+                          },
+                          undefined,
+                          () => {
+                            const failure = details(
+                              props.controls.roleRefusal(
+                                "agent.relaunch",
+                                roleId,
+                              ),
+                            );
+                            if (
+                              !account ||
+                              failure.reason !== "account_changed" ||
+                              failure.expected_account_id !== account ||
+                              (typeof failure.account_id !== "string" &&
+                                failure.account_id !== null)
+                            )
+                              return;
+                            setDialogueRefusal({
+                              terminalId: tab.id,
+                              generation: tab.generation,
+                              expected: account,
+                              account: failure.account_id,
+                              planned,
+                            });
+                          },
+                        );
                       }}
                     >
                       {strings.terminal.dialogue.composer.enable}

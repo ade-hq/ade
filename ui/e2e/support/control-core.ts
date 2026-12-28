@@ -701,6 +701,7 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
+    | { changedTo: string }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
@@ -1876,6 +1877,12 @@ function controlBridge(setup: BridgeSetup) {
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
           return refuse(id, "no_account", { client: args.client });
+        if (typeof launch === "object" && "changedTo" in launch)
+          return refuse(id, "conflict", {
+            reason: "account_changed",
+            expected_account_id: args.expect_account_id,
+            account_id: launch.changedTo,
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,

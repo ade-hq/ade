@@ -73,6 +73,23 @@ function stoppedWorker(): Common_Terminal {
   };
 }
 
+function resumableWorker(): Common_Terminal {
+  const stopped = stoppedWorker();
+  const agent = stopped.agent!;
+  return {
+    ...stopped,
+    agent: {
+      ...agent,
+      notes: agent.notes.filter((note) => note !== "managed_dialogue"),
+      session: {
+        ...agent.session,
+        verification: "verified",
+        resumable: true,
+      },
+    },
+  };
+}
+
 async function setup(
   page: Page,
   options: Partial<ControlSetup> = {},
@@ -240,20 +257,8 @@ function costDisclosure() {
   test("Enable Dialogue discloses the resumed agent's extra charges", async ({
     page,
   }) => {
-    const stopped = stoppedWorker();
-    const agent = stopped.agent!;
-    const terminal: Common_Terminal = {
-      ...stopped,
-      agent: {
-        ...agent,
-        notes: agent.notes.filter((note) => note !== "managed_dialogue"),
-        session: {
-          ...agent.session,
-          verification: "verified",
-          resumable: true,
-        },
-      },
-    };
+    const terminal = resumableWorker();
+    const agent = terminal.agent!;
     await setup(page, {
       roles: [{ ...roles[1]!, state: "ended" }],
       terminals: [terminal],
@@ -335,6 +340,75 @@ function costDisclosure() {
       managed: true,
     });
   });
+
+  for (const planned of [true, false]) {
+    test(`Enable Dialogue shows the next account after a refusal ${planned ? "with" : "without"} a plan`, async ({
+      page,
+    }) => {
+      const terminal = resumableWorker();
+      const roleId = terminal.agent!.role_id;
+      const initial = { ...subscription, overage: "unknown" as const };
+      const next = plan(initial);
+      const paid = { ...spare, overage: "possible" as const };
+      await setup(page, {
+        accounts: [initial, paid],
+        roles: [{ ...roles[1]!, state: "ended" }],
+        terminals: [terminal],
+        dialogueTurn: null,
+        dialogueItems: [],
+        planPreviews: planned
+          ? {
+              [roleId]: {
+                ...next,
+                next: { ...next.next!, transition: "resume" },
+              },
+            }
+          : {},
+        launches: [{ changedTo: paid.id }, "no_account"],
+      });
+      await page.goto(
+        `/?project=${teamId}&tab=terminals&terminal=${terminal.id}`,
+      );
+      await page.locator(".terminal-head .role-tab-dialog").click();
+      const dialogue = page.locator(".role-view-dialogue:visible");
+      const button = dialogue.getByRole("button", {
+        name: ru.terminal.dialogue.composer.enable,
+        exact: true,
+      });
+      const requests = async () =>
+        (await controlRequests(page))
+          .filter(({ op }) => op === "agent.relaunch")
+          .map(({ args }) => args);
+
+      await expect(wording(dialogue, initial.label, "unknown")).toBeVisible();
+      await expect(wording(dialogue, paid.label, "possible")).toHaveCount(0);
+      await button.click();
+      await expect(
+        page.getByText(words.changed(subscription.label, paid.label), {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(wording(dialogue, paid.label, "possible")).toBeVisible();
+      await expect(wording(dialogue, initial.label, "unknown")).toHaveCount(0);
+      expect(await requests()).toMatchObject([
+        {
+          expect_account_id: subscription.id,
+          managed: true,
+          session: "resume",
+        },
+      ]);
+
+      await button.click();
+      await expect.poll(requests).toMatchObject([
+        {
+          expect_account_id: subscription.id,
+          managed: true,
+          session: "resume",
+        },
+        { expect_account_id: paid.id, managed: true, session: "resume" },
+      ]);
+    });
+  }
 
   test("Past Sessions Continue discloses changed charges", async ({ page }) => {
     const title = "Первый разговор";
