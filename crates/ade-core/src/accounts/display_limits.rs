@@ -1,4 +1,4 @@
-//! Vendor reads for the usage view. Nothing here commits an account answer.
+//! Vendor reads for the usage view. Only a Claude model-call block is stored.
 
 use std::time::Instant;
 
@@ -30,7 +30,7 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    fn of(row: &AccountRecord) -> Self {
+    pub(crate) fn of(row: &AccountRecord) -> Self {
         let mut sign_in = row.account.sign_in.clone();
         // A successful sign-in check can advance its time without changing the sign-in.
         sign_in.checked_at = None;
@@ -43,16 +43,13 @@ impl Scope {
         }
     }
 
+    pub(crate) fn client(&self) -> AccountClient {
+        self.client
+    }
+
     pub(crate) fn matches(&self, row: &AccountRecord) -> bool {
         *self == Self::of(row)
     }
-}
-
-/// A probe that tried to run a model is not repeated on the same installed file.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct ClaudeDisplayProgram {
-    scope: Scope,
-    file: claude_usage::ProgramFile,
 }
 
 pub(crate) enum Sample {
@@ -80,11 +77,13 @@ impl Service {
         let Ok(_probe) = probe.try_lock() else {
             return Sample::Deferred(at + 5_000);
         };
-        let (row, endpoint) = {
+        let (row, scope, endpoint) = {
             let store = handle.lock().expect("store poisoned");
             let Ok(Some(row)) = store.account(id) else {
                 return defer;
             };
+            let scope = Scope::of(&row);
+            self.usage.visible.observe_account(&row, &scope, at);
             if row.account.kind != AccountKind::Subscription
                 || matches!(
                     row.account.sign_in.state,
@@ -113,12 +112,11 @@ impl Service {
             let endpoint = (row.account.client == AccountClient::OpenCode2)
                 .then(|| self.pty.opencode_endpoint(&store, id))
                 .flatten();
-            (row, endpoint)
+            (row, scope, endpoint)
         };
         if self.require_account_home(&row).is_err() || !self.usage.visible.wants(id) {
             return defer;
         }
-        let scope = Scope::of(&row);
         let result = match row.account.client {
             AccountClient::ClaudeCode => self.sample_visible_claude(&row, &scope),
             AccountClient::Codex => {
@@ -205,17 +203,6 @@ impl Service {
                 return Sample::Working(scope.clone());
             }
         }
-        let installed =
-            claude_usage::ProgramFile::installed(&self.platform).map(|file| ClaudeDisplayProgram {
-                scope: scope.clone(),
-                file,
-            });
-        if installed
-            .as_ref()
-            .is_some_and(|program| self.usage.visible.blocks_claude(id, program))
-        {
-            return later();
-        }
         let until = Instant::now() + self.accounts.vendor_timeout;
         let question = claude_usage::prepare(&self.platform, row, |program, env| {
             versions::verified_program(
@@ -271,18 +258,18 @@ impl Service {
         };
         let late = {
             let service = self.self_weak.get().cloned();
-            let (id, scope, state, mark, program) = (
+            let (id, scope, state, mark, version) = (
                 id.to_owned(),
                 scope.clone(),
                 state.clone(),
                 mark.clone(),
-                installed.clone(),
+                question.version.clone(),
             );
             move |(output, proof)| {
                 if let Some(service) = service.and_then(|service| service.upgrade()) {
                     let answer = claude_usage::answer_after(Some(output), proof, &state, asked);
                     if let Sample::Answered(scope, reading) =
-                        service.display_claude_answer(&id, &scope, &mark, program.as_ref(), answer)
+                        service.display_claude_answer(&id, &scope, &mark, &version, answer)
                     {
                         service.keep_late_visible_limits(&id, asked, scope, reading);
                     }
@@ -308,14 +295,14 @@ impl Service {
                 id,
                 scope,
                 &mark,
-                installed.as_ref(),
+                &question.version,
                 claude_usage::answer_after(output, proof, &state, asked),
             ),
             whole_run::Run::Held(output, given) => self.display_claude_answer(
                 id,
                 scope,
                 &mark,
-                installed.as_ref(),
+                &question.version,
                 claude_usage::answer_given(Some(output), asked, |_| given),
             ),
             whole_run::Run::GoesOn => Sample::Failed(scope.clone(), UsageNoneWhy::ClaudeNoAnswer),
@@ -327,24 +314,38 @@ impl Service {
         id: &str,
         scope: &Scope,
         mark: &Mark,
-        program: Option<&ClaudeDisplayProgram>,
+        version: &str,
         answer: claude_usage::Answer,
     ) -> Sample {
-        let current = self.store_handle().and_then(|handle| {
-            handle
-                .lock()
-                .expect("store poisoned")
-                .account(id)
-                .ok()
-                .flatten()
-        });
-        let Some(current) = current.filter(|row| {
-            scope.matches(row)
-                && self.require_account_home(row).is_ok()
-                && mark.is_still(&self.sign_in_mark(row))
-        }) else {
-            return Sample::Deferred(now() + MINUTE);
+        let defer = || Sample::Deferred(now() + MINUTE);
+        let Some(handle) = self.store_handle() else {
+            return defer();
         };
+        let current = {
+            let mut store = handle.lock().expect("store poisoned");
+            let Ok(Some(current)) = store.account(id) else {
+                return defer();
+            };
+            if current.canonical != scope.folder
+                || current.file_id != scope.file
+                || current.account.client != scope.client
+                || self.require_account_home(&current).is_err()
+            {
+                return defer();
+            }
+            // A model call applies to this account home and version even if the sign-in changed.
+            if matches!(
+                &answer.outcome,
+                claude_usage::Outcome::Block(UsageNoneWhy::ClaudeModelCall)
+            ) && store.block_claude_usage_probe(id, version).is_err()
+            {
+                return Sample::Failed(scope.clone(), UsageNoneWhy::ClaudeProbeFailed);
+            }
+            current
+        };
+        if !scope.matches(&current) || !mark.is_still(&self.sign_in_mark(&current)) {
+            return defer();
+        }
         let saved_at = current
             .account
             .limits
@@ -359,13 +360,9 @@ impl Service {
                     self.accounts.limits.reading(source, windows, true, at),
                 )
             }
-            (claude_usage::Outcome::Block(why), _) => {
-                if let Some(program) = program {
-                    self.usage.visible.block_claude(id, program.clone());
-                }
+            (claude_usage::Outcome::Block(why) | claude_usage::Outcome::Unavailable(why), _) => {
                 Sample::Failed(scope.clone(), why)
             }
-            (claude_usage::Outcome::Unavailable(why), _) => Sample::Failed(scope.clone(), why),
             _ => Sample::Failed(scope.clone(), UsageNoneWhy::ClaudeNoAnswer),
         }
     }

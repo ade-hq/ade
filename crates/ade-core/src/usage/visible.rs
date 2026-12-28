@@ -10,13 +10,13 @@ use serde_json::json;
 use tokio::{sync::Notify, task::JoinSet};
 
 use crate::{
-    accounts::display_limits::{ClaudeDisplayProgram, Sample, Scope},
+    accounts::display_limits::{Sample, Scope},
     events::ConnectionId,
     ipc::error,
     store::AccountRecord,
     supervisor::{Service, now, timestamp},
     wire::{
-        accounts::{AccountLimitReading, parse_limit_timestamp},
+        accounts::{AccountClient, AccountLimitReading, parse_limit_timestamp},
         common::{Error, ErrorCode},
         events::SubscriptionData,
         usage::{LimitRenewal, UsageLimitsResult, UsageLimitsWatchArgs},
@@ -39,6 +39,7 @@ pub(crate) struct VisibleLimits {
 struct State {
     leases: HashMap<ConnectionId, Lease>,
     accounts: HashMap<String, Entry>,
+    versions: HashMap<&'static str, String>,
 }
 
 struct Lease {
@@ -55,7 +56,7 @@ struct Entry {
     attempts: VecDeque<i64>,
     sample: Option<(Scope, AccountLimitReading)>,
     working: Option<Scope>,
-    blocked: Option<ClaudeDisplayProgram>,
+    crossed_close: bool,
     failure: Option<Failure>,
 }
 
@@ -63,7 +64,35 @@ struct Failure {
     scope: Scope,
     started_at: i64,
     count: usize,
+    confirmed: bool,
     why: crate::wire::usage::UsageNoneWhy,
+}
+
+impl Entry {
+    fn hide(&mut self) {
+        self.working = None;
+        self.crossed_close = self.running;
+        if let Some(failure) = &mut self.failure {
+            failure.confirmed = false;
+        }
+    }
+
+    fn reconcile_failure(&mut self, scope: &Scope, good_at: Option<i64>, at: i64) {
+        if self.failure.as_ref().is_some_and(|failure| {
+            failure.scope != *scope || good_at.is_some_and(|good| good > failure.started_at)
+        }) {
+            self.failure = None;
+            self.next = self.next.min(at);
+        }
+    }
+}
+
+fn good_read_at(row: &AccountRecord) -> Option<i64> {
+    row.account
+        .limits
+        .as_ref()
+        .filter(|reading| !reading.windows.is_empty())
+        .and_then(|reading| parse_limit_timestamp(&reading.read_at))
 }
 
 impl Service {
@@ -129,6 +158,7 @@ impl Service {
                 for id in &ids {
                     if !state.wants(id, at) {
                         let entry = state.accounts.entry(id.clone()).or_default();
+                        entry.hide();
                         if !entry.running {
                             entry.opening = true;
                         }
@@ -150,6 +180,16 @@ impl Service {
 }
 
 impl VisibleLimits {
+    #[cfg(test)]
+    pub(crate) fn forget_closed_account_for_test(&self, id: &str) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.wants(id, now()) || state.accounts.get(id).is_none_or(|entry| entry.running) {
+            return false;
+        }
+        state.accounts.remove(id);
+        true
+    }
+
     pub(crate) fn release(&self, connection: ConnectionId) {
         self.state
             .lock()
@@ -166,31 +206,54 @@ impl VisibleLimits {
             .wants(id, now())
     }
 
-    pub(crate) fn blocks_claude(&self, id: &str, program: &ClaudeDisplayProgram) -> bool {
+    pub(crate) fn forget_account(&self, id: &str) {
         self.state
             .lock()
             .expect("visible limits poisoned")
             .accounts
-            .get(id)
-            .and_then(|entry| entry.blocked.as_ref())
-            .is_some_and(|blocked| blocked == program)
+            .remove(id);
     }
 
-    pub(crate) fn block_claude(&self, id: &str, program: ClaudeDisplayProgram) {
+    pub(crate) fn observe_account(&self, row: &AccountRecord, scope: &Scope, at: i64) {
         if let Some(entry) = self
             .state
             .lock()
             .expect("visible limits poisoned")
             .accounts
-            .get_mut(id)
+            .get_mut(&row.account.id)
         {
-            entry.blocked = Some(program);
+            entry.reconcile_failure(scope, good_read_at(row), at);
+        }
+    }
+
+    pub(crate) fn observe_version(&self, client: AccountClient, version: &str, at: i64) {
+        let mut state = self.state.lock().expect("visible limits poisoned");
+        let installed = state.versions.entry(client.program()).or_default();
+        if installed == version {
+            return;
+        }
+        let changed = !installed.is_empty();
+        version.clone_into(installed);
+        if changed {
+            for entry in state.accounts.values_mut() {
+                if entry
+                    .failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.scope.client() == client)
+                {
+                    entry.failure = None;
+                    entry.next = entry.next.min(at);
+                }
+            }
+            drop(state);
+            self.changed.notify_one();
         }
     }
 
     pub(super) fn project(&self, result: &mut UsageLimitsResult, rows: &[AccountRecord], at: i64) {
         result.visible_refresh = Some(true);
-        let state = self.state.lock().expect("visible limits poisoned");
+        let mut state = self.state.lock().expect("visible limits poisoned");
+        let mut changed = false;
         let mut next = result
             .next_change_at
             .as_deref()
@@ -201,7 +264,8 @@ impl VisibleLimits {
             .collect();
         for shown in &mut result.accounts {
             let id = shown.account_id.as_str();
-            let Some((entry, row)) = state.accounts.get(id).zip(rows.get(id)) else {
+            let wanted = state.wants(id, at);
+            let Some((entry, row)) = state.accounts.get_mut(id).zip(rows.get(id)) else {
                 continue;
             };
             if shown.home.is_some() {
@@ -212,7 +276,11 @@ impl VisibleLimits {
                 .limits
                 .as_ref()
                 .and_then(|saved| parse_limit_timestamp(&saved.read_at));
-            let mut last_good = saved_at;
+            let mut last_good = good_read_at(row);
+            if entry.failure.is_some() {
+                entry.reconcile_failure(&Scope::of(row), last_good, at);
+                changed |= entry.failure.is_none();
+            }
             if let Some((scope, sample)) = &entry.sample
                 && scope.matches(row)
                 && let Some(read_at) = parse_limit_timestamp(&sample.read_at)
@@ -227,9 +295,10 @@ impl VisibleLimits {
                     .filter(|change| *change > at)
                     .min();
             }
-            let failure = entry.failure.as_ref().filter(|failed| {
-                failed.scope.matches(row) && last_good.is_none_or(|last| last < failed.started_at)
-            });
+            let failure = entry
+                .failure
+                .as_ref()
+                .filter(|failure| wanted && failure.confirmed);
             shown.renewal = if entry
                 .working
                 .as_ref()
@@ -254,6 +323,10 @@ impl VisibleLimits {
             };
         }
         result.next_change_at = next.map(timestamp);
+        drop(state);
+        if changed {
+            self.changed.notify_one();
+        }
     }
 }
 
@@ -274,10 +347,9 @@ impl State {
         self.accounts.retain(|id, entry| {
             let visible = wanted.contains(id);
             if !visible {
-                entry.working = None;
-                entry.failure = None;
+                entry.hide();
             }
-            visible || entry.running || at - entry.last_visible < HOUR
+            visible || entry.running || entry.failure.is_some() || at - entry.last_visible < HOUR
         });
         for id in &wanted {
             let entry = self.accounts.entry(id.clone()).or_insert_with(|| Entry {
@@ -322,6 +394,7 @@ impl State {
             let busy = running + chosen.len();
             if busy == 0 || !recurring && entry.opening && busy < OPENING_READS {
                 entry.running = true;
+                entry.crossed_close = false;
                 chosen.push(id);
                 if !entry.opening {
                     break;
@@ -371,7 +444,6 @@ impl State {
             }
             Sample::Working(scope) => {
                 entry.working = Some(scope);
-                entry.failure = None;
                 entry.next = at + 15_000;
             }
             Sample::Answered(scope, reading) => {
@@ -393,21 +465,22 @@ impl State {
                     return wanted;
                 }
                 entry.working = None;
-                let failure = entry.failure.get_or_insert_with(|| Failure {
-                    scope: scope.clone(),
-                    started_at: at,
-                    count: 0,
-                    why,
-                });
-                if failure.scope != scope {
-                    *failure = Failure {
+                if entry
+                    .failure
+                    .as_ref()
+                    .is_none_or(|failure| failure.scope != scope)
+                {
+                    entry.failure = Some(Failure {
                         scope,
                         started_at: at,
                         count: 0,
+                        confirmed: false,
                         why,
-                    };
+                    });
                 }
+                let failure = entry.failure.as_mut().expect("failure recorded");
                 failure.why = why;
+                failure.confirmed |= wanted && !entry.crossed_close;
                 failure.count += 1;
                 entry.next = at + ([1, 5, 15][(failure.count - 1).min(2)] * MINUTE).max(floor);
             }
@@ -458,6 +531,138 @@ pub(crate) async fn run(service: Weak<Service>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::fixture::{AccountSpec, Fixture};
+
+    #[test]
+    fn reopening_keeps_failure_time_and_backoff_until_a_new_failure() {
+        let fixture = Fixture::new();
+        let id = "account";
+        fixture.account(AccountSpec::new(id, AccountClient::Codex, 0));
+        let row = fixture.with(|store| store.account(id).unwrap().unwrap());
+        let visible = &fixture.service.usage.visible;
+        let failed = || {
+            Sample::Failed(
+                Scope::of(&row),
+                crate::wire::usage::UsageNoneWhy::CodexNoWindows,
+            )
+        };
+        let mut state = visible.state.lock().unwrap();
+        state.leases.insert(
+            1,
+            Lease {
+                ids: BTreeSet::from([id.into()]),
+                until: LEASE_MS,
+            },
+        );
+        assert_eq!(state.due(0).0, [id]);
+        state.complete(id, 0, 1, failed(), 4 * MINUTE, MINUTE);
+        state.leases.clear();
+        let reopen = HOUR + 2 * MINUTE;
+        assert!(state.due(reopen).0.is_empty());
+        state.leases.insert(
+            1,
+            Lease {
+                ids: BTreeSet::from([id.into()]),
+                until: reopen + LEASE_MS,
+            },
+        );
+        assert_eq!(
+            state.due(reopen).0,
+            [id],
+            "the overdue read starts immediately"
+        );
+        let mut shown = fixture
+            .with(|store| super::super::limits::compute(store, None, reopen, 5 * MINUTE, None))
+            .unwrap();
+        drop(state);
+        visible.project(&mut shown, std::slice::from_ref(&row), reopen);
+        assert!(
+            !matches!(shown.accounts[0].renewal, Some(LimitRenewal::Failed { .. })),
+            "reopening waits for a fresh failure"
+        );
+
+        let mut state = visible.state.lock().unwrap();
+        state.complete(id, reopen, reopen + 1, failed(), 4 * MINUTE, MINUTE);
+        assert_eq!(
+            state.accounts[id].next,
+            reopen + 1 + 5 * MINUTE,
+            "the next failure keeps the previous backoff"
+        );
+        drop(state);
+        visible.project(&mut shown, &[row], reopen + 1);
+        assert!(
+            matches!(shown.accounts[0].renewal, Some(LimitRenewal::Failed { ref since, .. }) if since == &timestamp(1)),
+            "hidden time counts toward the delay"
+        );
+    }
+
+    #[test]
+    fn newer_evidence_a_new_sign_in_and_a_new_version_reset_the_failure_streak() {
+        use crate::{
+            usage::fixture::{reading, window},
+            wire::{
+                accounts::{LimitSource, LimitVerdict},
+                usage::UsageNoneWhy,
+            },
+        };
+
+        let fixture = Fixture::new();
+        let id = "account";
+        let client = AccountClient::Codex;
+        fixture.account(AccountSpec::new(id, client, 0));
+        let row = fixture.with(|store| store.account(id).unwrap().unwrap());
+        let visible = &fixture.service.usage.visible;
+        let at = 16 * MINUTE;
+        visible.observe_version(client, "1.0.0", 0);
+        for change in ["reading", "sign-in", "version"] {
+            let mut state = visible.state.lock().unwrap();
+            state.accounts.insert(id.into(), Entry::default());
+            state.complete(
+                id,
+                0,
+                1,
+                Sample::Failed(Scope::of(&row), UsageNoneWhy::CodexNoWindows),
+                4 * MINUTE,
+                MINUTE,
+            );
+            drop(state);
+
+            let mut current = row.clone();
+            match change {
+                "reading" => {
+                    current.account.limits = Some(reading(
+                        LimitSource::CodexAppServer,
+                        at,
+                        LimitVerdict::Room,
+                        vec![window("five_hour", Some(20.0), None)],
+                    ));
+                }
+                "sign-in" => current.account.sign_in.identity = Some("another sign-in".into()),
+                "version" => visible.observe_version(client, "2.0.0", at),
+                _ => unreachable!(),
+            }
+            let scope = Scope::of(&current);
+            visible.observe_account(&current, &scope, at);
+            let mut state = visible.state.lock().unwrap();
+            assert!(
+                state.accounts[id].failure.is_none(),
+                "{change} clears the old failure"
+            );
+            state.complete(
+                id,
+                at,
+                at + 1,
+                Sample::Failed(scope, UsageNoneWhy::CodexNoWindows),
+                4 * MINUTE,
+                MINUTE,
+            );
+            assert_eq!(
+                state.accounts[id].next,
+                at + 1 + MINUTE,
+                "{change} restarts the backoff"
+            );
+        }
+    }
 
     #[test]
     fn a_closed_and_an_expired_screen_leave_no_scheduled_read() {

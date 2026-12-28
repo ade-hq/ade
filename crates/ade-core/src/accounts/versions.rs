@@ -200,6 +200,10 @@ fn probe_version(
         .accounts
         .versions
         .complete(key, identity, result, |version| {
+            service
+                .usage
+                .visible
+                .observe_version(client, &version, crate::supervisor::now());
             service.hub.publish(
                 SubscriptionData::AccountClientVersionUpdated {
                     client,
