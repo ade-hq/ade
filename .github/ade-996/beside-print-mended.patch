@@ -1,0 +1,46 @@
+diff --git a/crates/ade-core/src/accounts/claude_question.rs b/crates/ade-core/src/accounts/claude_question.rs
+index 449f89201..a98ef4bf0 100644
+--- a/crates/ade-core/src/accounts/claude_question.rs
++++ b/crates/ade-core/src/accounts/claude_question.rs
+@@ -775,6 +775,18 @@ impl Service {
+         if let Some(why) = claude_usage::unaskable(row) {
+             return Ok(Asked::Unable(why, turn));
+         }
++        let trace = std::backtrace::Backtrace::force_capture().to_string();
++        let callers: Vec<_> = trace
++            .lines()
++            .filter_map(|line| line.split_once("ade_core::").map(|(_, name)| name.trim()))
++            .filter(|name| !name.contains("{{closure}}"))
++            .take(9)
++            .collect();
++        println!(
++            "\nADE1105 Claude Code is asked at {}, called by {}",
++            now(),
++            callers.join(" < ")
++        );
+         let question = match claude_usage::prepare(&self.platform, row, timeout) {
+             Ok(question) => question,
+             // It can go well the next time, so nothing else may run in its place.
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 01780bd6c..111719f47 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -667,6 +667,18 @@ impl Service {
+                 .beside_floor(id, at, interval.saturating_mul(2), stop)
+                 .is_none()
+         };
++        {
++            let store = self.store_handle().unwrap();
++            let store = store.lock().unwrap();
++            println!(
++                "\nADE1105 beside at {at}: a start {}, after_stop {:?}, noted before {:?}, counts {counts}, newest stop since {:?}, last question {:?}",
++                beside == Beside::Start,
++                read.after_stop,
++                limits.beside.lock().unwrap().get(id),
++                store.newest_limit_stop(id, None, at).unwrap().map(|stop| stop.since),
++                store.limits_last_question(id).unwrap()
++            );
++        }
+         if counts {
+             limits.note_beside(id, at);
+         }

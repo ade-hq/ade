@@ -67,6 +67,10 @@ if [[ ${1:-} == reader || ${1:-} == without-reader ]]; then
     one $lib "$round" "$module::stop_after_question::a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop" --lib
     one $qwen "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_puts_the_question_where_work_may_cost_money --test claude_adapter
     one pass "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_starts_where_work_is_known_to_cost_nothing --test claude_adapter
+    if [ "$1" = reader ]; then
+      one pass "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody" --lib
+      one pass "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody --test claude_adapter
+    fi
   done
   exit "$code"
 fi
@@ -235,7 +239,6 @@ case ${1:?} in
     all 5 \
       account_plan::standing::a_role_that_goes_on_within_the_minute_does_not_stand \
       account_plan::standing::standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it \
-      account_plan::standing::beside::questions_of_standing_agents_hold_a_start_back_for_one_interval \
       account_plan::standing::restart::a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through \
       account_plan::standing::restart::whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone \
       account_plan::standing::resumed::a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_it \
@@ -244,8 +247,23 @@ case ${1:?} in
       stop_reasons::of_two_reasons_that_hold_at_once_only_the_higher_one_is_told \
       stop_reasons::raised::a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_notification
     ;;
+  counted | counted-mended)
+    # The question that the core puts for a standing agent after its stop counts for the next press.
+    module=ipc::control::tests::account_plan::standing::beside
+    [ "$1" = counted ] && must=fall by='the question of the standing agent counts'
+    all 3 questions_of_standing_agents_hold_a_start_back_for_one_interval
+    must=pass by=
+    all 3 a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer
+    ;;
+  restarts)
+    # Money that nobody knows, and money that is on, after adehq has started again.
+    module=ipc::control::tests::account_plan::standing
+    all 3 charge_recovery::silent_charge_read_retries_once_for_two_recoveries_after_a_restart \
+      extra_usage::claude_on_in_the_full_reply_refuses_a_return_after_restart_and_notifies_once
+    ;;
   proof)
-    all 10 stop_after_question::an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent
+    all 10 stop_after_question::an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent \
+      stop_after_question::a_stop_ends_with_the_reset_that_a_later_answer_named
     ;;
   question)
     all 10 stop_after_question::$unasked

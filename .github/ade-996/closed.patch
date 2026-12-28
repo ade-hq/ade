@@ -848,10 +848,10 @@ index 67a278b7988e2658c9bcfeb52362ad4aee85b58c..a95ed1b1dfeb3ec903dfb8c87472c399
      assert_eq!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee2fcccca128381b9df77cdee7f6905db27c0833
+index 0000000000000000000000000000000000000000..2152b56e1f8260a744b523516b7eb7b00502686b
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/stop_after_question.rs
-@@ -0,0 +1,785 @@
+@@ -0,0 +1,849 @@
 +//! A person presses on an account whose room was asked for before an agent stopped at its limit.
 +use super::{
 +    failed_read::{Failure, HOUR, Program, after, answered},
@@ -1356,21 +1356,20 @@ index 0000000000000000000000000000000000000000..ee2fcccca128381b9df77cdee7f6905d
 +    assert_eq!(scene.program.questions() - asked, 1);
 +}
 +
-+/// Only room ends a stop: an answer from after it that proves none leaves the question to a person,
-+/// also when the agent was stopped before that answer.
-+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent() {
++/// The person stopped the agent that had come to its limit, and Codex answered after that stop: used
++/// up, with this reset. Both stand more than a minute back, so Codex may be asked again, and it
++/// would answer the same.
++async fn used_up_after_the_stop(stopped: i64, reset: i64, asked: i64) -> Scene {
 +    let mut scene = Scene::new(Failure::NoNetwork).await;
-+    let past = now() - 60_000;
 +    let answer = json!({"rateLimits":{"limitId":"codex","rateLimitReachedType":"primary",
-+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":past/1000}}});
++        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":reset/1000}}});
 +    fs::write(
 +        scene.account.home.join(CODEX_LIMIT_ANSWER),
 +        answer.to_string(),
 +    )
 +    .unwrap();
-+    let stopped = scene.press(&("agent.stop", stop(&scene.worker))).await;
-+    ok(&stopped);
++    let ended = scene.press(&("agent.stop", stop(&scene.worker))).await;
++    ok(&ended);
 +    let terminal = scene.worker["terminal"].clone();
 +    wait("the agent is stopped", || {
 +        terminal_generation(&scene.core, &terminal, 1)
@@ -1378,14 +1377,38 @@ index 0000000000000000000000000000000000000000..ee2fcccca128381b9df77cdee7f6905d
 +            .then_some(())
 +    })
 +    .await;
-+    // The stop and the answer stand more than a minute back, so Codex may be asked again.
-+    scene.stopped_at(past - 60_000);
-+    answered(&scene.core, &scene.account, 100, Some(past), past - 10_000);
++    scene.stopped_at(stopped);
++    answered(&scene.core, &scene.account, 100, Some(reset), asked);
++    scene
++}
++
++/// Only room ends a stop: an answer from after it that proves none leaves the question to a person,
++/// also when the agent was stopped before that answer. Its reset had passed before it, so the answer
++/// names no reset to come.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_answer_without_proof_of_room_does_not_end_the_stop_of_a_stopped_agent() {
++    let at = now();
++    let mut scene = used_up_after_the_stop(at - 130_000, at - 80_000, at - 70_000).await;
 +    let asked = scene.program.questions();
 +    let press = scene.args(Road::Resume);
 +    let answer = scene.press(&press).await;
 +    scene.unknown(&answer);
 +    assert_eq!(scene.program.questions() - asked, 1);
++}
++
++/// An answer after the stop named the reset, and that reset has come: the stop is over.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_stop_ends_with_the_reset_that_a_later_answer_named() {
++    let at = now();
++    let mut scene = used_up_after_the_stop(at - 130_000, at - 60_000, at - 70_000).await;
++    let asked = scene.program.questions();
++    let press = scene.args(Road::Resume);
++    let answer = scene.press(&press).await;
++    println!(
++        "ADE1105 the named reset has come, Codex was asked {} times: {answer}",
++        scene.program.questions() - asked
++    );
++    scene.started_once(&answer);
 +}
 +
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1636,6 +1659,47 @@ index 0000000000000000000000000000000000000000..ee2fcccca128381b9df77cdee7f6905d
 +            assert_eq!(details[OFFER]["may_charge_extra"], true, "{answer}");
 +        }
 +    }
++}
++
++/// The stop ends with a good turn of the agent that came to it: one yes, that turn, and the next
++/// press asks nobody.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody() {
++    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++    let mut team = Team::start(&core).await;
++    let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
++    let terms = json!({"account_id":account.id, "overage":"unknown"});
++    ok(&team.owner.req("account.update", terms).await);
++    let mut args = stop(&worker);
++    args["session"] = json!("resume");
++    let owner = &mut team.owner;
++    let asked = owner
++        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++        .await;
++    let offer = &asked["error"]["details"][OFFER]["offer_id"];
++    assert!(offer.is_string(), "started without a question: {asked}");
++    args[OFFER] = json!({"offer_id":offer, "confirm_extra_charge":true});
++    args["expect_account_id"] = json!(account.id);
++    let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++    let resumed = ok(&started).clone();
++    let launch = core.launches.recv_timeout(BOUND).unwrap();
++    let terminal = &resumed["terminal"];
++    let mut peer = verified_claude(&core, terminal, &launch, true).await;
++    let prompt = json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session,
++        "prompt":"Go on"});
++    hook(&mut peer, terminal, "UserPromptSubmit", prompt).await;
++    let end = json!({"hook_event_name":"Stop", "session_id":launch.session});
++    hook(&mut peer, terminal, "Stop", end).await;
++    wait("the good turn", || {
++        (adapter(&core, terminal)?["binding"]["state"] == "waiting_input").then_some(())
++    })
++    .await;
++    let mut args = stop(&resumed);
++    args["session"] = json!("resume");
++    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++    println!("ADE1105 after a good turn of Claude Code: {answer}");
++    assert_eq!(answer["ok"], true, "a good turn did not end the stop");
++    core.launches.recv_timeout(BOUND).unwrap();
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
 index 35e3c2f13256c668178c4660d674eff59702784e..a981c1e559361b6a5e70da6d862d34e1d9df4b17 100644
@@ -2783,10 +2847,10 @@ index def1a57106636005043577676dcc17e1d09cb38c..a45f73eb4315d0d2bce992e0607be43c
  
 diff --git a/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7eb7f0f0ef1bec8dfb274e0c9949e765ff00d63f
+index 0000000000000000000000000000000000000000..814f7982d017f3934baff6b3b049f6e256586f9e
 --- /dev/null
 +++ b/crates/ade-core/tests/fixtures/qwen/press_after_stop.rs
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,124 @@
 +//! A person's press on a Qwen Code account after its subscription's 402. adehq has no way to ask Qwen
 +//! Code for its limits, so the press puts a question at once where work may cost money.
 +
@@ -2804,10 +2868,11 @@ index 0000000000000000000000000000000000000000..7eb7f0f0ef1bec8dfb274e0c9949e765
 +        assert_eq!(setup.fixture.db().execute(forget, [id]).unwrap(), 1);
 +    }
 +    let answer = if resume {
-+        let args = json!({"role_id":setup.first["role"]["id"], "session":"resume",
-+            "expect_generation":setup.generation(), "grace_ms":0});
++        let args = resume_of(&setup, setup.generation());
 +        setup.fixture.write("agent.relaunch", args)
 +    } else {
++        let mode = json!({"project_id":setup.fixture.project, "mode":"team"});
++        ok(setup.fixture.read("project.set_agent_mode", mode));
 +        let mut args = setup.fixture.start_args();
 +        args["client"] = json!("qwen_code");
 +        args["account_id"] = setup.source.clone();
@@ -2816,6 +2881,11 @@ index 0000000000000000000000000000000000000000..7eb7f0f0ef1bec8dfb274e0c9949e765
 +    };
 +    println!("ADE1105 {overage}, resume {resume}, cleared {cleared}: {answer}");
 +    (setup, answer)
++}
++
++fn resume_of(setup: &Setup, generation: u64) -> Value {
++    json!({"role_id":setup.first["role"]["id"], "session":"resume",
++        "expect_generation":generation, "grace_ms":0})
 +}
 +
 +#[test]
@@ -2847,8 +2917,66 @@ index 0000000000000000000000000000000000000000..7eb7f0f0ef1bec8dfb274e0c9949e765
 +        });
 +    }
 +}
++
++/// The stop ends with a good turn of the agent that came to it: one yes, that turn, and the next
++/// press asks nobody.
++#[test]
++fn a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody() {
++    const NEXT: &str = "00000000-0000-4000-8000-000000000003########1";
++    for cleared in [false, true] {
++        let (mut setup, asked) = press("unknown", true, cleared);
++        let details = &asked["error"]["details"];
++        let (field, mut yes) = if cleared {
++            let field = "confirm_unknown_limit";
++            (field, json!({"offer_id":details[field]["offer_id"]}))
++        } else {
++            let field = "confirm_full_limit";
++            (field, json!({"read_at":details[field]["read_at"]}))
++        };
++        assert!(
++            details[field].is_object(),
++            "started without a question: {asked}"
++        );
++        yes["confirm_extra_charge"] = json!(true);
++        let first = setup.generation();
++        let mut args = resume_of(&setup, first);
++        args[field] = yes;
++        args["expect_account_id"] = setup.source.clone();
++        ok(setup.fixture.write("agent.relaunch", args));
++        let (tab, record, id) = (setup.tab(), setup.record(), setup.id.clone());
++        setup.fixture.qw_wait_generation(&tab, first + 1);
++        setup.resumed(first + 1, &record);
++        poll("the resumed session", || {
++            let listed = setup.fixture.qw_tab(&tab);
++            (listed["agent"]["session"]["verification"] == "verified").then_some(())
++        });
++
++        // The good turn, with the answer of the subscription in the session's record.
++        let answered = json!({"type":"system", "subtype":"ui_telemetry", "sessionId":id,
++            "systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response",
++                "prompt_id":NEXT, "status_code":200, "auth_type":"qwen-subscription"}}});
++        let before = fs::read_to_string(&record).unwrap();
++        fs::write(&record, format!("{}\n{answered}\n", before.trim_end())).unwrap();
++        for event in ["UserPromptSubmit", "Stop"] {
++            let payload = json!({"hook_event_name":event, "session_id":id, "prompt_id":NEXT});
++            setup.fixture.qw_report(&tab, first + 1, event, payload);
++        }
++        poll("the good turn", || {
++            let listed = setup.fixture.qw_tab(&tab);
++            (listed["agent"]["state"] == "waiting_input").then_some(())
++        });
++
++        let args = resume_of(&setup, first + 1);
++        let answer = setup.fixture.write("agent.relaunch", args);
++        println!("ADE1105 after a good turn of Qwen Code, cleared {cleared}: {answer}");
++        assert_eq!(answer["ok"], true, "a good turn did not end the stop");
++        poll("the start", || {
++            (setup.launches.lock().unwrap().len() == 3).then_some(())
++        });
++    }
++}
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..00043ba6129da279919c81e7c80c2725e07d7051 100644
+index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..3e1aee510efa94a1d04456baffb415cad4bc596f 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -653,9 +653,10 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
@@ -2860,7 +2988,7 @@ index 57c6e23255f5139ba4d7e0bcdd7cfdc5acd3641f..00043ba6129da279919c81e7c80c2725
  - Before offering or accepting confirmation of a stale full reading, a person’s press asks the client once where that account can be asked. This read shares the press’s five-second charge-check budget. If the client gives no answer, the saved reading still decides. An offer includes `confirm_full_limit.fresh: true` when the start’s own checks just read that full window. An offer based on a stale undated full reading includes `confirm_full_limit.stale_undated: true` and the question gives the time of that reading. The refusal of a restored tab keeps its `restore_limit` reason alongside any offer. A newer full reading requires a new confirmation. If extra charges or Codex credits are possible or unknown, the offer includes `confirm_full_limit.may_charge_extra: true`. The question shows both warnings and the same press adds `confirm_extra_charge: true`. If the terms change while the question is open, the core offers the new terms. An account that uses a key cannot use the confirmation. Confirmation saves no account preference. A fresh handover to a full account is refused before the outgoing agent is stopped. Other launch checks, agent requests, `by_plan`, moves and recovery keep their rules. The window and phone offer this confirmation only when the core advertises `confirm_full_limit` in its welcome.
 -- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply without a plan or to an unpressed start, a move, or a fresh handover. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
 +- In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply to an unpressed start, a move, or a fresh handover. Without a plan it applies only after a stop, by the next rule. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
-+- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn that began after it and ended well, or an answer that proves room. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
++- Numbers asked for before an agent stopped at a limit on the account, with or without a named reset, let no direct press of the owner or paired phone through, in a project with a plan as without one. The press asks the account once more, within its five seconds and only where the account can be asked. Where nobody can ask the account, a direct press while that stop stands puts the question to the person at once (`confirm_unknown_limit`) if extra charges are possible or unknown. It starts without a question only where the person or the client has established that there are none. The stop stands until its named reset, a turn of that same agent that began after it and ended well, or an answer that proves room. One yes holds for one start. An answer with room starts at once, a used-up one leads to `confirm_full_limit`, and silence, a failure or numbers that prove no room lead to `confirm_unknown_limit`. A question after the stop within the reader's interval counts as that one question. Where the plan chooses, it asks the account that it would take; without room in the answer it takes its next account with room, and puts the question only when there is none. The offer holds for one start at that stop, which stays the same stop once the core has ended the stopped agent for this start. After a newer stop, with another reset at the same stop or after an answer with newer numbers the core refuses the yes with `unknown_limit_offer_changed`, before it ends the agent. Starts of agents, moves, handovers and recovery keep their gates.
  - The share, the ceiling and the overflow maximum hold as ever, an unknown one included. The stored reading counts at any age, inside a project's plan as without one, since no question would give a newer one: an ended window is empty, a running one keeps its numbers and its end, and nothing is stored. The last known weekly number counts for a share or a ceiling, and no more is held than that. Unknown holds only where no weekly number of the running week was ever seen. Once the started session gives its numbers, the share holds by them. On an account that can be asked an older reading still says nothing until it is asked anew.
  - By the plan, an account with known room comes first in the plan's order, as ever. Only when there is none does the start take the first account in that order that nobody can ask, that has no window known as used up and that passes its other gates. A start that waits for the person's approval still does.
  - `share_unknown` and `ceiling_unknown` on such an account carry `unaskable: true`, and the window says what the person can do: remove the share in the project's plan, or the ceiling in the account's settings, or choose another account.

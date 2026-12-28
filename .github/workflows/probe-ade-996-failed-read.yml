@@ -1,4 +1,4 @@
-name: ADE-1105 the next head, compiled, with its halves and the eleven scenes
+name: ADE-1105 the scenes that were red, with a print of each press
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04]
         arm: [closed]
     defaults:
       run:
@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        list: [without-yes, without-second, without-press, without-plan, without-question, without-reader, question, reader, proof, stop, beside, resets, scenes, scene-window]
+        list: [without-reader, reader, proof, resets, scenes, restarts, counted, counted-mended]
     defaults:
       run:
         shell: bash
@@ -83,6 +83,9 @@ jobs:
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
             resets) set -- closed resets ;;
+            proof) set -- closed asked ;;
+            counted) set -- closed beside ;;
+            counted-mended) set -- closed mended besidemended ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"

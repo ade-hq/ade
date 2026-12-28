@@ -1,5 +1,5 @@
 // Makes the tree of one arm in the checkout:
-// node arm.mjs <card|before|closed|closed-without-(second|reader|question|yes|press|plan)> [print|order|who|stops|times|helper|question|starts|resets]
+// node arm.mjs <card|before|closed|closed-without-(second|reader|question|yes|press|plan)> [print|order|who|stops|times|helper|question|starts|resets|asked|beside|mended]...
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ const [head, half] = arm.split("-without-");
 const { base, tree } = {
   card: { base: "f4c44bc1c6f3c29b6e75ce1b3652c6221bdc2d59", tree: "ffd5ea6fa0ceb16445e310fff075a6d0d0ddaf4c" },
   before: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "e0eba2b609578d046eee44840e69671ff24cde06" },
-  closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "3bc4a3710721a8107e5261a697a8c51b1a1f4d1f" },
+  closed: { base: "413c91e0e809aa47c2870e97a92f4c39514da925", tree: "2ef7db69bb8bfcb1742278ceb5ee63b3783b83f8" },
 }[head];
 // The mends lie one upon another: a half takes the later ones away first.
 const halves = { second: ["second"], reader: ["reader"], question: ["reader", "question"], yes: ["reader", "question", "yes"], press: ["reader", "question", "yes", "press"], plan: ["reader", "question", "yes", "plan"] };
@@ -21,6 +21,6 @@ git("checkout", "-q", "--detach", base);
 git("apply", "--index", "--whitespace=nowarn", join(own, `${head}.patch`));
 if (git("write-tree") !== tree) throw new Error(`another tree: ${git("write-tree")}`);
 for (const one of halves[half] ?? []) git("apply", "-R", "--index", "--whitespace=nowarn", join(own, `${head}-${one}.patch`));
-const probe = { print: "print.patch", order: `order-${head}.patch`, who: `who-${head}.patch`, stops: "stops.patch", times: "times.patch", helper: "helper.patch", question: "question.patch", starts: "starts.patch", resets: "resets.patch" }[process.argv[3]];
-if (probe) git("apply", "--whitespace=nowarn", join(own, probe));
+const probes = { print: "print.patch", order: `order-${head}.patch`, who: `who-${head}.patch`, stops: "stops.patch", times: "times.patch", helper: "helper.patch", question: "question.patch", starts: "starts.patch", resets: "resets.patch", asked: "asked.patch", beside: "beside-print.patch", mended: "beside-mend.patch", besidemended: "beside-print-mended.patch" };
+for (const one of process.argv.slice(3)) git("apply", "--whitespace=nowarn", join(own, probes[one]));
 console.log(`ARM ${arm}: base ${base}, tree ${git("write-tree")}`);

@@ -1,0 +1,26 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 67b6e9b3b..ca4b422e5 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -896,6 +896,10 @@ pub(crate) fn unanswered_stop(
+         || full_limit_key(service, row)
+         || full_window_for_press(service, row, at).is_some()
+     {
++        println!(
++            "\nADE1105 at the press {at}: no look at the stop, the used-up window asks {}",
++            full_window_for_press(service, row, at).is_some()
++        );
+         return Ok(None);
+     }
+     let id = &row.account.id;
+@@ -917,6 +921,10 @@ pub(crate) fn unanswered_stop(
+             !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
+         })
+     });
++    println!(
++        "\nADE1105 at the press {at}: stop {stop:?}, room_at {room_at:?}, numbers_at {numbers_at:?}, answered_at {answered_at:?}, reading {}",
++        serde_json::to_string(&reading).unwrap()
++    );
+     Ok(stop
+         .filter(|stop| !shows_room(stop.since))
+         .map(|stop| UnansweredStop { stop, numbers_at }))
