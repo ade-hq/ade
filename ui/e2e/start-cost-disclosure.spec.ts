@@ -413,6 +413,8 @@ test.describe("ADE-1121 cost disclosure", () => {
       const role = roles[single ? 2 : 0]!;
       const waiting = {
         ...role,
+        key: single ? role.key : "pm",
+        title: single ? role.title : "ПМ",
         model: null,
         terminal_id: null,
         state: "never_started" as const,
@@ -428,7 +430,7 @@ test.describe("ADE-1121 cost disclosure", () => {
       const card = page
         .locator(
           single
-            ? ".single-agent-idle"
+            ? ".single-agent-idle:visible"
             : `.agent-row-waiting[data-role-key="${waiting.key}"]`,
         )
         .locator(".saved-role-start");
