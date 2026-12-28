@@ -3,9 +3,10 @@
 //! that beside the button. Everywhere else it is stored, says why it waits, and comes once.
 use super::{
     changed_payer::{later, some_looks},
-    changed_wait::{at_rest_as, in_time, queued, still_open, waits, waits_on},
+    changed_wait::{at_rest_as, in_time, noted, queued, still_open, waits, waits_on},
     extra_charges::{Asks, PAGES, answers, asks_the_person, is_the_answer, line_of, with_pages},
-    lifted::{press, tab},
+    lifted::{press, signs_in_anew, tab},
+    signed_out::{OVER, says_next},
     *,
 };
 
@@ -34,10 +35,16 @@ struct Open {
 
 impl Open {
     async fn of(core: &Core, owner: &mut Client, pair: &Pair) -> Self {
+        let mut open = Self::not_yet(core, owner, pair).await;
+        open.listens(core).await;
+        open
+    }
+
+    /// It has asked, and hears nothing before it listens.
+    async fn not_yet(core: &Core, owner: &mut Client, pair: &Pair) -> Self {
         let asks = asks_the_person(core, owner, pair).await;
         let question = asks_by_mail(core, pair, &asks.role).await;
-        let agent = with_pages(core, &asks.role).await;
-        let wait = waits_on(core, &asks.role, agent, 60_000).await;
+        let wait = with_pages(core, &asks.role).await;
         Self {
             asks,
             question,
@@ -120,6 +127,41 @@ async fn waits_there(core: &Core, open: &Open, letters: i64, what: &str) {
     assert_eq!(queued(core, role), letters, "{what}: something was taken");
 }
 
+/// A letter comes for another agent on the account, and the client does not say who is signed in. Gives
+/// the line that the page of the agent that asks has for that.
+async fn falls_silent(
+    (core, vendor, pair): (&Core, &Vendor, &Pair),
+    worker: &Role,
+    asks: &Role,
+) -> Value {
+    answers(vendor, Some("silent"));
+    later(core, 2 * MINUTE);
+    letter(core, pair, worker);
+    let line = line_of(core, worker).await;
+    let shown = tab(core, asks).await["payer_unanswered"].clone();
+    assert!(shown.is_string(), "the scene: {line}");
+    assert_eq!(shown, line["id"], "the scene: one silence has one id");
+    shown
+}
+
+/// The line of a silence that is over, and that of the one there is now.
+async fn two_silences(
+    scene: (&Core, &Vendor, &Pair),
+    (worker, mut listens): (&Role, Client),
+    asks: &Role,
+) -> (Value, Value, Client) {
+    let (core, vendor, _) = scene;
+    let earlier = falls_silent(scene, worker, asks).await;
+    answers(vendor, None);
+    later(core, 2 * MINUTE);
+    ok(&in_time(&mut listens, "the letter between the silences").await);
+    noted(core, worker).await;
+    let listens = waits(core, worker, 60_000).await;
+    let present = falls_silent(scene, worker, asks).await;
+    assert_ne!(earlier, present, "the scene: two silences");
+    (earlier, present, listens)
+}
+
 /// Events: the client does not say who is signed in, and a letter waits. The person reads that beside
 /// the button and answers: the open wait brings the answer alone, once. The letter waits on until the
 /// client names the plan.
@@ -190,33 +232,113 @@ async fn the_silence_is_known_also_where_nothing_waits() {
 }
 
 /// Events: the line was not on the screen, since the page is an old one or the client fell silent under
-/// the press, or the line was that of an earlier silence. The answer is stored, says why it waits, and
-/// comes once when the client names the plan.
+/// the press. The answer is stored, says why it waits, and comes once when the client names the plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_without_that_line_waits_and_comes_once() {
     for asked in WAYS {
-        for shown in [Value::Null, json!("payer_unanswered:1:1")] {
-            let what = format!("{asked:?}, shown {shown}");
-            let (core, vendor, mut owner, pair) = fixture().await;
-            let mut open = Open::of(&core, &mut owner, &pair).await;
-            answers(&vendor, Some("silent"));
-            later(&core, 2 * MINUTE);
-            let given = gives(&core, &pair, asked, &open, &shown).await;
-            let why = kept(asked, &given);
-            assert!(
-                why == "unknown" || why == "asking",
-                "{what}: the person hears nothing of the wait: {given}"
-            );
-            let line = line_of(&core, &open.asks.role).await;
-            assert!(
-                line["id"].is_string(),
-                "{what}: held without a line: {line}"
-            );
-            waits_there(&core, &open, 1, &format!("{what}: the answer")).await;
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let mut open = Open::of(&core, &mut owner, &pair).await;
+        answers(&vendor, Some("silent"));
+        later(&core, 2 * MINUTE);
+        waits_and_comes_once((&core, &*vendor, &pair), asked, &mut open, &Value::Null).await;
+    }
+}
 
+/// The same where the person had read the line of an earlier silence: the client has named the plan
+/// since, and says nothing again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_beside_the_line_of_an_earlier_silence_waits_and_comes_once() {
+    for asked in WAYS {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let worker = at_rest_as(&core, &mut owner, &pair, "dev").await;
+        let mut open = Open::of(&core, &mut owner, &pair).await;
+        let listens = waits(&core, &worker, 60_000).await;
+        let scene = (&core, &*vendor, &pair);
+        let (earlier, _, _listens) = two_silences(scene, (&worker, listens), &open.asks.role).await;
+        waits_and_comes_once(scene, asked, &mut open, &earlier).await;
+    }
+}
+
+async fn waits_and_comes_once(
+    (core, vendor, pair): (&Core, &Vendor, &Pair),
+    asked: Asked,
+    open: &mut Open,
+    shown: &Value,
+) {
+    let what = format!("{asked:?}, shown {shown}");
+    let given = gives(core, pair, asked, open, shown).await;
+    let why = kept(asked, &given);
+    assert!(
+        why == "unknown" || why == "asking",
+        "{what}: the person hears nothing of the wait: {given}"
+    );
+    let line = line_of(core, &open.asks.role).await;
+    assert!(
+        line["id"].is_string(),
+        "{what}: held without a line: {line}"
+    );
+    waits_there(core, open, 1, &format!("{what}: the answer")).await;
+
+    answers(vendor, None);
+    later(core, 2 * MINUTE);
+    open.brings(asked, &format!("{what}: the answer after the wait"))
+        .await;
+    open.listens(core).await;
+    waits_there(core, open, 0, &format!("{what}: once")).await;
+}
+
+/// Events: the person answers beside the line while the agent does not listen. Then a page sends the
+/// other answer with the line of an earlier silence. That one waits, and takes nothing from the first:
+/// once the agent listens the first answer comes alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_with_an_old_line_takes_no_word_from_another() {
+    for (asked, late) in [WAYS, [WAYS[1], WAYS[0]]].map(|[one, other]| (one, other)) {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let worker = at_rest_as(&core, &mut owner, &pair, "dev").await;
+        let mut open = Open::not_yet(&core, &mut owner, &pair).await;
+        let listens = waits(&core, &worker, 60_000).await;
+        let scene = (&core, &*vendor, &pair);
+        let (earlier, present, _listens) =
+            two_silences(scene, (&worker, listens), &open.asks.role).await;
+        gives(&core, &pair, asked, &open, &present).await;
+        gives(&core, &pair, late, &open, &earlier).await;
+
+        open.listens(&core).await;
+        open.brings(asked, &format!("{asked:?}: the answer beside the line"))
+            .await;
+        open.listens(&core).await;
+        waits_there(&core, &open, 1, &format!("{late:?}: the old line")).await;
+        answers(&vendor, None);
+        later(&core, 2 * MINUTE);
+        open.brings(late, &format!("{late:?}: once the plan is named"))
+            .await;
+    }
+}
+
+/// Events: the person answers beside the line while the agent does not listen. The client says that
+/// nobody is signed in or that the sign-in has expired, and then nothing again. What the person had read
+/// is over: the answer waits, and comes once after the sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_ends_the_word_of_an_answer_that_waits() {
+    for asked in WAYS {
+        for (method, _) in OVER {
+            let what = format!("{asked:?}, {method}");
+            let (core, vendor, mut owner, pair) = fixture().await;
+            let worker = at_rest_as(&core, &mut owner, &pair, "dev").await;
+            let mut open = Open::not_yet(&core, &mut owner, &pair).await;
+            let _listens = waits(&core, &worker, 60_000).await;
+            let scene = (&core, &*vendor, &pair);
+            let shown = falls_silent(scene, &worker, &open.asks.role).await;
+            gives(&core, &pair, asked, &open, &shown).await;
+            says_next(&core, &vendor, Some(method)).await;
+            says_next(&core, &vendor, Some("silent")).await;
+
+            open.listens(&core).await;
+            waits_there(&core, &open, 1, &format!("{what}: on an older word")).await;
+            signs_in_anew(&pair, "{ }");
             answers(&vendor, None);
             later(&core, 2 * MINUTE);
-            open.brings(asked, &format!("{what}: the answer after the wait"))
+            open.brings(asked, &format!("{what}: the answer after the sign-in"))
                 .await;
             open.listens(&core).await;
             waits_there(&core, &open, 0, &format!("{what}: once")).await;
@@ -290,6 +412,15 @@ async fn pm_in_dialogue(core: &Core, owner: &mut Client, pair: &Pair, dialogue: 
     }
 }
 
+/// Which letters began the turns of the dialogue from this one on, whatever their order: a turn has the
+/// id of its letter.
+fn began(dialogue: &Dialogue, from: usize) -> Vec<Value> {
+    let told = dialogue.told.lock().unwrap();
+    let mut ids: Vec<_> = told[from..].iter().map(|one| one["uuid"].clone()).collect();
+    ids.sort_by_key(Value::to_string);
+    ids
+}
+
 /// The same for an agent in the dialogue: only the answer that was given beside the line begins a turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dialogue_hears_only_of_the_answer_given_beside_the_line() {
@@ -306,7 +437,8 @@ async fn a_dialogue_hears_only_of_the_answer_given_beside_the_line() {
     let line = line_of(&core, &role).await;
     let mut window = window(&core).await;
     let without = answer_to(&pair, &role, &first);
-    ok(&window.mutation("mail.send", without, Uuid::now_v7()).await);
+    let without =
+        ok(&window.mutation("mail.send", without, Uuid::now_v7()).await)["message"]["id"].clone();
     some_looks().await;
     assert_eq!(
         dialogue.told(),
@@ -316,16 +448,25 @@ async fn a_dialogue_hears_only_of_the_answer_given_beside_the_line() {
 
     let mut beside = answer_to(&pair, &role, &second);
     beside["held_shown"] = line["id"].clone();
-    ok(&window.mutation("mail.send", beside, Uuid::now_v7()).await);
+    let beside =
+        ok(&window.mutation("mail.send", beside, Uuid::now_v7()).await)["message"]["id"].clone();
     is_told(&dialogue, 1).await;
     some_looks().await;
     assert_eq!(dialogue.told(), 1, "more than the one answer went");
+    assert_eq!(began(&dialogue, 0), [beside], "another letter went");
 
     answers(&vendor, None);
     later(&core, 2 * MINUTE);
     is_told(&dialogue, 3).await;
     some_looks().await;
     assert_eq!(dialogue.told(), 3, "something came twice");
+    let note = "SELECT id FROM messages WHERE to_role_id = ?1 AND text = 'ALPHA-1 is ready'";
+    let note: String = (core.db())
+        .query_row(note, [role.id.as_str()], |row| row.get(0))
+        .unwrap();
+    let mut rest = vec![json!(note), without];
+    rest.sort_by_key(Value::to_string);
+    assert_eq!(began(&dialogue, 1), rest, "the two that had waited");
 }
 
 /// Events: a window has only brought its agent back, on an account whose settings name another payer. The
@@ -359,6 +500,8 @@ async fn an_agent_only_brought_back_reads_the_answer_once_the_person_writes() {
     ok(&owner.req("dialogue.turn", args).await);
     is_told(&dialogue, 2).await;
     assert_eq!(said(&dialogue, 0), "Go on");
+    let answer = given["message"]["id"].clone();
+    assert_eq!(began(&dialogue, 1), [answer], "another letter came");
     let prompt = json!({"prompt": "Go on"});
     role.reports("UserPromptSubmit", prompt).await;
     some_looks().await;

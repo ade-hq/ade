@@ -277,9 +277,11 @@ enum Unnamed {
     NoFolder,
 }
 
-/// Events: nobody is signed in any more, or the folder of the account is gone, and a letter comes. That
-/// names no other payer, so the tab says that it is not known who pays, and half an hour later the
-/// person gets the row and is told once. Once the plan is there again the letter comes.
+/// Events: nobody is signed in any more, or the folder of the account is gone, and a letter comes. In
+/// the first case the client has said so: the tab says that nobody is signed in and leads to the
+/// sign-in. In the second it is not asked, and the tab says that the program does not answer. Neither
+/// names another payer. Half an hour later the person gets the row and is told once. Once the plan is
+/// there again the letter comes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_names_no_payer_is_a_silence_that_is_told() {
     for names in [Unnamed::Nobody, Unnamed::NoFolder] {

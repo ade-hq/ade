@@ -6,9 +6,10 @@ use super::{
     changed_wait::{at_rest, in_time, noted, queued, still_open, waits},
     extra_charges::{answers, line_of},
     lifted::{held, signs_in_anew, takes_long},
-    signed_out::{OVER, without_a_sign_in},
+    signed_out::{OVER, names_a_payer, without_a_sign_in},
     *,
 };
+use crate::wire::usage::UsageNoneWhy;
 use rusqlite::OptionalExtension as _;
 
 /// What adehq goes by: the state of the sign-in, how much of the five hours is used, and the extra
@@ -99,6 +100,77 @@ async fn the_limits_are_read_anew_before_the_first_letter_after_a_sign_out() {
         // The one question who pays, which is about the limits where adehq can ask that.
         let again = asked_who(&vendor) + vendor.asked() - asked;
         assert_eq!(again, 1, "{method}: read once more");
+    }
+}
+
+/// The account has 60 percent used and can charge extra, both by the client's own word. adehq asks it
+/// only who is signed in, as it does for each account on Windows.
+fn known_by_the_client(core: &Core, pair: &Pair) {
+    let reset = now() + 300 * MINUTE;
+    five_hour(core, &pair.first, (60, reset), now() - 5 * MINUTE);
+    let handle = store(core);
+    {
+        let mut store = handle.lock().unwrap();
+        let mut row = store.account(&pair.first.id).unwrap().unwrap();
+        let reading = row.account.limits.clone();
+        let why = Some(UsageNoneWhy::ClaudePlanUnsupported);
+        (store.save_claude_limits(&mut row, reading, why, now())).unwrap();
+        let word = json!({"source": "claude_usage", "answer": "possible", "at": now()});
+        let word = serde_json::from_value(word).unwrap();
+        (store.save_charge_observation(&mut row, word, now())).unwrap();
+    }
+    let known = known(core, pair);
+    assert_eq!(known["used"], 60, "the scene: {known}");
+    assert_eq!(known["charges"], "possible", "the scene: {known}");
+}
+
+/// Events: the client is asked who pays, and before it answers a key comes into the settings. It says
+/// that the sign-in is over. The tab names the key, and what was known of the old sign-in is gone at
+/// once. The key goes and somebody signs in: the new limits are there before the first letter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_told_beside_another_payer_ends_what_was_known() {
+    for (method, _) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        known_by_the_client(&core, &pair);
+        let mut open = waits(&core, &role, 60_000).await;
+        let answer = takes_long(&vendor);
+        let asked = asked_who(&vendor);
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        wait("the question", || {
+            (asked_who(&vendor) > asked).then_some(())
+        })
+        .await;
+        let key = Names::Key.written(&core, &pair.first);
+        answer.send(Some(method)).unwrap();
+        wait("the answer beside the key", || {
+            (traced(&core, "changed_payer.unpaid") > 0).then_some(())
+        })
+        .await;
+        let gone = known(&core, &pair);
+        assert_eq!(gone["used"], Value::Null, "{method}: old limits: {gone}");
+        assert_eq!(gone["charges"], "unknown", "{method}: old charges: {gone}");
+        assert_ne!(gone["sign_in"], "signed_in", "{method}: {gone}");
+        let line = names_a_payer(&core, &role).await;
+        assert_eq!(line["paid_elsewhere"]["kind"], "key", "{method}: {line}");
+        assert_eq!(line["signed_out"], Value::Null, "{method}: {line}");
+        assert!(still_open(&core, &role), "{method}: the wait ended");
+        assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+
+        fs::remove_file(key).unwrap();
+        vendor.says(7, now() + 300 * MINUTE);
+        signs_in_anew(&pair, "{ }");
+        answers(&vendor, None);
+        later(&core, 2 * MINUTE);
+        let what = format!("the letter once the key is gone, {method}");
+        let come = in_time(&mut open, &what).await;
+        let now_known = known(&core, &pair);
+        assert_eq!(ok(&come)["state"], "met", "{method}: {come}");
+        // On Windows adehq has no question about the limits.
+        let new = if has_a_probe() { json!(7) } else { Value::Null };
+        assert_eq!(now_known["used"], new, "{method}: the turn began first");
+        assert_eq!(now_known["charges"], "unknown", "{method}: {now_known}");
     }
 }
 

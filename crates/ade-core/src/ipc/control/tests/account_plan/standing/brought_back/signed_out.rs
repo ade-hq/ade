@@ -79,8 +79,18 @@ async fn a_key_or_a_token_after_that_is_another_payer() {
     }
 }
 
+/// The client is asked once more and says this.
+pub(super) async fn says_next(core: &Core, vendor: &Vendor, method: Option<&'static str>) {
+    let questions = || asked_who(vendor) + vendor.asked();
+    let before = questions();
+    answers(vendor, method);
+    later(core, 2 * MINUTE);
+    wait("the next question", || (questions() > before).then_some(())).await;
+    some_looks().await;
+}
+
 /// What the tab says once it names a payer.
-async fn names_a_payer(core: &Core, role: &Role) -> Value {
+pub(super) async fn names_a_payer(core: &Core, role: &Role) -> Value {
     let mut line = Value::Null;
     for _ in 0..40 {
         line = held(core, role).await;
@@ -138,6 +148,53 @@ async fn a_press_at_the_silence_does_not_answer_for_nobody() {
     );
     some_looks().await;
     assert_eq!(queued(&core, &role), 1, "the letter was taken");
+}
+
+/// Events: the client says nothing, then that nobody is signed in or that the sign-in has expired, and
+/// then nothing again, all about one sign-in. A press at the first line lets nothing through any more,
+/// and the tab goes on saying what the client has said. Once another sign-in is in the folder its
+/// silence is another one, and the old press is none for it either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silence_after_a_sign_out_brings_no_older_line_back() {
+    for (method, why) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let scene = (&core, &*vendor, &pair);
+        let (mut open, first) = without_a_sign_in(scene, &role, "silent").await;
+        assert!(first["id"].is_string(), "the scene: {first}");
+        assert_eq!(first["signed_out"], Value::Null, "the scene: {first}");
+        says_next(&core, &vendor, Some(method)).await;
+        let over = held(&core, &role).await;
+        assert_eq!(over["signed_out"], why, "{method}: the scene: {over}");
+
+        says_next(&core, &vendor, Some("silent")).await;
+        let line = held(&core, &role).await;
+        let answer = press(&core, &role, &first).await;
+        assert_eq!(
+            answer["error"]["details"]["reason"], "payer_changed",
+            "{method}: an old press lets it through: {answer}, the tab says {line}"
+        );
+        assert_eq!(
+            line["signed_out"], why,
+            "{method}: a silence took its place: {line}"
+        );
+        some_looks().await;
+        assert!(still_open(&core, &role), "{method}: the wait ended");
+        assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
+
+        signs_in_anew(&pair, "{  }");
+        says_next(&core, &vendor, Some("silent")).await;
+        let next = line_of(&core, &role).await;
+        assert!(next["id"].is_string(), "{method}: held without a line");
+        assert_eq!(next["signed_out"], Value::Null, "{method}: {next}");
+        assert_ne!(next["id"], first["id"], "{method}: one id for two silences");
+        let answer = press(&core, &role, &first).await;
+        assert_eq!(
+            answer["error"]["details"]["reason"], "payer_changed",
+            "{method}: a press for the silence before: {answer}"
+        );
+        comes_after_a_sign_in(scene, &role, &mut open).await;
+    }
 }
 
 /// Event: a page asks to let the agent go on although nobody is signed in there, or the sign-in has

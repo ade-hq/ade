@@ -321,6 +321,93 @@ for (const way of ways)
     },
   );
 
+for (const way of ways) {
+  test(`a line whose right end is past the screen is not taken for read, ${way[0]}`, async ({
+    page,
+  }) => {
+    const { line, send, named } = await open(page, "ru", way, silence.id);
+    await expect(line, "the scene").toBeVisible();
+    await line.evaluate((element) => {
+      element.style.transform = "translateX(60px)";
+    });
+    const box = (await line.boundingBox())!;
+    expect(box.x + box.width, "the scene: it is cut").toBeGreaterThan(395);
+    await expect(send, "the scene: the button").toBeInViewport({ ratio: 1 });
+    await page.waitForTimeout(800);
+    await send.click();
+    expect(await named(), "a cut line counts").toBeUndefined();
+  });
+  test(
+    `a line of a page that is zoomed in counts only as a whole, ${way[0]}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const { line, send, named } = await open(page, "ru", way, silence.id);
+      await expect(line, "the scene").toBeVisible();
+      await line.evaluate((element) =>
+        window.scrollBy(0, element.getBoundingClientRect().top - 200),
+      );
+      await send.evaluate((button) => button.focus({ preventScroll: true }));
+      const zoom = await page.context().newCDPSession(page);
+      await zoom.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1.5 });
+      const seen = () =>
+        line.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const screen = window.visualViewport!;
+          return {
+            zoom: screen.scale,
+            high:
+              box.top >= screen.offsetTop &&
+              box.bottom <= screen.offsetTop + screen.height,
+            starts: box.left >= screen.offsetLeft,
+            ends: box.right <= screen.offsetLeft + screen.width,
+          };
+        });
+      await expect
+        .poll(seen, "the scene: only its right end is past the screen")
+        .toEqual({ zoom: 1.5, high: true, starts: true, ends: false });
+      await page.waitForTimeout(800);
+      await page.keyboard.press("Enter");
+      expect(await named(), "a cut line counts").toBeUndefined();
+    },
+  );
+}
+
+test("a press that was dropped leaves nothing to a shortcut of the field", async ({
+  page,
+}) => {
+  const { line, row, send, named } = await open(
+    page,
+    "ru",
+    ways[1],
+    silence.id,
+  );
+  await expect(line, "the scene").toBeInViewport({ ratio: 1 });
+  await page.waitForTimeout(800);
+  const box = (await send.boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + box.height + 40);
+  await page.mouse.up();
+  await expect(row, "the scene: nothing went").toHaveCount(1);
+  // Now the line goes under the head of the page, and the field stays in sight.
+  await page.setViewportSize({ width: 390, height: 420 });
+  const under = () =>
+    line.evaluate((element) => {
+      const head = document.querySelector(".app-header")!;
+      return (
+        head.getBoundingClientRect().bottom -
+        element.getBoundingClientRect().top
+      );
+    });
+  await page.evaluate((by) => window.scrollBy(0, by), 10 - (await under()));
+  const field = row.getByRole("textbox");
+  await field.evaluate((element) => element.focus({ preventScroll: true }));
+  expect(await under(), "the scene: a part is covered").toBeGreaterThan(5);
+  await page.keyboard.press("Control+Enter");
+  expect(await named(), "the line of the dropped press").toBeUndefined();
+});
+
 test("a line that ends at the edge of the screen after the choice is read", async ({
   page,
 }) => {
