@@ -411,3 +411,83 @@ async fn a_replacement_during_count_prevents_the_old_binding_from_reserving_or_f
     server.await.unwrap();
     assert_eq!(accounting(&fixture.store), (0, 0, 0));
 }
+
+#[tokio::test]
+async fn anthropic_count_includes_the_margin_and_a_complete_message_settles() {
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("UPDATE accounts SET client = 'claude_code'", [])
+        .unwrap();
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let server = tokio::spawn(async move {
+        let (socket, path, counted) = receive(&listener).await;
+        assert_eq!(path, "/v1/messages/count_tokens");
+        assert_eq!(counted["system"], "system");
+        assert_eq!(counted["messages"][0]["content"], "hello");
+        assert!(counted.get("max_tokens").is_none());
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            r#"{"input_tokens":200000}"#,
+        )
+        .await;
+        let (socket, path, forwarded) = receive(&listener).await;
+        assert_eq!(path, "/v1/messages");
+        assert_eq!(forwarded["max_tokens"], 32_000);
+        // 223,970 at $8/M and 32,000 at $20/M round up to $2.44.
+        assert_eq!(accounting(&store), (244, 0, 0));
+        answer(
+            socket, "application/json", "identity",
+            r#"{"type":"message","model":"stand-in-claude","content":[],"usage":{"input_tokens":3000,"output_tokens":30000}}"#,
+        ).await;
+    });
+    let model = Model {
+        provider: Provider::Anthropic,
+        id: "stand-in-claude",
+        dated_id: None,
+        input_window: 1_000_000,
+        rates: UsageMicros {
+            input: 4_000_000,
+            cache_read: 400_000,
+            cache_write: 8_000_000,
+            output: 20_000_000,
+        },
+        short_write_rate: 5_000_000,
+        long: None,
+        regional_price: RegionalPrice::None,
+    };
+    let request = Request {
+        binding: fixture.binding,
+        key_slot: fixture.slot,
+        project_id: None,
+        task_id: None,
+        model: &model,
+        body: json!({
+            "model":"stand-in-claude", "system":"system",
+            "messages":[{"role":"user","content":"hello"}], "max_tokens": 64000
+        }),
+        prior: Some(PriorUsage {
+            model: "earlier-model",
+            input: 5,
+            output: 5,
+            replayed_prefix: b"",
+        }),
+        after_compaction: false,
+    };
+    let key = format!("synthetic-{}", Uuid::now_v7());
+    assert_eq!(
+        upstream
+            .forward(&fixture.store, request, &key, &mut tokio::io::sink())
+            .await,
+        Ok(Outcome::Settled),
+    );
+    server.await.unwrap();
+    // 3,000 at $4/M and 30,000 at $20/M round up to $0.62.
+    assert_eq!(accounting(&fixture.store), (0, 62, 0));
+}
