@@ -61,7 +61,9 @@ async function withStartList(
 ) {
   vi.stubGlobal("window", new EventTarget());
   const core = new CoreHarness();
-  const accounts = new Map(clients.map((client) => [client, account(client)]));
+  const accounts = new Map<Common_AccountClient, Common_Account>(
+    clients.map((client) => [client, account(client)]),
+  );
   const coreInfo = fixtureWelcome.core;
   let ev = 5;
   const answer = (request: Request, value: Common_Account) =>
