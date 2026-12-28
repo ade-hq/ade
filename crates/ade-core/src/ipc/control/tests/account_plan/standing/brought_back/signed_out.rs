@@ -3,7 +3,7 @@
 //! brings what waits (docs/contracts/accounts.md 1.7).
 use super::{
     changed_payer::{asked_who, later, some_looks},
-    changed_wait::{at_rest, in_time, queued, still_open, waits},
+    changed_wait::{at_rest, in_time, noted, queued, still_open, waits},
     extra_charges::{answers, line_of},
     lifted::{held, press, signs_in_anew},
     *,
@@ -48,7 +48,7 @@ async fn the_tab_says_that_nobody_is_signed_in_until_somebody_is() {
         let what = format!("the letter after the new sign-in, {method}");
         let answer = in_time(&mut open, &what).await;
         assert_eq!(ok(&answer)["state"], "met", "{method}: {answer}");
-        assert_eq!(queued(&core, &role), 0, "{method}: it came and still waits");
+        noted(&core, &role).await;
         assert_eq!(held(&core, &role).await, Value::Null, "{method}: the line");
     }
 }
@@ -176,6 +176,7 @@ async fn a_word_for_the_silence_is_none_for_nobody() {
         let (mut open, silent) = without_a_sign_in(scene, &role, "silent").await;
         ok(&press(&core, &role, &silent).await);
         ok(&in_time(&mut open, "the letter after the press").await);
+        noted(&core, &role).await;
 
         // The client is asked again, before the next letter or with it. adehq promises neither: a
         // letter that is there first still comes on the person's word.
@@ -189,6 +190,7 @@ async fn a_word_for_the_silence_is_none_for_nobody() {
         some_looks().await;
         if !still_open(&core, &role) {
             ok(&in_time(&mut open, "the letter on the word of the person").await);
+            noted(&core, &role).await;
             open = waits(&core, &role, 60_000).await;
             letter(&core, &pair, &role);
         }
@@ -204,7 +206,8 @@ async fn a_word_for_the_silence_is_none_for_nobody() {
     }
 }
 
-/// Somebody signs in, and the letter that waited comes, once.
+/// Somebody signs in, and the letter that waited comes, once: the next wait of the agent, open before
+/// adehq has noted that, gets nothing.
 async fn comes_after_a_sign_in(
     (core, vendor, pair): (&Core, &Vendor, &Pair),
     role: &Role,
@@ -216,7 +219,10 @@ async fn comes_after_a_sign_in(
     let answer = in_time(open, "the letter after the sign-in").await;
     let messages = ok(&answer)["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "{answer}");
-    assert_eq!(queued(core, role), 0, "it came and still waits");
+    let _next = waits(core, role, 60_000).await;
+    noted(core, role).await;
+    some_looks().await;
+    assert!(still_open(core, role), "the letter came twice");
 }
 
 /// From where adehq hears that the sign-in is over.
@@ -240,6 +246,7 @@ async fn the_plan_is_over(hears: Hears) {
         let mut open = waits(&core, &role, 20_000).await;
         letter(&core, &pair, &role);
         ok(&in_time(&mut open, "the letter on the plan").await);
+        noted(&core, &role).await;
 
         answers(&vendor, Some(method));
         match hears {
