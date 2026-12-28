@@ -1,0 +1,86 @@
+name: ADE-1061 initial cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1061-initial-cases"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: fe856f723ff8234310784bc89212b7c899317535
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  core:
+    name: Test ADE-1061 cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the source
+        run: |
+          git diff --exit-code "$PRODUCT_HEAD" HEAD -- . ":!.github/workflows/quick.yml" ":!.github/workflows/ade-1061-initial-cases.yml"
+          git show -s --format='%H %s' "$PRODUCT_HEAD"
+          node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run types
+          bun run build
+          test -f ui/dist/index.html
+          mkdir -p artifacts/ade-1061-initial-cases
+      - name: Compile core library cases
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run 2>&1 | tee artifacts/ade-1061-initial-cases/core-compile.log
+      - name: Run each case and keep its assertion
+        run: |
+          folder=artifacts/ade-1061-initial-cases
+          failed=0
+          cases=(
+            an_undated_cut_moves_to_a_checked_successor_after_thirty_minutes
+            an_undated_cut_still_requires_a_proved_payer_at_thirty_minutes
+            an_undated_cut_still_refuses_extra_charges_at_thirty_minutes
+            turning_off_the_plan_holds_an_undated_cut_after_thirty_minutes
+            a_plain_429_continues_the_same_session_once_after_a_fresh_room_answer
+            the_first_model_only_stop_writes_one_line_without_conversation_text
+          )
+          for case_name in "${cases[@]}"
+          do
+            log="$folder/$case_name.log"
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" 2>&1 | tee "$log"; then
+              result=passed
+            else
+              result=failed
+              failed=1
+            fi
+            if ! grep -q '^running 1 test[[:space:]]*$' "$log"; then
+              result=case-not-run
+              failed=1
+            fi
+            printf '%s\t%s\n' "$case_name" "$result" | tee -a "$folder/results.tsv"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-1061-initial-cases-compile-${{ matrix.os }}
+          path: artifacts/ade-1061-initial-cases/
+          if-no-files-found: warn
