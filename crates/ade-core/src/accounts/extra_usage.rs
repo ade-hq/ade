@@ -129,6 +129,34 @@ impl Evidence {
     }
 }
 
+#[cfg(test)]
+mod recheck_reason {
+    use super::*;
+
+    #[test]
+    fn an_unconfirmed_program_read_keeps_the_recheck_reason() {
+        let reason = Some(ChargeRecheckReason::SignInChanged);
+        let mut evidence = Evidence {
+            recheck_reason: reason,
+            ..Evidence::default()
+        };
+        let answer = Observation::claude(false, 1);
+        for observation in [None, Some(answer.without_confirmation())] {
+            evidence.store_program_answer(observation);
+            assert_eq!(
+                evidence.recheck_reason, reason,
+                "silence or an unconfirmed program answer must keep the charge recheck reason"
+            );
+        }
+
+        evidence.store_program_answer(Some(answer));
+        assert_eq!(
+            evidence.recheck_reason, None,
+            "a confirmed program answer must clear the charge recheck reason"
+        );
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Answers {
     /// The separately stored answer, when a program observation changed what the account shows.
