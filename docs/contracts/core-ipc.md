@@ -290,7 +290,7 @@ Unless the table says otherwise, `admitted` is false.
 | `approval_required`, `approval_invalid`, `session_expired` | no | Sent only with the feature `control` (section 18, control.md 6.3); `session_expired` is also reserved for S7 (section 3). |
 | `pairing_code_invalid` | no | `device.pair` with a code that does not pair (4.7). `reason`: `wrong`, `expired`, `none` (no code in force: none was shown, it was used, or its attempts ran out); with `wrong` also `attempts_left`. |
 | `op_id_conflict` | no | `op`. |
-| `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. |
+| `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. With `reason: "start_under_way"` a start or relaunch of the same agent that a person pressed before is still under way, and this one starts nothing. |
 | `op_id_expired` | no | 2.8. |
 | `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
 | `not_found` | no | `kind`, `id`. |

@@ -142,6 +142,7 @@ struct StartAttempt {
     excluded: std::collections::BTreeSet<String>,
     first_refusal: Option<super::Failure>,
     codex_history: Option<CodexHistory>,
+    press: Option<order::PersonsPress>,
 }
 
 struct CodexHistory {
@@ -1526,6 +1527,10 @@ impl Manager {
                 gates
             }
         };
+        let agent = (args.project_id.as_str(), args.role.key.as_str());
+        if let Some(result) = self.begin_press(store, receipt, agent, &mut attempt.press)? {
+            return Ok(result);
+        }
         let mut held_client = None;
         let mut unchecked = None;
         let pressed_charges = &mut attempt.pressed;
@@ -1788,7 +1793,11 @@ impl Manager {
             // The charge questions are over. A download that fails says so itself.
             *seen = None;
             if prepare {
+                attempt.press = None;
                 managed_package::prepare(service)?;
+                if let Some(result) = self.begin_press(store, receipt, agent, &mut attempt.press)? {
+                    return Ok(result);
+                }
             }
         }
         // Another start of the same agent waits for this one. One of another agent does not: the
@@ -2880,6 +2889,10 @@ impl Manager {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
         // As on a first start: only the agent's own turn is kept while a client is asked.
+        let agent = (project.as_str(), key.as_str());
+        if let Some(result) = self.begin_press(store, receipt, agent, &mut attempt.press)? {
+            return Ok(result);
+        }
         let operations = self.project_role_operations(&project);
         let own_turn = self.role_turn(&project, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
@@ -3760,6 +3773,7 @@ impl Manager {
             }
             // A start that asks its client now does not go on after this.
             session.stops.fetch_add(1, Ordering::AcqRel);
+            self.end_press(&role);
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);
             }

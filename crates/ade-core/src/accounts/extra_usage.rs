@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
-const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
 
 /// The seconds that one press of a person may still spend on questions about limits and extra
 /// charges, however many accounts it asks and however often it chooses. Only the waiting counts.

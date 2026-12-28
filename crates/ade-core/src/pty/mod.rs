@@ -107,6 +107,8 @@ pub(crate) struct Manager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     survivors: Mutex<Kept>,
     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// The agents that a person's press starts just now, with the operation of that press.
+    presses: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     gate_clock: Arc<lifecycle::GateClock>,
@@ -874,6 +876,7 @@ impl Manager {
             sessions: Mutex::default(),
             survivors: Mutex::default(),
             role_operations: Mutex::default(),
+            presses: Arc::default(),
             move_threads: Mutex::default(),
             gate_clock: Arc::default(),
             wait_changed: Arc::default(),

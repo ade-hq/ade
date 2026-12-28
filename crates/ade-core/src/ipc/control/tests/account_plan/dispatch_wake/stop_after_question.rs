@@ -3,7 +3,7 @@ use super::{
     failed_read::{Failure, HOUR, Program, after, answered},
     *,
 };
-use crate::accounts::gate::Gates;
+use crate::accounts::{extra_usage::PRESSED_CHARGE_WAIT, gate::Gates};
 
 const OFFER: &str = "confirm_unknown_limit";
 
@@ -291,9 +291,11 @@ async fn asks_the_person(failure: Failure) {
         let press = scene.args(road);
         let pressed = Instant::now();
         let answer = scene.press(&press).await;
+        let waited = pressed.elapsed();
+        println!("ADE1105 {road:?}: the question to the person came after {waited:?}");
         assert!(
-            pressed.elapsed() < Duration::from_secs(10),
-            "{road:?}: the press waits its five seconds and not for Codex"
+            waited < PRESSED_CHARGE_WAIT + Duration::from_secs(2),
+            "{road:?}: the press asks Codex once and does not wait for its end: {waited:?}"
         );
         let offer = scene.unknown(&answer);
         assert_eq!(scene.program.questions() - asked, 1, "{road:?}");
@@ -338,13 +340,41 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
         (scene.program.questions() > asked).then_some(())
     })
     .await;
-    // The second press waits for the first one's five seconds and then has its own.
-    tokio::time::sleep(Duration::from_secs(3)).await;
     let second = scene.press(&press).await;
-    let first = first.await.unwrap();
+    assert!(
+        !first.is_finished(),
+        "the second press waited for the first one: {second}"
+    );
     scene.nothing_starts(&second);
+    assert_eq!(second["error"]["code"], "op_in_progress", "{second}");
+    assert_eq!(second["error"]["details"]["reason"], "start_under_way");
+    let first = first.await.unwrap();
     scene.unknown(&first);
     assert_eq!(scene.program.questions() - asked, 1);
+}
+
+/// The person stops the agent while Codex is asked, and presses once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_after_a_stop_is_not_told_that_the_stopped_one_is_under_way() {
+    let mut scene = Scene::new(Failure::Silent).await;
+    scene.program.fail(&scene.account);
+    let asked = scene.program.questions();
+    let press = scene.args(Road::Resume);
+    let mut other = scene.core.owner().await;
+    let (op, args) = press.clone();
+    let first = tokio::spawn(async move { other.mutation(op, args, Uuid::now_v7()).await });
+    wait("Codex is asked", || {
+        (scene.program.questions() > asked).then_some(())
+    })
+    .await;
+    // The next press waits for the rest of the first one's term and can have one of its own.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let stop = json!({"role_id": press.1["role_id"], "expect_generation": 1, "grace_ms": 0});
+    ok(&scene.press(&("agent.stop", stop)).await);
+    let second = scene.press(&press).await;
+    scene.unknown(&second);
+    let first = first.await.unwrap();
+    assert_eq!(first["error"]["code"], "interrupted", "{first}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

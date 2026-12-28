@@ -1,6 +1,8 @@
 //! Starts one after another (accounts.md 3.4). A client that is asked can stay silent for a long
 //! time, so a start asks it without the project's order and keeps only the turn of its own agent.
 //! With the order again it goes on only if what it had read still stands.
+use std::collections::HashMap;
+
 use super::*;
 
 /// What the order keeps of an agent. What an agent at work changes all the time is not part of it: the
@@ -171,7 +173,72 @@ pub(in crate::pty::lifecycle) fn changed_while_asked(cause: &Failure) -> bool {
     cause.code == ErrorCode::Conflict && cause.details.get("reason") == Some(&json!(CHANGED))
 }
 
+/// A person's press that starts an agent, from its first question until its answer.
+pub(in crate::pty::lifecycle) struct PersonsPress {
+    presses: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
+    agent: String,
+    operation: uuid::Uuid,
+}
+
+impl Drop for PersonsPress {
+    fn drop(&mut self) {
+        let mut presses = self.presses.lock().expect("presses poisoned");
+        if presses.get(&self.agent) == Some(&self.operation) {
+            presses.remove(&self.agent);
+        }
+    }
+}
+
 impl Manager {
+    /// Another press of a person for the same agent gets its answer at once: the first one can wait
+    /// for a client, and a second question would only make the person wait again. Not while a package
+    /// is downloaded: the person can start the agent in its terminal beside that. A repeat of the
+    /// same operation goes on to its receipt, whose result is given if it has one.
+    pub(in crate::pty::lifecycle) fn begin_press(
+        &self,
+        store: &SharedStore,
+        receipt: &Receipt,
+        (project, key): (&str, &str),
+        press: &mut Option<PersonsPress>,
+    ) -> Result<Option<JsonObject>> {
+        if press.is_some() || !is_person(&receipt.request.principal) {
+            return Ok(None);
+        }
+        let operation = receipt.request.op_id;
+        let agent = format!("{project}/{key}");
+        {
+            let mut presses = self.presses.lock().expect("presses poisoned");
+            match presses.get(&agent) {
+                None => {
+                    presses.insert(agent.clone(), operation);
+                    *press = Some(PersonsPress {
+                        presses: Arc::clone(&self.presses),
+                        agent,
+                        operation,
+                    });
+                    return Ok(None);
+                }
+                Some(first) if *first == operation => return Ok(None),
+                Some(_) => {}
+            }
+        }
+        match receipt.check(&*store.lock().expect("store poisoned"))? {
+            Some(result) => Ok(Some(result)),
+            None => Err(error(
+                ErrorCode::OpInProgress,
+                "Another press already starts this agent",
+                true,
+                json!({"reason": "start_under_way"}),
+            )),
+        }
+    }
+
+    /// A stop ends the press under way, so the next one is not told to wait for it.
+    pub(in crate::pty::lifecycle) fn end_press(&self, role: &AdapterRole) {
+        let mut presses = self.presses.lock().expect("presses poisoned");
+        presses.remove(&format!("{}/{}", role.project_id, role.key));
+    }
+
     /// The turn of one agent among its own starts. It is taken before the project's order, never
     /// within it.
     pub(in crate::pty::lifecycle) fn role_turn(&self, project: &str, key: &str) -> Arc<Mutex<()>> {
