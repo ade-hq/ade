@@ -604,6 +604,7 @@ async fn a_new_session_after_a_finished_move_goes_by_the_plan() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     let moved = last_launch(&core);
@@ -635,6 +636,7 @@ async fn a_new_session_after_an_interrupted_move_goes_by_the_plan() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + HOUR);
     check_gates(&core, &pair.project);
     assert_resume(&last_launch(&core), &pair.second, &role.launch);
@@ -859,7 +861,27 @@ async fn a_recovery_with_moves_off_waits_for_the_chosen_account() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_with_moves_on_goes_by_the_plan_and_keeps_the_choice() {
-    let (core, pair, started, source) = restarted_without_room(true).await;
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let first = &pair.first;
+    let Working {
+        started,
+        launch: source,
+        peer,
+    } = Working::start(&core, &mut owner, &pair.project, Some(first), first).await;
+    assert_eq!(person_choice(&core, &started), Some(first.id.clone()));
+    reboot_policy(&mut owner, &started).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    first.reading(&core, 100, now() + HOUR);
+    drop((peer, owner));
+    core.restart();
     let successor = last_launch(&core);
     assert_resume(&successor, &pair.second, &source);
     let current = json!({"id":started["terminal"]["id"], "generation":2});

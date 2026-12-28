@@ -462,6 +462,7 @@ async fn the_limit_tab_does_not_disclaim_a_move_that_takes_the_agent() {
     let (core, mut owner, pair, worker) = team().await;
     recovers(&core, &mut owner, &worker, false).await;
     let mut window = limit_tab_events(&core).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.second.reading(&core, 20, now() + 2 * HOUR);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     check_gates(&core, &pair.project);

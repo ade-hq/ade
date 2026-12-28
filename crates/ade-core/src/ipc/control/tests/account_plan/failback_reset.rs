@@ -30,7 +30,9 @@ async fn the_agent_returns_after_an_idle_claude_reading_without_a_reset_time() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (started, spare, mut peer) = move_at_gate(&core, &mut owner, &pair, now() + 60_000).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     keep_model::window_ends(&core, &pair.first, &started, 1);
     let read_at = now();
     pair.first
@@ -124,6 +126,7 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         let _db = handle.lock().unwrap();
         pair.first.reading(&core, 20, reset + 400);
     }
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     plan(&core, &pair.project, &accounts, &[], true);
     let spare = last_launch(&core);
     assert_resume(&spare, &pair.second, &launch);
@@ -133,6 +136,7 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         (move_states(&core, tab) == ["done"]).then_some(())
     })
     .await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let stop = adapter(&core, tab).unwrap()["binding"]["gate_stop"].clone();
     assert_eq!(
         stop["window"], "five_hour",
@@ -163,7 +167,9 @@ async fn the_tab_explains_the_return_checks_actual_wait_then_drops_it_after_retu
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (started, spare, mut peer) = move_at_gate(&core, &mut owner, &pair, now() + 60_000).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     let tab = &started["terminal"];
     let current = json!({"id":tab["id"],"generation":2});
     let period = 30 * 60_000;

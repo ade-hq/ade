@@ -72,7 +72,16 @@ async fn failed_spare_during(window_close: bool) -> (Core, Pair, Worker, i64) {
     approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let service = core.service();
     let lock = service.before_launch(&pair.second.id);
-    let held = lock.lock().unwrap();
+    let (ready, acquired) = mpsc::sync_channel(0);
+    let (release, released) = mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _held = lock.lock().unwrap();
+        if ready.send(()).is_ok() {
+            // Dropping the sender also releases the guard if the scene ends early.
+            let _ = released.recv();
+        }
+    });
+    acquired.recv_timeout(BOUND).expect("the spare launch lock");
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     plan(
         &core,
@@ -103,7 +112,8 @@ async fn failed_spare_during(window_close: bool) -> (Core, Pair, Worker, i64) {
             "{close}"
         );
     }
-    drop(held);
+    drop(release);
+    holder.join().unwrap();
     check.join().unwrap();
     wait("the failed move", || {
         (move_states(&core, terminal) == ["failed"]).then_some(())
