@@ -144,7 +144,7 @@ struct StartAttempt {
     codex_history: Option<CodexHistory>,
 }
 
-struct CodexHistory {
+pub(in crate::pty::lifecycle) struct CodexHistory {
     home: CodexHistoryHome,
     session: String,
     cwd: PathBuf,
@@ -156,6 +156,18 @@ enum CodexHistoryHome {
 }
 
 impl CodexHistory {
+    pub(in crate::pty::lifecycle) fn on_account(
+        account: String,
+        session: String,
+        cwd: PathBuf,
+    ) -> Self {
+        Self {
+            home: CodexHistoryHome::Account(account),
+            session,
+            cwd,
+        }
+    }
+
     fn for_resume(
         service: &Service,
         store: &Store,
@@ -164,7 +176,7 @@ impl CodexHistory {
         account: Option<String>,
         cwd: &Path,
     ) -> Result<Option<Self>> {
-        if binding.client != AccountClient::Codex || !binding.resumable {
+        if binding.client != AccountClient::Codex {
             return Ok(None);
         }
         let Some(session) = binding.id.clone() else {
@@ -227,10 +239,7 @@ impl StartAttempt {
         store: &SharedStore,
         cause: Failure,
     ) -> Failure {
-        let conversation = self
-            .codex_history
-            .map(|history| move |_: &Store, _: &str| Ok(Some(history)));
-        finish_limit_offer(service, store, cause, conversation)
+        finish_limit_offer(service, store, cause, self.codex_history)
     }
 
     fn pin(
@@ -2699,24 +2708,7 @@ impl Manager {
                             .accounts
                             .unknown_limits
                             .issue(service, store, receipt, args, cause);
-                        let history = attempt.codex_history.take();
-                        let conversation = (args.session == AdapterSessionMode::Resume
-                            && args
-                                .client
-                                .is_none_or(|client| client == AccountClient::Codex))
-                        .then_some(move |db: &Store, account: &str| {
-                            if history.is_some() {
-                                return Ok(history);
-                            }
-                            codex_offer_history(
-                                service,
-                                db,
-                                &args.role_id,
-                                account,
-                                args.expect_generation,
-                            )
-                        });
-                        return Err(finish_limit_offer(service, store, cause, conversation));
+                        return Err(attempt.finish_history_offer(service, store, cause));
                     }
                     #[cfg(test)]
                     self.pass_choice();
@@ -2974,6 +2966,7 @@ impl Manager {
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = if let Some(press) = press {
+            attempt.codex_history = press.codex_history();
             drop(order);
             let route = press.route(service, store, &attempt.excluded, pressed);
             order = operations.lock().expect("role operations poisoned");
@@ -5840,47 +5833,12 @@ fn codex_history_terminal(store: &Store, role: &AdapterRole) -> Result<Option<Te
     Ok((row.state != State::Closed).then_some(row))
 }
 
-fn codex_offer_history(
-    service: &Service,
-    store: &Store,
-    role_id: &str,
-    account: &str,
-    generation: u64,
-) -> Result<Option<CodexHistory>> {
-    let Some(role) = store.role(role_id).map_err(store_failure)? else {
-        return Ok(None);
-    };
-    if role.removed_at.is_some() || !role.session.as_ref().is_some_and(saved_codex_session) {
-        return Ok(None);
-    }
-    let Ok(binding) = verified_binding(&role) else {
-        return Ok(None);
-    };
-    let Some(row) = codex_history_terminal(store, &role)? else {
-        return Ok(None);
-    };
-    if !binding.resumable
-        || row.generation != generation
-        || resume_source(store, &row, binding)?.as_deref() != Some(account)
-    {
-        return Ok(None);
-    }
-    CodexHistory::for_resume(
-        service,
-        store,
-        &row,
-        binding,
-        Some(account.to_owned()),
-        row.cwd_canonical.as_path(),
-    )
-}
-
 /// The finished offer can name the exact conversation's payer independently of the account's credits.
 fn finish_limit_offer(
     service: &Service,
     store: &SharedStore,
     mut refusal: Failure,
-    conversation: Option<impl FnOnce(&Store, &str) -> Result<Option<CodexHistory>>>,
+    conversation: Option<CodexHistory>,
 ) -> Failure {
     let Some(conversation) = conversation else {
         return refusal;
@@ -5899,21 +5857,11 @@ fn finish_limit_offer(
     };
     let history = (|| -> Result<_> {
         let store = store.lock().map_err(|_| internal())?;
-        match store.account(id) {
-            Ok(Some(account)) if account.account.client == AccountClient::Codex => {
-                Ok(conversation(&store, id)?.map(|history| (account, history)))
-            }
-            Ok(Some(_)) => Ok(None),
-            _ => {
-                if refusal.details.get("client") == Some(&json!(AccountClient::Codex))
-                    || conversation(&store, id)?.is_some()
-                {
-                    Err(not_found("account", id))
-                } else {
-                    Ok(None)
-                }
-            }
-        }
+        let account = store
+            .account(id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", id))?;
+        Ok((account.account.client == AccountClient::Codex).then_some((account, conversation)))
     })();
     if let Some(payer) = CodexHistory::read_payer(service, history)
         && let Some(offer) = refusal

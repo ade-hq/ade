@@ -598,6 +598,18 @@ impl Press {
         Ok(true)
     }
 
+    /// The conversation already selected by this press, for any offer made by the route itself.
+    pub fn codex_history(&self) -> Option<roles::CodexHistory> {
+        let source = self.source.as_ref()?;
+        (source.client == AccountClient::Codex).then(|| {
+            roles::CodexHistory::on_account(
+                source.account_id.clone(),
+                source.id.clone(),
+                self.cwd.clone(),
+            )
+        })
+    }
+
     /// The account this press starts on, or why it starts on none.
     /// `pressed`: one for the whole press, however often it chooses.
     pub fn route(
