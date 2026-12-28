@@ -1,4 +1,4 @@
-name: ADE-996 all forms of an old, failed or equal limits answer
+name: ADE-996 a used-up window without a reset at a press
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        arm: [card, card-without-the-mend, join, join-without-the-mend]
+        arm: [undated, undated-without-the-mend]
     defaults:
       run:
         shell: bash
@@ -57,7 +57,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        arm: [card, card-without-the-mend, join, join-without-the-mend]
+        arm: [undated, undated-without-the-mend]
     defaults:
       run:
         shell: bash
@@ -107,7 +107,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        arm: [card, join]
+        arm: [undated]
     defaults:
       run:
         shell: bash

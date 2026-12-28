@@ -69,6 +69,38 @@ index 07399a449..b0ac0713f 100644
  #[derive(Debug, Default, Clone, PartialEq, Eq)]
  pub struct Answers {
      /// The separately stored answer, when a program observation changed what the account shows.
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index c1cffbf82..5892b25c3 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -950,21 +950,23 @@ fn can_ask_limits(row: &AccountRecord) -> bool {
+             .is_some()
+ }
+ 
+-/// Only a paid press needs an offer when nobody can refresh an old undated full sample.
++/// The question about such a window gives the time of its reading.
+ fn stale_undated_full(service: &Service, row: &AccountRecord, at: i64) -> bool {
+-    !can_ask_limits(row)
+-        && !fresh_for_press(service, row, at)
++    !fresh_for_press(service, row, at)
+         && full_window(row, at, false).is_none()
+         && used_up(row, at).is_some()
+ }
+ 
++/// A used-up window without a reset holds a press at any age while a question can bring a newer
++/// answer. Where nobody can ask, an old one holds only a press that may cost money.
+ fn full_window_for_press(
+     service: &Service,
+     row: &AccountRecord,
+     at: i64,
+ ) -> Option<AccountLimitGate> {
+     let allow_undated = fresh_for_press(service, row, at)
+-        || full_limit_may_charge(service, row) && !can_ask_limits(row);
++        || can_ask_limits(row)
++        || full_limit_may_charge(service, row);
+     full_window(row, at, allow_undated)
+ }
+ 
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
 index 5a536517f..08ab3edc8 100644
 --- a/crates/ade-core/src/accounts/limits.rs
@@ -2569,10 +2601,10 @@ index cc0fed0de..21bff962e 100644
      let rollout = account.home.join("sessions/2026/12/18").join(format!(
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
 new file mode 100644
-index 000000000..e14bede61
+index 000000000..bb9711f8e
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/failed_read.rs
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,378 @@
 +//! A question about the limits of a Codex account that failed: what it may take from the last answer.
 +use super::{
 +    late_press::{press_at_the_used_up_window, stored},
@@ -2846,6 +2878,110 @@ index 000000000..e14bede61
 +    after_stop(next);
 +    assert_eq!(program.questions(), asked + 2, "a later stop asks anew");
 +    assert_eq!(stored(&core, &account), full);
++}
++
++/// Codex named no reset with its 100 percent, and that was ten minutes ago.
++async fn used_up_without_a_reset(
++    core: &Core,
++) -> (
++    Program,
++    mpsc::Receiver<Launch>,
++    Team,
++    (Account, Value, Launch),
++    i64,
++) {
++    core.service().pty.test_queue_turn_gates();
++    let (program, launches) = Program::start(core, Failure::NoNetwork);
++    let mut team = Team::start(core).await;
++    let (account, worker, first) = team.codex(core, &launches).await;
++    program.fail(&account);
++    codex_reaches_limit(core, &account, &worker, &first).await;
++    let full_at = now() - 10 * 60_000;
++    answered(core, &account, 100, None, full_at);
++    (program, launches, team, (account, worker, first), full_at)
++}
++
++/// The worker's tab as the window gets it.
++async fn tab(team: &mut Team, worker: &Value) -> Value {
++    let listed = team
++        .owner
++        .req("terminal.list", json!({"project_id":team.project}))
++        .await;
++    let tabs = ok(&listed)["terminals"].as_array().unwrap();
++    let id = &worker["terminal"]["id"];
++    tabs.iter().find(|tab| tab["id"] == *id).unwrap().clone()
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_account_used_up_without_a_reset_is_asked_about_at_any_age() {
++    let core = core("reading_min_interval_ms = 1\n");
++    let (program, launches, mut team, (account, worker, first), full_at) =
++        used_up_without_a_reset(&core).await;
++    let full = stored(&core, &account);
++    let asked = program.questions();
++    let args = team
++        .assignment(&worker, "Dispatch to Codex used up without a date")
++        .await;
++    let given = dispatch(&mut team.owner, args).await;
++    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
++    assert!(launches.try_recv().is_err());
++
++    let mut args = stop(&worker);
++    args["session"] = json!("resume");
++    let refused = team
++        .owner
++        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++        .await;
++    assert!(launches.try_recv().is_err(), "started without a question");
++    let details = &refused["error"]["details"];
++    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
++    assert_eq!(
++        details["confirm_full_limit"],
++        json!({"read_at":timestamp(full_at),"may_charge_extra":true,"stale_undated":true}),
++        "the question gives the time of the last good answer: {refused}"
++    );
++    assert!(details["resets_at"].is_null(), "{refused}");
++    assert!(program.questions() > asked, "the press asks Codex first");
++    assert_eq!(stored(&core, &account), full);
++    let stopped = tab(&mut team, &worker).await;
++    assert_eq!(stopped["agent"]["state"], "at_limit", "{stopped}");
++    assert!(
++        stopped["agent"]["limit"]["resets_at"].is_null(),
++        "nobody named a date: {stopped}"
++    );
++
++    let (resumed, launch) = team
++        .resume_with_full_limit_confirmation(&worker, &account, &launches)
++        .await;
++    assert_eq!(launch.session, first.session);
++    assert!(launches.try_recv().is_err(), "one press starts once");
++    assert_eq!(
++        launch.args.last(),
++        Some(&first.session),
++        "Codex must receive no first prompt at its limit: {:?}",
++        launch.args
++    );
++    assert!(
++        resumed["terminal"]["agent"]["limit"]["resets_at"].is_null(),
++        "nobody named a date: {resumed}"
++    );
++    assert_eq!(stored(&core, &account), full);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_good_answer_at_the_press_opens_an_account_used_up_without_a_reset() {
++    let core = core("reading_min_interval_ms = 1\n");
++    let (program, launches, mut team, (account, worker, first), full_at) =
++        used_up_without_a_reset(&core).await;
++    program.answer(&account);
++
++    // Nobody is asked: Codex says that there is room.
++    let (_, launch) = team.resume(&worker, &launches).await;
++    assert_eq!(launch.session, first.session);
++    assert!(launches.try_recv().is_err(), "one press starts once");
++    let room = stored(&core, &account);
++    assert_eq!(room["reading"]["windows"][0]["used_percent"], 20, "{room}");
++    assert!(room["asked_at"].as_i64().unwrap() > full_at, "{room}");
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs b/crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake/late_press.rs
 new file mode 100644
@@ -6188,7 +6324,7 @@ index 06e3cd65c..78ede492a 100644
          Some(at.saturating_sub(parse_limit_timestamp(&self.read_at)?))
      }
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index ef06ea69a..90765011e 100644
+index ef06ea69a..57c6e2325 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -519,6 +519,10 @@ The time of a reading is the time at which the service gave the numbers. The ans
@@ -6202,6 +6338,15 @@ index ef06ea69a..90765011e 100644
  Model-call evidence, including an API retry event, blocks idle probes for that account and CLI version across restarts. A read without any reading returns `reading: null` and records a reason for `usage.limits`. A blocked read checks the installed version before deciding whether the account can be tried again. Live ADE sessions continue to report limits through the status line.
  
  #### Display fields for Limits (ADE-310)
+@@ -649,7 +653,7 @@ A start or relaunch requested by an agent on a named or saved Antigravity accoun
+ **A start that somebody asked for, on an account that nobody can ask (ADE-835).** adehq cannot ask Claude Code for the limits of some accounts: on Windows, in a folder with an organisation's managed settings, and on a plan without a limits probe ([recovery.md](recovery.md#account-eligibility-and-wakeups)). An account that can be asked and did not answer is not one of them. A start is asked for when a person makes it in the window or on a phone, or a role makes it through its command: a start, a relaunch, a resume, a past session and «Restart and go on» alike. For such a start:
+ 
+ - Before a Claude window's reset, only a quota answer asked and sampled after the vendor stop (or at least as late as the full sample if there is no stop), or the status line of the session's own successful turn begun after that point, can lower or omit the full window. A status line without a prompt ID cannot lower or omit it. A status line that repeats a held full window without a finished turn does not advance the held reading. A line from another session does not interrupt a confirmed launch.
+-- The vendor's unknown limit holds nothing. A window that a reading reports as used up holds until its reset. For a person’s press, a full reading that names no reset holds while fresh. Once stale, it still requires confirmation where nobody can ask the account and extra charges are possible or unknown. Where the person or client has established that there are no extra charges, that stale undated reading is no obstacle to a person’s press. This does not change the rules for starts made without a person. The owner or paired phone may confirm a named subscription in `agent.start` or `agent.relaunch`, with or without a project plan and for every client with a reading. `confirm_full_limit: {read_at, confirm_extra_charge?}` uses the `read_at` of the offered reading. It passes only that vendor gate for that press. For a start without a selected account, the offer names the only account that could start after confirmation. An account on hold, signed out or over the person's share or ceiling does not qualify. If several full accounts qualify, `no_account` includes `choose_full_account: true` so the person can choose one themselves.
++- The vendor's unknown limit holds nothing. A window that a reading reports as used up holds until its reset. For a person’s press, a full reading that names no reset holds at any age where the account can be asked, until a good answer replaces it. Where nobody can ask the account, it holds while fresh, and once stale it still requires confirmation where extra charges are possible or unknown. Where the person or client has established for such an account that there are no extra charges, that stale undated reading is no obstacle to a person’s press. This does not change the rules for starts made without a person. The owner or paired phone may confirm a named subscription in `agent.start` or `agent.relaunch`, with or without a project plan and for every client with a reading. `confirm_full_limit: {read_at, confirm_extra_charge?}` uses the `read_at` of the offered reading. It passes only that vendor gate for that press. For a start without a selected account, the offer names the only account that could start after confirmation. An account on hold, signed out or over the person's share or ceiling does not qualify. If several full accounts qualify, `no_account` includes `choose_full_account: true` so the person can choose one themselves.
+ - Before offering or accepting confirmation of a stale full reading, a person’s press asks the client once where that account can be asked. This read shares the press’s five-second charge-check budget. If the client gives no answer, the saved reading still decides. An offer includes `confirm_full_limit.fresh: true` when the start’s own checks just read that full window. An offer based on a stale undated full reading includes `confirm_full_limit.stale_undated: true` and the question gives the time of that reading. The refusal of a restored tab keeps its `restore_limit` reason alongside any offer. A newer full reading requires a new confirmation. If extra charges or Codex credits are possible or unknown, the offer includes `confirm_full_limit.may_charge_extra: true`. The question shows both warnings and the same press adds `confirm_extra_charge: true`. If the terms change while the question is open, the core offers the new terms. An account that uses a key cannot use the confirmation. Confirmation saves no account preference. A fresh handover to a full account is refused before the outgoing agent is stopped. Other launch checks, agent requests, `by_plan`, moves and recovery keep their rules. The window and phone offer this confirmation only when the core advertises `confirm_full_limit` in its welcome.
+ - In a project with a plan, a start or relaunch pressed by the owner or paired phone asks the account within the same five-second budget. If the vendor limit is still unknown and is the only gate holding an eligible subscription, the refusal offers `confirm_unknown_limit: {offer_id, account_name, may_charge_extra}`. The retry carries `expect_account_id` and `confirm_unknown_limit: {offer_id, confirm_extra_charge?}`. When the warning includes extra charges the same press sets `confirm_extra_charge: true`. The core keeps the offer in memory and binds it to this operation, the named account and the terms shown. The page drops the question on leaving, and a core restart drops its offers. An expired, reused or foreign offer starts nothing and the core gives a new question if the account still qualifies. A key cannot use this confirmation. Where more than one account could be offered, the plan's refusal gives `choose_full_account: true` and the person can choose. This confirmation does not waive a share, a ceiling, a hold or a missing sign-in, and does not apply without a plan or to an unpressed start, a move, or a fresh handover. Older pages keep the refusal. The window and phone use the offer only when the core advertises `confirm_unknown_limit` in its welcome.
+ - The share, the ceiling and the overflow maximum hold as ever, an unknown one included. The stored reading counts at any age, inside a project's plan as without one, since no question would give a newer one: an ended window is empty, a running one keeps its numbers and its end, and nothing is stored. The last known weekly number counts for a share or a ceiling, and no more is held than that. Unknown holds only where no weekly number of the running week was ever seen. Once the started session gives its numbers, the share holds by them. On an account that can be asked an older reading still says nothing until it is asked anew.
 diff --git a/docs/contracts/recovery.md b/docs/contracts/recovery.md
 index f763b42be..ed3e04276 100644
 --- a/docs/contracts/recovery.md
