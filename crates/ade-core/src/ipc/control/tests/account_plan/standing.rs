@@ -45,8 +45,18 @@ struct Vendor {
     updated: AtomicBool,
     /// Who the client says is signed in. Without it, the plan.
     method: Mutex<Option<&'static str>>,
+    /// What the question about the limits with this number meets.
+    then: Mutex<Option<(usize, Then)>>,
     /// How many questions about the limits each question of who is signed in came after.
     status_after: Mutex<Vec<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// No answer until the case takes this back.
+    Silent,
+    /// Nobody is signed in there any more.
+    Nobody,
 }
 
 impl Vendor {
@@ -56,6 +66,15 @@ impl Vendor {
 
     fn asked(&self) -> usize {
         self.asked.lock().unwrap().len()
+    }
+
+    /// One more question about the limits: in which folder, and which one it is.
+    fn asks(&self, ctx: &ProcCtx) -> (PathBuf, usize) {
+        let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+        let folder = folder.map(PathBuf::from).unwrap_or_default();
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(folder.clone());
+        (folder, asked.len())
     }
 
     /// How often the client of this account was asked.
@@ -113,12 +132,14 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(NOBODY) => {
+                    double.asks(&ctx);
                     claude_answers::nobody(&ctx);
                 }
                 ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(EXPIRED) => {
                     let Some(request) = claude_answers::request(&ctx) else {
                         return;
                     };
+                    double.asks(&ctx);
                     // It has a saved sign-in, and the service does not take it any more.
                     let nobody = claude_answers::nobody_line();
                     let mut refused: Value = serde_json::from_str(&nobody).unwrap();
@@ -128,10 +149,15 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
                     assert_eq!(request["request"]["subtype"], "get_usage");
-                    let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    let folder = folder.map(PathBuf::from).unwrap_or_default();
-                    double.asked.lock().unwrap().push(folder.clone());
-                    while double.silent.load(Ordering::SeqCst) {
+                    let (folder, number) = double.asks(&ctx);
+                    let meets = |then| *double.then.lock().unwrap() == Some((number, then));
+                    if meets(Then::Nobody) {
+                        *double.method.lock().unwrap() = Some(NOBODY);
+                        let nobody = serde_json::from_str(&claude_answers::nobody_line());
+                        claude_answers::reply(&ctx, &request, nobody.unwrap());
+                        return;
+                    }
+                    while double.silent.load(Ordering::SeqCst) || meets(Then::Silent) {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                             return;
                         }
