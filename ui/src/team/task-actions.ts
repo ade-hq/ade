@@ -17,6 +17,7 @@ export type DispatchPurpose = Args<"task.dispatch">["purpose"];
 export type TaskActionOperation = "task.dispatch" | "merge.approve";
 type TaskOperation =
   | TaskActionOperation
+  | "task.update"
   | "merge.check"
   | "task.get"
   | "role.list"

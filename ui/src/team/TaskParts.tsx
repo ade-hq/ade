@@ -829,6 +829,80 @@ export function openBlocking(log: ReviewLog | undefined): number {
   ).length;
 }
 
+export function ReviewRoundPermission(props: {
+  session: TeamSession;
+  task: Task;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [failure, setFailure] = createSignal<{ cause: unknown }>();
+  const board = () => props.session.board;
+  const exhausted = () => {
+    const rounds = props.task.rounds;
+    return props.task.status !== "closed" &&
+      props.task.status !== "merged" &&
+      !props.task.board?.archived_at &&
+      rounds?.opening &&
+      rounds.used >= rounds.max
+      ? rounds
+      : null;
+  };
+  const allow = async () => {
+    const rounds = exhausted();
+    const actions = board();
+    if (
+      busy() ||
+      !rounds?.opening ||
+      !actions?.mayAllowReviewRound?.(props.task.id)
+    )
+      return;
+    setFailure(undefined);
+    setBusy(true);
+    try {
+      await actions.update(props.task.id, {
+        allow_review_round: {
+          opening: rounds.opening,
+          rounds_used: rounds.used,
+          max_rounds: rounds.max,
+        },
+      });
+    } catch (cause) {
+      setFailure({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Show when={exhausted()}>
+      {(rounds) => (
+        <div class="team-card-meta">
+          <Show
+            when={rounds().roundGranted}
+            fallback={
+              <>
+                <p>{detail.roundLimit(rounds().used, rounds().max)}</p>
+                <Show when={board()?.mayAllowReviewRound?.(props.task.id)}>
+                  <button
+                    type="button"
+                    disabled={busy()}
+                    onClick={() => void allow()}
+                  >
+                    {detail.allowRound}
+                  </button>
+                </Show>
+              </>
+            }
+          >
+            <p role="status">{detail.roundAllowed}</p>
+          </Show>
+          <Show when={failure()}>
+            {(error) => <ErrorMessage error={error().cause} />}
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function ReviewLogBody(props: {
   session: TeamSession;
   task: Task;

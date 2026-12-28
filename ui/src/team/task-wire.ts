@@ -130,6 +130,8 @@ export function summaryTask(
       ? {
           used: summary.review.rounds_used,
           max: summary.review.max_rounds,
+          opening: summary.review.opening,
+          roundGranted: summary.review.round_granted,
           partPlan: summary.review.parts,
           verdict: summary.review.verdict,
         }
