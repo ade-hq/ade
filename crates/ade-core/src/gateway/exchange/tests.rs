@@ -1,0 +1,312 @@
+use std::{net::Ipv4Addr, sync::Arc};
+
+use ade_platform::fake;
+use serde_json::json;
+use tokio::net::TcpListener;
+
+use super::*;
+
+struct Fixture {
+    _home: tempfile::TempDir,
+    _guard: ade_platform::InstanceGuard,
+    store: Arc<Mutex<Store>>,
+    binding: Binding,
+    slot: Uuid,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(fake::FakeConfig::new(home.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let binding = Binding {
+            terminal_id: Uuid::now_v7(),
+            generation: 1,
+            account_id: Uuid::now_v7(),
+        };
+        let slot = Uuid::now_v7();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO accounts
+             (id, client, label, kind, home_path, home_canonical, home_file_id, home_location,
+              home_origin, projection, sign_in, created_at, updated_at, key_binding)
+             VALUES (?1, 'codex', 'Synthetic account', 'api_key', 'home', 'home', 'home', 'ade',
+              'created', 'ade', '{}', 1, 1, json_object('slot', ?2))",
+                rusqlite::params![binding.account_id.to_string(), slot.to_string()],
+            )
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO account_spending
+             (account_id, revision, enabled, key_slot, limit_minor, period,
+              consent_actor, consent_at, consent_revision)
+             VALUES (?1, 1, 1, ?2, 2000, 'month', 'owner', 1, 1)",
+                rusqlite::params![binding.account_id.to_string(), slot.to_string()],
+            )
+            .unwrap();
+        Self {
+            _home: home,
+            _guard: guard,
+            store: Arc::new(Mutex::new(store)),
+            binding,
+            slot,
+        }
+    }
+
+    fn model() -> Model<'static> {
+        Model {
+            provider: Provider::OpenAi,
+            id: "stand-in-model",
+            dated_id: None,
+            input_window: 922_000,
+            rates: UsageMicros {
+                input: 10_000_000,
+                cache_read: 1_000_000,
+                cache_write: 20_000_000,
+                output: 40_000_000,
+            },
+            short_write_rate: 10_000_000,
+            long: None,
+            regional_price: RegionalPrice::None,
+        }
+    }
+
+    async fn forward(&self, upstream: &Upstream, body: Value) -> Result<Outcome, Failure> {
+        let key = format!("synthetic-{}", Uuid::now_v7());
+        let model = Self::model();
+        let request = Request {
+            binding: self.binding,
+            key_slot: self.slot,
+            project_id: None,
+            task_id: None,
+            model: &model,
+            body,
+            prior: None,
+            after_compaction: false,
+        };
+        upstream
+            .forward(&self.store, request, &key, &mut tokio::io::sink())
+            .await
+    }
+}
+
+async fn server() -> (TcpListener, Upstream) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let upstream = Upstream::loopback(listener.local_addr().unwrap()).unwrap();
+    (listener, upstream)
+}
+
+async fn receive(listener: &TcpListener) -> (tokio::net::TcpStream, String, Value) {
+    use tokio::io::AsyncReadExt as _;
+
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        assert!(head.len() < 16 * 1024);
+        head.push(socket.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().unwrap())
+        })
+        .unwrap();
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).await.unwrap();
+    let path = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    (socket, path, serde_json::from_slice(&body).unwrap())
+}
+
+async fn answer(mut socket: tokio::net::TcpStream, mime: &str, encoding: &str, body: &str) {
+    use tokio::io::AsyncWriteExt as _;
+
+    socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Encoding: {encoding}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len(),
+    ).as_bytes()).await.unwrap();
+    socket.write_all(body.as_bytes()).await.unwrap();
+}
+
+fn opaque_request() -> Value {
+    json!({
+        "model": "stand-in-model",
+        "input": [
+            {"type":"reasoning", "id":"rs_synthetic", "summary":[], "encrypted_content":"synthetic"},
+            {"role":"user", "content":[{"type":"input_image", "image_url":"data:image/png;base64,AA==","detail":"auto"}]}
+        ],
+        "tools":[{"type":"function","name":"local","parameters":{"type":"object","properties":{}}}],
+        "reasoning":{"context":"all_turns"},
+        "stream":true,
+        "max_output_tokens":128000
+    })
+}
+
+fn final_response() -> Value {
+    json!({
+        "object":"response", "status":"completed", "model":"stand-in-model",
+        "output":[], "usage":{"input_tokens":3000,"output_tokens":30000}
+    })
+}
+
+fn accounting(store: &Mutex<Store>) -> (i64, i64, i64) {
+    let store = store
+        .try_lock()
+        .expect("gateway holds the store lock during network I/O");
+    store
+        .connection()
+        .query_row(
+            "SELECT (SELECT coalesce(sum(amount_minor),0) FROM spending_holds),
+                (SELECT coalesce(sum(amount_minor),0) FROM spending_charges),
+                (SELECT count(*) FROM spending_holds WHERE unresolved_at IS NOT NULL)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn exact_count_keeps_rendered_input_and_commits_the_full_hold_before_egress() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let body = opaque_request();
+    let expected = body.clone();
+    let store = Arc::clone(&fixture.store);
+    let server = tokio::spawn(async move {
+        let (socket, path, counted) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        for field in ["model", "input", "tools", "reasoning"] {
+            assert_eq!(counted[field], expected[field]);
+        }
+        assert!(counted.get("max_output_tokens").is_none());
+        assert_eq!(accounting(&store), (0, 0, 0));
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            r#"{"object":"response.input_tokens","input_tokens":272000}"#,
+        )
+        .await;
+        let (socket, path, forwarded) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        for field in ["model", "input", "tools", "reasoning"] {
+            assert_eq!(forwarded[field], counted[field]);
+        }
+        assert_eq!(forwarded["max_output_tokens"], 64_000);
+        // 272,000 at $20/M and 64,000 at $40/M are exactly $8.00.
+        assert_eq!(accounting(&store), (800, 0, 0));
+        let final_event = json!({"type":"response.completed","response":final_response()});
+        answer(
+            socket,
+            "text/event-stream",
+            "identity",
+            &format!("data: {final_event}\n\n"),
+        )
+        .await;
+    });
+    let result = fixture.forward(&upstream, body).await;
+    assert_eq!(result, Ok(Outcome::Settled));
+    server.await.unwrap();
+    // 3,000 uncached input at $10/M and 30,000 output at $40/M cost $1.23.
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+}
+
+#[tokio::test]
+async fn dollar_limit_or_a_count_above_the_ceiling_never_sends_an_inference_request() {
+    for (count, limit, reason) in [
+        (272_001, 2000, Failure::TooLarge),
+        (272_000, 799, Failure::Limit),
+    ] {
+        let fixture = Fixture::new();
+        fixture
+            .store
+            .lock()
+            .unwrap()
+            .connection()
+            .execute("UPDATE account_spending SET limit_minor = ?1", [limit])
+            .unwrap();
+        let (listener, upstream) = server().await;
+        let server = tokio::spawn(async move {
+            let (socket, path, _) = receive(&listener).await;
+            assert_eq!(path, "/v1/responses/input_tokens");
+            answer(
+                socket,
+                "application/json",
+                "identity",
+                &format!(r#"{{"object":"response.input_tokens","input_tokens":{count}}}"#),
+            )
+            .await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        assert_eq!(
+            fixture.forward(&upstream, opaque_request()).await,
+            Err(reason)
+        );
+        server.await.unwrap();
+        assert_eq!(accounting(&fixture.store), (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+async fn small_request_skips_the_counter_and_only_complete_identity_json_releases_its_hold() {
+    let complete = final_response().to_string();
+    for (encoding, response, settles) in [
+        ("identity", complete.as_str(), true),
+        ("identity", &complete[..complete.len() - 1], false),
+        ("gzip", complete.as_str(), false),
+    ] {
+        let fixture = Fixture::new();
+        let (listener, upstream) = server().await;
+        let response = response.to_owned();
+        let store = Arc::clone(&fixture.store);
+        let server = tokio::spawn(async move {
+            let (socket, path, _) = receive(&listener).await;
+            assert_eq!(path, "/v1/responses");
+            assert!(accounting(&store).0 > 123);
+            answer(socket, "application/json", encoding, &response).await;
+        });
+        let outcome = fixture
+            .forward(
+                &upstream,
+                json!({
+                    "model":"stand-in-model", "input":"hello", "max_output_tokens":64000,
+                }),
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            Ok(if settles {
+                Outcome::Settled
+            } else {
+                Outcome::Unresolved
+            })
+        );
+        server.await.unwrap();
+        let (held, charged, unresolved) = accounting(&fixture.store);
+        if settles {
+            assert_eq!((held, charged, unresolved), (0, 123, 0));
+        } else {
+            assert!(held > 123);
+            assert_eq!((charged, unresolved), (0, 1));
+        }
+    }
+}
