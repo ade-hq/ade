@@ -4388,7 +4388,9 @@ test.describe("account move", () => {
           .click();
         await expect(
           page.getByText(
-            `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+            phase === "stopped"
+              ? `Агент не запущен: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`
+              : `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
           ),
           "Replace refuses the account changed before the press",
         ).toBeVisible();
