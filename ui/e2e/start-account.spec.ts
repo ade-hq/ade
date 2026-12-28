@@ -6853,7 +6853,7 @@ for (const [width, height] of [
             await expect(
               panel
                 .getByRole("alert")
-                .getByText(ru.core.errors.internal, { exact: true }),
+                .getByText("Внутренняя ошибка ядра", { exact: true }),
             ).toBeVisible();
           }
           await expect(checking).toHaveCount(0);

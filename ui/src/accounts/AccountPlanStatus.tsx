@@ -285,7 +285,9 @@ export function usePlanPreview(input: {
 }
 
 export function AccountPlanStatus(props: {
-  preview: ReturnType<typeof usePlanPreview>;
+  preview: Omit<ReturnType<typeof usePlanPreview>, "loading"> & {
+    loading: () => boolean;
+  };
   role: string;
   name: (account: string) => string;
   showUsage?: boolean;
