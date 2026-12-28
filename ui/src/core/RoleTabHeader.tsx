@@ -446,6 +446,7 @@ export function RoleTabHeader(props: {
   stoppedCard?: boolean;
   stoppedLayoutPending?: boolean;
   narrowStoppedNotes?: boolean;
+  wideStoppedNotes?: boolean;
   stoppedReasons?: readonly (string | undefined)[];
   holdStoppedNotes?: Hold;
   /** A refusal already answers beneath the action on this screen. */
@@ -2357,14 +2358,13 @@ export function RoleTabHeader(props: {
           word.length > longest.length ? word : longest,
         );
       });
+    const costFirst = () => props.narrowStoppedNotes || props.wideStoppedNotes;
     const accountRoom = room(
-      () =>
-        shownStartHint() ??
-        (props.narrowStoppedNotes ? undefined : startCost()),
+      () => shownStartHint() ?? (costFirst() ? undefined : startCost()),
       () => {
         const account = possibleAccount();
         if (!account)
-          return !props.narrowStoppedNotes && readingPayer(startSession())
+          return !costFirst() && readingPayer(startSession())
             ? words.maybePaidStart
             : undefined;
         return startSession() === "resume"
@@ -2373,8 +2373,7 @@ export function RoleTabHeader(props: {
       },
     );
     const costRoom = room(
-      () =>
-        props.narrowStoppedNotes || shownStartHint() ? startCost() : undefined,
+      () => (costFirst() || shownStartHint() ? startCost() : undefined),
       () => {
         const session = startSession();
         const payer =
@@ -2393,7 +2392,7 @@ export function RoleTabHeader(props: {
               possibleAccount(),
               props.narrowStoppedNotes ? "narrow-card" : undefined,
             ) ??
-              (props.narrowStoppedNotes && readingPayer(session)
+              (costFirst() && readingPayer(session)
                 ? words.maybePaidStart
                 : undefined),
           ]
@@ -2415,12 +2414,10 @@ export function RoleTabHeader(props: {
     const heldCostRoom = holdStoppedNotes(costRoom);
     const heldCheckRoom = holdStoppedNotes(checkRoom);
     const heldAccountLine = holdStoppedNotes(
-      () =>
-        shownStartHint() ??
-        (props.narrowStoppedNotes ? undefined : startCost()),
+      () => shownStartHint() ?? (costFirst() ? undefined : startCost()),
     );
     const heldCostLine = holdStoppedNotes(() =>
-      props.narrowStoppedNotes || shownStartHint() ? startCost() : undefined,
+      costFirst() || shownStartHint() ? startCost() : undefined,
     );
     const account = () => (
       <div
@@ -2429,7 +2426,7 @@ export function RoleTabHeader(props: {
         data-line={heldAccountLine()}
       >
         <Show
-          when={!props.narrowStoppedNotes && !shownStartHint()}
+          when={!costFirst() && !shownStartHint()}
           fallback={launchAccountNote()}
         >
           {launchCostNote()}
@@ -2443,9 +2440,7 @@ export function RoleTabHeader(props: {
         data-kept={heldCostRoom() || undefined}
         data-line={heldCostLine()}
       >
-        <Show when={props.narrowStoppedNotes || shownStartHint()}>
-          {launchCostNote()}
-        </Show>
+        <Show when={costFirst() || shownStartHint()}>{launchCostNote()}</Show>
       </div>
     );
     const reason = () => (
@@ -2464,7 +2459,7 @@ export function RoleTabHeader(props: {
     const lines = () => {
       if (props.narrowStoppedNotes)
         return [planReason, cost, reason, account, planDetails];
-      return accountPlan.enabled()
+      return props.wideStoppedNotes || accountPlan.enabled()
         ? [planReason, cost, account, planDetails]
         : [account, cost];
     };

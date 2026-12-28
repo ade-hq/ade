@@ -5471,8 +5471,7 @@ for (const language of ["ru", "en"] as const) {
             .first()
             .click();
         await expect(stopped).toBeVisible();
-        // ADE-835: under the switch the panel stands at the top of the pane.
-        const switched = await panel.locator(".role-views").isVisible();
+        // ADE-835: at every width the panel stands at the top of the pane.
         await expect
           .poll(async () => {
             const [pane, card] = await Promise.all([
@@ -5480,10 +5479,7 @@ for (const language of ["ru", "en"] as const) {
               stoppedCard.boundingBox(),
             ]);
             if (!pane || !card) return Number.POSITIVE_INFINITY;
-            if (switched) return Math.abs(card.y - pane.y);
-            return Math.abs(
-              card.y + card.height / 2 - (pane.y + pane.height / 2),
-            );
+            return Math.abs(card.y - pane.y);
           })
           .toBeLessThanOrEqual(1);
         const start = stoppedCard.getByRole("button", {

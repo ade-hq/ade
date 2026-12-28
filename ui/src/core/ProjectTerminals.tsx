@@ -1837,6 +1837,7 @@ export function ProjectTerminals(props: {
               !narrowStoppedWindow()
             }
             narrowStoppedNotes={narrowStopped() ?? narrowStoppedWindow()}
+            wideStoppedNotes={wide()}
             stoppedReasons={
               stoppedRole()
                 ? [
