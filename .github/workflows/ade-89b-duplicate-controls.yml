@@ -1,0 +1,93 @@
+name: ADE-1073 duplicate start turn controls
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-89b-duplicate-controls]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  PRODUCT: 235e131f93f7568e654e4fc9bb6e78e62b426233
+
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }}, ${{ matrix.arm }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [without-start-turn, without-relaunch-turn]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      -
+        run: bash scripts/ci/ade-89b-duplicate-controls.sh "${{ matrix.arm }}" prepare
+      - run: bash scripts/ci/ade-89b-duplicate-controls.sh "${{ matrix.arm }}" compile
+
+  focused:
+    name: Duplicate start (${{ matrix.os }}, ${{ matrix.arm }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        arm: [without-start-turn, without-relaunch-turn]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      -
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      -
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      -
+        run: bash scripts/ci/ade-89b-duplicate-controls.sh "${{ matrix.arm }}" prepare
+      -
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      -
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash scripts/ci/ade-89b-duplicate-controls.sh "${{ matrix.arm }}" cases
