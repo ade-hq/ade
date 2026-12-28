@@ -1268,7 +1268,8 @@ An agent at rest whose `letters_held` has `paid_elsewhere` waits for the person'
 
 1. The person's word is about this `id` already: `{}`, and nothing more happens. Event: the button is pressed twice.
 2. The tab does not show this `id` any more, because another payer came or the plan pays again: `conflict` with `reason: "payer_changed"`, and nothing comes. Event: the person reads that a token pays, and a key takes its place before they press.
-3. Otherwise the letters and events go on in this session, until the word ends by accounts.md 1.7. The word is kept in memory with the running session.
+3. The field has `signed_out`: `conflict` with `reason: "signed_out"`, and nothing comes. A turn without a sign-in would fail and take the letter with it. Event: a page of an older version still offers the button.
+4. Otherwise the letters and events go on in this session, until the word ends by accounts.md 1.7. The word is kept in memory with the running session.
 
 It starts no agent, moves none and confirms no payment. Errors: `not_found`, `terminal_not_running`, `conflict`. Events: `terminal.updated`, and `mail.updated` for each letter that waited.
 
@@ -1287,7 +1288,7 @@ The line of the tab says why, and then that the letters and events wait:
 | after that, at rest with `paid_elsewhere` and a `background` of the kind `command` | «Фоновая команда агента ещё идёт, после неё он может продолжить сам.» | "The agent's background command is still running; it may go on by itself after it." |
 | the same with a `background` of the kind `unknown` | «Фоновая работа агента ещё идёт, после неё он может продолжить сам.» | "The agent's background work is still running; it may go on by itself after it." |
 
-Beside it stand «Всё равно продолжить» / "Go on anyway" and the tab's usual «Остановить» / "Stop". With `signed_out` «Войти в аккаунт» / "Sign in" stands before them and opens the account in the settings. One press answers for one payer: a key that is held down does not press again, and a press that began at one payer says nothing about the next.
+Beside it stand «Всё равно продолжить» / "Go on anyway" and the tab's usual «Остановить» / "Stop". With `signed_out` «Войти в аккаунт» / "Sign in" stands in the place of the first and opens the account in the settings. One press answers for one payer: a key that is held down does not press again, and a press that began at one payer says nothing about the next.
 
 ### 4.6 Settling operations left running at start-up
 
