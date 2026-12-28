@@ -2135,19 +2135,23 @@ export function RoleTabHeader(props: {
     }
     return payer && strings.waiting.payer.unknown(payer);
   };
-  const sessionCost = (session: LaunchSession, live = false) =>
+  const sessionCost = (
+    session: LaunchSession,
+    live = false,
+    form?: "narrow-card",
+  ) =>
     [
       payerWarning(session, live),
-      accountCostHint(sessionCostAccount(session, live)),
+      accountCostHint(sessionCostAccount(session, live), form),
     ]
       .filter(Boolean)
       .join(" ") || undefined;
   const startCostId = createUniqueId();
-  const startCostLine = (live = false) => {
+  const startCostLine = (live = false, form?: "narrow-card") => {
     const session = startSession();
     if (!stopped() || local() || props.sandbox || managedFallback()) return;
     if (startProgress() || launchRefused() || startReason()) return;
-    const known = sessionCost(session, live);
+    const known = sessionCost(session, live, form);
     if (known) return known;
     const answered =
       accountPlan.mode() === "none"
@@ -2162,9 +2166,16 @@ export function RoleTabHeader(props: {
       payerWarning(startSession())
         ? undefined
         : sessionCostAccount(startSession()),
-    startCostLine,
+    () =>
+      startCostLine(
+        false,
+        props.stoppedNotesMount && props.narrowStoppedNotes
+          ? "narrow-card"
+          : undefined,
+      ),
   );
   const startCost = press.hold(cost.visible);
+  // Compare the same wording on both sides of a press, even across a resize.
   const heldStartCostLine = press.hold(startCostLine);
   const shownStartHint = press.hold(startHint);
   const startWaiting = press.hold(() => naming(startSession()));
@@ -2334,7 +2345,10 @@ export function RoleTabHeader(props: {
         return (
           [
             payer,
-            accountCostHint(possibleAccount()) ??
+            accountCostHint(
+              possibleAccount(),
+              props.narrowStoppedNotes ? "narrow-card" : undefined,
+            ) ??
               (props.narrowStoppedNotes && readingPayer(session)
                 ? words.maybePaidStart
                 : undefined),

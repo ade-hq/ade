@@ -183,6 +183,7 @@ export const antigravityCloudWarning = (account: Common_Account | undefined) =>
 
 export function accountCostHint(
   account: Common_Account | undefined,
+  form?: "narrow-card",
 ): string | undefined {
   if (!account) return undefined;
   const cloud = antigravityCloudWarning(account);
@@ -191,8 +192,13 @@ export function accountCostHint(
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;
   if (account.overage === "possible")
-    return text.overagePossible(account.label);
-  if (account.overage === "unknown") return text.overageUnknown(account.label);
+    return form === "narrow-card"
+      ? text.narrowOveragePossible
+      : text.overagePossible(account.label);
+  if (account.overage === "unknown")
+    return form === "narrow-card"
+      ? text.narrowOverageUnknown
+      : text.overageUnknown(account.label);
 }
 
 /**

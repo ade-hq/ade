@@ -1218,6 +1218,10 @@ export const ru: typeof en = {
         `Не проверено, берёт ли «${account}» деньги, когда лимит подписки кончится.`,
       overagePossible: (account: string) =>
         `Когда лимит подписки кончится, «${account}» может тратить деньги сверх неё.`,
+      narrowOveragePossible:
+        "Когда лимит подписки кончится, могут тратиться деньги сверх неё.",
+      narrowOverageUnknown:
+        "Не проверено, тратятся ли деньги, когда лимит подписки кончится.",
       moveNeedsChargeCheck: (account: string, quota: string) =>
         `На аккаунте «${account}» осталось ${quota}, но adehq туда не перейдёт, пока вы не подтвердите, что там нет доплаты.`,
       moveChecksProgram: (account: string, quota: string) =>

@@ -145,7 +145,7 @@
 
 .stopped-role-note[data-kept] + .stopped-role-note[data-kept],
 .stopped-role-check[data-kept],
-.stopped-role-cause,
+.stopped-role-notes .stopped-role-cause,
 .stopped-role-cause + .stopped-role-note[data-kept] {
   margin-block-start: var(--space-1);
 }

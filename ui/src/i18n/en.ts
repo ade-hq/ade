@@ -1214,6 +1214,10 @@ export const en = {
         `Not checked: whether “${account}” charges extra once the plan's limit is used up.`,
       overagePossible: (account: string) =>
         `Once the plan's limit is used up, “${account}” can spend money on top of it.`,
+      narrowOveragePossible:
+        "Once the plan's limit is used up, work can cost money on top of it.",
+      narrowOverageUnknown:
+        "Not checked: whether work costs money once the plan's limit is used up.",
       moveNeedsChargeCheck: (account: string, quota: string) =>
         `${quota} is left on “${account}”, but adehq will not move there until you confirm that it has no extra charges.`,
       moveChecksProgram: (account: string, quota: string) =>
