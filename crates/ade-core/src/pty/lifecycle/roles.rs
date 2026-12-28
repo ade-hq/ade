@@ -4771,7 +4771,7 @@ impl Manager {
         // has already requested a stop. Its writer position fences the stop below that check.
         let _pending = (!pristine).then(|| session.pending_stop());
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
-        let mut read_at_pause = None;
+        let mut read_at_pause: Option<(_, Result<Option<PaidElsewhere>>)> = None;
         loop {
             self.check_stopping()?;
             if service.status_data().core.state == CoreState::Stopping {
