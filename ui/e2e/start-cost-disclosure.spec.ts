@@ -519,6 +519,9 @@ function costDisclosure() {
         .toBe(true);
 
       if (width === 390) {
+        await expect(enable).toBeInViewport({ ratio: 1 });
+        await expect(alert).toBeInViewport({ ratio: 1 });
+        await expect(cost).toBeInViewport({ ratio: 1 });
         const startCost = dialogue
           .locator(".dialogue-stopped-notes")
           .getByText(firstCost, { exact: true });
