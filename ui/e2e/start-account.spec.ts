@@ -7672,12 +7672,54 @@ for (const client of ["codex", "claude_code"] as const) {
         await publishEvent(page, "account.updated", 800, { account: changed });
         await settled(page);
         if (doubleClick) {
-          await yes.focus();
-          await cancel.evaluate((button) => {
-            button.addEventListener(
-              "focus",
-              () => button.setAttribute("data-renewed-focus", "true"),
-              { once: true },
+          page.on("console", (message) => {
+            if (message.text().startsWith("1092 focus"))
+              console.info(message.text());
+          });
+          await question.evaluate((group) => {
+            const name = (element: EventTarget | null) =>
+              element instanceof HTMLElement
+                ? [
+                    element.tagName,
+                    element.closest("button")?.textContent?.trim(),
+                  ]
+                : null;
+            for (const type of [
+              "pointerdown",
+              "pointerup",
+              "mousedown",
+              "click",
+              "focusin",
+              "focusout",
+              "keydown",
+            ]) {
+              document.addEventListener(
+                type,
+                (event) => {
+                  console.info(
+                    "1092 focus " +
+                      JSON.stringify({
+                        type,
+                        time: performance.now(),
+                        target: name(event.target),
+                        active: name(document.activeElement),
+                        inside: group.contains(document.activeElement),
+                        disabled:
+                          event.target instanceof HTMLButtonElement &&
+                          event.target.disabled,
+                        key:
+                          event instanceof KeyboardEvent
+                            ? event.key
+                            : undefined,
+                      }),
+                  );
+                },
+                true,
+              );
+            }
+            console.info(
+              "1092 focus before " +
+                JSON.stringify(name(document.activeElement)),
             );
           });
           await yes.scrollIntoViewIfNeeded();
@@ -7708,17 +7750,30 @@ for (const client of ["codex", "claude_code"] as const) {
           question.getByText(newCost, { exact: true }),
         ).toBeVisible();
         if (doubleClick) {
-          // The second pointer press can blur Cancel by hitting the disabled Yes.
-          await expect(cancel).toHaveAttribute("data-renewed-focus", "true");
-          await expect(yes).toBeDisabled();
-          await page.clock.runFor(500);
-          await page.clock.resume();
-          await shot(page, {
-            path: info.outputPath("ade-1092-ru-1440-confirm-changed-terms.png"),
-          });
-        } else {
-          await expect(cancel).toBeFocused();
+          const focus = await question.evaluate((group) => ({
+            tag: document.activeElement?.tagName,
+            inside: group.contains(document.activeElement),
+            name:
+              document.activeElement instanceof HTMLButtonElement
+                ? document.activeElement.textContent?.trim()
+                : undefined,
+          }));
+          await page.keyboard.press("Escape");
+          const remaining = await question.count();
+          console.info(
+            "1092 focus after double click",
+            focus,
+            "questions after Escape",
+            remaining,
+          );
+          expect(
+            focus.name,
+            "Cancel retains focus after the double click",
+          ).toBe(view.role.cancel);
+          expect(remaining, "Escape closes the renewed question").toBe(0);
+          return;
         }
+        await expect(cancel).toBeFocused();
         await yes.click();
         await expect.poll(view.relaunches).toMatchObject([
           {

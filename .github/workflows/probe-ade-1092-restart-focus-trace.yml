@@ -1,7 +1,7 @@
-name: ADE-1092 restart confirmation frames
+name: ADE-1092 double-click focus trace
 on:
   push:
-    branches: ["DXVSI/probe-ade-1092-restart-confirmation-frames"]
+    branches: ["DXVSI/probe-ade-1092-restart-focus-trace"]
 
 defaults:
   run:
@@ -67,9 +67,8 @@ jobs:
       - name: Run the browser cases
         run: |
           bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts \
-            --project="$ENGINE" --grep 'ADE-1092 running confirmation names|ADE-1092 a late restart cost must stand' \
+            --project="$ENGINE" --grep 'ADE-1092 running confirmation names the account and cost \(codex, new\)' \
             --workers=2 --retries=0 --reporter=list 2>&1 | tee browser.log
-          grep -Eq '^[[:space:]]*5 passed' browser.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
