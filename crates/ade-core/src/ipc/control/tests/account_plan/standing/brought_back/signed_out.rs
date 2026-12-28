@@ -115,7 +115,7 @@ async fn a_press_at_the_silence_does_not_answer_for_nobody() {
     let (core, vendor, mut owner, pair) = fixture().await;
     let role = at_rest(&core, &mut owner, &pair).await;
     let scene = (&core, &*vendor, &pair);
-    let (mut open, silent) = without_a_sign_in(scene, &role, "silent").await;
+    let (_open, silent) = without_a_sign_in(scene, &role, "silent").await;
     assert!(silent["id"].is_string(), "the scene: {silent}");
     assert_eq!(silent["signed_out"], Value::Null, "{silent}");
 

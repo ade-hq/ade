@@ -110,9 +110,8 @@ async fn the_extra_charges_of_another_subscription_are_known_before_the_letter()
     let scene = (&core, &*vendor, &pair);
     let (mut open, _) = without_a_sign_in(scene, &role, EXPIRED).await;
 
-    let mut said = vendor.extra_usage.lock().unwrap();
-    said.insert(pair.first.home.clone(), true);
-    drop(said);
+    let home = pair.first.home.clone();
+    vendor.extra_usage.lock().unwrap().insert(home, true);
     signs_in_anew(&pair, "{ }");
     answers(&vendor, None);
     later(&core, 2 * MINUTE);
