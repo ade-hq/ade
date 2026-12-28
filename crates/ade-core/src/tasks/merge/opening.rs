@@ -40,7 +40,9 @@ fn opening_reads_and_attach_pass_a_merge_check_that_keeps_changing() {
         repo.commit("opening.txt", "work", "Opening check");
         let (task, head) = repo.task(None);
         repo.review(&task, &head, "approve", "Read opening.txt");
-        assert_eq!(repo.check(&[&task])["ready"], true);
+        let setup = repo.check(&[&task]);
+        println!("opening merge setup: {setup}");
+        assert_eq!(setup["ready"], true, "{setup}");
 
         let program = repo.path.with_file_name("opening-shell");
         std::fs::write(&program, "").unwrap();
