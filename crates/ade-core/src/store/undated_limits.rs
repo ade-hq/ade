@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use rusqlite::params;
+use uuid::Uuid;
 
 use super::{
     AccountRecord, Millis, Store, StoreError,
@@ -8,8 +9,12 @@ use super::{
 };
 use crate::{
     accounts::{claude_usage, extra_usage::UndatedLimitWait as AccountWait, limits},
+    agents::codex_binding::own_turn_ended_at,
     claude::CarriedLimit,
-    wire::agents::{AccountClient, AdapterState},
+    wire::{
+        accounts::parse_limit_timestamp,
+        agents::{AccountClient, AdapterState},
+    },
 };
 
 pub(crate) const UNDATED_LIMIT_HANDOFF_MS: Millis = 30 * 60_000;
@@ -22,6 +27,36 @@ pub(crate) struct UndatedLimitWait {
     pub(crate) since: Millis,
     pub(crate) generation: u64,
     pub(crate) restarted: bool,
+}
+
+/// The newest stop at a limit on an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NewestStop {
+    /// What an answer has to follow. It moves once the client has exited, so it names no stop.
+    pub(crate) since: Millis,
+    terminal: Uuid,
+    generation: u64,
+    /// When adehq saw this limit. Another stop of the same generation gives another time.
+    seen_at: Millis,
+    /// When the turn ended that ran into it, as Codex recorded it.
+    turn: Option<Millis>,
+    resets_at: Option<Millis>,
+}
+
+impl NewestStop {
+    /// Whether this is the stop that was `shown`, whatever has become of its client since.
+    pub(crate) fn same_as(self, shown: Self) -> bool {
+        self.terminal == shown.terminal
+            && self.generation == shown.generation
+            && self.seen_at == shown.seen_at
+            && self.resets_at == shown.resets_at
+            && match (shown.turn, self.turn) {
+                (Some(shown), Some(turn)) => shown == turn,
+                // The record can be read only as the client exits.
+                (None, Some(turn)) => turn <= shown.seen_at,
+                (_, None) => true,
+            }
+    }
 }
 
 impl AccountRecord {
@@ -85,7 +120,7 @@ impl Store {
         account: &str,
         room_at: Option<Millis>,
         at: Millis,
-    ) -> Result<Option<Millis>, StoreError> {
+    ) -> Result<Option<NewestStop>, StoreError> {
         const WEEK_MS: Millis = 7 * 24 * 60 * 60 * 1000;
         let from = room_at.map_or(at - WEEK_MS, |room| room.max(at - WEEK_MS));
         let generations = read_many(
@@ -98,7 +133,7 @@ impl Store {
             params![account, from],
             |row| Ok((row.get::<_, String>(0)?, unsigned(row.get(1)?)?)),
         )?;
-        let mut newest = None;
+        let mut newest: Option<NewestStop> = None;
         let mut sessions = HashSet::new();
         for (terminal, generation) in generations {
             let Some(state) = self.claude_generation(&terminal, generation)? else {
@@ -116,18 +151,60 @@ impl Store {
             {
                 continue;
             }
-            let stop = self
+            let limit = self
                 .limit_left_by_session(
                     &terminal,
                     generation + 1,
                     &state.binding.session,
                     Some(account),
                 )?
-                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at))
-                .map(|limit| limit.since);
-            newest = newest.max(stop);
+                .filter(|limit| limit.resets_at.is_none_or(|reset| reset > at));
+            let Some(stop) = limit
+                .map(|limit| self.limit_stop(&terminal, &limit))
+                .transpose()?
+            else {
+                continue;
+            };
+            let since = newest.map_or(stop.since, |newest| newest.since.max(stop.since));
+            let key = |stop: &NewestStop| (stop.seen_at, stop.terminal);
+            let last = newest
+                .filter(|newest| key(newest) > key(&stop))
+                .unwrap_or(stop);
+            newest = Some(NewestStop { since, ..last });
         }
         Ok(newest)
+    }
+
+    /// The generation that came to the limit says which stop it is, the same before and after its
+    /// client has exited and in a session that was resumed at it.
+    fn limit_stop(&self, terminal: &str, limit: &CarriedLimit) -> Result<NewestStop, StoreError> {
+        let generation = limit.generation;
+        let state = self
+            .claude_generation(terminal, generation)?
+            .ok_or(StoreError::InvalidData("limit of an unknown generation"))?;
+        let stands = state.binding.state == AdapterState::AtLimit;
+        let (seen_at, resets_at) = if stands {
+            (
+                parse_limit_timestamp(&state.binding.state_since),
+                self.limit_at_end(terminal, &state)?.flatten(),
+            )
+        } else {
+            (
+                state.ended_at_limit_since,
+                self.recovery_mark(terminal, generation)?.resets_at,
+            )
+        };
+        Ok(NewestStop {
+            since: limit.since,
+            terminal: Uuid::parse_str(terminal)
+                .map_err(|_| StoreError::InvalidData("terminal id"))?,
+            generation,
+            seen_at: seen_at.unwrap_or(limit.since),
+            turn: (state.binding.client == AccountClient::Codex)
+                .then(|| own_turn_ended_at(&state))
+                .flatten(),
+            resets_at,
+        })
     }
 
     pub(crate) fn undated_limit_candidates(

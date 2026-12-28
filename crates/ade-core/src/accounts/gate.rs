@@ -12,7 +12,7 @@ use crate::{
     ipc::error,
     pick::Hold,
     store::{
-        AccountRecord, ProjectRecord, Store, StoreError,
+        AccountRecord, NewestStop, ProjectRecord, Store, StoreError,
         account_plan::{AccountPlan, AccountPlanSource},
     },
     supervisor::{Service, duty, now, timestamp},
@@ -842,6 +842,27 @@ fn asked_checks(
     Ok(found)
 }
 
+/// What a person is asked about after a stop: the stop and the last answer that has numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnansweredStop {
+    stop: NewestStop,
+    numbers_at: Option<i64>,
+}
+
+impl UnansweredStop {
+    /// The question that ends it has to begin after this.
+    pub(crate) fn since(self) -> i64 {
+        self.stop.since
+    }
+
+    /// Whether a yes to `shown` still answers this. A later question that brought no numbers
+    /// changes nothing.
+    fn holds(self, shown: Self) -> bool {
+        self.stop.same_as(shown.stop)
+            && (self.numbers_at.is_none() || self.numbers_at == shown.numbers_at)
+    }
+}
+
 /// The stop at a limit on the account that no answer to a later question has followed yet. Numbers
 /// asked for before it say nothing of the room now, so a person's press asks once more and then,
 /// without an answer, the person decides. A window known as used up has its own question.
@@ -851,7 +872,7 @@ pub(crate) fn unanswered_stop(
     row: &AccountRecord,
     at: i64,
     gates: Gates,
-) -> std::result::Result<Option<i64>, StoreError> {
+) -> std::result::Result<Option<UnansweredStop>, StoreError> {
     if !gates.offers_unknown_confirmation()
         || row.account.kind != AccountKind::Subscription
         || !row.reads_undated_limits()
@@ -874,7 +895,14 @@ pub(crate) fn unanswered_stop(
     // Only an answer with room ends the stops before it.
     let room_at = answered_at.filter(|_| shows_room(i64::MIN));
     let stop = store.newest_limit_stop(id, room_at, at)?;
-    Ok(stop.filter(|stop| !shows_room(*stop)))
+    let numbers_at = answered_at.filter(|_| {
+        reading.is_some_and(|reading| {
+            !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
+        })
+    });
+    Ok(stop
+        .filter(|stop| !shows_room(stop.since))
+        .map(|stop| UnansweredStop { stop, numbers_at }))
 }
 
 fn in_sandbox(store: &Store, project: Option<&str>) -> std::result::Result<bool, StoreError> {
@@ -927,10 +955,29 @@ fn check_stale_unknown_press(
         .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
     let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
     // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
-    if !press.agrees(service, row) || press.stop != stop || !listed && stop.is_none() {
+    let holds = match (stop, press.stop) {
+        (Some(stop), Some(shown)) => stop.holds(shown),
+        (None, None) => listed,
+        _ => false,
+    };
+    if !press.agrees(service, row) || !holds {
         return Err(super::unknown_limit::retry());
     }
     Ok(())
+}
+
+/// The same before a relaunch ends its agent: a yes that no longer holds costs nobody the agent.
+pub(crate) fn check_unknown_press(
+    service: &Service,
+    store: &Store,
+    id: &str,
+    project: Option<&str>,
+    gates: Gates,
+) -> Result<()> {
+    if !matches!(gates, Gates::PressedAtUnknown(_)) {
+        return Ok(());
+    }
+    check_stale_unknown_press(service, store, &get(store, id)?, project, gates)
 }
 
 pub(crate) fn confirmed_unknown(
@@ -1537,7 +1584,8 @@ impl Service {
                     drop(store);
                     first = false;
                     asked_after_stop = true;
-                    fresh_read_at = self.read_limits_for_press_after(id, Some(stop), prior.wait);
+                    fresh_read_at =
+                        self.read_limits_for_press_after(id, Some(stop.since()), prior.wait);
                     continue;
                 }
                 let checks = if gates.asked() || gates == Gates::StrictHandover {

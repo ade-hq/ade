@@ -231,6 +231,14 @@ pub(crate) fn shows_room(reading: &AccountLimitReading, read_at: i64) -> bool {
         })
 }
 
+/// The numbers came from a session of the account and not as the answer to a question.
+pub(crate) fn told_by_session(reading: &AccountLimitReading) -> bool {
+    matches!(
+        reading.source,
+        LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
+    )
+}
+
 /// An undated stop needs a new answer from the account's reader.
 pub(crate) fn room_after_stop(
     reading: &AccountLimitReading,
@@ -239,10 +247,7 @@ pub(crate) fn room_after_stop(
 ) -> bool {
     evidence_at.is_some_and(|at| at > since)
         && reading.verdict != LimitVerdict::Unknown
-        && !matches!(
-            reading.source,
-            LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
-        )
+        && !told_by_session(reading)
         && parse_limit_timestamp(&reading.read_at).is_some_and(|sample| shows_room(reading, sample))
 }
 

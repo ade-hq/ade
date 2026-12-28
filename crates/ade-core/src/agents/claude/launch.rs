@@ -600,6 +600,7 @@ impl LaunchPlan {
                 released_undated_resume: false,
                 pressed_with_held_dispatch: false,
                 ended_in: None,
+                ended_at_limit_since: None,
                 continuation: None,
                 session_model: None,
                 model_before: None,

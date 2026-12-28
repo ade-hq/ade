@@ -30,14 +30,17 @@ enum Planned {
     /// The session goes on where the person has put it.
     Resume,
     ResumeByPlan,
+    /// The same role in a new session.
+    New,
 }
 
-const PLANNED: [Planned; 5] = [
+const PLANNED: [Planned; 6] = [
     Planned::Named,
     Planned::Unnamed,
     Planned::ByPlan,
     Planned::Resume,
     Planned::ResumeByPlan,
+    Planned::New,
 ];
 
 impl Planned {
@@ -57,8 +60,13 @@ struct Scene {
 }
 
 impl Scene {
-    /// The account showed room. Then its agent stopped at the limit, and a letter waits for it.
     async fn new(failure: Failure) -> Self {
+        Self::with_another(failure, false).await.0
+    }
+
+    /// The account showed room. Then its agent stopped at the limit, and a letter waits for it.
+    /// `another` agent of the account can have started before that, and works on.
+    async fn with_another(failure: Failure, another: bool) -> (Self, Option<(Value, Launch)>) {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
             "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\nvendor_command_timeout_ms = 12000\n",
@@ -68,6 +76,11 @@ impl Scene {
         let (program, launches) = Program::start(&core, failure);
         let mut team = Team::start(&core).await;
         let (account, worker, first) = team.codex(&core, &launches).await;
+        let another = if another {
+            Some(start_another_codex(&core, &mut team.owner, &account, &launches).await)
+        } else {
+            None
+        };
         let asked_at = now();
         answered(&core, &account, 20, Some(asked_at + HOUR), asked_at);
         after(asked_at).await;
@@ -78,7 +91,7 @@ impl Scene {
         let given = dispatch(&mut team.owner, args).await;
         assert!(ok(&given)["assignment_id"].is_string(), "{given}");
         assert!(launches.try_recv().is_err());
-        Self {
+        let scene = Self {
             core,
             program,
             launches,
@@ -86,7 +99,39 @@ impl Scene {
             account,
             worker,
             first,
-        }
+        };
+        (scene, another)
+    }
+
+    /// The client names the reset of the stop.
+    fn names_the_reset(&self, reset: i64) {
+        under_lock(&self.core, || {
+            let changed = self.core.db().execute(
+                "UPDATE generations
+                 SET launch = json_set(launch, '$.adapter.binding.limit.resets_at', ?2)
+                 WHERE terminal_id = ?1",
+                params![
+                    self.worker["terminal"]["id"].as_str().unwrap(),
+                    timestamp(reset)
+                ],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        });
+    }
+
+    /// The yes is refused and the stopped agent is still there, so the person can be asked again.
+    fn asks_again(&self, answer: &Value) {
+        self.nothing_starts(answer);
+        let refusal = &answer["error"];
+        assert_eq!(
+            refusal["details"]["reason"], "unknown_limit_offer_changed",
+            "{answer}"
+        );
+        assert_eq!(refusal["admitted"], false, "{answer}");
+        assert!(
+            terminal_generation(&self.core, &self.worker["terminal"], 1).is_some(),
+            "a yes that does not hold ended the agent: {answer}"
+        );
     }
 
     /// What Codex says from now on when it is asked.
@@ -118,9 +163,12 @@ impl Scene {
     }
 
     fn planned(&self, road: Planned) -> (&'static str, Value) {
-        let resumes = matches!(road, Planned::Resume | Planned::ResumeByPlan);
-        let (op, mut args) = self.args(if resumes { Road::Resume } else { Road::Start });
-        if !resumes {
+        let (op, mut args) = self.args(match road {
+            Planned::Resume | Planned::ResumeByPlan => Road::Resume,
+            Planned::New => Road::New,
+            Planned::Named | Planned::Unnamed | Planned::ByPlan => Road::Start,
+        });
+        if op == "agent.start" {
             args["client_chosen"] = json!(true);
         }
         if matches!(road, Planned::Unnamed | Planned::ByPlan) {
@@ -290,6 +338,8 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
         (scene.program.questions() > asked).then_some(())
     })
     .await;
+    // The second press waits for the first one's five seconds and then has its own.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     let second = scene.press(&press).await;
     let first = first.await.unwrap();
     scene.nothing_starts(&second);
@@ -300,11 +350,8 @@ async fn a_second_press_while_codex_is_asked_starts_nothing_and_asks_no_second_t
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer() {
     for newer_stop in [true, false] {
-        let mut scene = Scene::new(Failure::NoNetwork).await;
-        let owner = &mut scene.team.owner;
-        let second =
-            start_codex_past_the_limit(&scene.core, owner, &scene.account, &scene.launches);
-        let (second, launch) = second.await;
+        let (mut scene, another) = Scene::with_another(Failure::NoNetwork, true).await;
+        let (second, launch) = another.unwrap();
         scene.program.fail(&scene.account);
         let press = scene.args(Road::Resume);
         let answer = scene.press(&press).await;
@@ -318,17 +365,61 @@ async fn a_yes_holds_for_its_own_stop_and_ends_with_a_newer_answer() {
         }
         let yes = scene.yes(&press, &offer);
         let answer = scene.press(&yes).await;
-        scene.nothing_starts(&answer);
-        let details = &answer["error"]["details"];
-        assert_eq!(
-            details["reason"], "unknown_limit_offer_changed",
-            "newer stop {newer_stop}: {answer}"
-        );
+        println!("ADE1105 newer stop {newer_stop}: {answer}");
+        scene.asks_again(&answer);
     }
 }
 
-/// Another agent of the account that works, while the first one stands at the limit.
-async fn start_codex_past_the_limit(
+/// The reset and the numbers that the person saw belong to the yes, also at the same stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_ends_with_another_reset_or_other_numbers_at_the_same_stop() {
+    for other_reset in [true, false] {
+        for road in [Road::Resume, Road::New] {
+            let mut scene = Scene::new(Failure::NoNetwork).await;
+            scene.program.fail(&scene.account);
+            let press = scene.args(road);
+            let answer = scene.press(&press).await;
+            let offer = scene.unknown(&answer);
+            after(now()).await;
+            if other_reset {
+                scene.names_the_reset(now() + HOUR);
+            } else {
+                // Its window is over, so it proves neither room nor a used-up limit.
+                answered(
+                    &scene.core,
+                    &scene.account,
+                    100,
+                    Some(now() - 60_000),
+                    now(),
+                );
+            }
+            let yes = scene.yes(&press, &offer);
+            let answer = scene.press(&yes).await;
+            println!("ADE1105 {road:?}, other reset {other_reset}: {answer}");
+            scene.asks_again(&answer);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_starts_once_at_a_stop_with_a_named_reset() {
+    for road in [Road::Resume, Road::New] {
+        let mut scene = Scene::new(Failure::NoNetwork).await;
+        scene.names_the_reset(now() + HOUR);
+        scene.program.fail(&scene.account);
+        let press = scene.args(road);
+        let answer = scene.press(&press).await;
+        let offer = scene.unknown(&answer);
+        let yes = scene.yes(&press, &offer);
+        let answer = scene.press(&yes).await;
+        scene.started_once(&answer);
+        let again = scene.press(&yes).await;
+        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
+        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
+    }
+}
+
+async fn start_another_codex(
     core: &Core,
     owner: &mut Client,
     account: &Account,
@@ -343,14 +434,6 @@ async fn start_codex_past_the_limit(
     let launch = launches.recv_timeout(BOUND).unwrap();
     write_codex_rollout(account, &launch);
     prove_codex(core, &started["terminal"], &launch, false).await;
-    // Its start has asked Codex. Put back what was known before the first stop.
-    let since = {
-        let shared = core.service().store_handle().unwrap();
-        let store = shared.lock().unwrap();
-        let waits = store.undated_limit_waits().unwrap();
-        waits.iter().map(|wait| wait.since).min().unwrap()
-    };
-    answered(core, account, 20, Some(since + HOUR), since - 1);
     (started, launch)
 }
 
@@ -358,20 +441,7 @@ async fn start_codex_past_the_limit(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn room_from_before_a_stop_with_a_named_reset_lets_no_press_through() {
     let mut scene = Scene::new(Failure::NoNetwork).await;
-    {
-        let shared = scene.core.service().store_handle().unwrap();
-        let _store = shared.lock().unwrap();
-        let changed = scene.core.db().execute(
-            "UPDATE generations
-             SET launch = json_set(launch, '$.adapter.binding.limit.resets_at', ?2)
-             WHERE terminal_id = ?1",
-            params![
-                scene.worker["terminal"]["id"].as_str().unwrap(),
-                timestamp(now() + HOUR)
-            ],
-        );
-        assert_eq!(changed.unwrap(), 1);
-    }
+    scene.names_the_reset(now() + HOUR);
     scene.program.fail(&scene.account);
     let asked = scene.program.questions();
     let press = scene.args(Road::Resume);
@@ -470,6 +540,9 @@ async fn a_plan_asks_the_person(failure: Failure) {
         }
         let answer = scene.press(&yes).await;
         scene.started_once(&answer);
+        let again = scene.press(&yes).await;
+        assert_eq!(again["ok"], false, "{road:?}: one yes starts once: {again}");
+        assert!(scene.launches.try_recv().is_err(), "one yes starts once");
     }
 }
 

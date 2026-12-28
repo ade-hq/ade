@@ -2455,7 +2455,7 @@ fn choose_with(
                 Some(pressed)
                     if !pressed.wait.is_spent() && asked_after_stop.insert(id.clone()) =>
                 {
-                    pressed.read_limits_after(service, id, Some(stop));
+                    pressed.read_limits_after(service, id, Some(stop.since()));
                 }
                 _ => {
                     unanswered.insert(id);

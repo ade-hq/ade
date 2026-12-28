@@ -38,7 +38,7 @@ struct Offer {
     client: AccountClient,
     terms: [u8; 32],
     may_charge: bool,
-    stop: Option<i64>,
+    stop: Option<gate::UnansweredStop>,
     expires: Instant,
     operation: Option<Uuid>,
 }
@@ -56,7 +56,7 @@ pub(crate) struct Press {
     account: Uuid,
     terms: Option<[u8; 32]>,
     /// The stop at a limit after which no answer had come when the question was put.
-    pub(crate) stop: Option<i64>,
+    pub(crate) stop: Option<gate::UnansweredStop>,
 }
 
 impl Press {

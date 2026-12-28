@@ -3514,6 +3514,15 @@ impl Manager {
                             false,
                         )?;
                     }
+                    if let Some(account) = &launch.account {
+                        gate::check_unknown_press(
+                            service,
+                            store,
+                            &account.account_id,
+                            Some(&project),
+                            gates,
+                        )?;
+                    }
                     check_resume(store, &launch)?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
                     launch.check_model(service, store, &receipt.request.principal)?;
