@@ -106,14 +106,14 @@ export function RowStart(props: {
       note: line.action.hintNote,
     };
   };
-  // Retain only the words. The live action still controls the press.
-  const view = createMemo((last?: ReturnType<typeof presentation>) =>
-    busy() &&
-    !checkingCharges() &&
-    last &&
-    last.generation === props.terminal.generation
-      ? last
-      : presentation(),
+  // A charge check has its own label. Never carry it into the start that follows.
+  type View = ReturnType<typeof presentation>;
+  const settled = createMemo((last?: View): View | undefined => {
+    if (!busy() && !checkingCharges()) return presentation();
+    return last?.generation === props.terminal.generation ? last : undefined;
+  });
+  const view = createMemo(() =>
+    checkingCharges() ? presentation() : (settled() ?? presentation()),
   );
   createEffect(() => view().next, props.onNextAccount);
   onCleanup(() => props.onNextAccount(undefined));

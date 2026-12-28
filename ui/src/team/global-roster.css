@@ -249,7 +249,14 @@
   }
 }
 
+/* Give the state and the progress text the same line box on the card. */
+.global-roster .agent-row-state > .agent-state {
+  display: flex;
+}
+
 .global-roster .agent-row-state > .core-progress {
+  font-size: inherit;
+  line-height: inherit;
   display: block;
   overflow: hidden;
   white-space: nowrap;
@@ -272,6 +279,10 @@
 }
 
 @container (width < 52rem) {
+  .global-roster-relaunch > .role-tab-action > button {
+    justify-self: end;
+  }
+
   .global-roster .roster-item:has(> .global-roster-relaunch) {
     row-gap: var(--space-1);
     padding-block-end: var(--space-2);
