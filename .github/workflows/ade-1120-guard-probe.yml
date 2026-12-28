@@ -10,6 +10,7 @@ permissions:
 jobs:
   types:
     name: Compile the instrumented guard fixture
+    if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -28,6 +29,8 @@ jobs:
       - &deps
         name: Install locked dependencies
         run: bun install --frozen-lockfile
+      - name: Check publishable source before printing diagnostics
+        run: node scripts/check-public.mjs
       - &instrument
         name: Inject faults only in the hosted checkout
         run: |
@@ -44,6 +47,7 @@ jobs:
 
   browser:
     name: ${{ matrix.engine }} / ${{ matrix.renderer }}
+    if: github.repository == 'ade-hq/ade'
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 14
@@ -86,3 +90,89 @@ jobs:
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
+
+  regression:
+    name: Terminal, focus and opening specs / ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    needs: types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PROBE_ENGINE: ${{ matrix.engine }}
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *node
+      - *setup
+      - *deps
+      - name: Build the product view
+        run: bun run build
+      - name: Install the selected browser
+        run: node node_modules/@playwright/test/cli.js install --with-deps "$ADE_PROBE_ENGINE"
+      - name: Run the whole terminal, focus and opening specs
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          node node_modules/@playwright/test/cli.js test ui/e2e/terminal.spec.ts \
+            ui/e2e/terminal-focus.spec.ts ui/e2e/terminal-keys.spec.ts ui/e2e/terminal-look.spec.ts \
+            ui/e2e/terminal-return.spec.ts ui/e2e/terminal-blank-after-resize.spec.ts \
+            ui/e2e/navigation-focus.spec.ts ui/e2e/projects-terminal-opening.spec.ts \
+            --config=ui/playwright.config.ts --project="$ADE_PROBE_ENGINE" --retries=0 \
+            --reporter=list --output=artifacts/regression 2>&1 | tee artifacts/regression.log
+      - name: Retain regression results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1120-regression-${{ matrix.engine }}-attempt-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  app:
+    name: Compile the desktop app / ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    needs: types
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps: &app-steps
+      - name: Keep line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - *setup
+      - name: Install the Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build
+      - *deps
+      - name: Build the embedded web assets
+        run: bun run build
+      - name: Compile and lint the desktop app
+        run: cargo clippy --locked -p ade-desktop -- -D warnings
+
+  app-macos:
+    name: Compile the desktop app / macOS
+    if: github.repository == 'ade-hq/ade'
+    needs: [browser, regression, app]
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps: *app-steps

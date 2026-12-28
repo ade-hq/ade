@@ -27,6 +27,9 @@ type Setup = FixtureBuild & {
 type Probe = {
   install(terminal: Terminal, host: HTMLElement): void;
   arm(fault: Fault): void;
+  hideOnRefresh(): void;
+  showView(): void;
+  hideView(): void;
   releaseFirst(): void;
   releaseRecovery(): void;
   releaseResize(): {
@@ -40,6 +43,9 @@ type Probe = {
     marker: boolean;
     rows: number;
     scroll: number;
+    bottom: number;
+    visibleLines: string[];
+    hidden: boolean;
     selection: string;
     output: string;
   };
@@ -76,6 +82,7 @@ function bridge(setup: Setup) {
   let xterm: Terminal | undefined;
   let host: HTMLElement | undefined;
   let fault: Fault | undefined;
+  let hideOnRefresh = false;
   let outputAfterSnapshot = false;
   const marker = "\x1b[?25l\x1b[38;2;0;255;0mGUARD MARKER\x1b[0m";
   const ongoing = "\r\nLIVE-ONCE";
@@ -163,9 +170,22 @@ function bridge(setup: Setup) {
           mount
             .querySelector<HTMLElement>(".xterm-screen")
             ?.style.removeProperty("opacity");
+          if (hideOnRefresh) {
+            hideOnRefresh = false;
+            mount.hidden = true;
+          }
         }
         refresh(start, end);
       };
+    },
+    hideOnRefresh() {
+      hideOnRefresh = true;
+    },
+    showView() {
+      if (host) host.hidden = false;
+    },
+    hideView() {
+      if (host) host.hidden = true;
     },
     arm(next) {
       fault = next;
@@ -212,6 +232,14 @@ function bridge(setup: Setup) {
         marker: output.includes("GUARD MARKER"),
         rows: xterm?.rows ?? 0,
         scroll: buffer?.viewportY ?? -1,
+        bottom: buffer?.baseY ?? -1,
+        visibleLines: lines
+          .slice(
+            buffer?.viewportY ?? 0,
+            (buffer?.viewportY ?? 0) + (xterm?.rows ?? 0),
+          )
+          .map((line) => line ?? ""),
+        hidden: host?.hasAttribute("hidden") ?? false,
         selection: xterm?.getSelection() ?? "",
         output,
       };
@@ -447,17 +475,29 @@ async function initial(page: Page, fault?: Fault) {
   await expect(terminal(page)).toHaveAttribute("data-attachment", "attached");
 }
 
-async function resize(page: Page, delay: number, width = 1160, fault?: Fault) {
+async function resize(
+  page: Page,
+  delay: number,
+  width = 1160,
+  fault?: Fault,
+  hideAfterResize = false,
+) {
   await page.evaluate(() => window.adeHoldGuardResize!());
   await page.setViewportSize({ width, height: 950 });
   await expect
     .poll(() => page.evaluate(() => window.adeGuardProbe!.resizePending))
     .toBe(true);
   await pause(page, delay);
-  const applied = await page.evaluate((mode) => {
-    if (mode) window.adeGuardProbe!.arm(mode);
-    return window.adeGuardProbe!.releaseResize();
-  }, fault);
+  const applied = await page.evaluate(
+    ({ mode, hide }) => {
+      const probe = window.adeGuardProbe!;
+      if (mode) probe.arm(mode);
+      const size = probe.releaseResize();
+      if (hide) probe.hideView();
+      return size;
+    },
+    { mode: fault, hide: hideAfterResize },
+  );
   await expect(terminal(page)).toHaveAttribute(
     "data-cols",
     String(applied.newCols),
@@ -499,6 +539,92 @@ async function ink(page: Page, path: string) {
 
 const stage = process.env.ADE_GUARD_EXPECT ?? "repair";
 if (stage === "guarded") {
+  test("a look paused after redraw resumes when the pane is shown", async ({
+    page,
+  }, info) => {
+    await setupPage(page, "text");
+    await page.evaluate(() => window.adeGuardProbe!.hideOnRefresh());
+    await initial(page, "missed render");
+    await expect.poll(async () => (await read(page)).hidden).toBe(true);
+    await pause(page, 700);
+    expect(await read(page)).toMatchObject({ attaches: 1, log: [] });
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.adeGuardProbe!.showView();
+    });
+    await expect
+      .poll(async () => (await read(page)).log)
+      .toEqual([expect.objectContaining({ result: "repaired" })]);
+    expect(await ink(page, info.outputPath("shown.png"))).toBeGreaterThan(5);
+  });
+
+  test("a late size takes its snapshot after the hidden pane returns", async ({
+    page,
+  }) => {
+    await setupPage(page, "text");
+    await initial(page);
+    await resize(page, 2500, 1160, "missed render", true);
+    await pause(page, 700);
+    expect(await read(page)).toMatchObject({
+      attaches: 1,
+      log: [],
+      hidden: true,
+    });
+    await page.evaluate(() => window.adeGuardProbe!.showView());
+    await expect
+      .poll(async () => (await read(page)).log)
+      .toEqual([expect.objectContaining({ result: "late size" })]);
+    expect((await read(page)).attaches).toBe(2);
+  });
+
+  test("a snapshot applies after the 30 s bound and keeps the scrolled lines", async ({
+    page,
+  }) => {
+    test.setTimeout(55_000);
+    await setupPage(page, "text", true);
+    await initial(page);
+    await resize(page, 2500);
+    await expect.poll(async () => (await read(page)).attaches).toBe(2);
+    await expect(terminal(page)).toHaveAttribute(
+      "data-attachment",
+      "attaching",
+    );
+    await page.evaluate(() => {
+      window.adeGuardProbe!.protectView();
+      window.adeGuardProbe!.clearSelection();
+    });
+    const before = await read(page);
+    expect(before.scroll).toBeLessThan(before.bottom);
+    expect(before.visibleLines[0]).toContain("fixture row");
+    const releasedAt = await page.evaluate(() => {
+      window.adeGuardProbe!.drawDuringRecovery();
+      window.adeGuardProbe!.releaseRecovery();
+      return performance.now();
+    });
+    await pause(page, 500);
+    await expect(terminal(page)).toHaveAttribute(
+      "data-attachment",
+      "attaching",
+    );
+    expect((await read(page)).visibleLines).toEqual(before.visibleLines);
+    await expect(terminal(page)).toHaveAttribute(
+      "data-attachment",
+      "attached",
+      { timeout: 33_000 },
+    );
+    expect(
+      (await page.evaluate(() => performance.now())) - releasedAt,
+    ).toBeGreaterThanOrEqual(30_000);
+    await expect
+      .poll(async () => (await read(page)).output.match(/LIVE-ONCE/g))
+      .toHaveLength(1);
+    expect(await read(page)).toMatchObject({
+      visibleLines: before.visibleLines,
+      log: [expect.objectContaining({ result: "late size" })],
+      attaches: 2,
+    });
+  });
+
   for (const width of [390, 1024, 1200, 1440]) {
     test(`capture the recovered terminal at ${width} px`, async ({
       page,
