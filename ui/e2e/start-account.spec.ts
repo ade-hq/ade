@@ -6741,6 +6741,39 @@ test("ADE-1092 frame ru 390 saved Codex without another payer", async ({
   });
 });
 
+for (const width of [390, 1200]) {
+  test(`ADE-1092 frame ru ${width} palette over the stopped card`, async ({
+    page,
+  }) => {
+    const account: Common_Account = {
+      ...legacyIncluded,
+      label: "Рабочая подписка Codex",
+      overage: "possible",
+    };
+    const view = await stoppedCardWithAccount(page, width, account, true);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(stoppedCardActions(page).cost).toHaveText(
+      view.words.overagePossible(account.label),
+    );
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    await expect(
+      palette.getByRole("option", { name: label, exact: true }),
+    ).toBeVisible();
+    await shot(page, {
+      path: `artifacts/ade-1092/ru-${width}-palette-over-stopped.png`,
+      animations: "disabled",
+    });
+  });
+}
+
 for (const [language, width] of [
   ["ru", 320],
   ["ru", 390],

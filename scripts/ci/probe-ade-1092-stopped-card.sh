@@ -11,7 +11,7 @@ if [[ ${1:-} == setup ]]; then
     regression)
       git restore --source=94e9685693ade507708e2290ce6c3de4cefb6a0e --worktree -- \
         ui/src/core/ProjectTerminals.tsx ui/src/core/RoleTabHeader.tsx \
-        ui/src/dialogue/dialogue.css ui/src/team/global-roster.css ;;
+        ui/src/core/legacy-launch.ts ui/src/dialogue/dialogue.css ui/src/team/global-roster.css ;;
   esac
   exit
 fi

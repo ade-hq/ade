@@ -36,11 +36,13 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Check the product arm
         run: bun run types
-      - name: Check the baseline arm
+      - name: Check the earlier product arm
+        run: |
+          bash scripts/ci/probe-ade-1092-stopped-card.sh setup regression
+          bun run types
+      - name: Check the main arm
         run: |
           bash scripts/ci/probe-ade-1092-stopped-card.sh setup baseline
-          bun run types
-          bash scripts/ci/probe-ade-1092-stopped-card.sh setup regression
           bun run types
 
   named:
