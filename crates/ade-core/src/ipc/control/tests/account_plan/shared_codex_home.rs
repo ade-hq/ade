@@ -710,9 +710,10 @@ async fn codex_payer_at_a_limit(full: bool) {
             "UPDATE threads SET model_provider = 'openai' WHERE id = ?1",
             [&session],
         )
-            .unwrap(),
+        .unwrap(),
         1
     );
+    drop(db);
     let free_resume = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     answers.push((free_resume, &Value::Null));
 
@@ -727,7 +728,7 @@ async fn codex_payer_at_a_limit(full: bool) {
         assert_eq!(details["account_id"], account.id, "{answer}");
         assert_ne!(details[offer]["may_charge_extra"], true, "{answer}");
         assert_eq!(
-            &details["paid_elsewhere"], expected,
+            &details[offer]["paid_elsewhere"], expected,
             "the limit offer must show the conversation payer: {answer}"
         );
     }
