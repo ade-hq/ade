@@ -103,6 +103,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 51, name: "macOS check and unit tests" },
     { id: 52, name: "macOS Clippy and loopback tests" },
     { id: 53, name: "Windows loopback and desktop unit tests" },
+    { id: 54, name: "Windows loopback standing unit tests" },
   ];
   const hosted = {
     labels: ["ubuntu-24.04"],
