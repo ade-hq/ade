@@ -54,6 +54,8 @@ impl Client {
         }
     }
 
+    // The caller applies the returned output cap to the same request that was
+    // counted. Rates must be for the admitted standard tariff and cache class.
     fn admission(
         self,
         request: &RequestInput<'_>,
@@ -73,6 +75,8 @@ impl Client {
             };
             let counted = match self {
                 Self::ClaudeCode => count.saturating_add(INPUT_MARGIN),
+                // Responses input counting reports the exact request's tokens.
+                // The result cannot authorize the long-context tariff.
                 Self::Codex => count,
             };
             if counted > self.input_ceiling() {
@@ -97,17 +101,26 @@ impl Client {
 
 impl RequestInput<'_> {
     fn input_estimate(&self, model_window: u64) -> u64 {
+        if self
+            .prior
+            .as_ref()
+            .is_some_and(|prior| prior.model != self.model)
+        {
+            return model_window;
+        }
         let Some(bytes) = self.countable else {
             return model_window;
         };
-        if let Some(prior) = &self.prior {
-            if let Some(new) = bytes.strip_prefix(prior.replayed_prefix) {
-                return prior
-                    .input
-                    .saturating_add(prior.output)
-                    .saturating_add(new.len() as u64)
-                    .saturating_add(INPUT_MARGIN);
-            }
+        if !self.after_compaction
+            && let Some(prior) = &self.prior
+            && !prior.replayed_prefix.is_empty()
+            && let Some(new) = bytes.strip_prefix(prior.replayed_prefix)
+        {
+            return prior
+                .input
+                .saturating_add(prior.output)
+                .saturating_add(new.len() as u64)
+                .saturating_add(INPUT_MARGIN);
         }
         (bytes.len() as u64).saturating_add(INPUT_MARGIN)
     }

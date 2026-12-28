@@ -46,6 +46,7 @@ pub(super) struct Usage {
     model: String,
     dated_model: Option<String>,
     cache_lifetime: CacheLifetime,
+    regional_price: RegionalPrice,
     line: Vec<u8>,
     event: Vec<u8>,
     state: State,
@@ -77,13 +78,14 @@ impl Usage {
         model: &str,
         dated_model: Option<&str>,
         cache_lifetime: CacheLifetime,
-        _regional_price: RegionalPrice,
+        regional_price: RegionalPrice,
     ) -> Self {
         Self {
             provider,
             model: model.to_owned(),
             dated_model: dated_model.map(str::to_owned),
             cache_lifetime,
+            regional_price,
             line: Vec::new(),
             event: Vec::new(),
             state: State::Open,
@@ -237,7 +239,13 @@ impl Usage {
     ) -> Result<State, UsageIssue> {
         check_value(usage, "service_tier", "standard", UsageIssue::ServiceTier)?;
         check_value(usage, "speed", "standard", UsageIssue::Speed)?;
-        check_value(usage, "inference_geo", "global", UsageIssue::Region)?;
+        // Anthropic uses this sentinel when a model does not report a region.
+        // It is enough to settle only when the admitted model has no regional rate.
+        if !(usage["inference_geo"] == "not_available"
+            && matches!(self.regional_price, RegionalPrice::None))
+        {
+            check_value(usage, "inference_geo", "global", UsageIssue::Region)?;
+        }
         if let Some(tools) = usage
             .get("server_tool_use")
             .filter(|value| !value.is_null())
