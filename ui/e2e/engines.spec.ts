@@ -1601,3 +1601,48 @@ test(
     );
   },
 );
+
+for (const { language, width, height } of [
+  { language: "ru", width: 390, height: 844 },
+  { language: "ru", width: 800, height: 600 },
+  { language: "ru", width: 1200, height: 900 },
+  { language: "en", width: 390, height: 844 },
+] as const) {
+  test(
+    `ADE-982 frames ${language} ${width}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await prepare(page, language === "en");
+      for (const [scenario, state] of [
+        ["vllmNoModel", "no-model"],
+        ["vllmOneModel", "one-model"],
+      ] as const) {
+        const body = await visit(page, scenario, language === "en");
+        const row = engineRow(body, "vLLM");
+        await expect(row.locator("[data-version]")).toBeVisible();
+        if (scenario === "vllmNoModel") {
+          await expect(row.locator(".engines-no-model")).toBeVisible();
+        } else {
+          await expect(row.getByRole("button")).toHaveText(
+            words[language].runGpu,
+          );
+        }
+        await row.evaluate(async (element) => {
+          await document.fonts.ready;
+          element.scrollIntoView({ block: "center" });
+        });
+        await wordsIntact(row);
+        expect(
+          await page.locator(".shell").evaluate((shell) => shell.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        const path = (kind: string) =>
+          test
+            .info()
+            .outputPath(`ade982-${language}-${width}-${state}-${kind}.png`);
+        await shot(page, { path: path("page"), animations: "disabled" });
+        await shot(row, { path: path("row"), animations: "disabled" });
+      }
+    },
+  );
+}
