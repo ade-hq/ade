@@ -55,6 +55,12 @@ async fn whole_summary(page: &mut Client, agents: usize) -> Vec<Value> {
     let until = Instant::now() + BOUND;
     loop {
         let summary = lines(page).await;
+        if summary.len() == agents || Instant::now() >= until {
+            crate::probe_1108_causes::record(
+                "fixture.summary_query",
+                format_args!("expected={agents} observed={}", summary.len()),
+            );
+        }
         if summary.len() == agents {
             return summary;
         }
@@ -259,7 +265,14 @@ impl Window {
     fn all_back(&self, summary: &[Value]) {
         for (role, line) in self.agents.iter().zip(summary) {
             assert_eq!(line["state"], "continued", "{summary:?}");
-            self.launches.recv_timeout(BOUND).unwrap();
+            let launch = self.launches.recv_timeout(BOUND).unwrap();
+            crate::probe_1108_causes::record(
+                "fixture.dequeued_launch",
+                format_args!(
+                    "pid={} expected_terminal={}",
+                    launch.pid, role["terminal"]["id"]
+                ),
+            );
             assert!(terminal_generation(&self.core, &role["terminal"], 2).is_some());
         }
         assert!(self.launches.try_recv().is_err(), "an agent began twice");

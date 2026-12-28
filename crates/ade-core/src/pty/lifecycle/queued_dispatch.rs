@@ -124,6 +124,8 @@ impl Manager {
     }
 
     fn advance_dispatches(&self, service: &Arc<Service>) {
+        #[cfg(test)]
+        let _probe_owner = crate::probe_1108_causes::owner("queue.advance");
         if self.check_stopping().is_err() || service.window_close_pending() {
             return;
         }
@@ -176,7 +178,23 @@ impl Manager {
             // waits for the person's approval, which is the later word, or for this agent's own end,
             // which the stop brings: such a pass keeps no first reading.
             let first = seen.entry(id.clone()).or_default();
-            if let Err(error) = self.resume_dispatch(service, &shared, &entry, first) {
+            let outcome = self.resume_dispatch(service, &shared, &entry, first);
+            #[cfg(test)]
+            crate::probe_1108_causes::record(
+                "queue.resume",
+                format_args!(
+                    "id={id} role={} ok={} code={:?} reason={:?}",
+                    entry.view.target_role_id,
+                    outcome.is_ok(),
+                    outcome.as_ref().err().map(|error| &error.code),
+                    outcome
+                        .as_ref()
+                        .err()
+                        .and_then(|error| error.details.get("reason"))
+                        .and_then(serde_json::Value::as_str)
+                ),
+            );
+            if let Err(error) = outcome {
                 if error.code == ErrorCode::ApprovalRequired {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
@@ -862,10 +880,29 @@ fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispat
         return false;
     };
     let project = Some(role.project_id.as_str());
-    matches!(
-        asked_refusal(service, &store, &account, project, now(), gates),
-        Ok(None)
-    )
+    let verdict = asked_refusal(service, &store, &account, project, now(), gates);
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "queue.room_check",
+        format_args!(
+            "account={} role={} gates={gates:?} read={:?} failure={:?} reason={:?} eligible={}",
+            account.account.id,
+            entry.view.target_role_id,
+            account
+                .account
+                .limits
+                .as_ref()
+                .map(|reading| (&reading.read_at, reading.verdict)),
+            account.limit_failure,
+            verdict
+                .as_ref()
+                .ok()
+                .and_then(|value| value.as_ref())
+                .and_then(|failure| failure.details.get("reason")),
+            matches!(&verdict, Ok(None))
+        ),
+    );
+    matches!(verdict, Ok(None))
 }
 
 /// The letter stays in the queue, which says for what: the refusal of the start, with the account

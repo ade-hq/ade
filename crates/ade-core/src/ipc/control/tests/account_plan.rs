@@ -611,15 +611,22 @@ fn check_gates(core: &Core, project: &str) {
 }
 
 fn terminal_generation(core: &Core, terminal: &Value, generation: u64) -> Option<Value> {
-    let committed: i64 = core
+    let committed: Option<i64> = core
         .db()
         .query_row(
             "SELECT generation FROM terminals WHERE id=?1 AND state='running'",
             [terminal["id"].as_str()],
             |row| row.get(0),
         )
-        .ok()?;
-    (u64::try_from(committed) == Ok(generation))
+        .ok();
+    crate::probe_1108_causes::record(
+        "fixture.generation_query",
+        format_args!(
+            "terminal={} expected={generation} running={committed:?}",
+            terminal["id"]
+        ),
+    );
+    (u64::try_from(committed?) == Ok(generation))
         .then(|| json!({"id":terminal["id"],"generation":generation}))
 }
 

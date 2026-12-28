@@ -477,6 +477,18 @@ impl Manager {
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         // Nothing tries again after this, so the start is left to the person.
         let mut waits = |cause: Failure| {
+            #[cfg(test)]
+            crate::probe_1108_causes::record(
+                "restore.launch_refused",
+                format_args!(
+                    "terminal={} account={:?} code={:?} reason={:?} reset={:?}",
+                    entry.terminal_id,
+                    entry.account_id,
+                    cause.code,
+                    cause.details.get("reason"),
+                    cause.details.get("resets_at")
+                ),
+            );
             if !super::super::queued_dispatch::held_by_limit(&cause) {
                 return Err(cause);
             }

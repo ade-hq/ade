@@ -202,10 +202,19 @@ impl InstanceHold for Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         let mut state = self.world.lock();
-        if state.core.lock == Some((self.instance, self.generation)) {
+        let held = state.core.lock == Some((self.instance, self.generation));
+        if held {
             state.core.lock = None;
         }
         drop(state);
+        if std::env::var_os("ADE_1108_CAUSES").is_some() {
+            eprintln!(
+                "ADE1108_CAUSES at={} event=fake.guard_drop instance={} guard_generation={} released={held}",
+                chrono::Utc::now().timestamp_millis(),
+                self.instance,
+                self.generation
+            );
+        }
         self.world.notify();
     }
 }
@@ -292,6 +301,12 @@ impl CoreLifetime for FakeLifetime {
         let Some((holder, released)) = self.ask_to_stop(budget) else {
             return Ok(Stopped::NotRunning);
         };
+        if std::env::var_os("ADE_1108_CAUSES").is_some() {
+            eprintln!(
+                "ADE1108_CAUSES at={} event=fake.stop_result instance={holder} released={released}",
+                chrono::Utc::now().timestamp_millis()
+            );
+        }
         Self::end_holder(&self.inst.world, holder, !released);
         Ok(if released {
             Stopped::Graceful

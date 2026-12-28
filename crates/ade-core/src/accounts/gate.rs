@@ -1044,7 +1044,16 @@ fn may_cost_without_a_yes(service: &Service, row: &AccountRecord) -> bool {
 /// The same once the account has been asked for the agents of a window. What the vendor said right
 /// before that question counts as it was then, and nothing stands in for it.
 fn may_cost_at_restore(service: &Service, row: &AccountRecord, at: i64) -> bool {
-    match service.word_still_holds(row, at) {
+    let holds = service.word_still_holds(row, at);
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "proof.decision",
+        format_args!(
+            "account={} holds={holds:?} failure={:?}",
+            row.account.id, row.limit_failure
+        ),
+    );
+    match holds {
         Some(holds) => !holds,
         None => may_cost_without_a_yes(service, row),
     }
@@ -1077,6 +1086,18 @@ fn standing_stop(
     // Only an answer with room ends the stops before it.
     let room_at = answered_at.filter(|_| shows_room(i64::MIN));
     let stop = store.newest_limit_stop(id, room_at, at)?;
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "gate.standing_stop",
+        format_args!(
+            "account={id} source={:?} read_at={:?} answered_at={answered_at:?} room_at={room_at:?} stop={stop:?} failure={:?} top_up={:?} credits={:?}",
+            reading.map(|item| item.source),
+            reading.map(|item| &item.read_at),
+            row.limit_failure,
+            row.charges.codex_top_up,
+            reading.and_then(|item| item.codex_credits.as_ref())
+        ),
+    );
     let numbers_at = answered_at.filter(|_| {
         reading.is_some_and(|reading| {
             !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
@@ -1829,7 +1850,16 @@ impl Service {
                 }
                 .map_err(store_error)?;
                 let offer = can_offer_unknown_limit(self, &row, &checks, gates);
-                let Some(check) = checks.iter().find(|check| check.reason().is_some()) else {
+                let verdict = checks.iter().find(|check| check.reason().is_some());
+                #[cfg(test)]
+                crate::probe_1108_causes::record(
+                    "gate.verdict",
+                    format_args!(
+                        "account={id} gates={gates:?} first={first} after_stop={asked_after_stop} fresh={fresh_read_at:?} reason={:?}",
+                        verdict.and_then(Check::reason)
+                    ),
+                );
+                let Some(check) = verdict else {
                     check_stale_unknown_press(self, &store, &row, project, gates)?;
                     return Ok(asked || (!first && !matches!(gates, Gates::PressedAtUnknown(_))));
                 };

@@ -777,6 +777,22 @@ impl Service {
         models: Models,
         reading: &mut LimitRead,
     ) -> Result<Asked> {
+        #[cfg(test)]
+        if std::env::var_os("ADE_1108_CAUSES_CASE").is_some_and(|case| {
+            case == "a_start_of_an_agent_at_an_unknown_limit_leaves_the_worker_as_it_is"
+        }) {
+            let caller = std::backtrace::Backtrace::force_capture().to_string();
+            for line in caller
+                .lines()
+                .filter(|line| line.contains("ade_core::") && !line.contains("{{closure}}"))
+                .take(18)
+            {
+                crate::probe_1108_causes::record(
+                    "claude.question_caller",
+                    format_args!("account={} {line}", row.account.id),
+                );
+            }
+        }
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
         if let Some(why) = claude_usage::unaskable(row) {
@@ -971,6 +987,19 @@ impl Service {
         mark: Option<Mark>,
         waiting: Option<(Waiting, i64)>,
     ) -> Result<Option<String>> {
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "claude.answer",
+            format_args!(
+                "account={} kind={}",
+                row.account.id,
+                match &answer.outcome {
+                    Outcome::Unavailable(_) => "unavailable",
+                    Outcome::Block(_) => "blocked",
+                    _ => "other",
+                }
+            ),
+        );
         if answer.undated.is_some() {
             // The client has renamed the field or changed its shape: adehq has to follow.
             self.platform.trace.emit(

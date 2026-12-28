@@ -305,6 +305,15 @@ async fn opens_at(reply: Reply, change: Change, person: &str, numbers: Numbers) 
         Change::SignInBefore => {
             after(word).await;
             signs_in(&account.home);
+            let changed = fs::metadata(account.home.join(".credentials.json"))
+                .and_then(|file| file.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map(|time| time.as_nanos());
+            crate::probe_1108_causes::record(
+                "fixture.sign_in_rewritten",
+                format_args!("account={} word_ms={word} mtime_ns={changed:?}", account.id),
+            );
         }
         Change::Contradicted => under_lock(&core, || {
             let changed = core.db().execute(

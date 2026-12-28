@@ -1073,6 +1073,19 @@ impl Manager {
         if role.is_some() {
             crate::projects::create::fault::point(&format!("role_spawned_{}", row.generation));
         }
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "spawn.created",
+            format_args!(
+                "terminal={} role={:?} account={:?} generation={} pid={}",
+                row.id,
+                role.as_ref().map(|plan| &plan.generation.binding.role_id),
+                role.as_ref()
+                    .and_then(|plan| plan.recorded["account_id"].as_str()),
+                generation.n,
+                child.tree.identity().pid
+            ),
+        );
         generation.process = Some(child.tree.identity().clone());
         generation.tree = child.tree.record().ok();
         generation.unit_kind = unit_kind(child.tree.containment());
@@ -1311,6 +1324,11 @@ impl Manager {
         self.settle(service, store, session);
         watch(service.clone(), store.clone(), session.clone(), process);
         self.watch_gates(service, &row.id, generation.n);
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "spawn.committed",
+            format_args!("terminal={} generation={}", row.id, generation.n),
+        );
         Ok(result)
     }
 
@@ -2268,7 +2286,11 @@ fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id
 }
 
 fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, process: Arc<Running>) {
+    #[cfg(test)]
+    let probe_owner = crate::probe_1108_causes::owner("pty.watch");
     tokio::spawn(async move {
+        #[cfg(test)]
+        let _probe_owner = probe_owner;
         let mut exit = None;
         let mut next_record = Instant::now() + RECORD_INTERVAL;
         let mut published_title = None;
@@ -2286,6 +2308,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             let session = session.clone();
             let process = process.clone();
             let result = tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                let _probe_owner = crate::probe_1108_causes::owner("pty.watch_tick");
                 let Some(_fence) = session.lifecycle.try_lock().ok() else {
                     return Some((
                         exit,

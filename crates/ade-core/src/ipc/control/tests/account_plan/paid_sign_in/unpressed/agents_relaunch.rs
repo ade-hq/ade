@@ -84,7 +84,15 @@ async fn refuses(asks: Asks, limit: Limit, planned: bool) {
     pm.send(&request).await;
     let refused = pm.read().await;
     println!("ADE1108 {asks:?} by an agent, {limit:?}, a plan {planned}: {refused}");
-    let learned = asked_limits(&case.own) > questions;
+    let after = asked_limits(&case.own);
+    crate::probe_1108_causes::record(
+        "fixture.agent_question",
+        format_args!(
+            "request={asks:?} limit={limit:?} account={} before={questions} after={after} ok={} reason={}",
+            case.own.id, refused["ok"], refused["error"]["details"]["reason"]
+        ),
+    );
+    let learned = after > questions;
     assert_eq!(learned, limit == Limit::UsedUpSince, "{limit:?}");
 
     // Nobody has started and the worker still runs. The agent that asked is told why.

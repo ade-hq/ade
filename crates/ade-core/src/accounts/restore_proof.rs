@@ -66,6 +66,18 @@ impl Service {
                     .filter(|(mark, _)| mark.unchanged_since(word.at)),
                 row: row.clone(),
             });
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "proof.capture",
+            format_args!(
+                "account={} offered={} scoped={}",
+                row.account.id,
+                said_off.is_some(),
+                said_off
+                    .as_ref()
+                    .is_some_and(|word| word.given_for.is_some())
+            ),
+        );
         let mut proofs = self
             .accounts
             .restore_proofs

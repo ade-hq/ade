@@ -254,7 +254,16 @@ async fn a_stop_during_the_questions_leaves_the_agents_for_the_next_start() {
     let mut scene = Accounts::closed_with(Third::HasRoom, (6_000, 1)).await;
     scene.core.restart();
     let _page = ready(&scene.core).await;
-    scene.launches.recv_timeout(BOUND).unwrap();
+    let launch = scene.launches.recv_timeout(BOUND);
+    crate::probe_1108_causes::record(
+        "fixture.interrupt_first_launch",
+        format_args!(
+            "pid={:?} expected_third={}",
+            launch.as_ref().ok().map(|launch| launch.pid),
+            scene.agents[2]["terminal"]["id"]
+        ),
+    );
+    launch.unwrap();
     wait("both questions", || {
         (scene.questions.lock().unwrap().len() >= 2).then_some(())
     })

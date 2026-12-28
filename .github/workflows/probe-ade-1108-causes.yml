@@ -1,0 +1,89 @@
+name: ADE-1108 Linux causes
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1108-causes"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  prepare:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [types, binary]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up hosted Linux
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+      - if: matrix.mode == 'types'
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+      - if: matrix.mode == 'binary'
+        name: Build the core library test executable
+        run: |
+          mkdir -p probe-binary
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox --no-run --message-format=json > probe-binary/build.jsonl
+          executable=$(python3 -c '
+          import json, sys
+          records = (json.loads(line) for line in sys.stdin)
+          tests = [record["executable"] for record in records
+                   if record.get("reason") == "compiler-artifact"
+                   and record["target"]["name"] == "ade_core"
+                   and record["profile"]["test"] and record["executable"]]
+          if len(tests) != 1:
+              sys.exit("Expected exactly one ade-core library test executable")
+          print(tests[0])
+          ' < probe-binary/build.jsonl)
+          cp "$executable" probe-binary/ade-core-tests
+      - if: always() && matrix.mode == 'binary'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1108-causes-binary
+          path: probe-binary/
+          retention-days: 2
+
+  trace:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [shutdown-claude, shutdown-money, sign-in, summary, codex, letters]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1108-causes-binary
+          path: probe-binary/
+      - run: bash scripts/ci/hosted-setup.sh keyring user-bus sandbox
+      - name: Record each exact case
+        timeout-minutes: 15
+        working-directory: crates/ade-core
+        env:
+          ADE_1108_CAUSES: "1"
+          PROBE_GROUP: ${{ matrix.group }}
+        run: |
+          chmod +x ../../probe-binary/ade-core-tests
+          bash ../../.github/ade-1108-causes/trace.sh "$PROBE_GROUP" ../../probe-binary/ade-core-tests "$GITHUB_WORKSPACE/probe-logs"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1108-causes-${{ matrix.group }}
+          path: probe-logs/
+          retention-days: 7

@@ -1206,9 +1206,30 @@ pub(crate) fn run_service(
         #[cfg(feature = "test-loopback")]
         loopback: loopback.zip(sockets),
     };
+    #[cfg(test)]
+    let (probe_service, probe_guard) = (Arc::downgrade(&service), Arc::downgrade(&service.guard));
     let result = runtime.block_on(supervise(service, io));
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "shutdown.supervise_return",
+        format_args!(
+            "ok={} service={} guard={}",
+            result.is_ok(),
+            probe_service.strong_count(),
+            probe_guard.strong_count()
+        ),
+    );
     // Dropping a Tokio runtime waits without a deadline for blocking tasks.
     runtime.shutdown_background();
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "shutdown.runtime_return",
+        format_args!(
+            "service={} guard={}",
+            probe_service.strong_count(),
+            probe_guard.strong_count()
+        ),
+    );
     result
 }
 
@@ -1536,15 +1557,44 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             drop(io);
             closing.close_reader();
             let store = closing.store.write().expect("store slot poisoned").take();
-            let closed = match store {
+            let closed = match store.map(Arc::try_unwrap) {
                 None => true,
-                Some(store) => Arc::try_unwrap(store).is_ok_and(|store| {
-                    store
+                Some(Ok(store)) => {
+                    let result = store
                         .into_inner()
                         .expect("store poisoned")
-                        .close_for_shutdown()
-                        .is_ok()
-                }),
+                        .close_for_shutdown();
+                    #[cfg(test)]
+                    crate::probe_1108_causes::record(
+                        "shutdown.sqlite",
+                        format_args!(
+                            "ok={} sqlite_code={:?} service={} guard={}",
+                            result.is_ok(),
+                            match &result {
+                                Err(crate::store::StoreError::Sqlite(
+                                    rusqlite::Error::SqliteFailure(code, _),
+                                )) => Some(code.extended_code),
+                                _ => None,
+                            },
+                            Arc::strong_count(&closing),
+                            Arc::strong_count(&closing.guard)
+                        ),
+                    );
+                    result.is_ok()
+                }
+                Some(Err(_held)) => {
+                    #[cfg(test)]
+                    crate::probe_1108_causes::record(
+                        "shutdown.store_held",
+                        format_args!(
+                            "other_store_refs={} service={} guard={}",
+                            Arc::strong_count(&_held).saturating_sub(1),
+                            Arc::strong_count(&closing),
+                            Arc::strong_count(&closing.guard)
+                        ),
+                    );
+                    false
+                }
             };
             if closed {
                 closing.trace("store.closed");
@@ -1576,7 +1626,28 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     // The end of this process would end them too, and a renewal of the sign-in with them.
     let folders = service.accounts.folders.clone();
     let left = ACCOUNT_CLIENT_STOP_BOUND.saturating_sub(asked_to_stop.elapsed());
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "shutdown.folder_wait",
+        format_args!(
+            "remaining_ms={} held_client={} service={} guard={}",
+            left.as_millis(),
+            folders.still_running().is_some(),
+            Arc::strong_count(&service),
+            Arc::strong_count(&service.guard)
+        ),
+    );
     let ended = tokio::task::spawn_blocking(move || folders.wait_idle(left)).await;
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "shutdown.folder_wait_done",
+        format_args!(
+            "ended={} service={} guard={}",
+            matches!(&ended, Ok(true)),
+            Arc::strong_count(&service),
+            Arc::strong_count(&service.guard)
+        ),
+    );
     if !ended.unwrap_or(false) {
         service.trace("account.client_stop_timeout");
         service.platform.trace.flush(Duration::from_secs(1));

@@ -374,13 +374,30 @@ impl Service {
         store: &Shared,
     ) -> std::result::Result<(Option<AskedRestore>, Vec<RestoreEntry>), StoreError> {
         let Some(list) = store.lock().expect("store poisoned").restore_list()? else {
+            #[cfg(test)]
+            crate::probe_1108_causes::record("restore.no_list", format_args!(""));
             return Ok((None, Vec::new()));
         };
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "restore.list",
+            format_args!("committed={} roles={}", list.committed, list.roles.len()),
+        );
         if !list.committed {
             return Ok((None, self.settle_restored(store, Vec::new(), false)?));
         }
         let step = self.window_close_step.clone().blocking_lock_owned();
         let (questions, asked, at_once) = self.questions_of(store, &list, false)?;
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "restore.partition",
+            format_args!(
+                "questions={} waiting={} immediate={}",
+                questions.len(),
+                asked.len(),
+                at_once.len()
+            ),
+        );
         let restored = self
             .restore_agents(store, &at_once, false, &Questions::new())?
             .0;
@@ -408,7 +425,14 @@ impl Service {
         self: &Arc<Self>,
         asked: AskedRestore,
     ) -> std::result::Result<(), StoreError> {
+        #[cfg(test)]
+        let _probe_owner = crate::probe_1108_causes::owner("restore.asked_worker");
         let settled = self.bring_asked_back(asked);
+        #[cfg(test)]
+        crate::probe_1108_causes::record(
+            "restore.worker_return",
+            format_args!("result={:?}", settled.as_ref().ok()),
+        );
         if !matches!(settled, Ok(false)) {
             // First the summary, then this, then the event: a page that sees none of them is done.
             self.restore_pending.store(false, Ordering::Release);
@@ -531,8 +555,19 @@ impl Service {
                         for (place, entry) in group {
                             let question = (entry.account_id.as_ref())
                                 .and_then(|id| Some((id, questions.get(id)?)));
+                            #[cfg(test)]
+                            crate::probe_1108_causes::record("restore.entry", format_args!(
+                                "slot={place} account={:?} terminal={} generation={} question={}",
+                                entry.account_id, entry.terminal_id, entry.generation, question.is_some()
+                            ));
                             if let Some((id, (since, once))) = question {
-                                once.get_or_init(|| self.ask_before_restore(id, *since));
+                                once.get_or_init(|| {
+                                    #[cfg(test)]
+                                    crate::probe_1108_causes::record("restore.ask", format_args!("account={id} stop={since}"));
+                                    self.ask_before_restore(id, *since);
+                                    #[cfg(test)]
+                                    crate::probe_1108_causes::record("restore.answer_done", format_args!("account={id}"));
+                                });
                                 if self.pty.check_stopping().is_err() {
                                     left.push(*place);
                                     continue;
@@ -549,11 +584,18 @@ impl Service {
                                     left.push(*place);
                                     continue;
                                 }
+                                #[cfg(test)]
+                                crate::probe_1108_causes::record("restore.outcome", format_args!(
+                                    "slot={place} terminal={} outcome={:?} by_another={by_another}", line.terminal_id, line.outcome
+                                ));
                                 restored.push(Restored {
                                     place: *place,
                                     line,
                                     by_another,
                                 });
+                            } else {
+                                #[cfg(test)]
+                                crate::probe_1108_causes::record("restore.entry_skipped", format_args!("slot={place} terminal={}", entry.terminal_id));
                             }
                         }
                         Ok::<_, StoreError>((restored, left))
@@ -687,8 +729,20 @@ fn save_restored(
         roles: (places.iter().map(|place| list.roles[*place].clone())).collect(),
         committed: true,
     });
-    store
-        .lock()
-        .expect("store poisoned")
-        .save_restored(&summary, &by_another, left.as_ref())
+    let result =
+        store
+            .lock()
+            .expect("store poisoned")
+            .save_restored(&summary, &by_another, left.as_ref());
+    #[cfg(test)]
+    crate::probe_1108_causes::record(
+        "restore.save_summary",
+        format_args!(
+            "entries={} left={} ok={}",
+            summary.len(),
+            left.as_ref().map_or(0, |list| list.roles.len()),
+            result.is_ok()
+        ),
+    );
+    result
 }

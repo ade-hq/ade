@@ -59,7 +59,24 @@ impl Mark {
         let Self::Files { files, .. } = self else {
             return false;
         };
-        files.values().all(|stamp| before(stamp.changed, at))
+        let unchanged = files.values().all(|stamp| before(stamp.changed, at));
+        #[cfg(test)]
+        {
+            let stamps: Vec<_> = files
+                .values()
+                .map(|stamp| {
+                    stamp
+                        .changed
+                        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                        .map(|time| time.as_nanos())
+                })
+                .collect();
+            crate::probe_1108_causes::record(
+                "proof.sign_in_times",
+                format_args!("word_ms={at} files_ns={stamps:?} unchanged={unchanged}"),
+            );
+        }
+        unchanged
     }
 
     /// The answer was asked for this start. On macOS an unavailable observation can stay

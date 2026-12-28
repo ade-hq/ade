@@ -19,6 +19,8 @@ mod local_models;
 pub mod log;
 mod meetings;
 pub mod pick;
+#[cfg(test)]
+mod probe_1108_causes;
 pub mod project_run;
 pub mod projects;
 pub mod pty;

@@ -539,6 +539,8 @@ impl Manager {
             .name("ade-limit-gates".into())
             .spawn(move || {
                 let _context = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                #[cfg(test)]
+                let _probe_owner = crate::probe_1108_causes::owner("gate.enforce");
                 worker.pty.enforce_gates(&worker, scope);
             });
         if spawned.is_err() {

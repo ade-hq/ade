@@ -463,6 +463,8 @@ impl Service {
         read: &mut LimitRead,
         proof: Option<&mut Option<super::agy_usage::Proof>>,
     ) -> Result<ReadLimitsResult> {
+        #[cfg(test)]
+        let _probe_owner = crate::probe_1108_causes::owner("limits.read");
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
