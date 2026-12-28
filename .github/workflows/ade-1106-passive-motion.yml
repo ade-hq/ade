@@ -1,0 +1,170 @@
+name: ADE-1106 passive motion comparison
+on:
+  push:
+    branches: [DXVSI/probe-ade-1106-passive-motion]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  ADE_MOTION_BASE: 999f2661ae0b42a3b52ebe58ac41100247113bf7
+  ADE_MOTION_CASE: ipc::control::tests::waits::a_line_begun_during_the_persons_turn_is_a_draft_and_the_answer_to_a_request_is_not
+jobs:
+  compile:
+    name: Clippy with tests (${{ matrix.arm }}, ${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, fixed]
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      ADE_MOTION_ARM: ${{ matrix.arm }}
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use main with the revised fixture for the before arm
+        if: env.ADE_MOTION_ARM == 'before'
+        run: |
+          fixture="$RUNNER_TEMP/ade-1106-passive-motion.diff"
+          git show --format= HEAD^ -- crates/ade-core/src/ipc/control/tests/waits.rs > "$fixture"
+          git checkout --detach "$ADE_MOTION_BASE"
+          git apply --check "$fixture"
+          git apply "$fixture"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Clippy with test targets
+        run: cargo clippy --locked -p ade-core --tests --features sandbox -- -D warnings
+
+  before:
+    name: Clock assertion on main (${{ matrix.os }})
+    needs: compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      ADE_MOTION_ARM: before
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use main with the revised fixture for the before arm
+        if: env.ADE_MOTION_ARM == 'before'
+        run: |
+          fixture="$RUNNER_TEMP/ade-1106-passive-motion.diff"
+          git show --format= HEAD^ -- crates/ade-core/src/ipc/control/tests/waits.rs > "$fixture"
+          git checkout --detach "$ADE_MOTION_BASE"
+          git apply --check "$fixture"
+          git apply "$fixture"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Require the changed clock assertion to fail
+        run: |
+          status=0
+          cargo test --locked -p ade-core --lib --features sandbox "$ADE_MOTION_CASE" \
+            -- --exact --nocapture > "$RUNNER_TEMP/ade-motion.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/ade-motion.log"
+          test "$status" -eq 101
+          grep -Fq '0 passed; 1 failed;' "$RUNNER_TEMP/ade-motion.log"
+          grep -Fq 'passive mouse motion must preserve the last owner write' "$RUNNER_TEMP/ade-motion.log"
+
+  fixed:
+    name: Clock and draft assertions on the fixed core (${{ matrix.os }})
+    needs: before
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      ADE_MOTION_ARM: fixed
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use main with the revised fixture for the before arm
+        if: env.ADE_MOTION_ARM == 'before'
+        run: |
+          fixture="$RUNNER_TEMP/ade-1106-passive-motion.diff"
+          git show --format= HEAD^ -- crates/ade-core/src/ipc/control/tests/waits.rs > "$fixture"
+          git checkout --detach "$ADE_MOTION_BASE"
+          git apply --check "$fixture"
+          git apply "$fixture"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install Linux build and fixture dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build UI assets for the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+      - name: Require the case to pass
+        run: |
+          status=0
+          cargo test --locked -p ade-core --lib --features sandbox "$ADE_MOTION_CASE" \
+            -- --exact --nocapture > "$RUNNER_TEMP/ade-motion.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/ade-motion.log"
+          test "$status" -eq 0
+          grep -Fq '1 passed; 0 failed;' "$RUNNER_TEMP/ade-motion.log"
