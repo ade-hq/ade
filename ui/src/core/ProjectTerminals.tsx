@@ -176,7 +176,7 @@ function StoppedCard(props: {
     </>
   );
   const controls = () => (
-    <div class="stopped-role-actions" ref={actions}>
+    <div class="stopped-role-actions" ref={(element) => (actions = element)}>
       <div
         ref={(element) => {
           start = element;
@@ -209,7 +209,11 @@ function StoppedCard(props: {
   const parts = () =>
     narrow() ? [controls, notes, state] : [state, controls, notes];
   return (
-    <div class="stopped-role" data-narrow={narrow() || undefined} ref={card}>
+    <div
+      class="stopped-role"
+      data-narrow={narrow() || undefined}
+      ref={(element) => (card = element)}
+    >
       <For each={parts()}>{(part) => part()}</For>
     </div>
   );
