@@ -7886,7 +7886,9 @@ for (const mode of ["managed", "none"] as const) {
             "terminals",
             running,
           );
-          await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+          await page.clock.pauseAt(
+            await page.evaluate(() => Date.now() + 1_000),
+          );
           await view.openMenu();
           if (running)
             await publishEvent(page, "terminal.updated", 800, {
@@ -12528,11 +12530,19 @@ for (const reply of ["known", "error", "timeout"] as const) {
     async ({ page }) => {
       await page.clock.install();
       const op = "account.resolve";
-      await addLateAnswers(page, op);
+      await addLateAnswers(page);
       if (reply === "error") await refuseFromLoad(page, [op]);
       const view = await runningAntigravity(page);
+      await expect(
+        page.getByRole("list", { name: ru.accounts.start.title, exact: true }),
+      ).toBeVisible();
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+      await holdAnswers(page, op);
       const question = await paletteRelaunch(page, "new");
+      await expect(
+        question,
+        "The Antigravity restart opens its question",
+      ).toBeVisible();
       await answerIsLate(page);
       const checking = question.getByRole("button", {
         name: view.words.checkingCharges,
@@ -12542,8 +12552,13 @@ for (const reply of ["known", "error", "timeout"] as const) {
         .soft(checking, "Antigravity shows checking while its payer is unknown")
         .toBeDisabled();
       expect(await view.relaunches()).toEqual([]);
-      if (reply === "timeout") await page.clock.fastForward(5000);
-      else await releaseAnswers(page);
+      if (reply === "timeout") {
+        await page.clock.runFor(4_999);
+        expect(await view.relaunches()).toEqual([]);
+        await page.clock.runFor(1);
+      } else {
+        await releaseAnswers(page);
+      }
       await page.clock.resume();
       const warning =
         reply === "known"
