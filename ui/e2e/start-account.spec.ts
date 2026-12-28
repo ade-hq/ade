@@ -6825,6 +6825,13 @@ for (const [language, width] of [
         exact: true,
       });
       await expect(output).toBeInViewport({ ratio: 1 });
+      if (width === 1200) {
+        const startBox = await stoppedButtonBox(start);
+        const outputBox = await stoppedButtonBox(output);
+        expect(startBox.y, "The narrow card keeps its buttons on one row").toBe(
+          outputBox.y,
+        );
+      }
       if (width === 320) {
         const startBox = (await start.boundingBox())!;
         const outputBox = (await output.boundingBox())!;
@@ -7290,6 +7297,31 @@ for (const width of [390, 1440]) {
   );
 }
 
+async function traceStoppedPress(page: Page, start: Locator) {
+  page.on("console", (message) => {
+    if (message.text().startsWith("ADE-1092 press"))
+      console.info(message.text());
+  });
+  await start.evaluate((button) => {
+    for (const name of ["pointerdown", "pointerup", "click"]) {
+      window.addEventListener(
+        name,
+        (event) => {
+          const target = event.target;
+          console.info(
+            "ADE-1092 press target",
+            performance.now(),
+            name,
+            target instanceof Element ? target.tagName : "none",
+            target instanceof Node && button.contains(target),
+          );
+        },
+        true,
+      );
+    }
+  });
+}
+
 test(
   "ADE-1092 a different saved Codex payer arriving during Start requires a new press",
   { annotation: stoppedCardChargeCoverage },
@@ -7327,6 +7359,7 @@ test(
       ),
       "The pointer must land on Start",
     ).toBe(true);
+    await traceStoppedPress(page, start);
     await page.mouse.move(box.x, box.y);
     await page.mouse.down();
     try {
@@ -7348,6 +7381,12 @@ test(
       ).toHaveCount(0);
     } finally {
       await page.mouse.up();
+      await settled(page);
+      console.info(
+        "ADE-1092 press requests after release",
+        await page.evaluate(() => performance.now()),
+        await view.relaunches(),
+      );
     }
     expect(
       await view.relaunches(),
@@ -7389,9 +7428,17 @@ test(
     await expect(accountLine).toContainText(account.label);
     await expect(start).toBeEnabled();
     await expect(cost).toHaveCount(0);
-    const box = await start.boundingBox();
-    if (!box) throw new Error("The stopped Start has no pointer target");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await start.scrollIntoViewIfNeeded();
+    const box = await stoppedButtonBox(start);
+    expect(
+      await start.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        box,
+      ),
+      "The pointer must land on Start",
+    ).toBe(true);
+    await traceStoppedPress(page, start);
+    await page.mouse.move(box.x, box.y);
     await page.mouse.down();
     try {
       await publishEvent(page, "account.updated", 800, {
@@ -7404,6 +7451,12 @@ test(
       ).toHaveCount(0);
     } finally {
       await page.mouse.up();
+      await settled(page);
+      console.info(
+        "ADE-1092 press requests after release",
+        await page.evaluate(() => performance.now()),
+        await view.relaunches(),
+      );
     }
     expect(
       await view.relaunches(),

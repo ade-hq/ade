@@ -36,57 +36,48 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Check the product arm
         run: bun run types
-      - name: Check the earlier product arm
+      - name: Check the instrumented arm
         run: |
-          bash scripts/ci/probe-ade-1092-stopped-card.sh setup regression
-          bun run types
-      - name: Check the main arm
-        run: |
-          bash scripts/ci/probe-ade-1092-stopped-card.sh setup baseline
+          bash scripts/ci/probe-ade-1092-stopped-card.sh setup trace
           bun run types
 
   named:
-    name: ${{ matrix.engine }} · ${{ matrix.arm }} · named cases
+    name: WebKit · named cases and press trace
     needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-        arm: [fixed, baseline, regression]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
-      ENGINE: ${{ matrix.engine }}
-      ARM: ${{ matrix.arm }}
+      ENGINE: webkit
     steps:
       - *checkout
       - *node
       - *bun
       - *dependencies
       - name: Prepare the selected tree
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh setup "$ARM"
+        run: bash scripts/ci/probe-ade-1092-stopped-card.sh setup trace
       - &build
         name: Build the page
         run: bun run build
       - &image
         name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run every named case and check the asserted result
-        run: bash scripts/ci/probe-ade-1092-stopped-card.sh
+      - name: Run six named cases and the five pointer rounds
+        run: bash scripts/ci/probe-ade-1092-stopped-card.sh trace
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
-          name: ${{ matrix.engine }}-${{ matrix.arm }}-named
+          name: webkit-press-trace
           path: |
-            named.json
+            webkit-named.log
+            webkit-press.log
             artifacts/browser/
           retention-days: 3
 
   whole:
     name: ${{ matrix.engine }} · ${{ matrix.part }}
-    needs: named
+    needs: types
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -129,10 +120,10 @@ jobs:
             --shard="$shard" --grep-invert 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
 
   frames:
-    name: Stopped card frames
+    name: Dimmed Start and card-width frames
     needs: types
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 10
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -143,10 +134,11 @@ jobs:
       - *dependencies
       - *build
       - *image
-      - name: Capture every payer state
+      - name: Capture the checking button and the wide window's stopped card
         run: >-
           bash scripts/browser-e2e.sh ui/e2e/start-account.spec.ts --project=chromium
-          --grep 'ADE-1092 frame' --workers=2 --retries=0 --reporter=list
+          --grep "ADE-1092 frame ru (390 checking|1200 (checking|cost-known|payer-unknown))$"
+          --workers=2 --retries=0 --reporter=list
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
@@ -156,7 +148,7 @@ jobs:
 
   phone:
     name: ${{ matrix.engine }} · Phone single-agent (real core)
-    needs: named
+    needs: types
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 23
