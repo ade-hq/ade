@@ -6628,6 +6628,272 @@ function savedLegacyRole(terminal: Common_Terminal) {
   } satisfies Common_AdapterRole;
 }
 
+const stoppedCardChargeCoverage = {
+  type: "why-engines",
+  description:
+    "The stopped card, pointer target and keyboard focus need to agree in both engines.",
+};
+
+function stoppedCardActions(page: Page) {
+  const card = page.locator(".role-view-terminal .stopped-role");
+  return {
+    start: card.getByRole("button", {
+      name: ru.terminal.role.start,
+      exact: true,
+    }),
+    output: card.getByRole("button", {
+      name: ru.terminal.transcript.show,
+      exact: true,
+    }),
+    accountLine: page.locator(".role-tab-header [data-launch-account]"),
+    cost: page.locator(".role-tab-header .role-launch-cost"),
+  };
+}
+
+async function stoppedCardWithAccount(
+  page: Page,
+  width: number,
+  account: Common_Account,
+  initiallyStopped: boolean,
+  answer: "held" | "error" = "held",
+) {
+  await addLateAnswers(page, answer === "held" ? "account.resolve" : undefined);
+  if (answer === "error") await refuseFromLoad(page, ["account.resolve"]);
+  const saved = legacyStopped(false);
+  const ended = {
+    ...saved,
+    agent: { ...saved.agent, state: "ended" },
+  } satisfies Common_Terminal;
+  const running: Common_Terminal = {
+    ...ended,
+    state: "running",
+    exit: null,
+    agent: { ...ended.agent!, state: "waiting_input" },
+  };
+  const view = await open(
+    page,
+    "ru",
+    width,
+    {
+      previews: byPlan,
+      unplanned: true,
+      terminal: initiallyStopped ? ended : running,
+      resolves: true,
+      accounts: [account],
+      roles: [savedLegacyRole(ended)],
+    },
+    "terminals",
+    !initiallyStopped,
+  );
+  if (!initiallyStopped) {
+    await expect(
+      page.getByRole("button", { name: view.role.stop, exact: true }),
+    ).toBeVisible();
+    await publishEvent(page, "terminal.updated", 800, { terminal: ended });
+  }
+  if (answer === "held") await answerIsLate(page);
+  return view;
+}
+
+for (const [width, overage] of [
+  [390, "possible"],
+  [1440, "possible"],
+  [390, "none"],
+] as const) {
+  test(
+    `ADE-1092 Show output stays under the pointer when charges are ${overage} at ${width}px`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        label: "Подписка для длительной работы над проектом",
+        overage,
+      };
+      const view = await stoppedCardWithAccount(page, width, account, false);
+      const { output, start, accountLine, cost } = stoppedCardActions(page);
+      await output.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready);
+      const box = await output.boundingBox();
+      const startBox = await start.boundingBox();
+      if (!box || !startBox)
+        throw new Error("The stopped card has no pointer targets");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      try {
+        await answerWith(
+          page,
+          "account.resolve",
+          resolvedLaunch(account, "client_default"),
+        );
+        await releaseAnswers(page);
+        await expect(accountLine).toContainText(account.label);
+        if (overage === "possible")
+          await expect(cost).toHaveText(
+            view.words.overagePossible(account.label),
+          );
+        expect(
+          await output.boundingBox(),
+          "Show output stays under the pointer",
+        ).toEqual(box);
+        expect(
+          await start.boundingBox(),
+          "Start stays above the same pointer target",
+        ).toEqual(startBox);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(
+        page.getByRole("button", {
+          name: ru.terminal.transcript.hide,
+          exact: true,
+        }),
+      ).toHaveAttribute("aria-expanded", "true");
+      await expect(cost).toHaveCount(overage === "possible" ? 1 : 0);
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}
+
+test(
+  "ADE-1092 stopped Start and the palette wait for an unplanned account",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const view = await stoppedCardWithAccount(page, 390, account, true);
+    const { start, cost } = stoppedCardActions(page);
+    const box = await start.boundingBox();
+    await start.dispatchEvent("click");
+    expect(await view.relaunches(), "No Start before the payer answer").toEqual(
+      [],
+    );
+    await expect(start).toBeDisabled();
+    await start.focus();
+    await expect(start).toBeFocused();
+
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+    const label = ru.actions.labels.roleStart;
+    await palette.getByRole("combobox").fill(label);
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    expect(await view.relaunches()).toEqual([]);
+    if (await palette.isVisible()) await page.keyboard.press("Escape");
+
+    await start.focus();
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(account, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(cost).toHaveText(view.words.overagePossible(account.label));
+    await expect(start).toBeEnabled();
+    await expect(start).toBeFocused();
+    expect(await start.boundingBox()).toEqual(box);
+    await start.press("Enter");
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+  },
+);
+
+for (const answer of ["held", "error"] as const) {
+  test(
+    `ADE-1092 stopped Start shows the cost fallback after ${answer === "held" ? "five seconds" : "an error"}`,
+    { annotation: stoppedCardChargeCoverage },
+    async ({ page }) => {
+      await page.clock.install();
+      const view = await stoppedCardWithAccount(
+        page,
+        390,
+        legacyIncluded,
+        true,
+        answer,
+      );
+      const { start, cost } = stoppedCardActions(page);
+      if (answer === "held") {
+        await expect(start).toBeDisabled();
+        await page.clock.fastForward(5_000);
+      }
+      await expect(cost).toHaveText(view.words.maybePaidStart);
+      await expect(start).toBeEnabled();
+      expect(await view.relaunches()).toEqual([]);
+      await start.click();
+      await expect.poll(view.relaunches).toMatchObject([{ session: "new" }]);
+    },
+  );
+}
+
+test(
+  "ADE-1092 an already known account keeps Start live from the stop",
+  { annotation: stoppedCardChargeCoverage },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const saved = legacyStopped(false);
+    const running: Common_Terminal = {
+      ...saved,
+      state: "running",
+      agent: { ...saved.agent, state: "waiting_input" },
+    };
+    const view = await open(page, "ru", 390, {
+      previews: byPlan,
+      unplanned: true,
+      resolves: true,
+      terminal: running,
+      accounts: [legacyIncluded],
+      roles: [savedLegacyRole(saved)],
+    });
+    await view.openMenu();
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(
+      view.menu.getByRole("button", {
+        name: view.role.newSession,
+        exact: true,
+      }),
+    ).toHaveAccessibleDescription(
+      view.words.startsOn(legacyIncluded.label, view.words.defaultAccount),
+    );
+    const first = page.evaluate(
+      (label) =>
+        new Promise<{ disabled: boolean }>((resolve) => {
+          const observer = new MutationObserver(() => {
+            const button = Array.from(
+              document.querySelectorAll<HTMLButtonElement>(
+                ".stopped-role button",
+              ),
+            ).find((element) => element.getAttribute("aria-label") === label);
+            if (!button) return;
+            observer.disconnect();
+            resolve({
+              disabled:
+                button.disabled ||
+                button.getAttribute("aria-disabled") === "true",
+            });
+          });
+          observer.observe(document.body, {
+            attributes: true,
+            childList: true,
+            subtree: true,
+          });
+        }),
+      ru.terminal.role.start,
+    );
+    await publishEvent(page, "terminal.updated", 800, {
+      terminal: {
+        ...saved,
+        agent: { ...saved.agent, state: "ended" },
+      },
+    });
+    await expect(stoppedCardActions(page).start).toBeEnabled();
+    expect(await first).toEqual({ disabled: false });
+  },
+);
+
 test(
   "ADE-1021 opens a project terminal without a surcharge notice",
   { tag: "@webkit" },
