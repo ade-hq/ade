@@ -420,3 +420,161 @@ fn a_later_count_only_increases_the_original_charge_after_the_hold_is_gone() {
         "an amended charge still expires at its original time"
     );
 }
+
+#[test]
+fn unfinished_usage_keeps_the_latest_count_and_a_new_id_marks_the_hold_unresolved() {
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("spending.sqlite3");
+    let mut connection = open(&path);
+    install(&connection);
+    let main = hold("terminal", 40 * DAY);
+    let helper = Hold {
+        line: Line {
+            id: "helper",
+            ..main.line
+        },
+        ..hold("terminal", main.created_at)
+    };
+    let started = main.created_at;
+    let tokens = AdapterTokens {
+        input_tokens: 3,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: 25,
+        reasoning_tokens: None,
+    };
+    let tx = connection.transaction_with_behavior(Immediate).unwrap();
+    reserve_one(&tx, &main);
+    assert_eq!(
+        reserve(
+            &tx,
+            &helper,
+            &Caps {
+                account: &cap(1000, SpendPeriod::Month),
+                project: None,
+                task: None,
+            }
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        observe_response(&tx, main.line, "old", &tokens, false, started).unwrap(),
+        ResponseProgress::Pending,
+    );
+    let later = AdapterTokens {
+        output_tokens: 70,
+        ..tokens.clone()
+    };
+    assert_eq!(
+        observe_response(&tx, main.line, "old", &later, false, started + 1).unwrap(),
+        ResponseProgress::Pending,
+    );
+    assert_eq!(
+        observe_response(&tx, helper.line, "helper", &tokens, false, started + 2).unwrap(),
+        ResponseProgress::Pending,
+    );
+    tx.commit().unwrap();
+    drop(connection);
+
+    let mut connection = open(&path);
+    let snapshot: (String, String) = connection
+        .query_row(
+            "SELECT unfinished_id, unfinished_tokens FROM spending_holds WHERE line_id = 'main'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(snapshot.0, "old");
+    assert_eq!(
+        serde_json::from_str::<AdapterTokens>(&snapshot.1)
+            .unwrap()
+            .output_tokens,
+        70,
+    );
+    let at = started + 2 * DAY;
+    let tx = connection.transaction_with_behavior(Immediate).unwrap();
+    assert_eq!(
+        observe_response(&tx, main.line, "another", &tokens, true, at).unwrap(),
+        ResponseProgress::Unresolved,
+    );
+    assert_eq!(
+        observe_response(&tx, helper.line, "helper", &later, true, at).unwrap(),
+        ResponseProgress::Complete,
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        totals(
+            &connection,
+            "account",
+            Scope::Account,
+            &SpendPeriod::Day,
+            at
+        )
+        .unwrap(),
+        Totals {
+            spent: 164,
+            held: 164
+        },
+    );
+    assert_eq!(
+        totals(
+            &connection,
+            "account",
+            Scope::Account,
+            &SpendPeriod::Day,
+            at + DAY
+        )
+        .unwrap(),
+        Totals {
+            spent: 0,
+            held: 164
+        },
+    );
+
+    let ended = at + 3 * DAY;
+    let tx = connection.transaction_with_behavior(Immediate).unwrap();
+    assert_eq!(
+        observe_response(&tx, helper.line, "next-helper", &tokens, false, at + DAY).unwrap(),
+        ResponseProgress::Pending,
+    );
+    assert!(
+        end_unfinished_responses(&tx, helper.line.terminal_id, helper.line.generation, ended)
+            .unwrap()
+    );
+    assert!(
+        !end_unfinished_responses(
+            &tx,
+            helper.line.terminal_id,
+            helper.line.generation,
+            ended + 1
+        )
+        .unwrap()
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        totals(
+            &connection,
+            "account",
+            Scope::Account,
+            &SpendPeriod::Day,
+            ended
+        )
+        .unwrap(),
+        Totals {
+            spent: 164,
+            held: 0
+        },
+    );
+    assert_eq!(
+        totals(
+            &connection,
+            "account",
+            Scope::Account,
+            &SpendPeriod::Day,
+            ended + DAY
+        )
+        .unwrap(),
+        Totals::default(),
+    );
+}

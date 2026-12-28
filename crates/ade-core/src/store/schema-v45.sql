@@ -31,8 +31,11 @@ CREATE TABLE spending_holds (
   amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
   created_at INTEGER NOT NULL,
   unresolved_at INTEGER,
+  unfinished_id TEXT,
+  unfinished_tokens TEXT CHECK (json_valid(unfinished_tokens)),
   released_by TEXT,
   released_at INTEGER,
+  CHECK ((unfinished_id IS NULL) = (unfinished_tokens IS NULL)),
   CHECK ((released_by IS NULL) = (released_at IS NULL)),
   CHECK (released_at IS NULL OR unresolved_at IS NOT NULL),
   PRIMARY KEY (terminal_id, generation, line_id)

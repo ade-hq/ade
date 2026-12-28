@@ -1,6 +1,6 @@
 //! Spending policies, reservations and upper-priced charges (accounts.md 4.6).
 
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use super::{
     DAY, Millis, Store, StoreError,
@@ -413,6 +413,84 @@ pub(crate) fn book_charge(
         ));
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ResponseProgress {
+    NoHold,
+    Pending,
+    Complete,
+    Unresolved,
+}
+
+/// The transcript reader advances the cursor in the same transaction.
+/// Each conversation line has its own unfinished response, including helpers.
+pub(crate) fn observe_response(
+    tx: &Transaction<'_>,
+    line: Line<'_>,
+    record_id: &str,
+    tokens: &AdapterTokens,
+    complete: bool,
+    at: Millis,
+) -> Result<ResponseProgress, StoreError> {
+    let bound_line = params![line.terminal_id, line.generation, line.id];
+    let existing = tx
+        .query_row(
+            "SELECT unfinished_id, unresolved_at IS NOT NULL FROM spending_holds
+             WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+            bound_line,
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    let Some((unfinished, unresolved)) = existing else {
+        return Ok(ResponseProgress::NoHold);
+    };
+    if unresolved {
+        return Ok(ResponseProgress::Unresolved);
+    }
+    if unfinished.as_deref().is_some_and(|id| id != record_id) {
+        mark_unresolved(tx, line, at)?;
+        return Ok(ResponseProgress::Unresolved);
+    }
+    if complete {
+        if unfinished.is_some() {
+            tx.execute(
+                "UPDATE spending_holds SET unfinished_id = NULL, unfinished_tokens = NULL
+                 WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+                bound_line,
+            )?;
+        }
+        return Ok(ResponseProgress::Complete);
+    }
+    tx.execute(
+        "UPDATE spending_holds SET unfinished_id = ?4, unfinished_tokens = ?5
+         WHERE terminal_id = ?1 AND generation = ?2 AND line_id = ?3",
+        params![
+            line.terminal_id,
+            line.generation,
+            line.id,
+            record_id,
+            serde_json::to_string(tokens)?,
+        ],
+    )?;
+    Ok(ResponseProgress::Pending)
+}
+
+/// A turn or generation has ended without a complete count. Retain the
+/// affected reservations as spending from the end, including after a restart.
+pub(crate) fn end_unfinished_responses(
+    tx: &Transaction<'_>,
+    terminal_id: &str,
+    generation: i64,
+    at: Millis,
+) -> Result<bool, StoreError> {
+    let changed = tx.execute(
+        "UPDATE spending_holds SET unresolved_at = MAX(created_at, ?3)
+         WHERE terminal_id = ?1 AND generation = ?2
+           AND unfinished_id IS NOT NULL AND unresolved_at IS NULL",
+        params![terminal_id, generation, at],
+    )?;
+    Ok(changed != 0)
 }
 
 pub(crate) fn mark_unresolved(
