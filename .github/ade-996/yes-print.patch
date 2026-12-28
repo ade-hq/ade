@@ -1,0 +1,67 @@
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 67b6e9b3b15450307501c8b058ef876f75bcd97a..5f77e6c83385847b51af0efd0a083f6fd0525326 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -917,6 +917,10 @@ pub(crate) fn unanswered_stop(
+             !reading.windows.is_empty() && !crate::agents::standing::told_by_session(reading)
+         })
+     });
++    println!(
++        "\nADE1105 at the question {at}: stop {stop:?}, numbers_at {numbers_at:?}, {}",
++        stop.map(|stop| store.told_of(stop)).unwrap_or_default()
++    );
+     Ok(stop
+         .filter(|stop| !shows_room(stop.since))
+         .map(|stop| UnansweredStop { stop, numbers_at }))
+@@ -971,6 +975,16 @@ fn check_stale_unknown_press(
+         .as_ref()
+         .is_some_and(|plan| managed::entry(plan, &row.account.id).is_some());
+     let stop = unanswered_stop(service, store, row, now(), gates).map_err(store_error)?;
++    println!(
++        "\nADE1105 at the check: the offer named {:?}, now {stop:?}, scope and terms agree {}, used-up window {}, reading {}",
++        press.stop,
++        press.agrees(service, row),
++        full_window_for_press(service, row, now()).is_some(),
++        serde_json::to_string(&row.account.limits).unwrap()
++    );
++    if let Some(shown) = press.stop {
++        println!("ADE1105 at the check: {}", store.told_of(shown.stop));
++    }
+     // Outside a plan only such a stop puts the question. A newer stop or a newer answer ends it.
+     let holds = match (stop, press.stop) {
+         (Some(stop), Some(shown)) => stop.holds(shown),
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 01780bd6c01b376e659c2289801166f133a4fa51..d7d380e40155a75370aac0c3a4b1036324f98572 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -958,6 +958,7 @@ pub(crate) fn apply_qwen_effect(
+ 
+     Ok(match effect {
+         Effect::QuotaExhausted => {
++            println!("\nADE1105 a 402 is taken in at {at}");
+             // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
+             let window = AccountLimitWindow {
+                 name: "quota".into(),
+diff --git a/crates/ade-core/src/store/undated_limits.rs b/crates/ade-core/src/store/undated_limits.rs
+index 19b973b0fdd065aa6ce3ed743779c7c177f5385e..a5c167247c3a5b9580dc7965bfc48f9ea39334e3 100644
+--- a/crates/ade-core/src/store/undated_limits.rs
++++ b/crates/ade-core/src/store/undated_limits.rs
+@@ -175,6 +175,18 @@ impl Store {
+         Ok(newest)
+     }
+ 
++    pub(crate) fn told_of(&self, stop: NewestStop) -> String {
++        let terminal = stop.terminal.to_string();
++        let state = self.claude_generation(&terminal, stop.generation);
++        let state = state.unwrap().unwrap();
++        let row = self.generation(&terminal, stop.generation).unwrap().unwrap();
++        format!(
++            "generation {}: the client ended at {:?}, state {:?}, ended in {:?}, ended_at_limit_since {:?}, began_turn {}, turn end {:?}",
++            stop.generation, row.ended_at, state.binding.state, state.ended_in,
++            state.ended_at_limit_since, state.began_turn(), state.turn.end.as_ref().map(|end| end.at)
++        )
++    }
++
+     /// The generation that came to the limit says which stop it is, the same before and after its
+     /// client has exited and in a session that was resumed at it.
+     fn limit_stop(&self, terminal: &str, limit: &CarriedLimit) -> Result<NewestStop, StoreError> {

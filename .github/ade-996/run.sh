@@ -41,23 +41,25 @@ if [ "${1:-}" = scene-window ]; then
   exit "$code"
 fi
 # Clients whose limits nobody reads, as Qwen Code and Claude Code on another sign-in.
-if [[ ${1:-} == reader || ${1:-} == without-reader ]]; then
+if [[ ${1:-} == reader* || ${1:-} == without-reader ]]; then
   code=0
   one() { # <must> <round> <name> <cargo test's own words>
     local must=$1 log="logs/${3##*::}-$2.log" name=$3 fell=no
     shift 3
     cargo test --locked -p ade-core --features test-loopback,sandbox "$@" -- "$name" --exact --show-output > "$log" 2>&1 || fell=yes
     grep -aq '^running 1 test' "$log" || { echo "NOT RUN: $name"; tail -n 40 "$log"; code=1; }
-    grep -aE -A2 '^ADE1105|^test |panicked at' "$log" | cut -c1-900 || true
+    grep -aE -A2 '^ADE1105|^test |panicked at' "$log" | cut -c1-1500 || true
     if [ "$must" = fall ]; then
-      grep -aA2 'panicked at' "$log" | grep -aq 'started without a question' && fell=named
+      grep -aA2 'panicked at' "$log" | grep -aqE -- "$text" && fell=named
       [ "$fell" = named ]
     else
       [ "$fell" = no ]
     fi || { echo "::error::$name must $must"; code=1; }
     echo "RESULT ${name##*::}: fell $fell, must $must"
   }
-  lib=pass qwen=pass
+  # A fall counts only with this text.
+  text='started without a question'
+  lib=pass qwen=pass own=pass
   if [ "$1" = without-reader ]; then
     qwen=fall
     # On Windows nobody can ask Claude Code at all, and that has a mend of its own.
@@ -67,9 +69,14 @@ if [[ ${1:-} == reader || ${1:-} == without-reader ]]; then
     one $lib "$round" "$module::stop_after_question::a_press_on_claude_whose_sign_in_gives_no_limits_does_not_go_by_room_from_before_the_stop" --lib
     one $qwen "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_puts_the_question_where_work_may_cost_money --test claude_adapter
     one pass "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_402_starts_where_work_is_known_to_cost_nothing --test claude_adapter
-    if [ "$1" = reader ]; then
+    if [ "$1" != without-reader ]; then
+      [ "$1" = reader ] && own=fall text='started without a question|a fair yes was refused'
       one pass "$round" "$module::stop_after_question::a_press_on_claude_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody" --lib
-      one pass "$round" role_tabs::qwen::move_by_hand::press_after_stop::a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody --test claude_adapter
+      for name in a_press_after_a_402_asks_also_once_the_stopped_agent_has_ended \
+        a_press_after_a_yes_and_a_good_turn_of_that_agent_asks_nobody \
+        a_press_after_a_yes_and_a_new_402_asks_again; do
+        one $own "$round" "role_tabs::qwen::move_by_hand::press_after_stop::$name" --test claude_adapter
+      done
     fi
   done
   exit "$code"
@@ -247,12 +254,10 @@ case ${1:?} in
       stop_reasons::of_two_reasons_that_hold_at_once_only_the_higher_one_is_told \
       stop_reasons::raised::a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_notification
     ;;
-  counted | counted-mended)
+  counted)
     # The question that the core puts for a standing agent after its stop counts for the next press.
     module=ipc::control::tests::account_plan::standing::beside
-    [ "$1" = counted ] && must=fall by='the question of the standing agent counts'
     all 3 questions_of_standing_agents_hold_a_start_back_for_one_interval
-    must=pass by=
     all 3 a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer
     ;;
   restarts)

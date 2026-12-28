@@ -1,0 +1,20 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index e15ea745a2b38636e69c08e2239bd59034846c48..f931730780a3dfb9ac69660ceea83b6010c2f5bd 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -564,10 +564,12 @@ impl Store {
+                 }
+                 resets_at = resets_at.or(mark.resets_at);
+             }
+-            // A Codex launch can record its turn's end in the rollout without a prompt hook.
+-            let codex_turn = codex && ended.is_some();
++            // A Codex launch can record its turn's end in the rollout without a prompt hook, and
++            // Qwen Code and Antigravity name the end of the turn that came to a limit, not its start.
++            let ended_turn =
++                ended.is_some() && (codex || past.ended_in == Some(AdapterState::AtLimit));
+             // One that saw no turn leaves the session where it stood.
+-            if !past.began_turn() && !codex_turn {
++            if !past.began_turn() && !ended_turn {
+                 continue;
+             }
+             if !same || past.ended_in != Some(AdapterState::AtLimit) {

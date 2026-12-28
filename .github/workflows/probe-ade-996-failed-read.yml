@@ -1,4 +1,4 @@
-name: ADE-1105 the scenes that were red, with a print of each press
+name: ADE-1105 a yes on Qwen Code, with a print of the stop at the question and at the check
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-on-89b"]
@@ -37,7 +37,7 @@ jobs:
       - name: The tree of the arm
         run: |
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
-          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}"
+          node "$RUNNER_TEMP/ade-996/arm.mjs" "${{ matrix.arm }}" ended
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os != 'Linux'
@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
-        list: [without-plan, without-press, without-reader, reader, proof, resets, scenes, restarts, counted, counted-mended]
+        list: [reader, reader-mended, without-reader, counted]
     defaults:
       run:
         shell: bash
@@ -82,10 +82,8 @@ jobs:
           cp -r .github/ade-996 "$RUNNER_TEMP/ade-996"
           case "${{ matrix.list }}" in
             without-*) set -- "closed-${{ matrix.list }}" ;;
-            resets) set -- closed resets ;;
-            proof) set -- closed asked ;;
-            counted) set -- closed beside ;;
-            counted-mended) set -- closed mended besidemended ;;
+            reader) set -- closed yes ;;
+            reader-mended) set -- closed ended yes ;;
             *) set -- closed ;;
           esac
           node "$RUNNER_TEMP/ade-996/arm.mjs" "$@"
