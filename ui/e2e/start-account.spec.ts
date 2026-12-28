@@ -8151,6 +8151,53 @@ for (const paid of [true, false]) {
   );
 }
 
+test(
+  "89b a new charge warning moves focus from Restart to Cancel",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Focus and Enter must follow the changed terms in both engines.",
+    },
+  },
+  async ({ page }) => {
+    const account: Common_Account = { ...planned, overage: "none" };
+    await addLateAnswers(page);
+    const view = await open(page, "en", 800, {
+      accounts: [own, account],
+      previews: { ...byPlan, new: preview(account, "start") },
+    });
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.role.newSession, exact: true })
+      .click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const accept = question.getByRole("button", {
+      name: view.role.confirmYes(view.role.newSession),
+      exact: true,
+    });
+    const cancel = question.getByRole("button", {
+      name: view.role.cancel,
+      exact: true,
+    });
+    await expect(accept).toBeFocused();
+    await publishEvent(page, "account.updated", 800, {
+      account: { ...account, overage: "possible" },
+    });
+    await expect(
+      question.getByText(view.words.overagePossible(account.label), {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(cancel, "A changed cost moves focus to Cancel").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
 for (const answer of ["before", "after"] as const) {
   test(
     `89b restart charges: payer answer ${answer} the press`,

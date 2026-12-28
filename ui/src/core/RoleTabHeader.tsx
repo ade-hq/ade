@@ -843,6 +843,10 @@ export function RoleTabHeader(props: {
     return account ? accountCostHint(account) : action?.cost;
   };
   const confirmCost = press.hold(readConfirmCost);
+  createEffect(readConfirmCost, (cost, previous) => {
+    if (cost && cost !== previous && document.activeElement === confirmButton)
+      focusQuietly(confirmCancel);
+  });
   const confirmAccountLine = press.hold(() => {
     const named = confirmationAccount();
     return named
