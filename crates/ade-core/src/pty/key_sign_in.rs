@@ -52,8 +52,9 @@ pub(super) fn observe(
                     })
                     .filter(|(_, letter)| {
                         store
-                            .mail_waits_for_ack_in(
+                            .mail_waits_for_retry(
                                 &letter.to_string(),
+                                &adapter.binding.role_id,
                                 &report.terminal_id,
                                 report.generation,
                             )

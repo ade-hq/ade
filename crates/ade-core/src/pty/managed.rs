@@ -563,7 +563,7 @@ pub(super) fn tick(
                         .as_ref()
                         .and_then(|runtime| runtime.retry_letter(turn))
                 {
-                    // Only the returned letter of this failed turn can be announced again.
+                    // Only the still-queued or returned letter of this failed turn can retry.
                     let letter = letter.to_string();
                     noticed.retain(|announced| *announced != letter);
                 }
