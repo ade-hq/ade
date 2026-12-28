@@ -4017,9 +4017,11 @@ export const en = {
         stale: "review for an older commit",
         changes: "review requests changes",
         other_content: "what merged is not what was approved",
-        same_role: "a reviewer who did not write the task is needed",
-        same_vendor: "a reviewer from a different provider is needed",
-        unknown_vendor: "a reviewer from a known, different provider is needed",
+        same_role: "the reviewer did the task, another one is needed",
+        same_vendor:
+          "the reviewer is from the same provider, one from another is needed",
+        unknown_vendor:
+          "the reviewer's provider is unknown, one from a known, different provider is needed",
         open: "findings not settled",
         unnamed: "not every file named in the report",
         found: "an AI signature in a commit",
