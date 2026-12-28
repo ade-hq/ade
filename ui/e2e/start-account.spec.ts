@@ -6790,6 +6790,28 @@ for (const width of [390, 1200]) {
           .locator(".project-terminals")
           .getByText(text.checking, { exact: true });
         await expect(checking.first()).toBeVisible();
+        // Read the descriptions while the plan is pending. Report them after
+        // the existing assertions so the controls identify their own regressions.
+        const describeChecking = (button: Locator) =>
+          expect(button).toHaveAccessibleDescription(text.checking, {
+            timeout: 1_000,
+          });
+        const descriptions = await Promise.allSettled([describeChecking(start)]);
+        if (width === 390) {
+          await switcher
+            .getByRole("button", { name: "Диалог", exact: true })
+            .click();
+          const headerStart = header.getByRole("button", {
+            name: view.role.start,
+            exact: true,
+          });
+          descriptions.push(
+            ...(await Promise.allSettled([describeChecking(headerStart)])),
+          );
+          await switcher
+            .getByRole("button", { name: "Терминал", exact: true })
+            .click();
+        }
         await page.evaluate(() => document.fonts.ready);
         const startBefore = await stoppedButtonBox(start);
         const outputBefore = await stoppedButtonBox(output);
@@ -6962,6 +6984,8 @@ for (const width of [390, 1200]) {
             expect(await view.relaunches()).toEqual([]);
           }
         }
+        for (const description of descriptions)
+          if (description.status === "rejected") throw description.reason;
       },
     );
   }
