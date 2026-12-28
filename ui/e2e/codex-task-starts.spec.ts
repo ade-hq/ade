@@ -6,9 +6,13 @@ import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   accounts,
   addControlCore,
+  ago,
+  controlRequests,
+  roles,
   teamId,
   teamProject,
   terminals,
+  updateAccount,
   workerRole,
   workerTerminal,
 } from "./support/control-core";
@@ -32,8 +36,30 @@ const secondId = "01a254bc-f780-7006-8006-5eed00000903";
 const setupId = "01a254bc-f780-7006-8006-5eed00000904";
 const secondTaskId = "01a254bc-f780-7006-8006-5eed00000905";
 const taskTitle = { ru: "Обновить справку", en: "Update the help page" };
-const account = { ...accounts[0]!, client: "codex" as const, label: "Willow" };
+const account = {
+  ...accounts[0]!,
+  client: "codex" as const,
+  label: "Willow",
+  overage: "none" as const,
+  sign_in: { ...accounts[0]!.sign_in, method: "chatgpt" as const },
+};
 const worker = terminals.find(({ id }) => id === workerTerminal)!;
+const stoppedWorker: Common_Terminal = {
+  ...worker,
+  state: "exited",
+  exit: {
+    status: { kind: "unix_code", code: 1 },
+    reason: "exited",
+    forced: false,
+    at: ago(10),
+  },
+  agent: {
+    ...worker.agent!,
+    client: "codex",
+    state: "ended",
+    state_since: ago(10),
+  },
+};
 const setupTerminal: Common_Terminal = {
   ...worker,
   id: setupId,
@@ -59,7 +85,7 @@ async function scene(
   initial: Start[],
   language: Language,
   width: number,
-  failFirstRead = false,
+  { failFirstRead = false, startTerms = false } = {},
 ) {
   await page.setViewportSize({ width, height: 900 });
   const base = nothingWaits();
@@ -69,9 +95,41 @@ async function scene(
     consents: [],
     sessions: [],
     accounts: [account],
+    ...(startTerms && {
+      launches: ["started"],
+      roles: roles.map((role) =>
+        role.id === workerRole
+          ? { ...role, client: "codex", state: "ended" }
+          : role,
+      ),
+      planPreviews: {
+        [workerRole]: {
+          outcome: null,
+          active: null,
+          next: {
+            account_id: account.id,
+            client: account.client,
+            model: "gpt-5.6",
+            transition: "start",
+          },
+          reason: null,
+          retry_at: null,
+          limits: [],
+          auto_move: false,
+          skipped: [],
+          choice: {
+            account_id: account.id,
+            client: account.client,
+            applies: true,
+            reason: null,
+            retry_at: null,
+          },
+        },
+      },
+    }),
     waiting: {
       ...base.waiting,
-      terminals: [worker, setupTerminal],
+      terminals: [startTerms ? stoppedWorker : worker, setupTerminal],
       tasks: everythingWaits().waiting.tasks.map((task, index) => ({
         ...task,
         id: index === 0 ? taskId : secondTaskId,
@@ -382,51 +440,107 @@ async function actions(page: Page) {
   );
 }
 
-test("starting without trusted hooks requires a fresh press and shows the payment refusal on that order @webkit", async ({
-  page,
-}, info) => {
-  info.annotations.push({
-    type: "why-engines",
-    description:
-      "Repeated Enter must be suppressed on the focused start action.",
-  });
-  await scene(page, [{ ...start, state: "declined" }, another], "en", 390);
-  const labels = en.waiting.codexStarts;
-  const held = row(page);
-  const proceed = held.getByRole("button", {
-    name: labels.proceed,
-    exact: true,
-  });
+for (const language of ["en", "ru"] as const) {
+  test(
+    `starting without trusted hooks requires a fresh press and leads to the new payment terms (${language}) @webkit`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Repeated Enter must be suppressed on the focused start action.",
+        },
+        {
+          type: "why-languages",
+          description:
+            "The PM approved the refusal and required the current terms beside Start in both languages.",
+        },
+      ],
+    },
+    async ({ page }, info) => {
+      await scene(
+        page,
+        [{ ...start, state: "declined" }, another],
+        language,
+        390,
+        {
+          startTerms: true,
+        },
+      );
+      const copy = language === "en" ? en : ru;
+      const labels = copy.waiting.codexStarts;
+      const held = row(page);
+      const proceed = held.getByRole("button", {
+        name: labels.proceed,
+        exact: true,
+      });
 
-  await repeatEnterOn(page, proceed);
-  expect(
-    await actions(page),
-    "a held Enter must not release the order",
-  ).toEqual([]);
-  await proceed.press("Enter");
-  await expect
-    .poll(() => actions(page))
-    .toEqual([{ action: "proceed", start_id: startId }]);
-  await expect(
-    held.getByText(en.terminal.role.state.starting, { exact: true }),
-  ).toBeVisible();
-  await frame(page, info, "ade-1123-release-checks-en-390");
+      await repeatEnterOn(page, proceed);
+      expect(
+        await actions(page),
+        "a held Enter must not release the order",
+      ).toEqual([]);
+      await proceed.press("Enter");
+      await expect
+        .poll(() => actions(page))
+        .toEqual([{ action: "proceed", start_id: startId }]);
+      await expect(
+        held.getByText(copy.terminal.role.state.starting, { exact: true }),
+      ).toBeVisible();
+      await frame(page, info, `ade-1123-release-checks-${language}-390`);
 
-  await page.evaluate((id) => {
-    (
-      window as Window & { ADE_CODEX_SCENE: CodexScene }
-    ).ADE_CODEX_SCENE.refuseRelease(id);
-    document.dispatchEvent(new Event("visibilitychange"));
-  }, startId);
-  await expect(
-    held.getByRole("alert").getByText(labels.paymentChanged, { exact: true }),
-    "the original order shows why the start was refused",
-  ).toBeVisible();
-  await expect(held.getByText(labels.reorder, { exact: true })).toBeVisible();
-  await expect(proceed).toHaveCount(0);
-  await expect(row(page, secondId).getByRole("alert")).toHaveCount(0);
-  await frame(page, info, "ade-1123-payment-refused-en-390");
-});
+      await updateAccount(page, { ...account, overage: "possible" });
+      await page.evaluate((id) => {
+        (
+          window as Window & { ADE_CODEX_SCENE: CodexScene }
+        ).ADE_CODEX_SCENE.refuseRelease(id);
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, startId);
+      await expect(
+        held
+          .getByRole("alert")
+          .getByText(labels.paymentChanged, { exact: true }),
+        "the original order shows why the start was refused",
+      ).toBeVisible();
+      await expect(
+        held.getByText(labels.reorderPayment, { exact: true }),
+      ).toBeVisible();
+      await expect(held.getByText(labels.reorder, { exact: true })).toHaveCount(
+        0,
+      );
+      await expect(proceed).toHaveCount(0);
+      await expect(row(page, secondId).getByRole("alert")).toHaveCount(0);
+      await frame(page, info, `ade-1123-payment-refused-${language}-390`);
+
+      await held
+        .getByRole("button", {
+          name: copy.actions.mailView.openAgent,
+          exact: true,
+        })
+        .click();
+      const startButton = page.getByRole("button", {
+        name: copy.team.roster.live.start(worker.title),
+        exact: true,
+      });
+      const warning = copy.core.launchAccount.overagePossible(account.label);
+      await expect(startButton).toBeVisible();
+      await expect(
+        startButton,
+        "the next Start button describes the new payment terms",
+      ).toHaveAccessibleDescription(
+        new RegExp(warning.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"),
+      );
+      await expect(page.getByText(warning, { exact: true })).toBeVisible();
+      expect(
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.start" || op === "agent.relaunch",
+        ),
+        "opening the role leaves the decision to Start with the person",
+      ).toEqual([]);
+      await frame(page, info, `ade-1123-new-payment-terms-${language}-390`);
+    },
+  );
+}
 
 test("a waiting Codex row stays under the pointer as an earlier order clears @webkit", async ({
   page,
@@ -489,7 +603,7 @@ test("a failed waiting Codex read can be retried from the list @webkit", async (
     description:
       "The read failure and retry button are visible at phone width.",
   });
-  await scene(page, [start], "en", 390, true);
+  await scene(page, [start], "en", 390, { failFirstRead: true });
   const failure = page
     .getByRole("alert")
     .filter({ hasText: en.waiting.failed.codexStarts() });

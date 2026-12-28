@@ -738,6 +738,7 @@ export function ProjectPage(props: {
                 onClose={closeRoleForm}
                 onAddPm={addPm}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
+                openRole={host.openRole}
               />
             ) : undefined
           }

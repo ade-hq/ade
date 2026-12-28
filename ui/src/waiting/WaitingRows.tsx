@@ -53,6 +53,7 @@ const strictness = strings.overview.strictness;
 
 /** Where a row leads that is not answered in place. */
 export interface WaitingOpeners {
+  role(projectId: string, roleId: string): void;
   task(projectId: string, taskKey: string): void;
   terminal(projectId: string, terminalId: string): void;
   /** The project's own «Обзор». */

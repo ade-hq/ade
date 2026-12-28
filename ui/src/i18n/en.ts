@@ -3007,6 +3007,8 @@ export const en = {
         "You can start without waiting, but adehq may not see this session: then it can't resume it after a restart or stop it by itself.",
       paymentChanged: "The account’s payment terms changed.",
       reorder: "This start didn't happen. Start Codex again.",
+      reorderPayment:
+        "This start didn't happen. Check the terms and start Codex again.",
       decline: "I won't trust them",
       proceed: "Start without trusting hooks",
       cancelled: "Start cancelled. The task was not sent to the agent.",

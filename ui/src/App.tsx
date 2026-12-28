@@ -394,6 +394,7 @@ export function App(props: {
   });
   /** Where a row of «Обзор» leads: the task, or the terminal. */
   const openWaiting: WaitingOpeners = {
+    role: (projectId, roleId) => palette.ctx.do.openRole(projectId, roleId),
     task: (projectId, taskKey) => palette.ctx.do.openTask(projectId, taskKey),
     terminal(projectId, terminalId) {
       palette.ctx.do.openProject(projectId, "terminals");

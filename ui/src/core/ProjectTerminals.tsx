@@ -1371,6 +1371,7 @@ export function ProjectTerminals(props: {
   agentTab: string;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null | undefined;
+  openRole?: (roleId: string) => void;
   /** Where a role works, for its «⋯». */
   places?: RolePlaces;
 }) {
@@ -2418,6 +2419,10 @@ export function ProjectTerminals(props: {
                         <CodexStartActions
                           start={start()}
                           waiting={waiting!}
+                          openRole={
+                            props.openRole &&
+                            (() => props.openRole?.(start().role_id))
+                          }
                           onCancel={() => setCodexCancelled(tab().id)}
                         />
                       </div>
