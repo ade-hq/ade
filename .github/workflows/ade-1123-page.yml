@@ -1,0 +1,234 @@
+name: ADE-1123 waiting Codex starts
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1123-page]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ADE_PRODUCT_HEAD: da0dbf20346f675869579aac687b387a9fac847f
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  clippy:
+    name: Source checks and Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &cut
+        name: Check public content and exact product cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
+            ':!.github/workflows/ade-1123-page.yml' ':!.github/workflows/quick.yml' \
+            ':!ui/playwright.ade-1123-probe.config.ts'
+          git show -s --format='%H %s' "$ADE_PRODUCT_HEAD"
+      - &linux
+        name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check formatting and types
+        if: runner.os == 'Linux'
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+          cargo fmt --all --check
+      - &build
+        name: Build web assets
+        run: bun run build
+      - &windows-temp
+        name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy for ade-core test targets
+        run: cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+
+  conformance:
+    name: Core IPC conformance (${{ matrix.os }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - *checkout
+      - *node
+      - *cut
+      - *linux
+      - *bun
+      - *install
+      - *build
+      - *windows-temp
+      - name: Run conformance and check the Windows baseline
+        run: |
+          mkdir -p proof
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox \
+            --test conformance --no-fail-fast -- --nocapture > proof/3-loopback.log 2>&1 || status=$?
+          printf '%s\n' "$status" > proof/3-loopback.exit
+          cat proof/3-loopback.log
+          grep -Fx 'test core_ipc_conformance ... ok' proof/3-loopback.log
+          if [[ "$RUNNER_OS" != Windows ]]; then exit "$status"; fi
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { LIST, parts, readPart } from "./scripts/ci/windows-tests.mjs";
+
+          const result = readPart("proof", parts.find(({ id }) => id === "3-loopback"));
+          const known = new Set(
+            readFileSync(LIST, "utf8").split(/\r?\n/).filter((line) =>
+              line.startsWith("ade-core --test conformance: "),
+            ),
+          );
+          const fresh = result.failures.filter((name) => !known.has(name));
+          console.log(JSON.stringify(result, null, 2));
+          if (result.problems.length || fresh.length) process.exitCode = 1;
+          NODE
+      - name: Preserve conformance output
+        if: always()
+        uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1123-conformance-${{ runner.os }}
+          path: proof/
+          if-no-files-found: error
+
+  ui-unit:
+    name: Page unit tests
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - *checkout
+      - *node
+      - *cut
+      - *bun
+      - *install
+      - name: Run Vitest
+        run: bun run test:ui
+
+  browser:
+    name: Waiting and terminal pages (${{ matrix.engine }})
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env: &playwright
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - *checkout
+      - *node
+      - *cut
+      - *bun
+      - *install
+      - *build
+      - &pull
+        name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run all new Codex waiting cases
+        env:
+          ADE_PLAYWRIGHT_CONFIG: ui/playwright.ade-1123-probe.config.ts
+        run: |
+          bun run e2e:browser ui/e2e/codex-task-starts.spec.ts --project="$ENGINE" --workers=2 --trace=retain-on-failure
+      - name: Check the PM frames
+        run: |
+          for frame in waiting-ru-390 waiting-ru-1440 setup-ru-390 setup-ru-1440 \
+            declined-en-1440 payment-refused-ru-390 new-payment-terms-ru-390 new-payment-terms-en-390; do
+            find artifacts/ade-1123-page -name "ade-1123-$frame.png" -print | grep .
+          done
+      - name: Preserve the ADE-1123 frames
+        if: always()
+        uses: *upload
+        with:
+          name: ade-1123-frames-${{ matrix.engine }}
+          path: artifacts/ade-1123-page/**/ade-1123-*.png
+          if-no-files-found: error
+      - name: Run existing waiting, hooks and terminal cases
+        if: ${{ !cancelled() }}
+        run: |
+          bun run e2e:browser \
+            ui/e2e/waiting.spec.ts ui/e2e/agent-waits.spec.ts ui/e2e/account-hooks.spec.ts \
+            ui/e2e/agent-hook-status.spec.ts ui/e2e/projects-terminal-opening.spec.ts \
+            ui/e2e/terminal.spec.ts ui/e2e/terminal-return.spec.ts \
+            ui/e2e/role-tab.spec.ts ui/e2e/roster-start.spec.ts \
+            --project="$ENGINE" --workers=2 --trace=retain-on-failure
+      - name: Preserve browser failure traces
+        if: failure()
+        uses: *upload
+        with:
+          name: ade-1123-browser-traces-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1123-page/**/trace.zip
+            artifacts/browser/**/trace.zip
+          if-no-files-found: ignore
+
+  phone:
+    name: Phone through the real core (${{ matrix.engine }})
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env: *playwright
+    steps:
+      - *checkout
+      - *node
+      - *cut
+      - *bun
+      - *install
+      - *pull
+      - name: Build phone wasm and run the phone suite
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$ENGINE"
+      - name: Preserve phone screenshots and failure traces
+        if: always()
+        uses: *upload
+        with:
+          name: ade-1123-phone-${{ matrix.engine }}
+          path: |
+            artifacts/phone/**/*.png
+            artifacts/phone/**/trace.zip
+          if-no-files-found: ignore
