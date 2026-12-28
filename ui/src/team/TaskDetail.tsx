@@ -46,6 +46,7 @@ import {
   MessagesBody,
   RequestBody,
   ReviewLogBody,
+  ReviewRoundPermission,
   TaskActions,
   TaskPart,
   asksOwner,
@@ -593,12 +594,18 @@ function TaskParts(props: {
             }
           >
             {(shown) => (
-              <ReviewLogBody
-                actionable={props.active && !props.single}
-                session={props.session}
-                task={props.task}
-                log={shown()}
-              />
+              <>
+                <ReviewRoundPermission
+                  session={props.session}
+                  task={props.task}
+                />
+                <ReviewLogBody
+                  actionable={props.active && !props.single}
+                  session={props.session}
+                  task={props.task}
+                  log={shown()}
+                />
+              </>
             )}
           </Show>
         </TaskPart>

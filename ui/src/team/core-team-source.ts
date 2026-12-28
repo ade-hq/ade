@@ -43,7 +43,11 @@ import { strings } from "../strings";
 import { createPacer } from "../usage/refresh";
 import { raisedToOwner } from "../waiting/raised";
 import { createDemoTeamSource } from "./demo-team-source";
-import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
+import {
+  mergeChecksKey,
+  permitsTaskAction,
+  type TaskJournalActions,
+} from "./task-actions";
 import {
   stoppedOf,
   type HolderStop,
@@ -1155,6 +1159,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           }),
       },
       board: {
+        mayAllowReviewRound(key) {
+          const client = core.currentClient();
+          const id = feed.byKey.get(key);
+          return Boolean(
+            client &&
+            id &&
+            ready(feed) &&
+            permitsTaskAction(client.welcome, "task.update", projectId, [id]),
+          );
+        },
         create: (args) =>
           boardWrite(feed, "task.create", {
             ...args,

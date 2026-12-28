@@ -3864,6 +3864,10 @@ export const en = {
       },
       reviewAttempt: "Review attempt",
       reviewNoAnswer: "no answer",
+      roundLimit: (used: number, max: number) =>
+        `Review rounds: ${numbers.format(used)}, limit ${numbers.format(max)}. Another one needs your permission.`,
+      allowRound: "Allow one more round",
+      roundAllowed: "One more round allowed.",
       partPlan: (
         {
           round,
@@ -5198,13 +5202,13 @@ export const en = {
         draft: "No tests and no code review: built and started means done.",
         fast: "No tests. Another agent reads the code once.",
         usual:
-          "Tests and a review by another agent, for money and data by a model from another provider.",
+          "Tests and a review by another agent, for money and data by a model from another provider. Up to two rounds for ordinary work and four for money and data.",
         usualOneMaker:
-          "Tests and a review by another agent. Money and data are reviewed by the same model that wrote the code.",
+          "Tests and a review by another agent. Money and data are reviewed by the same model that wrote the code. Up to two rounds for ordinary work and four for money and data.",
         careful:
-          "All tests before the merge, and a model from another provider reviews every task.",
+          "A model from another provider reviews the task. Up to two rounds, or four for money and data.",
         maximum:
-          "Like Careful, but models from two providers review separately.",
+          "Careful's rules for money and data. Up to four rounds, with one reviewer from another provider.",
         own: "You set up the review yourself in “Merging”.",
       },
       long: {
@@ -5212,13 +5216,13 @@ export const en = {
           "No tests, and nobody reviews the code. Built and started means done.",
         fast: "No tests. One other agent reads the code once, and the author opens the result.",
         usual:
-          "Tests for its own change. Another agent reads the code, and where it touches money or data, a model from another provider. Asks before what cannot be undone.",
+          "Tests for its own change. Another agent reads the code, and where it touches money or data, a model from another provider. Asks before what cannot be undone. Up to two rounds for ordinary work and four for money and data.",
         usualOneMaker:
-          "Tests for its own change. Another agent reads the code. Money and data are reviewed by the same model that wrote the code: the project has no other. Asks before what cannot be undone.",
+          "Tests for its own change. Another agent reads the code. Money and data are reviewed by the same model that wrote the code: the project has no other. Asks before what cannot be undone. Up to two rounds for ordinary work and four for money and data.",
         careful:
-          "Test first, then code, and all tests before the merge. A model from another provider reviews every task. A plan first for something big.",
+          "The agent runs tests for the change. For money and data, it writes the test first and compares checksums. CI runs the whole suite. Without CI, the agent runs it once. A model from another provider reviews each task. Up to two rounds, or four for money and data. Large changes start with a plan.",
         maximum:
-          "Like Careful, and models from two providers review every task separately.",
+          "Every task follows Careful's rules for money and data. One reviewer from another provider, up to four rounds.",
         own: "You set up the review yourself in “Merging”.",
       },
       /** A project with one agent: nobody reviews its work. */
@@ -5227,14 +5231,12 @@ export const en = {
         fast: "No tests. The agent opens the result itself.",
         usual: "Tests for its own change. Asks before what cannot be undone.",
         careful:
-          "Test first, then code, and all tests at the end. A plan first for something big.",
-        maximum:
-          "Like Careful, and the agent compares the finished result itself.",
+          "The agent runs tests for the change. For money and data, it writes the test first and compares checksums. CI runs the whole suite. Without CI, the agent runs it once. Large changes start with a plan.",
+        maximum: "Every task follows Careful's rules for money and data.",
         own: "You set up the review yourself in “Merging”.",
       },
       needsMakerAlone: "Needs an account from another provider",
       onlyMaker: (maker: string) => `The project has only ${maker} models now.`,
-      soon: "Coming: adehq cannot run two separate reviews yet.",
       blocked: (step: string, why: string) =>
         `“${step}” cannot be chosen yet. ${why}`,
       notChosen: "Not chosen",

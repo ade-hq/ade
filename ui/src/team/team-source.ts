@@ -448,6 +448,8 @@ export interface Task {
   rounds?: {
     used: number;
     max: number;
+    opening?: string;
+    roundGranted?: boolean;
     partPlan?: { round: number; declared: number; submitted: number };
     hold?: Common_TaskReviewHold;
     verdict?: "approve" | "changes" | null;
@@ -678,6 +680,7 @@ export type TeamChange =
   | { kind: "ready"; ready: boolean };
 
 export interface BoardActions {
+  mayAllowReviewRound?(key: string): boolean;
   create(
     args: Omit<Common_task_create_args, "project_id" | "kind">,
   ): Promise<string>;

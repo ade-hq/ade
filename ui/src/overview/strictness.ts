@@ -76,8 +76,7 @@ export function stepOptions(
 ): DropdownOption<StepChoice>[] {
   const missing = needsMaker(facts);
   const options: DropdownOption<StepChoice>[] = namedSteps.map((step) => {
-    const why =
-      step === "maximum" ? text.soon : step === "careful" ? missing : null;
+    const why = step === "maximum" || step === "careful" ? missing : null;
     const described = describeStep(step, facts, "short");
     return {
       value: step,
