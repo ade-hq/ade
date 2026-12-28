@@ -368,11 +368,43 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
             1
         );
     });
+    const COUNT: &str = "test.pressed_resume.count";
+    const PRESS: &str = "test.pressed_resume.press";
+    const REPLY: &str = "test.pressed_resume.reply";
+    core.service().trace(COUNT);
     let before = vendor.asked_of(&pair.first);
     let args = json!({"role_id": one.id, "expect_generation": 1, "session": "resume",
                       "grace_ms": 0, "by_plan": true});
+    core.service().trace(PRESS);
     let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
-    assert_eq!(vendor.asked_of(&pair.first), before + 1, "{answer}");
+    core.service().trace(REPLY);
+    if let Err(failure) = std::panic::catch_unwind(|| {
+        assert_eq!(vendor.asked_of(&pair.first), before + 1, "{answer}");
+    }) {
+        eprintln!("Pressed resume trace (milliseconds since the fixture platform started):");
+        let account = pair
+            .first
+            .home
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("");
+        let mut between_count_and_reply = false;
+        for event in core.trace.0.lock().unwrap().iter() {
+            let Stage::Core(stage) = event.stage else {
+                continue;
+            };
+            match stage {
+                COUNT => between_count_and_reply = true,
+                REPLY => between_count_and_reply = false,
+                USAGE_QUESTION if event.tag == account => {}
+                USAGE_QUESTION => continue,
+                _ if !between_count_and_reply => continue,
+                _ => {}
+            }
+            eprintln!("{} ms {stage}", event.at.as_millis());
+        }
+        std::panic::resume_unwind(failure);
+    }
     assert_eq!(ok(&answer)["terminal"]["generation"], 2);
     assert_resume(&last_launch(&core), &pair.first, &one.launch);
 }
