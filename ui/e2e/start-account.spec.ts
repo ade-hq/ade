@@ -8151,6 +8151,222 @@ for (const paid of [true, false]) {
   );
 }
 
+test(
+  "89b a new charge warning moves focus from Restart to Cancel",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Focus and Enter must follow the changed terms in both engines.",
+    },
+  },
+  async ({ page }) => {
+    const account: Common_Account = { ...planned, overage: "none" };
+    await addLateAnswers(page);
+    const view = await open(page, "en", 800, {
+      accounts: [own, account],
+      previews: { ...byPlan, new: preview(account, "start") },
+    });
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.role.newSession, exact: true })
+      .click();
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const accept = question.getByRole("button", {
+      name: view.role.confirmYes(view.role.newSession),
+      exact: true,
+    });
+    const cancel = question.getByRole("button", {
+      name: view.role.cancel,
+      exact: true,
+    });
+    await expect(accept).toBeFocused();
+    await publishEvent(page, "account.updated", 800, {
+      account: { ...account, overage: "possible" },
+    });
+    await expect(
+      question.getByText(view.words.overagePossible(account.label), {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(cancel, "A changed cost moves focus to Cancel").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+for (const answer of ["before", "after"] as const) {
+  test(
+    `89b restart charges: payer answer ${answer} the press`,
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The phone restart focused the spending button in Chromium and Cancel in WebKit with the same account.",
+      },
+    },
+    async ({ page }) => {
+      const account: Common_Account = {
+        ...legacyIncluded,
+        sign_in: { ...legacyIncluded.sign_in, method: null },
+      };
+      await addLateAnswers(page, "account.resolve");
+      const view = await open(page, "ru", 390, {
+        accounts: [account],
+        roles: [savedLegacyRole(legacyStopped(true))],
+        previews: byPlan,
+        resolves: true,
+        unplanned: true,
+      });
+
+      await view.openMenu();
+      await answerIsLate(page);
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+      const restart = view.menu.getByRole("button", {
+        name: view.role.newSession,
+        exact: true,
+      });
+      if (answer === "before") {
+        await releaseAnswers(page);
+        await expect(restart).toHaveAccessibleDescription(
+          new RegExp(view.words.maybePaidStart),
+        );
+      }
+      await restart.click();
+
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const cancel = question.getByRole("button", {
+        name: view.role.cancel,
+        exact: true,
+      });
+      const accept = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
+        exact: true,
+      });
+      await expect(question).toBeVisible();
+      if (answer === "after") {
+        const checking = question.getByRole("button", {
+          name: view.words.checkingCharges,
+          exact: true,
+        });
+        await expect
+          .soft(
+            checking,
+            "Restart cannot be confirmed while its payer answer is held",
+          )
+          .toBeDisabled({ timeout: 1_000 });
+        await expect.soft(cancel).toBeFocused({ timeout: 1_000 });
+        expect(await view.relaunches()).toEqual([]);
+        await releaseAnswers(page);
+      }
+      await expect(
+        question.getByText(view.words.maybePaidStart, { exact: true }),
+      ).toBeVisible();
+      await expect(accept).toBeEnabled();
+      await expect(cancel).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
+      await accept.click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session: "new", expect_account_id: account.id }]);
+    },
+  );
+}
+
+for (const reply of ["none", "error", "timeout"] as const) {
+  test(
+    `89b restart charges: the ${reply} answer allows a fresh confirmation`,
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "Verify the asynchronous restart button and focus in both phone browser engines.",
+      },
+    },
+    async ({ page }) => {
+      await addLateAnswers(page, "account.resolve");
+      if (reply === "error") await refuseFromLoad(page, ["account.resolve"]);
+      const view = await open(page, "ru", 390, {
+        accounts: reply === "error" ? [] : [legacyIncluded],
+        roles: [savedLegacyRole(legacyStopped(true))],
+        previews: byPlan,
+        unplanned: true,
+      });
+
+      await view.openMenu();
+      await answerIsLate(page);
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(legacyIncluded, "client_default"),
+      );
+      const action =
+        reply === "error" ? view.role.restartSession : view.role.newSession;
+      await view.menu
+        .getByRole("button", { name: action, exact: true })
+        .click();
+
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const cancel = question.getByRole("button", {
+        name: view.role.cancel,
+        exact: true,
+      });
+      await expect(
+        question.getByRole("button", {
+          name: view.words.checkingCharges,
+          exact: true,
+        }),
+      ).toBeDisabled();
+      await expect(cancel).toBeFocused();
+      const more = page.getByRole("button", {
+        name: view.role.more,
+        exact: true,
+      });
+      await more.focus();
+
+      if (reply !== "timeout") await releaseAnswers(page);
+      const accept = question.getByRole("button", {
+        name: view.role.confirmYes(action),
+        exact: true,
+      });
+      await expect(accept).toBeEnabled({ timeout: 8_000 });
+      await expect(
+        question.getByText(view.words.maybePaidStart, { exact: true }),
+      ).toHaveCount(reply === "none" ? 0 : 1);
+      await expect(more).toBeFocused();
+      expect(await view.relaunches()).toEqual([]);
+
+      if (reply === "error") {
+        await accept.click();
+        await expect
+          .poll(view.relaunches)
+          .toMatchObject([
+            { session: "resume", expect_account_id: legacyIncluded.id },
+          ]);
+        return;
+      }
+      await cancel.click();
+      await expect(question).toHaveCount(0);
+      if (reply === "timeout") {
+        await releaseAnswers(page);
+        await expect(question).toHaveCount(0);
+        expect(await view.relaunches()).toEqual([]);
+      }
+    },
+  );
+}
+
 test.describe("ADE-1019 account quota", () => {
   test.use({ timezoneId: "UTC" });
 
@@ -9576,6 +9792,69 @@ async function runningAntigravity(
   });
 }
 
+test(
+  "89b restart charges: Replace waits for its payer answer",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Both engines must keep the spending action disabled and Cancel focused while the answer is held.",
+    },
+  },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page);
+    await holdAnswers(page, "account.resolve");
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", {
+        name: view.handover.menuWithoutAccount,
+        exact: true,
+      })
+      .click();
+    const panel = page.locator(".handover-panel");
+    await panel
+      .getByRole("radio", { name: view.handover.fresh, exact: true })
+      .click();
+    await answerIsLate(page);
+    await panel
+      .getByRole("button", { name: view.handover.submit, exact: true })
+      .click();
+
+    const question = page.getByRole("group", {
+      name: view.role.confirmRunning,
+    });
+    const cancel = question.getByRole("button", {
+      name: view.role.cancel,
+      exact: true,
+    });
+    await expect(
+      question.getByRole("button", {
+        name: view.words.checkingCharges,
+        exact: true,
+      }),
+      "Replace cannot be confirmed while its payer answer is held",
+    ).toBeDisabled();
+    await expect(cancel).toBeFocused();
+    expect(await view.relaunches()).toEqual([]);
+
+    await releaseAnswers(page);
+    await expect(
+      question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      question.getByRole("button", {
+        name: view.role.confirmYes(view.handover.submit),
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await expect(cancel).toBeFocused();
+    await cancel.click();
+    await expect(question).toHaveCount(0);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
 async function paletteRelaunch(
   page: Page,
   session: "new" | "resume",
@@ -9798,7 +10077,13 @@ test(
       name: view.role.confirmYes(view.role.newSession),
     });
     await answerIsLate(page);
-    await expect(confirm).toBeDisabled();
+    await expect(
+      question.getByRole("button", {
+        name: ru.core.launchAccount.checkingCharges,
+        exact: true,
+      }),
+    ).toBeDisabled();
+    await expect(confirm).toHaveCount(0);
     expect(await view.relaunches()).toEqual([]);
     await releaseAnswers(page);
     await expect(
@@ -9813,6 +10098,62 @@ test(
     ).toHaveCount(0);
     await expect(confirm).toBeEnabled();
     expect(await view.relaunches()).toEqual([]);
+  },
+);
+
+test(
+  "89b a press that begins while charges are checked cannot restart",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Disabled buttons route pointer input differently in Chromium and WebKit.",
+    },
+  },
+  async ({ page }) => {
+    const free: Common_Account = {
+      ...antigravitySubscription,
+      id: "01a254bc-f780-7004-8004-5eed00000490",
+      overage: "none",
+    };
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page, free);
+    await holdAnswers(page, "account.resolve");
+    const question = await paletteRelaunch(page, "new");
+    const checking = question.getByRole("button", {
+      name: view.words.checkingCharges,
+      exact: true,
+    });
+    await answerIsLate(page);
+    await expect(checking).toBeDisabled();
+    await answerWith(page, "account.resolve", resolvedLaunch(free, "role"));
+    const before = await receivedTimes(page, "account.resolve");
+    const button = await checking.boundingBox();
+    if (!button) throw new Error("The charge check has no pointer target");
+    await page.mouse.move(
+      button.x + button.width / 2,
+      button.y + button.height / 2,
+    );
+    await page.mouse.down();
+    try {
+      await releaseAnswers(page);
+      await expect
+        .poll(() => receivedTimes(page, "account.resolve"))
+        .toBeGreaterThan(before);
+      await expect(
+        checking,
+        "The checking button stays disabled during the press",
+      ).toBeDisabled();
+    } finally {
+      await page.mouse.up();
+    }
+    expect(await view.relaunches()).toEqual([]);
+    await question
+      .getByRole("button", { name: view.role.confirmYes(view.role.newSession) })
+      .click();
+    await expect
+      .poll(view.relaunches)
+      .toMatchObject([{ session: "new", expect_account_id: free.id }]);
   },
 );
 

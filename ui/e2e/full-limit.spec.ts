@@ -45,6 +45,37 @@ test(
   },
 );
 
+for (const state of ["possible", "unchecked"] as const) {
+  test(
+    `89b full-limit charges: a loaded account with ${state} charges`,
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "Both engines must use the approved wording when the account list arrives before the refusal.",
+      },
+    },
+    async ({ page }) => {
+      const { dialog, text } = await openFullLimit(
+        page,
+        1200,
+        "en",
+        true,
+        undefined,
+        "agents",
+        state === "possible" ? "loaded-possible" : "loaded-unchecked",
+      );
+      await dialog.getByRole("button", { name: text.cancel }).click();
+      await expect(dialog).toHaveCount(0);
+      const attempts = (await controlRequests(page)).filter(
+        ({ op }) => op === "agent.relaunch",
+      );
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]?.args).not.toHaveProperty("confirm_full_limit");
+    },
+  );
+}
+
 test.describe("historical full readings", () => {
   test.use({ timezoneId: "Asia/Bangkok" });
 

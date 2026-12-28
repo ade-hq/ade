@@ -30,13 +30,16 @@ export async function openFullLimit(
     | "legacy"
     | "changing-terms"
     | "fresh"
+    | "loaded-possible"
+    | "loaded-unchecked"
     | "stale-undated"
     | "restored" = "click",
   neighbors: readonly { role: Common_AdapterRole; tab: Common_Terminal }[] = [],
 ) {
+  const loadedUnchecked = access === "loaded-unchecked";
   const account = {
     ...accounts[0]!,
-    overage: mayPay ? "possible" : "none",
+    overage: loadedUnchecked ? "unknown" : mayPay ? "possible" : "none",
     ...(shown ? { label: shown.name } : {}),
   } as const;
   const resetAt = shown?.resetAt ?? (mayPay ? undefined : resetsAt);
@@ -124,6 +127,11 @@ export async function openFullLimit(
     exact: true,
   });
   const show = async () => {
+    if (access === "loaded-possible" || loadedUnchecked) {
+      await expect(panel.locator(".agent-row-account")).toHaveText(
+        account.label,
+      );
+    }
     if (access === "keyboard") {
       await press.focus();
       await press.press("Enter");
@@ -153,7 +161,14 @@ export async function openFullLimit(
       ).toBeVisible();
     }
     const cost = dialog.getByText(words.overageStart, { exact: true });
-    if (mayPay) await expect(cost).toBeVisible();
+    if (loadedUnchecked) {
+      await expect(
+        dialog.getByText(catalog[language].accounts.extraCharges.unchecked, {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(cost).toHaveCount(0);
+    } else if (mayPay) await expect(cost).toBeVisible();
     else await expect(cost).toHaveCount(0);
     await expect(
       page.getByText(catalog[language].terminal.role.busy, { exact: true }),
