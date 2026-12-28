@@ -9535,11 +9535,17 @@ test(
   },
 );
 
-async function runningAntigravity(page: Page, account?: Common_Account) {
+async function runningAntigravity(
+  page: Page,
+  account?: Common_Account,
+  language: Language = "ru",
+  restoreLimit?: Common_Terminal["restore_limit"],
+) {
   const stopped = legacyStopped(true);
   const terminal: Common_Terminal = {
     ...stopped,
     state: "running",
+    ...(restoreLimit && { restore_limit: restoreLimit }),
     accounts: account ? [resolvedLaunch(account, "role").binding] : [],
     agent: {
       ...stopped.agent,
@@ -9549,7 +9555,7 @@ async function runningAntigravity(page: Page, account?: Common_Account) {
       session: { ...stopped.agent.session, client: "antigravity" },
     },
   };
-  return open(page, "ru", 800, {
+  return open(page, language, 800, {
     terminal,
     previews: byPlan,
     unplanned: true,
@@ -9570,16 +9576,166 @@ async function runningAntigravity(page: Page, account?: Common_Account) {
   });
 }
 
-async function paletteRelaunch(page: Page, session: "new" | "resume") {
+async function paletteRelaunch(
+  page: Page,
+  session: "new" | "resume",
+  language: Language = "ru",
+) {
+  const words = catalogs[language];
   await page.keyboard.press("Control+K");
-  const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+  const palette = page.getByRole("dialog", { name: words.shell.palette.title });
   const label =
     session === "new"
-      ? ru.actions.labels.roleRestart
-      : ru.terminal.role.restartSession;
+      ? words.actions.labels.roleRestart
+      : words.terminal.role.restartSession;
   await palette.getByRole("combobox").fill(label);
   await palette.getByRole("option", { name: label, exact: true }).click();
   return page.locator(".core-confirm");
+}
+
+const consentVisitCoverage = [
+  {
+    type: "why-engines",
+    description:
+      "Tab visits and browser history must dismiss spending consent in Chromium and WebKit.",
+  },
+  {
+    type: "why-languages",
+    description:
+      "Both locales must reach the same consent from their translated action names and show their own warning.",
+  },
+];
+
+async function switchConsentTabs(page: Page, language: Language) {
+  const labels = catalogs[language].projectTabs.tabs;
+  const tabs = page.locator(".project-tabs");
+  const agents = tabs.getByRole("tab", { name: labels.agents, exact: true });
+  const terminals = tabs.getByRole("tab", {
+    name: labels.terminals,
+    exact: true,
+  });
+  await agents.click();
+  await expect(agents).toHaveAttribute("aria-selected", "true");
+  await terminals.click();
+  await expect(terminals).toHaveAttribute("aria-selected", "true");
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const visit of ["tabs", "history"] as const) {
+    for (const action of ["palette", "replace", "restore-limit"] as const) {
+      test(
+        `ADE-1073 B1 ${action} spending question ends on ${visit} (${language})`,
+        { annotation: consentVisitCoverage },
+        async ({ page }) => {
+          const words = catalogs[language];
+          if (action === "replace") await addLateAnswers(page);
+          const ordinary = {
+            ...antigravitySubscription,
+            id: "12345678-0000-7000-8000-123456789abc",
+            overage: "none" as const,
+          };
+          const view = await runningAntigravity(
+            page,
+            action === "restore-limit" ? googleCloudRestart : ordinary,
+            language,
+            // The core records the restore limit on a stopped generation.
+            // Keep it on a running fixture to exercise the account-ID-only guard.
+            action === "restore-limit" ? { resets_at: null } : undefined,
+          );
+          const address = page.url();
+          const away = new URL(address);
+          away.searchParams.set("tab", "agents");
+          away.searchParams.delete("terminal");
+          if (visit === "history") {
+            await page.evaluate(
+              ({ address, away }) => {
+                history.replaceState(null, "", away);
+                history.pushState(null, "", address);
+              },
+              { address, away: away.href },
+            );
+          }
+
+          const question = page.locator(".core-confirm");
+          const label =
+            action === "replace" ? view.handover.submit : view.role.newSession;
+          if (action === "replace") {
+            // Submit while the form has no account resolution. The confirmation
+            // requests its own resolution and can then show the Cloud warning.
+            await holdAnswers(page, "account.resolve");
+            await view.openMenu();
+            await view.menu
+              .getByRole("button", {
+                name: view.handover.menuWithoutAccount,
+                exact: true,
+              })
+              .click();
+            await answerIsLate(page);
+            await page
+              .locator(".handover-panel")
+              .getByRole("button", { name: view.handover.submit, exact: true })
+              .click();
+            await expect(question).toBeVisible();
+            await releaseAnswers(page);
+          } else {
+            await paletteRelaunch(page, "new", language);
+          }
+          await expect(
+            question.getByText(words.core.antigravityRoute.warning, {
+              exact: true,
+            }),
+          ).toBeVisible();
+          await expect(
+            question.getByRole("button", {
+              name: view.role.confirmYes(label),
+              exact: true,
+            }),
+          ).toBeEnabled();
+          expect(await view.changed()).toEqual([]);
+
+          if (visit === "tabs") {
+            await switchConsentTabs(page, language);
+          } else {
+            await page.goBack();
+            await expect(page).toHaveURL(away.href);
+            await page.goForward();
+            await expect(page).toHaveURL(address);
+          }
+          await expect(page.locator(".role-tab-lead")).toBeVisible();
+          expect(await view.changed()).toEqual([]);
+          await expect(
+            question,
+            "spending question must be dismissed when revisiting the page",
+          ).toHaveCount(0);
+        },
+      );
+    }
+  }
+
+  test(
+    `ADE-1073 B1 Stop question survives a tab visit (${language})`,
+    { annotation: consentVisitCoverage },
+    async ({ page }) => {
+      const view = await runningAntigravity(page, googleCloudRestart, language);
+      const question = page.locator(".core-confirm");
+      const stop = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.stop),
+        exact: true,
+      });
+      await page
+        .locator(".role-tab-lead")
+        .getByRole("button", { name: view.role.stop, exact: true })
+        .click();
+      await expect(stop).toBeVisible();
+      await switchConsentTabs(page, language);
+      await expect(stop).toBeVisible();
+      expect(await view.changed()).toEqual([]);
+      await question
+        .getByRole("button", { name: view.role.cancel, exact: true })
+        .click();
+      await expect(question).toHaveCount(0);
+    },
+  );
 }
 
 for (const session of ["new", "resume"] as const) {
