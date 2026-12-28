@@ -1021,14 +1021,7 @@ fn claude_file(fs: &dyn HomeFs, root: &Path, file: &str, usage: ClaudeSettingsUs
             return Err((kind, route_host(address)));
         }
         if matches!(usage, ClaudeSettingsUse::OwnedKeyManaged)
-            && (settings.get("policyHelper").is_some()
-                || env.is_some_and(|env| {
-                    env.iter().any(|(name, value)| {
-                        name.eq_ignore_ascii_case(CLAUDE_KEY_REFRESH_ENV)
-                            && value.as_str().and_then(|value| value.parse().ok())
-                                != Some(OWNED_KEY_REFRESH_MS)
-                    })
-                }))
+            && settings.get("policyHelper").is_some()
         {
             return Err((Kind::Way, None));
         }

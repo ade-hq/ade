@@ -122,34 +122,6 @@ fn linked_claude_launch_refreshes_its_helper_after_sixty_seconds() {
         plan.settings.as_ref().unwrap()["env"]["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"],
         "60000"
     );
-
-    let files = Files::new();
-    let file = "managed-settings.json";
-    fs::write(
-        files.path(file),
-        json!({"env": {"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "300000"}}).to_string(),
-    )
-    .unwrap();
-    for usage in [
-        ClaudeSettingsUse::OwnedKeyPersonal,
-        ClaudeSettingsUse::Existing,
-    ] {
-        assert_eq!(
-            claude_file(&files.fs, files.root.path(), file, usage).any,
-            Ok(())
-        );
-    }
-    files.names(
-        claude_file(
-            &files.fs,
-            files.root.path(),
-            file,
-            ClaudeSettingsUse::OwnedKeyManaged,
-        )
-        .any,
-        file,
-        Kind::Way,
-    );
 }
 
 #[test]
