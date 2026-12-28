@@ -6994,3 +6994,9 @@ for (const [reason, words] of [
         });
       },
     );
+
+test.beforeEach(({ page }) => {
+  page.on("pageerror", (error) =>
+    console.error("[pageerror]", error.stack ?? error.message),
+  );
+});

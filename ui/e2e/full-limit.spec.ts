@@ -1152,3 +1152,9 @@ test(
     await expect(dialog).toHaveCount(0);
   },
 );
+
+test.beforeEach(({ page }) => {
+  page.on("pageerror", (error) =>
+    console.error("[pageerror]", error.stack ?? error.message),
+  );
+});

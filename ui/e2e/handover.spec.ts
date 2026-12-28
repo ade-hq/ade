@@ -3467,3 +3467,9 @@ for (const [engine, name, address, shown] of [
     await fitsWidth(page, 390);
   });
 }
+
+test.beforeEach(({ page }) => {
+  page.on("pageerror", (error) =>
+    console.error("[pageerror]", error.stack ?? error.message),
+  );
+});
