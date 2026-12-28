@@ -2944,7 +2944,8 @@ async fn assert_owners_claude_queue_refused(percent: u8, code: &str) {
             let detail = task_detail(&mut team.owner, &task).await;
             let entry = &detail["queued_dispatches"][0];
             assert_eq!(entry["op_id"], dispatch_id, "{detail}");
-            if entry["state"] != "queued" {
+            // At the limit the task stays in the queue, which says for what it waits.
+            if entry["state"] != "queued" || percent == 100 && entry["error"].is_object() {
                 return entry.clone();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2952,8 +2953,9 @@ async fn assert_owners_claude_queue_refused(percent: u8, code: &str) {
     })
     .await
     .expect("the queued dispatch settled");
+    let state = if percent == 100 { "queued" } else { "refused" };
     assert_eq!(
-        refused["state"], "refused",
+        refused["state"], state,
         "the owner's queued dispatch must refuse: {refused}"
     );
     assert_eq!(refused["error"]["code"], code, "{refused}");

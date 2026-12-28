@@ -10,7 +10,7 @@ async fn the_lead_sends_on(core: &Core, team: &Team, worker: &Value) -> Value {
     lead.mutation("agent.relaunch", args, Uuid::now_v7()).await
 }
 
-fn still_runs(core: &Core, worker: &Value, answer: &Value) {
+pub(super) fn still_runs(core: &Core, worker: &Value, answer: &Value) {
     let terminal = &worker["terminal"];
     let generation = terminal["generation"].as_u64().unwrap();
     assert!(
@@ -56,7 +56,9 @@ async fn an_agent_sends_another_one_on_once_codex_shows_room_after_the_stop() {
 }
 
 /// Nobody can ask such an account, as every Claude Code account on Windows.
-async fn claude_with_an_idle_agent(overage: &str) -> (Core, Team, Account, Value, Value, Client) {
+pub(super) async fn claude_with_an_idle_agent(
+    overage: &str,
+) -> (Core, Team, Account, Value, Value, Client) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     core.service().pty.test_queue_turn_gates();
     let mut team = Team::start(&core).await;

@@ -9,6 +9,7 @@ mod at_work;
 mod by_agents;
 mod late_yes;
 mod other_roads;
+mod waiting_letter;
 
 const OFFER: &str = "confirm_unknown_limit";
 
@@ -145,15 +146,41 @@ impl Scene {
     }
 
     async fn ready(failure: Failure) -> (Core, Program, mpsc::Receiver<Launch>, Team) {
+        Self::ready_with(failure, "reading_min_interval_ms = 30000\n").await
+    }
+
+    async fn ready_with(
+        failure: Failure,
+        settings: &str,
+    ) -> (Core, Program, mpsc::Receiver<Launch>, Team) {
         let core = Core::start_fixture(
             FakeContainment::Cgroup,
-            "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\nvendor_command_timeout_ms = 12000\n",
+            &format!("recovery_tick_ms = 600000\nvendor_command_timeout_ms = 12000\n{settings}"),
             Some(SAFE_CLAUDE_MANAGED_SETTINGS),
         );
         core.service().pty.test_queue_turn_gates();
         let (program, launches) = Program::start(&core, failure);
         let team = Team::start(&core).await;
         (core, program, launches, team)
+    }
+
+    /// Another agent of the account came back without a letter and has done nothing since.
+    async fn beside_an_idle_agent(failure: Failure) -> (Self, Value) {
+        Self::beside_an_idle_agent_with(failure, "reading_min_interval_ms = 30000\n").await
+    }
+
+    async fn beside_an_idle_agent_with(failure: Failure, settings: &str) -> (Self, Value) {
+        let (core, program, launches, mut team) = Self::ready_with(failure, settings).await;
+        let (account, worker, first) = team.codex(&core, &launches).await;
+        let project = team.project.clone();
+        let role = start_codex(&mut team.owner, &project, &account, "idle").await;
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, &role["terminal"], &launch, false).await;
+        can_go_on(&core, &role).await;
+        let (idle, _) = team.resume(&role, &launches).await;
+        let scene = Self::stopped(core, (program, launches), team, (account, worker, first)).await;
+        (scene, idle)
     }
 
     /// Everybody who works on the account is there. It shows room, and then this agent stops.
@@ -311,6 +338,11 @@ impl Scene {
         self.unknown_from(answer, Settled::Account)
     }
 
+    /// The same for a press that is not the newest one of the scene.
+    fn unknown_beside(&self, answer: &Value) -> Value {
+        question(answer, &self.account, "codex-one", Settled::Account)
+    }
+
     fn unknown_from(&self, answer: &Value, settled: Settled) -> Value {
         self.nothing_starts(answer);
         question(answer, &self.account, "codex-one", settled)
@@ -367,6 +399,13 @@ impl Scene {
         began_once(&self.core, self.begun, answer);
         launch
     }
+}
+
+async fn can_go_on(core: &Core, role: &Value) {
+    wait("the Codex rollout is resumable", || {
+        (adapter(core, &role["terminal"])?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
