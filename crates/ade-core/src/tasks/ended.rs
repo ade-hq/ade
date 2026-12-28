@@ -796,7 +796,7 @@ fn tell_record(
                 .task_review_round(&task.summary.id)
                 .map_err(|_| internal())?,
         };
-        Some((round, assignment.subject.as_ref(), assignment.part.as_ref()))
+        Some((round, assignment.subject.as_ref(), assignment.part.clone()))
     } else {
         None
     };
@@ -822,6 +822,7 @@ fn tell_record(
     } else {
         None
     };
+    let subject = review.as_ref().and_then(|(_, subject, _)| *subject);
     let text = StopText {
         key: &task.summary.key,
         role: role.as_ref().map_or("the worker", |role| &role.key),
@@ -880,7 +881,7 @@ fn tell_record(
         Some(&reason_name(reason)),
         text,
     );
-    if let (Some(notice), Some((_, Some(subject), _))) = (mutation.notices.last_mut(), review) {
+    if let (Some(notice), Some(subject)) = (mutation.notices.last_mut(), subject) {
         notice.data.subject = Some(subject_ref(subject));
     }
     let since = store.task_max_event().map_err(|_| internal())?;
