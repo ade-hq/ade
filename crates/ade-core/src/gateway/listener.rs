@@ -230,7 +230,27 @@ async fn respond(mut stream: TcpStream, passes: &Passes) -> io::Result<()> {
             break "431 Request Header Fields Too Large";
         }
     };
-    let response = format!("HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    // Carrier only. Leave the normal stub and its tests unchanged, but let the
+    // real-client fixture count requests here and terminate without a 503 retry.
+    let (response, body) = if std::env::var_os("ADE_GATEWAY_PROBE_RESPONSE").is_some() {
+        let accepted = response == "503 Service Unavailable";
+        eprintln!("arrival accepted={accepted}");
+        let status = if accepted {
+            "400 Bad Request"
+        } else {
+            response
+        };
+        (
+            status,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"Loopback probe complete"}}"#,
+        )
+    } else {
+        (response, "")
+    };
+    let response = format!(
+        "HTTP/1.1 {response}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
     stream.write_all(response.as_bytes()).await?;
     // Send the final status before discarding incoming bytes. Closing with a
     // small request still in flight can otherwise reset the connection.

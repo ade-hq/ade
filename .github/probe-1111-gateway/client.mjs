@@ -11,7 +11,16 @@ const [fixture, kind, version, executable] = process.argv.slice(2);
 const helper = fileURLToPath(new URL("./helper.mjs", import.meta.url));
 const root = await mkdtemp("/tmp/ade-gw-");
 const binaries = "/usr/bin:/bin";
-const core = spawn(fixture, [root], { env: { PATH: binaries }, stdio: ["ignore", "pipe", "ignore"] });
+const core = spawn(fixture, [root], {
+  env: { PATH: binaries, ADE_GATEWAY_PROBE_RESPONSE: "1" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let accepted = 0;
+let rejected = 0;
+createInterface({ input: core.stderr }).on("line", (line) => {
+  if (line === "arrival accepted=true") accepted++;
+  if (line === "arrival accepted=false") rejected++;
+});
 const lines = createInterface({ input: core.stdout });
 const [origin] = await once(lines, "line");
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -38,6 +47,8 @@ async function turn(arm, target, bypass) {
   proxyMessages = 0;
   proxyCredentials = 0;
   const initialHelperCalls = helperCalls;
+  const initialAccepted = accepted;
+  const initialRejected = rejected;
   const home = join(root, arm);
   await mkdir(home);
   const oldExceptions = "previous.invalid,.internal.invalid";
@@ -82,33 +93,32 @@ refresh_interval_ms = 60000
     args = ["exec", "--json", "--skip-git-repo-check", "-m", "gpt-5.4", "Reply OK. Do not use tools."];
   }
   const child = spawn(executable, args, {
-    cwd: home, env, timeout: 45_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+    cwd: home, env, timeout: 45_000, killSignal: "SIGKILL", stdio: "ignore",
   });
-  let output = "";
-  function collect(chunk) {
-    output = (output + chunk.toString()).slice(-128 * 1024);
-  }
-  child.stdout.on("data", collect);
-  child.stderr.on("data", collect);
   const [exit, signal] = await once(child, "close");
-  const arrived = /\b503\b/.test(output);
+  const gatewayAccepted = accepted - initialAccepted;
+  const gatewayRejected = rejected - initialRejected;
   const helpers = helperCalls - initialHelperCalls;
-  console.log(`RESULT kind=${kind} version=${version} arm=${arm} gateway503=${arrived} helper=${helpers} proxy=${proxyMessages} proxyWithPass=${proxyCredentials} exit=${exit} signal=${signal ?? "none"}`);
-  return { arrived, helpers, proxied: proxyMessages };
+  console.log(`RESULT kind=${kind} version=${version} arm=${arm} gatewayAccepted=${gatewayAccepted} gatewayRejected=${gatewayRejected} helper=${helpers} proxy=${proxyMessages} proxyWithPass=${proxyCredentials} exit=${exit} signal=${signal ?? "none"}`);
+  return { gatewayAccepted, gatewayRejected, helpers, proxied: proxyMessages, signal };
 }
 
 try {
   const bypass = await turn("bypass", origin, true);
-  assert(bypass.arrived && bypass.helpers > 0 && bypass.proxied === 0,
-    "authenticated request did not reach the HTTP gateway with no proxy delivery");
   const control = await turn("without-exception", origin, false);
+  assert(bypass.gatewayAccepted > 0 && bypass.gatewayRejected === 0 && bypass.helpers > 0
+    && bypass.proxied === 0 && !bypass.signal,
+    "expected an authenticated loopback request, no proxy delivery, and a terminal response");
   if (control.proxied === 0) {
-    assert(control.arrived && control.helpers > 0, "proxy control reached neither listener");
+    assert(control.gatewayAccepted > 0 && control.gatewayRejected === 0 && control.helpers > 0
+      && !control.signal, "proxy control reached neither listener or did not end");
     const proxyCheck = await turn("proxy-positive", "http://192.0.2.1", false);
-    assert(proxyCheck.proxied > 0, "proxy did not receive the synthetic non-loopback request");
+    assert(proxyCheck.proxied > 0 && !proxyCheck.signal,
+      "proxy did not finish the synthetic non-loopback request");
     console.log(`RESULT kind=${kind} version=${version} loopback=built-in-bypass`);
   } else {
-    assert(!control.arrived, "control used both the proxy and the gateway");
+    assert(control.gatewayAccepted === 0 && control.gatewayRejected === 0 && !control.signal,
+      "control also reached the gateway or did not end");
   }
 } finally {
   proxy.close();
