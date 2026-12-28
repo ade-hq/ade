@@ -103,19 +103,21 @@ impl Scene {
         (scene, another)
     }
 
-    /// The client names the reset of the stop.
+    /// The stop has a named reset. Codex's record gives none, so its binding holds no limit yet.
     fn names_the_reset(&self, reset: i64) {
+        let terminal = &self.worker["terminal"];
+        let limit = json!({"kind":"usage_limit", "resets_at":timestamp(reset),
+            "source":"session_file"});
         under_lock(&self.core, || {
             let changed = self.core.db().execute(
                 "UPDATE generations
-                 SET launch = json_set(launch, '$.adapter.binding.limit.resets_at', ?2)
+                 SET launch = json_set(launch, '$.adapter.binding.limit', json(?2))
                  WHERE terminal_id = ?1",
-                params![
-                    self.worker["terminal"]["id"].as_str().unwrap(),
-                    timestamp(reset)
-                ],
+                params![terminal["id"].as_str().unwrap(), limit.to_string()],
             );
             assert_eq!(changed.unwrap(), 1);
+            let held = adapter(&self.core, terminal).unwrap()["binding"]["limit"].clone();
+            assert_eq!(held, limit, "the stop does not hold its reset");
         });
     }
 
