@@ -7178,6 +7178,7 @@ export type Events_load_attribution = {
   unassigned: Events_process_load;
   adehq?: Events_process_load;
   other: Events_process_load;
+  ram_attribution?: Events_machine_ram_attribution;
 };
 
 export type Common_ExtraCharges = {
@@ -8879,6 +8880,12 @@ export type Events_project_load = {
 export type Events_process_load = {
   cpu_hundredths: number | null;
   rss_bytes: number;
+};
+
+export type Events_machine_ram_attribution = {
+  projects: Record<string, number>;
+  adehq_bytes?: number;
+  unassigned_bytes?: number;
 };
 
 export type Common_LastKnownExtraCharges = {

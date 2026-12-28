@@ -5340,6 +5340,26 @@ export const en = {
         `${gigabytes.format(used)} / ${gigabytes.format(total)} GB`,
       capacityValue: (bytes: number, totalBytes: number) =>
         `${gibibytes(bytes)} / ${gibibytes(totalBytes)} GiB`,
+      machineMeasurements: {
+        cpu: "Processor",
+        ram: "RAM",
+        disk: "Projects disk",
+        occupied: (value: string) => `Used ${value}`,
+        capacity: (used: number, total: number) =>
+          `Used ${gibibytes(used)} of ${gibibytes(total)} GiB`,
+        free: (bytes: number) => `${gibibytes(bytes)} GiB free`,
+        cpuColumn: "Processor, %",
+        ramColumn: "RAM, GiB",
+        breakdown: "Load by project",
+        itemColumn: "Projects and processes",
+        rest: "System and other",
+        total: "Total used",
+        idle: (count: number) =>
+          `Projects without load (${numbers.format(count)})`,
+        approximate: "RAM use by project and process is approximate.",
+        cpuAmount: (hundredths: number) => numbers.format(hundredths / 100),
+        ramAmount: (tenths: number) => numbers.format(tenths / 10),
+      },
     },
     models: {
       title: "Models",

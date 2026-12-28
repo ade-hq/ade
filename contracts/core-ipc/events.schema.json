@@ -76,7 +76,20 @@
         "projects": { "type": "array", "items": { "$ref": "#/$defs/project_load" } },
         "unassigned": { "$ref": "#/$defs/process_load" },
         "adehq": { "$ref": "#/$defs/process_load" },
-        "other": { "$ref": "#/$defs/process_load" }
+        "other": { "$ref": "#/$defs/process_load" },
+        "ram_attribution": { "$ref": "#/$defs/machine_ram_attribution" }
+      }
+    },
+    "machine_ram_attribution": {
+      "type": "object",
+      "required": ["projects"],
+      "properties": {
+        "projects": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "adehq_bytes": { "type": "integer", "minimum": 0 },
+        "unassigned_bytes": { "type": "integer", "minimum": 0 }
       }
     },
     "machine_load_updated": {

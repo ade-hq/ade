@@ -28,7 +28,7 @@ function MachineLoad() {
         <>
           <MachineMeters machine={machine()} />
           <Show when={ready()}>
-            {(load) => <MachineBreakdown attribution={load().attribution} />}
+            {(load) => <MachineBreakdown machine={load()} />}
           </Show>
         </>
       ) : (

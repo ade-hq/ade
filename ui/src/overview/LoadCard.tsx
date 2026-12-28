@@ -5,29 +5,27 @@ import type {
   Events_machine_load,
   Events_process_load,
 } from "../ipc/wire.generated";
-import {
-  ChartIcon,
-  ChipIcon,
-  DatabaseIcon,
-  GpuIcon,
-  MemoryIcon,
-} from "../shell/icons";
+import { ChipIcon, DatabaseIcon, GpuIcon, MemoryIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { MachineBreakdown, noCpu, ProjectBreakdown } from "./LoadBreakdown";
 import { OverviewSourceContext, type LoadSample } from "./overview-source";
 import { Bar, NoData, RowBlock, noValue, usageTone } from "./parts";
 
 const text = strings.overview.load;
+const machineText = text.machineMeasurements;
 
 function Meter(props: {
   icon: JSX.Element;
   label: string;
   value: string;
   share: number | null;
-  free?: boolean;
+  note?: string;
+  projectDisk?: boolean;
 }) {
   return (
-    <li class="ov-meter">
+    <li
+      class={props.projectDisk ? "ov-meter ov-meter-project-disk" : "ov-meter"}
+    >
       <span class="ov-meter-label">
         {props.icon}
         {props.label}
@@ -36,15 +34,17 @@ function Meter(props: {
         {props.value}
       </span>
       <Show when={props.share !== null}>
-        <Bar
-          value={props.share ?? 0}
-          tone={usageTone(
-            props.free ? 100 - (props.share ?? 0) : (props.share ?? 0),
-          )}
-        />
+        <Bar value={props.share ?? 0} tone={usageTone(props.share ?? 0)} />
+      </Show>
+      <Show when={props.note}>
+        <span class="ov-meter-note">{props.note}</span>
       </Show>
     </li>
   );
+}
+
+function capacityShare(used: number, total: number) {
+  return total > 0 ? (100 * used) / total : null;
 }
 
 /** The computer's meters, here and in «Ресурсы». */
@@ -61,53 +61,49 @@ export function MachineMeters(props: { machine?: Events_machine_load }) {
   };
   return (
     <Show when={ready()} fallback={<NoData text={message()} />}>
-      {(load) => (
-        <ul class="ov-meters ov-meters-machine">
-          <Meter
-            icon={<ChipIcon />}
-            label={text.cpu}
-            value={
-              load().cpu_percent === null
-                ? noCpu(away())
-                : strings.percentOf(load().cpu_percent ?? 0)
-            }
-            share={load().cpu_percent}
-          />
-          <Meter
-            icon={<MemoryIcon />}
-            label={text.ram}
-            value={text.capacityValue(
-              load().ram_used_bytes,
-              load().ram_total_bytes,
-            )}
-            share={
-              load().ram_total_bytes > 0
-                ? (100 * load().ram_used_bytes) / load().ram_total_bytes
-                : null
-            }
-          />
-          <Meter
-            icon={<DatabaseIcon />}
-            label={text.disk}
-            free
-            value={text.capacityValue(
-              load().disk_available_bytes,
-              load().disk_total_bytes,
-            )}
-            share={
-              load().disk_total_bytes > 0
-                ? (100 * load().disk_available_bytes) / load().disk_total_bytes
-                : null
-            }
-          />
-          <Meter
-            icon={<ChartIcon />}
-            label={text.average}
-            value={text.averageValue(load().load_1m_hundredths / 100)}
-            share={null}
-          />
-        </ul>
-      )}
+      {(load) => {
+        const occupiedDisk = () =>
+          Math.max(0, load().disk_total_bytes - load().disk_available_bytes);
+        return (
+          <ul class="ov-meters ov-meters-machine">
+            <Meter
+              icon={<ChipIcon />}
+              label={machineText.cpu}
+              value={
+                load().cpu_percent === null
+                  ? noCpu(away())
+                  : machineText.occupied(
+                      strings.percentOf(load().cpu_percent ?? 0),
+                    )
+              }
+              share={load().cpu_percent}
+            />
+            <Meter
+              icon={<MemoryIcon />}
+              label={machineText.ram}
+              value={machineText.capacity(
+                load().ram_used_bytes,
+                load().ram_total_bytes,
+              )}
+              share={capacityShare(
+                load().ram_used_bytes,
+                load().ram_total_bytes,
+              )}
+            />
+            <Meter
+              projectDisk
+              icon={<DatabaseIcon />}
+              label={machineText.disk}
+              value={machineText.capacity(
+                occupiedDisk(),
+                load().disk_total_bytes,
+              )}
+              share={capacityShare(occupiedDisk(), load().disk_total_bytes)}
+              note={machineText.free(load().disk_available_bytes)}
+            />
+          </ul>
+        );
+      }}
     </Show>
   );
 }
@@ -118,7 +114,7 @@ function sampleSummary(load: LoadSample | null): string {
   return [
     `${text.cpu} ${strings.percentOf(load.cpu)}`,
     `${text.ram} ${text.ramValue(load.ramUsedGb, load.ramTotalGb)}`,
-    `${text.gpu} ${load.gpu === null ? text.noGpu : strings.percentOf(load.gpu)}`,
+    `${text.gpu} ${load.gpu === null ? text.noGpu : machineText.occupied(strings.percentOf(load.gpu))}`,
   ].join(" · ");
 }
 
@@ -187,9 +183,7 @@ export function LoadCard(props: {
             </div>
             <MachineMeters machine={machine()} />
             <Show when={ready()}>
-              {(machine) => (
-                <MachineBreakdown attribution={machine().attribution} />
-              )}
+              {(machine) => <MachineBreakdown machine={machine()} />}
             </Show>
           </dialog>
         )
@@ -251,20 +245,24 @@ export function LoadCard(props: {
               <Meter
                 icon={<ChipIcon />}
                 label={text.cpu}
-                value={strings.percentOf(load.cpu)}
+                value={machineText.occupied(strings.percentOf(load.cpu))}
                 share={load.cpu}
               />
               <Meter
                 icon={<MemoryIcon />}
                 label={text.ram}
-                value={text.ramValue(load.ramUsedGb, load.ramTotalGb)}
-                share={(load.ramUsedGb / load.ramTotalGb) * 100}
+                value={machineText.occupied(
+                  text.ramValue(load.ramUsedGb, load.ramTotalGb),
+                )}
+                share={capacityShare(load.ramUsedGb, load.ramTotalGb)}
               />
               <Meter
                 icon={<GpuIcon />}
                 label={text.gpu}
                 value={
-                  load.gpu === null ? text.noGpu : strings.percentOf(load.gpu)
+                  load.gpu === null
+                    ? text.noGpu
+                    : machineText.occupied(strings.percentOf(load.gpu))
                 }
                 share={load.gpu}
               />
