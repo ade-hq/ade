@@ -1,0 +1,417 @@
+diff --git a/ui/src/accounts/AccountPlanStatus.tsx b/ui/src/accounts/AccountPlanStatus.tsx
+index 37b422d71b6b163f38a438b38335403f87135d91..8e6579856f37481a0d3d26d0b2bcb16d4e3ef7ae 100644
+--- a/ui/src/accounts/AccountPlanStatus.tsx
++++ b/ui/src/accounts/AccountPlanStatus.tsx
+@@ -183,6 +183,8 @@ export function usePlanPreview(input: {
+   automaticAccounts?: boolean;
+   plan?: () => Plan | undefined;
+   version: () => readonly unknown[];
++  /** The part of `version` without which an answer is not of now. */
++  about?: () => readonly unknown[];
+ }) {
+   const [loading, setLoading] = createSignal(false);
+   /** What an answer is about. A draft is judged by the accounts of its moment, so they belong to it. */
+@@ -200,8 +202,10 @@ export function usePlanPreview(input: {
+     },
+     { equals: sameStamp },
+   );
++  const facts = createMemo(() => input.about?.() ?? [], { equals: sameStamp });
+   const [answered, setAnswered] = createSignal<{
+     subject: ReturnType<typeof subject>;
++    facts?: readonly unknown[];
+     result?: Result<"account.plan.preview">;
+     error?: CoreError;
+   }>();
+@@ -212,6 +216,11 @@ export function usePlanPreview(input: {
+   };
+   const result = () => current()?.result;
+   const error = () => current()?.error;
++  /** The last answer is about the facts of now: a refused or late one leaves an older answer. */
++  const ofNow = () => {
++    const held = current();
++    return !!held?.result && held.facts === facts();
++  };
+   const inputs = createMemo(() => [subject(), ...input.version()] as const, {
+     equals: sameStamp,
+   });
+@@ -222,6 +231,7 @@ export function usePlanPreview(input: {
+     if (retry !== undefined) return;
+     const asked = untrack(inputs);
+     const [about] = asked;
++    const askedOf = untrack(facts);
+     const [actions, project_id, role_id, plan] = about;
+     if (!actions || !project_id || (!role_id && !input.automaticAccounts))
+       return;
+@@ -244,7 +254,7 @@ export function usePlanPreview(input: {
+         return;
+       }
+       skippedDirtyReply = false;
+-      setAnswered({ subject: about, result: reply });
++      setAnswered({ subject: about, facts: askedOf, result: reply });
+       setLoading(false);
+     } catch (problem) {
+       if (!stillWanted() || notConnected(problem)) return;
+@@ -281,7 +291,7 @@ export function usePlanPreview(input: {
+     pacer.stop();
+   });
+   const accounts = () => input.actions()?.list() ?? [];
+-  return { result, error, loading, accounts };
++  return { result, error, loading, accounts, ofNow };
+ }
+ 
+ export function AccountPlanStatus(props: {
+@@ -606,6 +616,11 @@ export function usePlanRead(input: PlanInput) {
+     mode,
+     result: () => current()?.result,
+     error: () => current()?.error,
++    /** The last answer where it was a failed one, a new object for each. */
++    failed: () => {
++      const last = current();
++      return last?.mode === "unknown" ? last : undefined;
++    },
+     /** Unknown while the plan is not read. */
+     atLimit: () => {
+       const plan = current()?.result?.plan;
+@@ -624,15 +639,32 @@ export function useRoleAccountPlan(input: {
+ }) {
+   const projectId =
+     input.projectId ?? (() => input.terminal()?.project_id ?? undefined);
+-  const { mode, atLimit } = usePlanRead({
++  const [again, setAgain] = createSignal(0);
++  const { mode, atLimit, failed } = usePlanRead({
+     actions: input.actions,
+     projectId,
++    asked: again,
+   });
+   const enabled = () => mode() === "managed";
+   const preview = usePlanPreview({
+     actions: input.actions,
+     projectId: () => (enabled() ? projectId() : undefined),
+     roleId: () => input.terminal()?.agent?.role_id,
++    about: () => {
++      const tab = input.terminal();
++      const account = tab?.accounts?.[0]?.account_id;
++      return [
++        input
++          .actions()
++          ?.list()
++          .find((row) => row.id === account),
++        projectId() && input.actions()?.projectRevision(projectId()!),
++        tab?.generation,
++        tab?.state,
++        tab?.limit_room,
++        tab?.bound_lifted,
++      ] as const;
++    },
+     version: () => {
+       const tab = input.terminal();
+       return [
+@@ -640,6 +672,8 @@ export function useRoleAccountPlan(input: {
+         projectId() && input.actions()?.projectRevision(projectId()!),
+         tab?.generation,
+         tab?.state,
++        tab?.limit_room,
++        tab?.bound_lifted,
+         tab?.agent?.session.verification,
+         tab?.account_move_blocked?.block_id,
+         tab && blockedByHold(tab),
+@@ -667,6 +701,12 @@ export function useRoleAccountPlan(input: {
+   };
+   return {
+     mode,
++    /** The answer that did not say the plan, a new object for each. */
++    failed,
++    /** Reads the plan once more. */
++    readAgain: () => {
++      setAgain((times) => times + 1);
++    },
+     enabled,
+     atLimit,
+     preview,
+diff --git a/ui/src/accounts/gates.ts b/ui/src/accounts/gates.ts
+index 7d111568f40fd170e0579fa487eaa0e2a086b3ec..0c8259c766e240e8091c6f04dd5c50b62233dedb 100644
+--- a/ui/src/accounts/gates.ts
++++ b/ui/src/accounts/gates.ts
+@@ -125,6 +125,15 @@ type ReachedBound = {
+   resetsAt: string | null | undefined;
+ };
+ 
++/** The ceiling and the project's share, where they hold the account by `now`. */
++function gateBounds(gates: RoleGate[], now: number): ReachedBound[] {
++  return gates.flatMap((one) =>
++    one.limit != null && holds(one, now)
++      ? [{ kind: one.kind, limit: one.limit, resetsAt: one.gate?.resets_at }]
++      : [],
++  );
++}
++
+ /** The bounds of the project's plan that hold the account by `now`. */
+ function planBounds(
+   gates: Common_AccountPlanGate[],
+@@ -141,6 +150,24 @@ function planBounds(
+   });
+ }
+ 
++/** A bound of nothing lets no agent start, and no reset ends that. */
++const ofNothing = ({ kind, limit }: ReachedBound) =>
++  limit === 0 && kind !== "overflow";
++
++/** The bound that holds the account longest: a start before its end is refused. */
++function longest(held: ReachedBound[]): ReachedBound | undefined {
++  const end = (bound: ReachedBound) =>
++    ofNothing(bound)
++      ? Infinity
++      : bound.resetsAt
++        ? Date.parse(bound.resetsAt)
++        : Number.MAX_VALUE;
++  return held.reduce<ReachedBound | undefined>(
++    (last, bound) => (last && end(last) >= end(bound) ? last : bound),
++    undefined,
++  );
++}
++
+ /**
+  * What the person does before or beside a start: `signIn`, sign in to the
+  * account; `change`, raise or remove this bound. No `line`: another one speaks
+@@ -153,8 +180,9 @@ export type OwnStart = {
+ };
+ 
+ /** A bound that holds the account, and what the person does about it. */
+-function boundHolds({ kind, limit, resetsAt }: ReachedBound): OwnStart {
+-  if (limit === 0 && kind !== "overflow")
++function boundHolds(bound: ReachedBound): OwnStart {
++  const { kind, limit, resetsAt } = bound;
++  if (kind !== "overflow" && ofNothing(bound))
+     return { line: text.nothingStarts[kind], signIn: false, change: kind };
+   const reset = resetsAt ?? null;
+   const reached = {
+@@ -182,6 +210,8 @@ export type StopFacts = {
+   /** The account's ceiling and the project's share, and the bounds of its plan. */
+   gates: RoleGate[];
+   plan: Common_AccountPlanGate[];
++  /** All of them are of now. Without that nobody knows whether a start is refused. */
++  known: boolean;
+   /** The subscription's own limit refuses a start now, and another line says so. */
+   full: boolean;
+   signedOut: boolean;
+@@ -190,7 +220,8 @@ export type StopFacts = {
+ /**
+  * What the person has to do where nothing else starts the agent that adehq
+  * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
+- * holds the account now comes first, since the start is refused there.
++ * holds the account now comes first, since the start is refused there; the
++ * recorded stop speaks where nothing newer is known of its bound.
+  * Null where `roleGateLine` has the words.
+  */
+ export function ownStartLine(facts: StopFacts): OwnStart | null {
+@@ -206,23 +237,14 @@ export function ownStartLine(facts: StopFacts): OwnStart | null {
+     return line === null ? null : starts(line);
+   }
+   const limit = stop.limit_percent;
+-  const holding =
+-    room || lifted || passed(stop.resets_at, now)
+-      ? [
+-          ...facts.gates.flatMap((one) =>
+-            one.limit != null && holds(one, now)
+-              ? [
+-                  {
+-                    kind: one.kind,
+-                    limit: one.limit,
+-                    resetsAt: one.gate?.resets_at,
+-                  },
+-                ]
+-              : [],
+-          ),
+-          ...planBounds(facts.plan, now),
+-        ][0]
+-      : { kind, limit, resetsAt: stop.resets_at };
++  const present = [
++    ...gateBounds(facts.gates, now),
++    ...planBounds(facts.plan, now),
++  ];
++  const over = room || lifted || passed(stop.resets_at, now);
++  if (!over && !present.some((bound) => bound.kind === kind))
++    present.push({ kind, limit, resetsAt: stop.resets_at });
++  const holding = longest(present);
+   if (holding) return boundHolds(holding);
+   if (full) return { line: null, signIn: false };
+   // A sign-out takes the numbers away, so an unknown bound is not the reason then.
+@@ -232,6 +254,14 @@ export function ownStartLine(facts: StopFacts): OwnStart | null {
+       line: gateLine(unknown.kind, unknown.limit, unknown.gate, unknown.never),
+       signIn: false,
+     };
++  const planUnknown = facts.plan.some(
++    (one) =>
++      bounds[one.kind] &&
++      one.limit_percent !== null &&
++      one.gate.state === "unknown",
++  );
++  if (!facts.known || (planUnknown && !signedOut))
++    return { line: text.boundStopped[kind](limit), signIn: false };
+   const words = lifted
+     ? text.boundLifted
+     : room
+diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
+index 07a58b22003d1349bab9af17006eb1b50b0fa552..01438fc55472a7b21011beafee2916e059775503 100644
+--- a/ui/src/core/RoleTabHeader.tsx
++++ b/ui/src/core/RoleTabHeader.tsx
+@@ -23,6 +23,8 @@ import {
+ import {
+   accountSettingsId,
+   AccountPlanStatus,
++  PLAN_RETRY_MS,
++  planReadRefusal,
+   roleTitle,
+   useRoleAccountPlan,
+ } from "../accounts/AccountPlanStatus";
+@@ -191,7 +193,12 @@ import { sandboxReason } from "./errors";
+ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
+ import { HandoverStatus } from "./HandoverStatus";
+ import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
+-import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
++import {
++  createAnswerView,
++  ErrorMessage,
++  LiftHoldLink,
++  type AnswerView,
++} from "./parts";
+ import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
+ import type { RoleTask } from "./CoreRoster";
+ import { onlyPm } from "./sent-role";
+@@ -889,18 +896,25 @@ export function RoleTabHeader(props: {
+   // The project's share of the role's account, read again when the account's
+   // reading or the project's settings change, and at a shown reset time
+   // (accounts.md 4.4).
++  const [shareAsked, setShareAsked] = createSignal(0);
+   const projectShare = createMemo(async () => {
+     const actions = props.controls.accounts();
+     const project = props.terminal.project_id;
+     const id = currentAccount();
+     if (props.rosterStart || props.sandbox || !actions || !project || !id)
+       return null;
+-    liveAccount();
++    const account = liveAccount();
+     clock();
+-    actions.projectRevision(project);
+-    const result = await actions.getProject(project).catch(() => null);
+-    const gate = result?.shares?.find((share) => share.account_id === id);
+-    return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
++    shareAsked();
++    const revision = actions.projectRevision(project);
++    try {
++      const { settings, shares } = await actions.getProject(project);
++      const gate = shares?.find((share) => share.account_id === id);
++      const limit = gate && settings.limit_share_percent;
++      return { limit, gate, account, revision, failed: undefined };
++    } catch (error) {
++      return { account, revision, failed: { error } };
++    }
+   });
+   // ADE-531: whether the core would move this session by itself (accounts.md
+   // 5.3), asked only while a line that may stand unsent holds that move.
+@@ -955,9 +969,69 @@ export function RoleTabHeader(props: {
+         gate: account?.ceiling,
+         never: unmeasured(account),
+       },
+-      { kind: "share", limit: share?.limit, gate: share?.gate },
++      share && !share.failed
++        ? { kind: "share", limit: share.limit, gate: share.gate }
++        : { kind: "share", limit: undefined, gate: undefined },
+     ];
+   };
++  /** Whether the bounds above and those of the plan are of now, none late or refused. */
++  const boundsKnown = () => {
++    const account = liveAccount();
++    const actions = props.controls.accounts();
++    if (!account || !actions) return false;
++    const project = props.terminal.project_id;
++    if (!project) return true;
++    const mode = accountPlan.mode();
++    if (mode === "managed") return accountPlan.preview.ofNow();
++    const share = projectShare();
++    return (
++      mode === "none" &&
++      !!share &&
++      !share.failed &&
++      share.account === account &&
++      share.revision === actions.projectRevision(project)
++    );
++  };
++  /** A tab stopped at a bound waits for what holds the account now. */
++  const waitsForBounds = () => {
++    const stop = agent().gate_stop;
++    return (
++      !!stop &&
++      stop.gate !== "vendor_limit" &&
++      props.terminal.limit_goes_on === false &&
++      !!props.terminal.project_id
++    );
++  };
++  // The reads of the plan and of the share that failed there, a new object for each answer.
++  // The preview of the plan has its own words and tries again itself (AccountPlanStatus).
++  const planFailed = createMemo(() =>
++    waitsForBounds() ? accountPlan.failed() : undefined,
++  );
++  const shareFailed = createMemo(() =>
++    waitsForBounds() && accountPlan.mode() === "none"
++      ? projectShare()?.failed
++      : undefined,
++  );
++  const refusedForGood = ({ error }: { error?: unknown }) =>
++    error instanceof CoreError && error.payload.retryable === false;
++  /** One more read after each failed answer; a slow one is left to come. */
++  const readAfter = (
++    failed: () => { error?: unknown } | undefined,
++    readAgain: () => void,
++  ) =>
++    createEffect(failed, (failure) => {
++      if (!failure || refusedForGood(failure)) return;
++      const timer = setTimeout(readAgain, PLAN_RETRY_MS);
++      return () => clearTimeout(timer);
++    });
++  readAfter(planFailed, accountPlan.readAgain);
++  readAfter(shareFailed, () => {
++    setShareAsked((times) => times + 1);
++  });
++  const boundsRefused = () => {
++    const failure = planFailed() ?? shareFailed();
++    return failure && refusedForGood(failure) ? failure : undefined;
++  };
+   // The limit that stopped the role is over and only the person starts it. An account
+   // that has reached its next limit since still refuses the start, and its line says so.
+   const ownStart = () => {
+@@ -966,9 +1040,11 @@ export function RoleTabHeader(props: {
+     // The account's facts are read for such a stop alone, not in every tab.
+     if (!stop || goesOn !== false) return null;
+     const account = currentAccount();
+-    const planned = accountPlan.enabled()
+-      ? accountPlan.preview.result()?.limits
+-      : undefined;
++    const known = boundsKnown();
++    const planned =
++      known && accountPlan.enabled()
++        ? accountPlan.preview.result()?.limits
++        : undefined;
+     const signIn = readingAccount()?.sign_in.state;
+     return ownStartLine({
+       stop,
+@@ -978,6 +1054,7 @@ export function RoleTabHeader(props: {
+       lifted: props.terminal.bound_lifted,
+       gates: gates(),
+       plan: planned?.find((row) => row.account_id === account)?.gates ?? [],
++      known,
+       full: reachedLimit() !== undefined,
+       signedOut: signIn === "signed_out" || signIn === "expired",
+     });
+@@ -2492,6 +2569,11 @@ export function RoleTabHeader(props: {
+           </p>
+         )}
+       </Show>
++      <Show when={boundsRefused()}>
++        {(failure) => (
++          <ErrorMessage error={failure().error} plain texts={planReadRefusal} />
++        )}
++      </Show>
+       <Show when={launchWarning()}>
+         {(current) => (
+           <LaunchNotice

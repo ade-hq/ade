@@ -21078,11 +21078,18 @@ index 21bd825996186df159388fbad6121c1abbfb27ed..4498d150c3c17b0497b827454ebb4776
    "the chevron checks the source and copy target independently of the fresh launch",
    { tag: "@nightly-webkit" },
 diff --git a/ui/e2e/role-tab.spec.ts b/ui/e2e/role-tab.spec.ts
-index e3919b6d5868f591082c4532480008282238072b..6c3c1dc3c51a68b2b6d34255038d12f6519e42da 100644
+index e3919b6d5868f591082c4532480008282238072b..4618082c649f669c0005e1636c59268aaa850005 100644
 --- a/ui/e2e/role-tab.spec.ts
 +++ b/ui/e2e/role-tab.spec.ts
-@@ -12,9 +12,13 @@ import {
+@@ -7,14 +7,20 @@ import {
+   answerWith,
+   holdAnswers,
+   pressThroughAnswer,
++  receivedTimes,
+   refuseFromLoad,
+   refuseNoMore,
    releaseAnswers,
++  releaseNextAnswer,
    sentTimes,
  } from "./support/late-answer";
 +import * as control from "./support/control-core";
@@ -21095,7 +21102,7 @@ index e3919b6d5868f591082c4532480008282238072b..6c3c1dc3c51a68b2b6d34255038d12f6
    Common_AccountProjectSettings,
    Common_AccountProjectShare,
    Common_AdapterRole,
-@@ -3053,6 +3057,474 @@ test.describe("limit gates", () => {
+@@ -3053,6 +3059,688 @@ test.describe("limit gates", () => {
      }
    });
  
@@ -21511,6 +21518,220 @@ index e3919b6d5868f591082c4532480008282238072b..6c3c1dc3c51a68b2b6d34255038d12f6
 +          exact: true,
 +        }),
 +      ).toHaveCount(1);
++    });
++  }
++
++  // ADE-1075: a start is refused while a bound of now holds, so the tab first learns of those.
++  for (const language of ["ru", "en"] as const) {
++    const { gate } = { ru, en }[language].accounts;
++    const later = "2026-12-10T19:00:00.000Z";
++    const planPreview = "account.plan.preview";
++    const refused = { ru, en }[language].accounts.plan.readRefused;
++    const role = control.roles[1]!;
++    const tab = control.terminals[0]!;
++    const account = control.accounts[0]!;
++    const maximum = (limit_percent: number, state: "at" | "under") => ({
++      next: null,
++      active: null,
++      outcome: null,
++      limits: [
++        {
++          account_id: account.id,
++          gates: [
++            {
++              kind: "overflow_maximum" as const,
++              limit_percent,
++              gate: {
++                state,
++                percent: 85,
++                window: "five_hour",
++                resets_at: later,
++              },
++              vendor_percent: null,
++            },
++          ],
++        },
++      ],
++      skipped: [],
++      reason: null,
++      retry_at: null,
++      auto_move: false,
++      choice: null,
++    });
++    const openStopped = async (
++      page: Page,
++      stop: Common_AccountGateStop,
++      more: Partial<Common_Terminal>,
++      core: { preview?: ReturnType<typeof maximum>; account?: Common_Account },
++    ) => {
++      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
++      await page.addInitScript(
++        (value) => localStorage.setItem("ade.ui.language.v1", value),
++        language,
++      );
++      await control.addControlCore(page, {
++        available: true,
++        approvals: [],
++        sessions: [],
++        consents: [],
++        roles: [role],
++        terminals: [
++          {
++            ...tab,
++            state: "exited",
++            limit_goes_on: false,
++            ...more,
++            agent: { ...tab.agent!, notes: [], gate_stop: stop },
++          },
++        ],
++        accounts: [core.account ?? account],
++        launches: [],
++        ...(core.preview ? { planPreviews: { [role.id]: core.preview } } : {}),
++      });
++      await page.goto(
++        `/?project=${role.project_id}&tab=terminals&terminal=${tab.id}`,
++      );
++      return page.locator(".project-terminals .role-tab-header .role-tab-gate");
++    };
++    const overflow: Common_AccountGateStop = {
++      gate: "overflow_maximum",
++      limit_percent: 80,
++      percent: 85,
++      window: "five_hour",
++      resets_at: later,
++    };
++
++    for (const [name, preview, answered] of [
++      [
++        "still holds",
++        maximum(84, "at"),
++        `${gate.overflowExceeded(84, later)}. ${gate.startAfterReset}`,
++      ],
++      ["holds no more", maximum(90, "under"), gate.boundLifted.overflow(80)],
++    ] as const)
++      test(`a raised maximum that ${name} is told of once the plan has answered, ${language}`, async ({
++        page,
++      }) => {
++        await addLateAnswers(page, planPreview);
++        const line = await openStopped(
++          page,
++          overflow,
++          { bound_lifted: true },
++          { preview },
++        );
++        await answerIsLate(page);
++        await expect(line).toHaveText(gate.boundStopped.overflow(80));
++        await releaseAnswers(page);
++        await expect(line).toHaveText(answered);
++        // An answer from before a new reading is not of now.
++        await holdAnswers(page, planPreview);
++        await control.updateAccount(page, { ...account, updated_at: later });
++        await answerIsLate(page);
++        await expect(line).toHaveText(gate.boundStopped.overflow(80));
++        await releaseAnswers(page);
++        await expect(line).toHaveText(answered);
++      });
++
++    // Each read that says what holds the account now: the plan's preview, whether there is a
++    // plan, and the share of a project without one.
++    for (const [read, managed] of [
++      [planPreview, true],
++      ["account.plan.get", true],
++      ["account.project.get", false],
++    ] as const)
++      for (const passing of [true, false])
++        test(`${read} ${passing ? "fails once" : "is refused for good"}: nobody is sent to start before it answers, ${language}`, async ({
++          page,
++        }) => {
++          await addLateAnswers(page);
++          await refuseFromLoad(page, [read], passing);
++          const line = await openStopped(
++            page,
++            overflow,
++            { bound_lifted: true },
++            managed ? { preview: maximum(90, "under") } : {},
++          );
++          await expect.poll(() => receivedTimes(page, read)).toBeGreaterThan(0);
++          await expect(line).toHaveText(gate.boundStopped.overflow(80));
++          const refusal = page.locator(
++            ".project-terminals .role-tab-header .core-error",
++          );
++          if (passing) {
++            // The page asks again by itself.
++            await refuseNoMore(page, read);
++            await expect(line).toHaveText(gate.boundLifted.overflow(80));
++            await expect(refusal).toHaveCount(0);
++          } else await expect(refusal.locator("p").first()).toHaveText(refused);
++        });
++
++    // How the page asks again has no words of its own, so one language shows it.
++    if (language === "en")
++      for (const [read, other, managed] of [
++        ["account.plan.get", "account.project.get", true],
++        ["account.project.get", "account.plan.get", false],
++      ] as const)
++        test(`${read} that failed once is asked again once and may answer slowly`, async ({
++          page,
++        }) => {
++          await addLateAnswers(page);
++          await refuseFromLoad(page, [read], true);
++          const line = await openStopped(
++            page,
++            overflow,
++            { bound_lifted: true },
++            managed ? { preview: maximum(90, "under") } : {},
++          );
++          await expect.poll(() => receivedTimes(page, read)).toBeGreaterThan(0);
++          await expect(line).toHaveText(gate.boundStopped.overflow(80));
++          await holdAnswers(page, read);
++          await answerIsLate(page);
++          await refuseNoMore(page, read);
++          const asked = await sentTimes(page, read);
++          const askedOther = await sentTimes(page, other);
++          // Longer than two of the page's waits before another read (PLAN_RETRY_MS, 1.5 s).
++          await page.waitForTimeout(3_500);
++          await expect(line).toHaveText(gate.boundStopped.overflow(80));
++          expect(
++            await sentTimes(page, other),
++            "the read that did not fail is not asked again",
++          ).toBe(askedOther);
++          // The answer to the first of them is the one that counts.
++          await releaseNextAnswer(page);
++          await expect(line).toHaveText(gate.boundLifted.overflow(80));
++          expect(
++            await sentTimes(page, read),
++            "a read on its way is not asked again",
++          ).toBe(asked);
++        });
++
++    test(`a ceiling lowered before the reset is the one named, ${language}`, async ({
++      page,
++    }) => {
++      const ceiling = (
++        limit: number,
++        resets_at: string | null,
++      ): Common_Account => ({
++        ...account,
++        limit_ceiling_percent: limit,
++        ceiling: { state: "at", percent: 95, window: "five_hour", resets_at },
++      });
++      const line = await openStopped(
++        page,
++        { ...overflow, gate: "ceiling", limit_percent: 90, percent: 95 },
++        {},
++        { account: ceiling(90, later) },
++      );
++      await expect(line).toHaveText(
++        `${gate.ceilingReached(90, later)}. ${gate.startAfterReset}`,
++      );
++      await control.updateAccount(page, ceiling(50, later));
++      await expect(line).toHaveText(
++        `${gate.ceilingReached(50, later)}. ${gate.startAfterReset}`,
++      );
++      await control.updateAccount(page, ceiling(0, null));
++      await expect(line).toHaveText(
++        `${gate.nothingStarts.ceiling} ${gate.changeBound.ceiling}`,
++      );
 +    });
 +  }
 +
@@ -23336,6 +23557,53 @@ index 0000000000000000000000000000000000000000..2f309f53f6d1d662ee37fcbba018882d
 +    await page.keyboard.up("Enter");
 +  }
 +}
+diff --git a/ui/e2e/support/late-answer.ts b/ui/e2e/support/late-answer.ts
+index 2f8b1e17d69bb9a93e006fd05558afd3f37e8172..1bc4f083670ed52fab0ed89f42173a87f78f1650 100644
+--- a/ui/e2e/support/late-answer.ts
++++ b/ui/e2e/support/late-answer.ts
+@@ -11,6 +11,8 @@ type LateAnswers = {
+   results: Record<string, object>;
+   /** Operations that the core refuses; without it, none. */
+   refused?: string[];
++  /** The refusals pass by themselves: the page may ask again. */
++  passing?: boolean;
+   publish: (frame: object) => void;
+ };
+ 
+@@ -94,7 +96,7 @@ export async function addLateAnswers(page: Page, first?: string) {
+             error: {
+               code: "internal",
+               message: "the read failed",
+-              retryable: false,
++              retryable: late.passing === true,
+               admitted: false,
+               details: {},
+             },
+@@ -150,11 +152,19 @@ export const answerWith = (page: Page, op: string, result: object) =>
+     { op, result },
+   );
+ 
+-/** The core refuses `ops` from the page's load. Call it after `addLateAnswers`. */
+-export const refuseFromLoad = (page: Page, ops: string[]) =>
+-  page.addInitScript((names) => {
+-    (window as unknown as LateWindow).ADE_LATE_ANSWERS.refused = names;
+-  }, ops);
++/**
++ * The core refuses `ops` from the page's load. Call it after `addLateAnswers`.
++ * `passing`: it says that the same request can succeed later.
++ */
++export const refuseFromLoad = (page: Page, ops: string[], passing = false) =>
++  page.addInitScript(
++    ({ ops, passing }) => {
++      const late = (window as unknown as LateWindow).ADE_LATE_ANSWERS;
++      late.refused = ops;
++      late.passing = passing;
++    },
++    { ops, passing },
++  );
+ 
+ /** The core answers `op` again. */
+ export const refuseNoMore = (page: Page, op: string) =>
 diff --git a/ui/e2e/terminal-focus.spec.ts b/ui/e2e/terminal-focus.spec.ts
 index 737e442208b7ec0d4d8d00564d461c616c1481c0..78ea23ceb84e6afb67e31d3658ef7943b3f2dcc6 100644
 --- a/ui/e2e/terminal-focus.spec.ts
@@ -23726,7 +23994,7 @@ index ee92a52350915952e86bebb0287cc265bb897ea9..4103e760968d72a8d3d3146f5f48b70a
                setAsking(undefined);
                onSettled(() =>
 diff --git a/ui/src/accounts/AccountPlanStatus.tsx b/ui/src/accounts/AccountPlanStatus.tsx
-index c6ef2683ccfe44bb902abec1328723dc01f3d472..37b422d71b6b163f38a438b38335403f87135d91 100644
+index c6ef2683ccfe44bb902abec1328723dc01f3d472..8e6579856f37481a0d3d26d0b2bcb16d4e3ef7ae 100644
 --- a/ui/src/accounts/AccountPlanStatus.tsx
 +++ b/ui/src/accounts/AccountPlanStatus.tsx
 @@ -119,6 +119,12 @@ function commonPlanReason(reason: string, client?: Common_AccountClient) {
@@ -23742,6 +24010,132 @@ index c6ef2683ccfe44bb902abec1328723dc01f3d472..37b422d71b6b163f38a438b38335403f
      case "billing_unverified":
        return text.billing;
      case "account_held":
+@@ -177,6 +183,8 @@ export function usePlanPreview(input: {
+   automaticAccounts?: boolean;
+   plan?: () => Plan | undefined;
+   version: () => readonly unknown[];
++  /** The part of `version` without which an answer is not of now. */
++  about?: () => readonly unknown[];
+ }) {
+   const [loading, setLoading] = createSignal(false);
+   /** What an answer is about. A draft is judged by the accounts of its moment, so they belong to it. */
+@@ -194,8 +202,10 @@ export function usePlanPreview(input: {
+     },
+     { equals: sameStamp },
+   );
++  const facts = createMemo(() => input.about?.() ?? [], { equals: sameStamp });
+   const [answered, setAnswered] = createSignal<{
+     subject: ReturnType<typeof subject>;
++    facts?: readonly unknown[];
+     result?: Result<"account.plan.preview">;
+     error?: CoreError;
+   }>();
+@@ -206,6 +216,11 @@ export function usePlanPreview(input: {
+   };
+   const result = () => current()?.result;
+   const error = () => current()?.error;
++  /** The last answer is about the facts of now: a refused or late one leaves an older answer. */
++  const ofNow = () => {
++    const held = current();
++    return !!held?.result && held.facts === facts();
++  };
+   const inputs = createMemo(() => [subject(), ...input.version()] as const, {
+     equals: sameStamp,
+   });
+@@ -216,6 +231,7 @@ export function usePlanPreview(input: {
+     if (retry !== undefined) return;
+     const asked = untrack(inputs);
+     const [about] = asked;
++    const askedOf = untrack(facts);
+     const [actions, project_id, role_id, plan] = about;
+     if (!actions || !project_id || (!role_id && !input.automaticAccounts))
+       return;
+@@ -238,7 +254,7 @@ export function usePlanPreview(input: {
+         return;
+       }
+       skippedDirtyReply = false;
+-      setAnswered({ subject: about, result: reply });
++      setAnswered({ subject: about, facts: askedOf, result: reply });
+       setLoading(false);
+     } catch (problem) {
+       if (!stillWanted() || notConnected(problem)) return;
+@@ -275,7 +291,7 @@ export function usePlanPreview(input: {
+     pacer.stop();
+   });
+   const accounts = () => input.actions()?.list() ?? [];
+-  return { result, error, loading, accounts };
++  return { result, error, loading, accounts, ofNow };
+ }
+ 
+ export function AccountPlanStatus(props: {
+@@ -600,6 +616,11 @@ export function usePlanRead(input: PlanInput) {
+     mode,
+     result: () => current()?.result,
+     error: () => current()?.error,
++    /** The last answer where it was a failed one, a new object for each. */
++    failed: () => {
++      const last = current();
++      return last?.mode === "unknown" ? last : undefined;
++    },
+     /** Unknown while the plan is not read. */
+     atLimit: () => {
+       const plan = current()?.result?.plan;
+@@ -618,15 +639,32 @@ export function useRoleAccountPlan(input: {
+ }) {
+   const projectId =
+     input.projectId ?? (() => input.terminal()?.project_id ?? undefined);
+-  const { mode, atLimit } = usePlanRead({
++  const [again, setAgain] = createSignal(0);
++  const { mode, atLimit, failed } = usePlanRead({
+     actions: input.actions,
+     projectId,
++    asked: again,
+   });
+   const enabled = () => mode() === "managed";
+   const preview = usePlanPreview({
+     actions: input.actions,
+     projectId: () => (enabled() ? projectId() : undefined),
+     roleId: () => input.terminal()?.agent?.role_id,
++    about: () => {
++      const tab = input.terminal();
++      const account = tab?.accounts?.[0]?.account_id;
++      return [
++        input
++          .actions()
++          ?.list()
++          .find((row) => row.id === account),
++        projectId() && input.actions()?.projectRevision(projectId()!),
++        tab?.generation,
++        tab?.state,
++        tab?.limit_room,
++        tab?.bound_lifted,
++      ] as const;
++    },
+     version: () => {
+       const tab = input.terminal();
+       return [
+@@ -634,6 +672,8 @@ export function useRoleAccountPlan(input: {
+         projectId() && input.actions()?.projectRevision(projectId()!),
+         tab?.generation,
+         tab?.state,
++        tab?.limit_room,
++        tab?.bound_lifted,
+         tab?.agent?.session.verification,
+         tab?.account_move_blocked?.block_id,
+         tab && blockedByHold(tab),
+@@ -661,6 +701,12 @@ export function useRoleAccountPlan(input: {
+   };
+   return {
+     mode,
++    /** The answer that did not say the plan, a new object for each. */
++    failed,
++    /** Reads the plan once more. */
++    readAgain: () => {
++      setAgain((times) => times + 1);
++    },
+     enabled,
+     atLimit,
+     preview,
 diff --git a/ui/src/accounts/AccountsSettings.tsx b/ui/src/accounts/AccountsSettings.tsx
 index 6022029e0b803d033f62b550b0b3f0b2c14abe2e..7942e2f6d16a26908a966321ef8d684de1c49371 100644
 --- a/ui/src/accounts/AccountsSettings.tsx
@@ -23948,7 +24342,7 @@ index f871e800d187af62386fadfabd7d822b406f8361..5df7b3b4341658621ab6b022f32d608d
  const tokenReasons: readonly unknown[] = ["metered", "billing_unverified"];
  
 diff --git a/ui/src/accounts/gates.test.ts b/ui/src/accounts/gates.test.ts
-index 00eda1322c4aaf859a58bc5be1a45d58f4bdf1cf..7fb32e316da86d1e282044c4b71a0b1fe01c99f2 100644
+index 00eda1322c4aaf859a58bc5be1a45d58f4bdf1cf..25a73477202cb9982f6b83d647eda1aa54c3a551 100644
 --- a/ui/src/accounts/gates.test.ts
 +++ b/ui/src/accounts/gates.test.ts
 @@ -9,9 +9,12 @@ import { language, setLanguage, strings } from "../strings";
@@ -24012,7 +24406,7 @@ index 00eda1322c4aaf859a58bc5be1a45d58f4bdf1cf..7fb32e316da86d1e282044c4b71a0b1f
  describe("the role header's gate line", () => {
    test.each([
      [
-@@ -121,3 +165,148 @@ describe("the role header's gate line", () => {
+@@ -121,3 +165,220 @@ describe("the role header's gate line", () => {
      expect(commandWaitLine(reason, undefined, due - 1)).toBe(reason);
    });
  });
@@ -24035,6 +24429,7 @@ index 00eda1322c4aaf859a58bc5be1a45d58f4bdf1cf..7fb32e316da86d1e282044c4b71a0b1f
 +    lifted: undefined,
 +    gates: [],
 +    plan: [],
++    known: true,
 +    full: false,
 +    signedOut: false,
 +    ...change,
@@ -24143,6 +24538,77 @@ index 00eda1322c4aaf859a58bc5be1a45d58f4bdf1cf..7fb32e316da86d1e282044c4b71a0b1f
 +    );
 +  });
 +
++  test.each(kinds)(
++    "%s: no word of a start while nobody knows what holds the account now",
++    (gate, words) => {
++      const stop = { ...shareStop, gate, limit_percent: 80 };
++      const only = { line: text.boundStopped[words](80), signIn: false };
++      const unread = {
++        kind: gate,
++        limit_percent: 85,
++        gate: {
++          state: "unknown",
++          percent: null,
++          window: null,
++          resets_at: null,
++        },
++        vendor_percent: null,
++      } as const;
++      for (const over of [{ lifted: true }, { room: true }, { now: after }]) {
++        for (const signedOut of [false, true])
++          expect(
++            ownStartLine(facts({ stop, ...over, known: false, signedOut })),
++          ).toEqual(only);
++        expect(ownStartLine(facts({ stop, ...over, plan: [unread] }))).toEqual(
++          only,
++        );
++      }
++      // The stop itself still holds, and that is known.
++      expect(line({ stop, known: false })).toBe(line({ stop }));
++    },
++  );
++
++  test("a bound that is lower now is named before the reset of the old one", () => {
++    const later = "2026-12-10T19:00:00.000Z";
++    const stop = {
++      ...shareStop,
++      gate: "ceiling",
++      limit_percent: 90,
++      resets_at: later,
++    } as const;
++    const ceiling = (limit: number, resets_at: string | null): RoleGate => ({
++      kind: "ceiling",
++      limit,
++      gate: { state: "at", percent: 95, window: null, resets_at },
++    });
++    expect(line({ stop, gates: [ceiling(50, later)] })).toBe(
++      `${text.ceilingReached(50, later)}. ${text.startAfterReset}`,
++    );
++    expect(ownStartLine(facts({ stop, gates: [ceiling(0, null)] }))).toEqual({
++      line: text.nothingStarts.ceiling,
++      signIn: false,
++      change: "ceiling",
++    });
++    // Another bound of nothing holds after the reset too, and so does a later one.
++    const share = (limit: number, resets_at: string | null) => ({
++      kind: "five_hour_share" as const,
++      limit_percent: limit,
++      gate: { state: "at" as const, percent: 95, window: null, resets_at },
++      vendor_percent: null,
++    });
++    expect(line({ stop, plan: [share(0, null)] })).toBe(
++      text.nothingStarts.share,
++    );
++    const last = "2026-12-10T21:00:00.000Z";
++    for (const gates of [[], [ceiling(90, later)]])
++      expect(line({ stop, gates, plan: [share(40, last)] })).toBe(
++        `${text.shareReached(40, last)}. ${text.startAfterReset}`,
++      );
++    expect(line({ stop, plan: [share(40, reset)] })).toBe(
++      `${text.ceilingReached(90, later)}. ${text.startAfterReset}`,
++    );
++  });
++
 +  test("a signed-out account asks for the sign-in before the start", () => {
 +    const signIn = { line: text.signInAndStart, signIn: true };
 +    const vendor = { ...shareStop, gate: "vendor_limit" as const };
@@ -24162,7 +24628,7 @@ index 00eda1322c4aaf859a58bc5be1a45d58f4bdf1cf..7fb32e316da86d1e282044c4b71a0b1f
 +  });
 +});
 diff --git a/ui/src/accounts/gates.ts b/ui/src/accounts/gates.ts
-index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2a086b3ec 100644
+index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..0c8259c766e240e8091c6f04dd5c50b62233dedb 100644
 --- a/ui/src/accounts/gates.ts
 +++ b/ui/src/accounts/gates.ts
 @@ -2,6 +2,7 @@ import type {
@@ -24173,7 +24639,7 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
  } from "../ipc/wire.generated";
  import { strings } from "../strings";
  import { standingCeiling } from "./unmeasured";
-@@ -93,6 +94,152 @@ function holds(gate: RoleGate, now: number): boolean {
+@@ -93,6 +94,182 @@ function holds(gate: RoleGate, now: number): boolean {
    return gate.gate?.state === "at" && !passed(gate.gate.resets_at, now);
  }
  
@@ -24208,6 +24674,15 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +  resetsAt: string | null | undefined;
 +};
 +
++/** The ceiling and the project's share, where they hold the account by `now`. */
++function gateBounds(gates: RoleGate[], now: number): ReachedBound[] {
++  return gates.flatMap((one) =>
++    one.limit != null && holds(one, now)
++      ? [{ kind: one.kind, limit: one.limit, resetsAt: one.gate?.resets_at }]
++      : [],
++  );
++}
++
 +/** The bounds of the project's plan that hold the account by `now`. */
 +function planBounds(
 +  gates: Common_AccountPlanGate[],
@@ -24224,6 +24699,24 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +  });
 +}
 +
++/** A bound of nothing lets no agent start, and no reset ends that. */
++const ofNothing = ({ kind, limit }: ReachedBound) =>
++  limit === 0 && kind !== "overflow";
++
++/** The bound that holds the account longest: a start before its end is refused. */
++function longest(held: ReachedBound[]): ReachedBound | undefined {
++  const end = (bound: ReachedBound) =>
++    ofNothing(bound)
++      ? Infinity
++      : bound.resetsAt
++        ? Date.parse(bound.resetsAt)
++        : Number.MAX_VALUE;
++  return held.reduce<ReachedBound | undefined>(
++    (last, bound) => (last && end(last) >= end(bound) ? last : bound),
++    undefined,
++  );
++}
++
 +/**
 + * What the person does before or beside a start: `signIn`, sign in to the
 + * account; `change`, raise or remove this bound. No `line`: another one speaks
@@ -24236,8 +24729,9 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +};
 +
 +/** A bound that holds the account, and what the person does about it. */
-+function boundHolds({ kind, limit, resetsAt }: ReachedBound): OwnStart {
-+  if (limit === 0 && kind !== "overflow")
++function boundHolds(bound: ReachedBound): OwnStart {
++  const { kind, limit, resetsAt } = bound;
++  if (kind !== "overflow" && ofNothing(bound))
 +    return { line: text.nothingStarts[kind], signIn: false, change: kind };
 +  const reset = resetsAt ?? null;
 +  const reached = {
@@ -24265,6 +24759,8 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +  /** The account's ceiling and the project's share, and the bounds of its plan. */
 +  gates: RoleGate[];
 +  plan: Common_AccountPlanGate[];
++  /** All of them are of now. Without that nobody knows whether a start is refused. */
++  known: boolean;
 +  /** The subscription's own limit refuses a start now, and another line says so. */
 +  full: boolean;
 +  signedOut: boolean;
@@ -24273,7 +24769,8 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +/**
 + * What the person has to do where nothing else starts the agent that adehq
 + * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
-+ * holds the account now comes first, since the start is refused there.
++ * holds the account now comes first, since the start is refused there; the
++ * recorded stop speaks where nothing newer is known of its bound.
 + * Null where `roleGateLine` has the words.
 + */
 +export function ownStartLine(facts: StopFacts): OwnStart | null {
@@ -24289,23 +24786,14 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +    return line === null ? null : starts(line);
 +  }
 +  const limit = stop.limit_percent;
-+  const holding =
-+    room || lifted || passed(stop.resets_at, now)
-+      ? [
-+          ...facts.gates.flatMap((one) =>
-+            one.limit != null && holds(one, now)
-+              ? [
-+                  {
-+                    kind: one.kind,
-+                    limit: one.limit,
-+                    resetsAt: one.gate?.resets_at,
-+                  },
-+                ]
-+              : [],
-+          ),
-+          ...planBounds(facts.plan, now),
-+        ][0]
-+      : { kind, limit, resetsAt: stop.resets_at };
++  const present = [
++    ...gateBounds(facts.gates, now),
++    ...planBounds(facts.plan, now),
++  ];
++  const over = room || lifted || passed(stop.resets_at, now);
++  if (!over && !present.some((bound) => bound.kind === kind))
++    present.push({ kind, limit, resetsAt: stop.resets_at });
++  const holding = longest(present);
 +  if (holding) return boundHolds(holding);
 +  if (full) return { line: null, signIn: false };
 +  // A sign-out takes the numbers away, so an unknown bound is not the reason then.
@@ -24315,6 +24803,14 @@ index 6f83bd4267c5fc3369efae563e5bdf89c300e6e5..7d111568f40fd170e0579fa487eaa0e2
 +      line: gateLine(unknown.kind, unknown.limit, unknown.gate, unknown.never),
 +      signIn: false,
 +    };
++  const planUnknown = facts.plan.some(
++    (one) =>
++      bounds[one.kind] &&
++      one.limit_percent !== null &&
++      one.gate.state === "unknown",
++  );
++  if (!facts.known || (planUnknown && !signedOut))
++    return { line: text.boundStopped[kind](limit), signIn: false };
 +  const words = lifted
 +    ? text.boundLifted
 +    : room
@@ -25597,10 +26093,10 @@ index 7c7e13f5a93af6d588c7057713abb45a252d61c0..7a0e786900d7de3a12737b68e26a0f92
                        onClick={() => {
                          const tab = current();
 diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
-index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b50b0fa552 100644
+index e3a77331a490eddca42f7c99adcad00659b49641..01438fc55472a7b21011beafee2916e059775503 100644
 --- a/ui/src/core/RoleTabHeader.tsx
 +++ b/ui/src/core/RoleTabHeader.tsx
-@@ -15,13 +15,20 @@ import { RestartIcon, SwapIcon } from "../team/icons";
+@@ -15,13 +15,22 @@ import { RestartIcon, SwapIcon } from "../team/icons";
  import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
  import { backgroundWords } from "./background";
  import { useControlActions } from "./ApprovalRows";
@@ -25612,6 +26108,8 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
 +import {
 +  accountSettingsId,
    AccountPlanStatus,
++  PLAN_RETRY_MS,
++  planReadRefusal,
    roleTitle,
    useRoleAccountPlan,
  } from "../accounts/AccountPlanStatus";
@@ -25621,7 +26119,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    nextGateReset,
    roleGateLine,
    type RoleGate,
-@@ -66,7 +73,8 @@ import {
+@@ -66,7 +75,8 @@ import {
  import { aboveKeyboard } from "../shell/keyboard";
  import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
  import { PHONE_QUERY } from "../shell/phone";
@@ -25631,7 +26129,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
  import {
    createChargeProgress,
    pressChargeAccount,
-@@ -128,6 +136,7 @@ import {
+@@ -128,6 +138,7 @@ import {
  } from "./handover";
  import {
    accountCostHint,
@@ -25639,7 +26137,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    accountName,
    changedAccount,
    createLaunchPreview,
-@@ -143,7 +152,11 @@ import {
+@@ -143,7 +154,11 @@ import {
  import {
    createLegacyResolution,
    describeResolution,
@@ -25651,7 +26149,21 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    type ShownResolution,
  } from "./legacy-launch";
  import {
-@@ -194,16 +207,6 @@ const text = strings.terminal.role;
+@@ -178,7 +193,12 @@ import { sandboxReason } from "./errors";
+ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
+ import { HandoverStatus } from "./HandoverStatus";
+ import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
+-import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
++import {
++  createAnswerView,
++  ErrorMessage,
++  LiftHoldLink,
++  type AnswerView,
++} from "./parts";
+ import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
+ import type { RoleTask } from "./CoreRoster";
+ import { onlyPm } from "./sent-role";
+@@ -194,16 +214,6 @@ const text = strings.terminal.role;
  /** How long a new billing warning stands before a press under it counts. */
  const WARNING_STANDS_MS = 500;
  
@@ -25668,7 +26180,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
  /** The role and generation an action is meant for (adapters.md 8). */
  type RoleTarget = { role_id: string; expect_generation: number };
  
-@@ -343,14 +346,30 @@ export function ManagedLaunchNotice(props: {
+@@ -343,14 +353,30 @@ export function ManagedLaunchNotice(props: {
            const current = launch();
            return current.state === "preparing" ? undefined : current;
          };
@@ -25700,7 +26212,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
                </Show>
              }
            >
-@@ -369,7 +388,7 @@ export function ManagedLaunchNotice(props: {
+@@ -369,7 +395,7 @@ export function ManagedLaunchNotice(props: {
                  {/* ADE-266 (PM 12:04 a): the role's «Запустить» is the one
                      primary action; the notice retries, and links to the same
                      start in the terminal. */}
@@ -25709,7 +26221,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
                    <Show when={failure().retry}>
                      {(retry) => (
                        <button
-@@ -578,22 +597,27 @@ export function RoleTabHeader(props: {
+@@ -578,22 +604,27 @@ export function RoleTabHeader(props: {
    const [moveTo, setMoveTo] = createSignal("");
    const moveToId = createUniqueId();
    const confirmNoteId = createUniqueId();
@@ -25739,7 +26251,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
      props.controls.trackChargeCheck,
      props.controls.accounts,
    );
-@@ -605,15 +629,26 @@ export function RoleTabHeader(props: {
+@@ -605,15 +636,26 @@ export function RoleTabHeader(props: {
        setPending(undefined);
      },
    );
@@ -25767,7 +26279,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
      ) =>
      () => {
        setRestarted(false);
-@@ -622,18 +657,34 @@ export function RoleTabHeader(props: {
+@@ -622,18 +664,34 @@ export function RoleTabHeader(props: {
          run(shown);
          return;
        }
@@ -25803,7 +26315,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
      const now = target();
      if (
        now.role_id !== action.target.role_id ||
-@@ -643,9 +694,11 @@ export function RoleTabHeader(props: {
+@@ -643,9 +701,11 @@ export function RoleTabHeader(props: {
        setRestarted(true);
        return;
      }
@@ -25816,7 +26328,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    };
    const agent = () => props.terminal.agent!;
    const tabModel = () =>
-@@ -719,6 +772,59 @@ export function RoleTabHeader(props: {
+@@ -719,6 +779,59 @@ export function RoleTabHeader(props: {
    };
    // The move form's notices, over its button.
    const press = createPress();
@@ -25876,10 +26388,105 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    const losesLine = press.hold(() => props.terminal.unsent_line);
    const moveUnverified = () => !moveBilling()?.verified;
    const billingUnverified = press.hold(moveUnverified);
-@@ -852,18 +958,73 @@ export function RoleTabHeader(props: {
-       { kind: "share", limit: share?.limit, gate: share?.gate },
+@@ -783,18 +896,25 @@ export function RoleTabHeader(props: {
+   // The project's share of the role's account, read again when the account's
+   // reading or the project's settings change, and at a shown reset time
+   // (accounts.md 4.4).
++  const [shareAsked, setShareAsked] = createSignal(0);
+   const projectShare = createMemo(async () => {
+     const actions = props.controls.accounts();
+     const project = props.terminal.project_id;
+     const id = currentAccount();
+     if (props.rosterStart || props.sandbox || !actions || !project || !id)
+       return null;
+-    liveAccount();
++    const account = liveAccount();
+     clock();
+-    actions.projectRevision(project);
+-    const result = await actions.getProject(project).catch(() => null);
+-    const gate = result?.shares?.find((share) => share.account_id === id);
+-    return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
++    shareAsked();
++    const revision = actions.projectRevision(project);
++    try {
++      const { settings, shares } = await actions.getProject(project);
++      const gate = shares?.find((share) => share.account_id === id);
++      const limit = gate && settings.limit_share_percent;
++      return { limit, gate, account, revision, failed: undefined };
++    } catch (error) {
++      return { account, revision, failed: { error } };
++    }
+   });
+   // ADE-531: whether the core would move this session by itself (accounts.md
+   // 5.3), asked only while a line that may stand unsent holds that move.
+@@ -849,21 +969,139 @@ export function RoleTabHeader(props: {
+         gate: account?.ceiling,
+         never: unmeasured(account),
+       },
+-      { kind: "share", limit: share?.limit, gate: share?.gate },
++      share && !share.failed
++        ? { kind: "share", limit: share.limit, gate: share.gate }
++        : { kind: "share", limit: undefined, gate: undefined },
      ];
    };
++  /** Whether the bounds above and those of the plan are of now, none late or refused. */
++  const boundsKnown = () => {
++    const account = liveAccount();
++    const actions = props.controls.accounts();
++    if (!account || !actions) return false;
++    const project = props.terminal.project_id;
++    if (!project) return true;
++    const mode = accountPlan.mode();
++    if (mode === "managed") return accountPlan.preview.ofNow();
++    const share = projectShare();
++    return (
++      mode === "none" &&
++      !!share &&
++      !share.failed &&
++      share.account === account &&
++      share.revision === actions.projectRevision(project)
++    );
++  };
++  /** A tab stopped at a bound waits for what holds the account now. */
++  const waitsForBounds = () => {
++    const stop = agent().gate_stop;
++    return (
++      !!stop &&
++      stop.gate !== "vendor_limit" &&
++      props.terminal.limit_goes_on === false &&
++      !!props.terminal.project_id
++    );
++  };
++  // The reads of the plan and of the share that failed there, a new object for each answer.
++  // The preview of the plan has its own words and tries again itself (AccountPlanStatus).
++  const planFailed = createMemo(() =>
++    waitsForBounds() ? accountPlan.failed() : undefined,
++  );
++  const shareFailed = createMemo(() =>
++    waitsForBounds() && accountPlan.mode() === "none"
++      ? projectShare()?.failed
++      : undefined,
++  );
++  const refusedForGood = ({ error }: { error?: unknown }) =>
++    error instanceof CoreError && error.payload.retryable === false;
++  /** One more read after each failed answer; a slow one is left to come. */
++  const readAfter = (
++    failed: () => { error?: unknown } | undefined,
++    readAgain: () => void,
++  ) =>
++    createEffect(failed, (failure) => {
++      if (!failure || refusedForGood(failure)) return;
++      const timer = setTimeout(readAgain, PLAN_RETRY_MS);
++      return () => clearTimeout(timer);
++    });
++  readAfter(planFailed, accountPlan.readAgain);
++  readAfter(shareFailed, () => {
++    setShareAsked((times) => times + 1);
++  });
++  const boundsRefused = () => {
++    const failure = planFailed() ?? shareFailed();
++    return failure && refusedForGood(failure) ? failure : undefined;
++  };
 +  // The limit that stopped the role is over and only the person starts it. An account
 +  // that has reached its next limit since still refuses the start, and its line says so.
 +  const ownStart = () => {
@@ -25888,9 +26495,11 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
 +    // The account's facts are read for such a stop alone, not in every tab.
 +    if (!stop || goesOn !== false) return null;
 +    const account = currentAccount();
-+    const planned = accountPlan.enabled()
-+      ? accountPlan.preview.result()?.limits
-+      : undefined;
++    const known = boundsKnown();
++    const planned =
++      known && accountPlan.enabled()
++        ? accountPlan.preview.result()?.limits
++        : undefined;
 +    const signIn = readingAccount()?.sign_in.state;
 +    return ownStartLine({
 +      stop,
@@ -25900,6 +26509,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
 +      lifted: props.terminal.bound_lifted,
 +      gates: gates(),
 +      plan: planned?.find((row) => row.account_id === account)?.gates ?? [],
++      known,
 +      full: reachedLimit() !== undefined,
 +      signedOut: signIn === "signed_out" || signIn === "expired",
 +    });
@@ -25958,7 +26568,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    /** The role account's reading, as the core last published it or listed it. */
    const readingAccount = () =>
      liveAccount() ??
-@@ -1072,7 +1233,7 @@ export function RoleTabHeader(props: {
+@@ -1072,7 +1310,7 @@ export function RoleTabHeader(props: {
    const busyWith = () =>
      !props.controls.client() || props.controls.elsewhere()
        ? "disconnected"
@@ -25967,7 +26577,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
          ? "busy"
          : handingOver()
            ? "handover"
-@@ -1087,7 +1248,9 @@ export function RoleTabHeader(props: {
+@@ -1087,7 +1325,9 @@ export function RoleTabHeader(props: {
    const sessionFileReason = () => moveSessionFileReason(props.terminal);
    const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
    const resumeReason = () =>
@@ -25978,7 +26588,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    /** Why the session itself cannot go on, apart from what the role waits for. */
    const sessionReason = () => {
      const { session, notes } = agent();
-@@ -1389,6 +1552,28 @@ export function RoleTabHeader(props: {
+@@ -1389,6 +1629,28 @@ export function RoleTabHeader(props: {
            account_id: restoreLimit() ? currentAccount() : undefined,
            expect_account_id: resolution?.resolution.binding.account_id,
          };
@@ -26007,7 +26617,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    /** Restart the role on the account shown at the press, whatever a confirmation takes. */
    const relaunches =
      (
-@@ -1402,16 +1587,18 @@ export function RoleTabHeader(props: {
+@@ -1402,16 +1664,18 @@ export function RoleTabHeader(props: {
        const resolution = legacyVisible()
          ? resolutions[session].shown()
          : undefined;
@@ -26031,7 +26641,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
          const args = request(target());
          then(() =>
            props.controls.refuseLaunch(
-@@ -1427,6 +1614,15 @@ export function RoleTabHeader(props: {
+@@ -1427,6 +1691,15 @@ export function RoleTabHeader(props: {
          return;
        }
        const shown = request(target());
@@ -26047,7 +26657,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
        const chargeAccount = () =>
          pressChargeAccount(
            launchPreviews[session].preview(),
-@@ -1440,19 +1636,28 @@ export function RoleTabHeader(props: {
+@@ -1440,19 +1713,28 @@ export function RoleTabHeader(props: {
        then(
          guarded(
            label,
@@ -26079,7 +26689,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
          ),
        );
      };
-@@ -1668,7 +1873,11 @@ export function RoleTabHeader(props: {
+@@ -1668,7 +1950,11 @@ export function RoleTabHeader(props: {
        if (current && current !== pack.previous) closeOptions();
        else if (error) {
          setPressedPack(undefined);
@@ -26092,7 +26702,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
        }
      },
    );
-@@ -1688,33 +1897,35 @@ export function RoleTabHeader(props: {
+@@ -1688,33 +1974,35 @@ export function RoleTabHeader(props: {
            }),
          },
        };
@@ -26144,7 +26754,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
        const args = { ...request.args, ...target() };
        setReplaced(args.expect_generation);
        props.controls.setPressedForm(agent().role_id);
-@@ -1725,9 +1936,27 @@ export function RoleTabHeader(props: {
+@@ -1725,9 +2013,27 @@ export function RoleTabHeader(props: {
        );
        return;
      }
@@ -26175,7 +26785,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    };
    const openMenu = () => {
      // A role that starts gets the actions of a running one. For a stopped
-@@ -1881,11 +2110,14 @@ export function RoleTabHeader(props: {
+@@ -1881,11 +2187,14 @@ export function RoleTabHeader(props: {
        ),
      );
    };
@@ -26193,7 +26803,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    const managedNoteId = createUniqueId();
    /** The account «Запустить» of a stopped agent starts on. */
    const startAccount = () =>
-@@ -1927,11 +2159,17 @@ export function RoleTabHeader(props: {
+@@ -1927,11 +2236,17 @@ export function RoleTabHeader(props: {
        (!props.startOnly || (props.rosterStart && launch.roster)) &&
        props.controls.action.running() &&
        props.controls.activity() === "startingRole" &&
@@ -26211,7 +26821,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
      (props.startRefused && !resolutions[startSession()].retrying())
        ? undefined
        : startAccount();
-@@ -2018,7 +2256,7 @@ export function RoleTabHeader(props: {
+@@ -2018,7 +2333,7 @@ export function RoleTabHeader(props: {
    const startAction = () => (
      <RoleAction
        label={
@@ -26220,7 +26830,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
            ? strings.core.launchAccount.checkingCharges
            : props.startOnly && !props.rosterStart
              ? startsResume()
-@@ -2026,13 +2264,16 @@ export function RoleTabHeader(props: {
+@@ -2026,13 +2341,16 @@ export function RoleTabHeader(props: {
                : text.newSession
              : text.start
        }
@@ -26238,7 +26848,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
        keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
        describedBy={
          props.startOnly
-@@ -2235,6 +2476,19 @@ export function RoleTabHeader(props: {
+@@ -2235,9 +2553,27 @@ export function RoleTabHeader(props: {
          {(reason) => (
            <p class="role-tab-gate" role="status">
              {reason()}
@@ -26258,7 +26868,15 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
            </p>
          )}
        </Show>
-@@ -2358,10 +2612,8 @@ export function RoleTabHeader(props: {
++      <Show when={boundsRefused()}>
++        {(failure) => (
++          <ErrorMessage error={failure().error} plain texts={planReadRefusal} />
++        )}
++      </Show>
+       <Show when={launchWarning()}>
+         {(current) => (
+           <LaunchNotice
+@@ -2358,10 +2694,8 @@ export function RoleTabHeader(props: {
            class="core-confirm"
            role="group"
            aria-label={text.confirmRunning}
@@ -26271,7 +26889,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
            onKeyDown={(event) => {
              if (event.key !== "Escape") return;
              if (panel()) closeOptions();
-@@ -2374,13 +2626,26 @@ export function RoleTabHeader(props: {
+@@ -2374,13 +2708,26 @@ export function RoleTabHeader(props: {
                  ? text.returnStopWarning
                  : text.confirmDetail(action().label))}
            </p>
@@ -26301,7 +26919,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
              onClick={() => confirm(action())}
            >
              {confirmedCharge() && chargeProgress.active()
-@@ -2390,6 +2655,7 @@ export function RoleTabHeader(props: {
+@@ -2390,6 +2737,7 @@ export function RoleTabHeader(props: {
            <button
              type="button"
              class="quiet"
@@ -26309,7 +26927,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
              onClick={() => setPending(undefined)}
            >
              {text.cancel}
-@@ -2438,8 +2704,8 @@ export function RoleTabHeader(props: {
+@@ -2438,8 +2786,8 @@ export function RoleTabHeader(props: {
                kind: "unavailable",
                reason: strings.actions.reasons.running,
              };
@@ -26320,7 +26938,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
            if (managedFallback()) return answer(undefined);
            return answer(startReason());
          case "role.stop":
-@@ -2868,6 +3134,7 @@ export function RoleTabHeader(props: {
+@@ -2868,6 +3216,7 @@ export function RoleTabHeader(props: {
                  <Show when={menu()?.resume}>
                    <RoleAction
                      label={text.restartSession}
@@ -26328,7 +26946,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
                      icon={<RestartIcon />}
                      unavailable={Boolean(resumeReason() ?? naming("resume"))}
                      hint={
-@@ -2889,6 +3156,7 @@ export function RoleTabHeader(props: {
+@@ -2889,6 +3238,7 @@ export function RoleTabHeader(props: {
                  <Show when={menu()?.newSession}>
                    <RoleAction
                      label={text.newSession}
@@ -26336,7 +26954,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
                      icon={<PlusIcon />}
                      unavailable={Boolean(busyReason() ?? naming("new"))}
                      describedBy={busyLineId()}
-@@ -3087,6 +3355,7 @@ export function RoleTabHeader(props: {
+@@ -3087,6 +3437,7 @@ export function RoleTabHeader(props: {
                    label={text.goOn}
                    reason={busyReason()}
                    run={goOn}
@@ -26344,7 +26962,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
                    compact
                  />
                </Show>
-@@ -3279,7 +3548,7 @@ export function RoleTabHeader(props: {
+@@ -3279,7 +3630,7 @@ export function RoleTabHeader(props: {
                  aria-label={text.moveAction}
                  ref={(element) => {
                    optionsForm = element;
@@ -26353,7 +26971,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
                  }}
                  onPointerDown={press.begin}
                  onKeyDown={(event) => {
-@@ -3506,6 +3775,7 @@ export function RoleTabHeader(props: {
+@@ -3506,6 +3857,7 @@ export function RoleTabHeader(props: {
                accountLabel,
                clock(),
                limitNote()?.limit,
@@ -26361,7 +26979,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
              )}
              <Show when={blockedByHold(props.terminal)}>
                {" "}
-@@ -3604,6 +3874,8 @@ export function RoleAction(props: {
+@@ -3604,6 +3956,8 @@ export function RoleAction(props: {
    keepFocus?: boolean;
    danger?: boolean;
    buttonRef?: (element: HTMLButtonElement) => void;
@@ -26370,7 +26988,7 @@ index e3a77331a490eddca42f7c99adcad00659b49641..07a58b22003d1349bab9af17006eb1b5
    run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
    onPointerDown?: (event: PointerEvent) => void;
    primary?: boolean;
-@@ -3666,7 +3938,10 @@ export function RoleAction(props: {
+@@ -3666,7 +4020,10 @@ export function RoleAction(props: {
      <div class="role-tab-action">
        <button
          type="button"
@@ -27210,7 +27828,7 @@ index e3f61fed482b28c48338c918332b3771ff5b49d8..ae46ad8fd0189f150817b664414e15cb
            >
              {questions() ? text.answer : text.allow}
 diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
-index a725bd8f86fd46ce86e460fc21859e92a5481a4d..1a7c5c90f6544c366d5744051cd77a6543965792 100644
+index a725bd8f86fd46ce86e460fc21859e92a5481a4d..1c594800c49b75ae2f21d05745f8c2d7964f1c26 100644
 --- a/ui/src/i18n/en.ts
 +++ b/ui/src/i18n/en.ts
 @@ -96,6 +96,7 @@ const {
@@ -27343,7 +27961,7 @@ index a725bd8f86fd46ce86e460fc21859e92a5481a4d..1a7c5c90f6544c366d5744051cd77a65
        signedByKey:
          "adehq does not pick it by itself: it is signed in with a paid key.",
        held: (until: string) =>
-@@ -7400,10 +7455,57 @@ export const en = {
+@@ -7400,10 +7455,66 @@ export const en = {
          reset
            ? `Subscription limit reached, resets ${at(reset)}`
            : "Subscription limit reached",
@@ -27365,6 +27983,15 @@ index a725bd8f86fd46ce86e460fc21859e92a5481a4d..1a7c5c90f6544c366d5744051cd77a65
 +      nothingStarts: {
 +        ceiling: `${percentOf(0)} ceiling: agents do not start on this account. Raise or remove the ceiling and start the agent.`,
 +        share: `Project limit ${percentOf(0)}: this project's agents do not start on this account. Raise or remove the limit and start the agent.`,
++      },
++      /** What holds the account now is not known yet: no word of a start. */
++      boundStopped: {
++        ceiling: (limit: number) =>
++          `The agent stopped at the ${percentOf(limit)} ceiling. ${appName} will not go on by itself.`,
++        share: (limit: number) =>
++          `The agent stopped at the project limit of ${percentOf(limit)}. ${appName} will not go on by itself.`,
++        overflow: (limit: number) =>
++          `The agent stopped at the ${percentOf(limit)} overflow maximum. ${appName} will not go on by itself.`,
 +      },
 +      boundTimePassed: {
 +        ceiling: (limit: number) =>
@@ -27401,7 +28028,7 @@ index a725bd8f86fd46ce86e460fc21859e92a5481a4d..1a7c5c90f6544c366d5744051cd77a65
        /** ADE-710: the stop waits for a command that the agent left running. */
        waitsForCommand: (until: string) =>
          `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
-@@ -7742,6 +7844,7 @@ export const en = {
+@@ -7742,6 +7853,7 @@ export const en = {
        vendor: "Vendor instructions",
      },
      antigravity: {
@@ -27409,7 +28036,7 @@ index a725bd8f86fd46ce86e460fc21859e92a5481a4d..1a7c5c90f6544c366d5744051cd77a65
        fixed:
          "Antigravity has one folder per system user, ~/.gemini/antigravity-cli, and adehq cannot create another one for it.",
        install: "Install the Antigravity CLI with Google's instructions.",
-@@ -8496,6 +8599,8 @@ export const en = {
+@@ -8496,6 +8608,8 @@ export const en = {
          duty: "for the duty role to ask",
          sign_in_check: "for the account's sign-in check",
          extra_charges_unanswered: "for an answer about extra charges",
@@ -27458,7 +28085,7 @@ index 1c2d3e2ce8d509f4a6fe4b9c607b4dc4d7bc3736..979690abe06023a7e48e1dec76c87340
      ago,
      when,
 diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
-index 2c6f44c2d897aa43a96d51d5a49c33b333b58ad8..b77605471a2bbeada073a4687fb0654fd90af8fa 100644
+index 2c6f44c2d897aa43a96d51d5a49c33b333b58ad8..947f619670c71a5af1669fcb96a5800afbb9c9c3 100644
 --- a/ui/src/i18n/ru.ts
 +++ b/ui/src/i18n/ru.ts
 @@ -96,6 +96,8 @@ const {
@@ -27592,7 +28219,7 @@ index 2c6f44c2d897aa43a96d51d5a49c33b333b58ad8..b77605471a2bbeada073a4687fb0654f
        signedByKey: "adehq не берёт его сам: вход выполнен по платному ключу.",
        held: (until: string) =>
          `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
-@@ -7432,9 +7488,54 @@ export const ru: typeof en = {
+@@ -7432,9 +7488,63 @@ export const ru: typeof en = {
          reset
            ? `Лимит подписки исчерпан, сброс ${at(reset)}`
            : "Лимит подписки исчерпан",
@@ -27612,6 +28239,15 @@ index 2c6f44c2d897aa43a96d51d5a49c33b333b58ad8..b77605471a2bbeada073a4687fb0654f
 +      nothingStarts: {
 +        ceiling: `Потолок ${percentOf(0)}: агенты на этом аккаунте не запускаются. Поднимите или уберите потолок и запустите агента.`,
 +        share: `Предел проекта ${percentOf(0)}: агенты проекта на этом аккаунте не запускаются. Увеличьте или уберите предел и запустите агента.`,
++      },
++      /** What holds the account now is not known yet: no word of a start. */
++      boundStopped: {
++        ceiling: (limit: number) =>
++          `Агент остановлен на потолке ${percentOf(limit)}. ${appName} сам не продолжит.`,
++        share: (limit: number) =>
++          `Агент остановлен на пределе проекта ${percentOf(limit)}. ${appName} сам не продолжит.`,
++        overflow: (limit: number) =>
++          `Агент остановлен на пороге ${percentOf(limit)} для резервного списка. ${appName} сам не продолжит.`,
 +      },
 +      boundTimePassed: {
 +        ceiling: (limit: number) =>
@@ -27647,7 +28283,7 @@ index 2c6f44c2d897aa43a96d51d5a49c33b333b58ad8..b77605471a2bbeada073a4687fb0654f
        /** ADE-710: the stop waits for a command that the agent left running. */
        waitsForCommand: (until: string) =>
          `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
-@@ -7771,6 +7872,7 @@ export const ru: typeof en = {
+@@ -7771,6 +7881,7 @@ export const ru: typeof en = {
        vendor: "Инструкция поставщика",
      },
      antigravity: {
@@ -27655,7 +28291,7 @@ index 2c6f44c2d897aa43a96d51d5a49c33b333b58ad8..b77605471a2bbeada073a4687fb0654f
        fixed:
          "У Antigravity одна папка на пользователя системы, ~/.gemini/antigravity-cli, и adehq не может создать для него другую.",
        install: "Установите Antigravity CLI по инструкции Google.",
-@@ -8524,6 +8626,7 @@ export const ru: typeof en = {
+@@ -8524,6 +8635,7 @@ export const ru: typeof en = {
          duty: "просьбы дежурной роли",
          sign_in_check: "проверки входа в аккаунт",
          extra_charges_unanswered: "ответа о доплате",
@@ -27831,7 +28467,7 @@ index 756ba6d2f2c273ebaa7984249a884f701b393fb7..dfa3ded796df1314b89293971c684ff9
 +  );
 +}
 diff --git a/ui/src/strings.test.ts b/ui/src/strings.test.ts
-index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..ecfe7bf546dddc000213a416194fb40f024f9b2a 100644
+index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..5cbf24c0b63c307d751e48f9ee6ee94d9cb8694b 100644
 --- a/ui/src/strings.test.ts
 +++ b/ui/src/strings.test.ts
 @@ -1,6 +1,6 @@
@@ -27842,7 +28478,7 @@ index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..ecfe7bf546dddc000213a416194fb40f
  import { catalogs, systemLanguage } from "./strings";
  
  const strings = catalogs.ru;
-@@ -112,3 +112,92 @@ test("regional settings select Russian or English and fall back to English", ()
+@@ -112,3 +112,104 @@ test("regional settings select Russian or English and fall back to English", ()
    expect(catalogs.en.overview.spend.tokens(1)).toBe("1 token");
    expect(catalogs.en.overview.spend.tokens(3)).toBe("3 tokens");
  });
@@ -27857,6 +28493,9 @@ index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..ecfe7bf546dddc000213a416194fb40f
 +      `${gate.overflowExceeded(80, null)}. ${gate.raiseAndStart.overflow}`,
 +      gate.nothingStarts.ceiling,
 +      gate.nothingStarts.share,
++      gate.boundStopped.ceiling(90),
++      gate.boundStopped.share(40),
++      gate.boundStopped.overflow(80),
 +      gate.boundTimePassed.ceiling(90),
 +      gate.boundTimePassed.share(40),
 +      gate.boundTimePassed.overflow(80),
@@ -27876,6 +28515,9 @@ index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..ecfe7bf546dddc000213a416194fb40f
 +      "Порог 80\u00a0% для резервного списка превышен. adehq сам не продолжит: поднимите или уберите порог и запустите агента.",
 +      "Потолок 0\u00a0%: агенты на этом аккаунте не запускаются. Поднимите или уберите потолок и запустите агента.",
 +      "Предел проекта 0\u00a0%: агенты проекта на этом аккаунте не запускаются. Увеличьте или уберите предел и запустите агента.",
++      "Агент остановлен на потолке 90\u00a0%. adehq сам не продолжит.",
++      "Агент остановлен на пределе проекта 40\u00a0%. adehq сам не продолжит.",
++      "Агент остановлен на пороге 80\u00a0% для резервного списка. adehq сам не продолжит.",
 +      "Агент остановлен на потолке 90\u00a0%, время сброса прошло. Запустите агента сами.",
 +      "Агент остановлен на пределе проекта 40\u00a0%, время сброса прошло. Запустите агента сами.",
 +      "Агент остановлен на пороге 80\u00a0% для резервного списка, время сброса прошло. Запустите агента сами.",
@@ -27900,6 +28542,9 @@ index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..ecfe7bf546dddc000213a416194fb40f
 +      `${gate.overflowExceeded(80, null)}. ${gate.raiseAndStart.overflow}`,
 +      gate.nothingStarts.ceiling,
 +      gate.nothingStarts.share,
++      gate.boundStopped.ceiling(90),
++      gate.boundStopped.share(40),
++      gate.boundStopped.overflow(80),
 +      gate.boundTimePassed.ceiling(90),
 +      gate.boundTimePassed.share(40),
 +      gate.boundTimePassed.overflow(80),
@@ -27919,6 +28564,9 @@ index 9af5a546a5e694a4f4120f99089ced75d3c2cc4e..ecfe7bf546dddc000213a416194fb40f
 +      "80% overflow maximum exceeded. adehq will not go on by itself: raise or remove the maximum and start the agent.",
 +      "0% ceiling: agents do not start on this account. Raise or remove the ceiling and start the agent.",
 +      "Project limit 0%: this project's agents do not start on this account. Raise or remove the limit and start the agent.",
++      "The agent stopped at the 90% ceiling. adehq will not go on by itself.",
++      "The agent stopped at the project limit of 40%. adehq will not go on by itself.",
++      "The agent stopped at the 80% overflow maximum. adehq will not go on by itself.",
 +      "The agent stopped at the 90% ceiling, and the reset time has passed. Start the agent yourself.",
 +      "The agent stopped at the project limit of 40%, and the reset time has passed. Start the agent yourself.",
 +      "The agent stopped at the 80% overflow maximum, and the reset time has passed. Start the agent yourself.",
