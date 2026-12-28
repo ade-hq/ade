@@ -11883,3 +11883,122 @@ test(
     }
   },
 );
+for (const [lang, width, plannedLaunch] of [
+  ["ru", 1200, true],
+  ["ru", 1440, true],
+  ["ru", 1200, false],
+  ["ru", 1440, false],
+  ["en", 1200, false],
+] as const) {
+  const mode = plannedLaunch ? "plan" : "no-plan";
+  const frame = ["ade", 1092, lang, width, mode].join("-");
+  test("ADE-1092 round two frame " + frame, async ({ page }, info) => {
+    await addLateAnswers(page, "account.plan.get");
+    const account: Common_Account = { ...legacyIncluded, overage: "possible" };
+    const terminal = legacyStopped(false);
+    const view = await open(
+      page,
+      lang,
+      width,
+      {
+        previews: {
+          new: preview(account, "start"),
+          resume: preview(account, "resume"),
+        },
+        planOf: [account],
+        unplanned: plannedLaunch ? undefined : true,
+        resolves: true,
+        accounts: [account],
+        terminal,
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    const { accountLine, cost } = stoppedCardActions(page);
+    const card = page.locator(".role-view-terminal .stopped-role");
+    const start = card.getByRole("button", {
+      name: view.role.start,
+      exact: true,
+    });
+    const output = card.getByRole("button", {
+      name: catalogs[lang].terminal.transcript.show,
+      exact: true,
+    });
+    await expect(start).toBeVisible();
+    await expect(output).toBeEnabled();
+    if (!plannedLaunch)
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch(account, "client_default"),
+      );
+    await releaseAnswers(page);
+    await expect(accountLine).toContainText(account.label);
+    await expect(cost).toBeVisible();
+    await expect(start).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(frame + ".png"),
+      animations: "disabled",
+    });
+    expect(await view.relaunches()).toEqual([]);
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`ADE-1092 round two frame working menu at ${width}`, async ({
+    page,
+  }, info) => {
+    await addLateAnswers(page, "account.resolve");
+    const view = await open(page, "ru", width, {
+      previews: byPlan,
+      unplanned: true,
+      resolves: true,
+    });
+    await expect(
+      page.locator(".role-tab-header .role-tab-state"),
+    ).toHaveAttribute("data-state", "running");
+    await view.openMenu();
+    await answerIsLate(page);
+    await expect(view.menu).toBeVisible();
+    const room = view.menu.locator(".role-launch-cost[data-kept]");
+    await expect(room).toHaveCount(2);
+    for (const note of await room.all()) {
+      await expect(note).toHaveAttribute("aria-hidden", "true");
+      await expect(note).toBeEmpty();
+    }
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`ade-1092-ru-${width}-working-menu.png`),
+      animations: "disabled",
+    });
+    expect(await view.relaunches()).toEqual([]);
+  });
+}
+
+test("ADE-1092 a working menu keeps no charge row for proven subscriptions", async ({
+  page,
+}) => {
+  await addLateAnswers(page);
+  const view = await open(page, "ru", 390, {
+    previews: {
+      new: preview(legacyIncluded, "start"),
+      resume: preview(legacyIncluded, "resume"),
+    },
+    planOf: [legacyIncluded],
+    accounts: [legacyIncluded],
+  });
+  await expect
+    .poll(() => receivedTimes(page, "account.plan.preview"))
+    .toBeGreaterThanOrEqual(2);
+  await view.openMenu();
+  await expect(
+    view.menu.getByRole("button", { name: view.role.newSession }),
+  ).toBeEnabled();
+  await expect(
+    view.menu.getByRole("button", { name: view.role.restartSession }),
+  ).toBeEnabled();
+  await expect(view.menu.locator(".role-launch-cost")).toHaveCount(0);
+});
